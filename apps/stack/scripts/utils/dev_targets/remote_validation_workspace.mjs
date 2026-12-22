@@ -70,14 +70,17 @@ async function prepareUiSourceAssets({
 }) {
   const uiPackageDir = resolve(repoDir, 'apps/ui');
   const outputDir = resolve(uiPackageDir, '.expo/hstack/source-assets');
+  const browserProducer = resolve(uiPackageDir, 'scripts/prepareUiBrowserBundles.mjs');
+  const includeBrowserModules = uiAssetPreparation === 'source-modules-authored' && !includeLocaleBundles
+    && existsSync(browserProducer);
   // [module, export, options]: one producer list for both execution forms.
   const steps = [
-    ...(uiAssetPreparation === 'payload-bundles' ? [] : [
-      [resolve(repoDir, 'apps/ui/scripts/prepareUiBrowserBundles.mjs'), 'prepareUiBrowserBundles', { uiPackageDir }],
+    ...(includeBrowserModules || uiAssetPreparation === 'payload-bundles' ? [] : [
+      [browserProducer, 'prepareUiBrowserBundles', { uiPackageDir }],
     ]),
     [resolve(repoDir, 'apps/ui/scripts/prepareSourceUiAssets.mjs'), 'prepareSourceUiAssets', {
       uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME),
-      pairedPreparation: pairedUiAssets, includeLocaleBundles,
+      pairedPreparation: pairedUiAssets, includeLocaleBundles, includeBrowserModules,
       includePublicBrowserWorkers: !['source-modules', 'source-modules-authored'].includes(uiAssetPreparation),
     }],
   ].filter(([module]) => existsSync(module));

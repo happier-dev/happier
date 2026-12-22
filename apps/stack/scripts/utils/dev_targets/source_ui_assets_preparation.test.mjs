@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -89,6 +89,184 @@ test('UI suite preparation publishes usable source assets on cold, warm and miss
   assert.match(readFileSync(updatedBundle, 'utf8'), /salut/);
 });
 
+test('focused UI Vitest restores browser modules and Shiki across checkout cleanup without web-only assets', async t => {
+  const retained = await createTempFixture(t, { prefix: 'hstack-ui-focused-retained-' });
+  const fixture = await createTempFixture(t, { prefix: 'hstack-ui-focused-' });
+  const ui = fixture.path('apps/ui');
+  const write = (path, contents) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+  };
+  write(fixture.path('package.json'), '{"private":true,"type":"module"}');
+  write(join(ui, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
+  cpSync(fileURLToPath(new URL('../../../../ui/vitest.config.ts', import.meta.url)), join(ui, 'vitest.config.ts'));
+  for (const script of ['prepareSourceUiAssets.mjs', 'prepareUiBrowserBundles.mjs']) {
+    write(join(ui, 'scripts', script), `export * from ${JSON.stringify(new URL('../../../../ui/scripts/' + script, import.meta.url).href)};`);
+  }
+  write(fixture.path('node_modules/monaco-editor/package.json'), '{}');
+  write(fixture.path('node_modules/monaco-editor/min/vs/loader.js'), 'window.monaco = true;');
+  symlinkSync(fileURLToPath(new URL('../../../../../node_modules/shiki', import.meta.url)), fixture.path('node_modules/shiki'), 'junction');
+  writeGlyphFace(ui);
+  write(fixture.path('packages/plugin-sdk/src/ui/hostedHtmlGuestEntry.ts'), 'window.fixtureGuest = true;');
+  const manifests = fixture.path('apps/cli/assets/bundled-plugin-manifests');
+  mkdirSync(manifests, { recursive: true });
+  const kit = fixture.path('packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts');
+  write(kit, 'export function installHappierHtmlKit(w) { w.fixtureKit = 1; }');
+  const stream = join(ui, 'sources/components/stream/renderers/webview');
+  write(join(stream, 'entry.tsx'), "import './helper';");
+  write(join(stream, 'helper.ts'), 'window.fixtureStream = 1;');
+  mkdirSync(join(ui, 'sources/components/artifacts'), { recursive: true });
+  const guest = join(ui, UI_BROWSER_BUNDLE_PATHS.hostedGuest);
+  mkdirSync(dirname(guest), { recursive: true });
+  const policy = resolveRemoteCommandPolicy(['pnpm', 'exec', 'vitest', 'run', 'sources/sessionHost.test.tsx'],
+    { cwd: ui, repoRoot: fixture.root });
+  assert.equal(policy.uiAssetPreparation, 'source-modules-authored');
+  const counts = [];
+  t.mock.method(console, 'log', (...values) => {
+    const match = /phase=source-asset-input-reuse compiled=(\d+)/u.exec(values.join(' '));
+    if (match) counts.push(Number(match[1]));
+  });
+  // Both checkout locations report their exact authored inputs to one Git object store.
+  const repository = retained.path('objects.git');
+  execFileSync('git', ['init', '--bare', '--quiet', repository]);
+  write(join(ui, 'sources/sessionHost.test.tsx'), 'export const original = true;');
+  write(fixture.path('.gitignore'), 'node_modules/\n.expo/\npublic/\n*.generated.*\ngeneratedShikiGrammarAssets.js\n');
+  const prepare = async (label, { retain = false, installIdentity = 'first', profile = policy.uiAssetPreparation,
+    paired = true, directory = retained.root, previousDirectory, repoDir = fixture.root, proveTree = true } = {}) => {
+    const git = (...args) => execFileSync('git', ['--git-dir', repository, '--work-tree', repoDir, ...args],
+      { cwd: repoDir, encoding: 'utf8' }).trim();
+    git('add', '--all', '--', '.');
+    const tree = proveTree ? git('write-tree') : undefined;
+    const start = performance.now();
+    const result = await prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir: policy.component,
+      validationKind: policy.kind, uiAssetPreparation: profile, focusedTest: true, vitestConfig: 'vitest.config.ts',
+      pairedUiAssets: paired ? { directory, installIdentity, retain, previousDirectory, tree, repository } : undefined });
+    t.diagnostic(`${label} compiled=${counts.at(-1)} elapsedMs=${Math.round(performance.now() - start)}`);
+    return result;
+  };
+  const monaco = join(ui, 'public/monaco/vs/loader.js');
+  const record = join(ui, '.expo/hstack/source-assets/source-assets.json');
+  const reset = () => {
+    const { outputPaths, assetPaths } = JSON.parse(readFileSync(record, 'utf8'));
+    for (const path of new Set([...outputPaths, ...assetPaths])) unlinkSync(path);
+    rmSync(join(ui, '.expo'), { recursive: true, force: true });
+  };
+  await prepare('cold', { retain: true });
+  assert.match(readFileSync(guest, 'utf8'), /fixtureGuest/);
+  const captured = JSON.parse(readFileSync(join(retained.root, 'source-assets.json'), 'utf8'));
+  const files = captured.groups.flatMap(group => [group.outputPath, ...group.assetPaths]);
+  t.diagnostic(`retained outputs=${files.length} bytes=${files.reduce((sum, path) => sum + statSync(path).size, 0)}`);
+  assert.ok(captured.groups.find(group => group.outputPath === guest)?.inputPaths.includes(kit));
+  assert.equal(existsSync(monaco), false, 'the Node resolver never serves Monaco');
+  const outputs = [...Object.values(UI_BROWSER_BUNDLE_PATHS), SOURCE_UI_ASSET_OUTPUT_PATHS.shiki,
+    'sources/components/artifacts/artifactReadOnlyViewerLoaders.generated.d.ts',
+    'sources/components/artifacts/artifactReadOnlyViewerIds.generated.ts'];
+  const readOutputs = () => outputs.map(path => readFileSync(join(ui, path), 'utf8'));
+  const expected = readOutputs();
+  // A package build publishes B without updating the focused preparation's record for A.
+  const { prepareUiBrowserBundles } = await import('../../../../ui/scripts/prepareUiBrowserBundles.mjs');
+  for (const paired of [false, true]) {
+    write(join(stream, 'helper.ts'), 'window.fixtureStream = 2;');
+    await prepareUiBrowserBundles({ uiPackageDir: ui, env: { HAPPIER_UI_VENDOR_WEB_ASSETS: '0' } });
+    assert.match(readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream), 'utf8'), /fixtureStream=2/);
+    write(join(stream, 'helper.ts'), 'window.fixtureStream = 1;');
+    await prepare(paired ? 'paired rollback' : 'unpaired rollback', { paired });
+    assert.match(readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream), 'utf8'), /fixtureStream=1/);
+    assert.equal(counts.at(-1), paired ? 0 : Object.keys(UI_BROWSER_BUNDLE_PATHS).length);
+  }
+  reset();
+  write(join(ui, 'sources/sessionHost.test.tsx'), 'export {};');
+  assert.ok((await prepare('unrelated'))?.ok);
+  assert.deepEqual(readOutputs(), expected);
+  assert.equal(counts.at(-1), 0);
+  assert.equal(existsSync(monaco), false);
+  reset();
+  // esbuild resolves the extensionless import to a new sibling before the
+  // previously captured helper.ts, even though no old input changed.
+  write(join(stream, 'helper.tsx'), 'window.fixtureStream = 9;');
+  await prepareUiBrowserBundles({ uiPackageDir: ui, env: { HAPPIER_UI_VENDOR_WEB_ASSETS: '0' } });
+  const selected = readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream), 'utf8');
+  assert.match(selected, /fixtureStream=9/);
+  unlinkSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream));
+  await prepare('new resolution candidate');
+  assert.equal(readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream), 'utf8'), selected);
+  reset();
+  await prepare('missing tree proof', { proveTree: false });
+  assert.equal(readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream), 'utf8'), selected);
+  reset();
+  unlinkSync(join(stream, 'helper.tsx'));
+  // A new invocation gets a clean checkout and a previous capture outside the payload's tree.
+  const custody = await createTempFixture(t, { prefix: 'hstack-ui-next-' });
+  const clean = await createTempFixture(t, { prefix: 'hstack-ui-clean-' });
+  cpSync(fixture.root, clean.root, { recursive: true, verbatimSymlinks: true });
+  const next = custody.path('next');
+  const changed = custody.path('changed');
+  await prepare('carry unchanged', { repoDir: clean.root, previousDirectory: retained.root, directory: next, retain: true });
+  assert.equal(counts.at(-1), 0);
+  const localShiki = clean.path('apps/ui', SOURCE_UI_ASSET_OUTPUT_PATHS.shiki);
+  const realShiki = readFileSync(localShiki, 'utf8');
+  write(localShiki, 'throw new Error("payload edit");');
+  write(clean.path('apps/ui/sources/components/stream/renderers/webview/helper.ts'), 'window.fixtureStream = 3;');
+  await prepare('carry edit', { repoDir: clean.root, previousDirectory: next, directory: changed, retain: true });
+  assert.equal(counts.at(-1), 1);
+  assert.equal(readFileSync(localShiki, 'utf8'), realShiki, 'the previous capture owns reusable bytes');
+  const streamModule = join('apps/ui', UI_BROWSER_BUNDLE_PATHS.stream);
+  assert.match(readFileSync(join(next, streamModule), 'utf8'), /fixtureStream=1/, 'the previous capture stays intact');
+  assert.match(readFileSync(join(changed, streamModule), 'utf8'), /fixtureStream=3/);
+  await clean.cleanup();
+  write(join(stream, 'helper.ts'), 'window.fixtureStream = 3;');
+  await prepare('after retired checkout', { directory: changed });
+  assert.equal(counts.at(-1), 0);
+  assert.match(readFileSync(fixture.path(streamModule), 'utf8'), /fixtureStream=3/);
+  reset();
+  unlinkSync(join(changed, streamModule));
+  await prepare('missing prior file', { previousDirectory: changed, directory: custody.path('repaired'), retain: true });
+  assert.equal(counts.at(-1), 1);
+  assert.match(readFileSync(custody.path('repaired', streamModule), 'utf8'), /fixtureStream=3/);
+  reset();
+  write(custody.path('unusable/source-assets.json'), '{');
+  await prepare('unreadable capture', { previousDirectory: custody.path('unusable'), directory: custody.path('fresh'), retain: true });
+  assert.equal(counts.at(-1), counts[0]);
+  assert.match(readFileSync(custody.path('fresh', streamModule), 'utf8'), /fixtureStream=3/);
+  reset();
+  write(join(stream, 'helper.ts'), 'window.fixtureStream = 2;');
+  await prepare('admitted edit');
+  assert.match(readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream), 'utf8'), /fixtureStream=2/);
+  assert.equal(counts.at(-1), 1);
+  reset();
+  assert.equal(existsSync(monaco), false);
+  write(kit, 'export function installHappierHtmlKit(w) { w.fixtureKit = 2; }');
+  write(join(stream, 'helper.ts'), 'window.fixtureStream = 1;');
+  await prepare('guest edit');
+  assert.match(readFileSync(guest, 'utf8'), /fixtureKit=2/);
+  assert.equal(counts.at(-1), 1);
+  reset();
+  write(kit, 'export function installHappierHtmlKit(w) { w.fixtureKit = 1; }');
+  const { renderIndexedBundledDeclaration } = await import('../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+  const publish = openableContentViewers => write(join(manifests, 'fixture.json'), renderIndexedBundledDeclaration({
+    summary: { v: 1, inputHintsByActionId: {}, declarationDigest: 'a', canonicalDeclarationDigest: 'b',
+      manifest: { id: 'fixture', contributes: { openableContentViewers } } },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  }));
+  publish([]);
+  await prepare('unrelated manifest');
+  assert.equal(counts.at(-1), 2, 'new paths invalidate browser resolution but leave the viewer loader current');
+  reset();
+  publish([{ id: 'sample', artifactKinds: ['fixture-kind'], browserEntry: './sample.ts' }]);
+  await prepare('viewer added');
+  assert.match(readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders), 'utf8'), /fixture-kind/);
+  assert.equal(counts.at(-1), 3);
+  reset();
+  await prepare('admitted installation', { installIdentity: 'second' });
+  assert.equal(counts.at(-1), counts[0]);
+  write(join(ui, 'sources/text/_all.ts'), "export const SUPPORTED_LANGUAGE_CODES = ['en', 'fr'];");
+  write(join(ui, 'sources/text/translations/fr.ts'), "export const fr = { greeting: 'bonjour' };");
+  write(join(ui, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
+  await prepare('platform override', { profile: 'source-modules' });
+  assert.equal(existsSync(monaco), true, 'other browser preparation retains the postinstall contract');
+  assert.equal(existsSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.locales)), true);
+});
+
 test('ordinary UI unit preparation leaves browser bundles to the package script', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-ui-test-bundle-' });
   const ui = fixture.path('apps/ui');
@@ -102,6 +280,7 @@ test('ordinary UI unit preparation leaves browser bundles to the package script'
   symlinkSync(ui, alias, 'junction');
   cpSync(fileURLToPath(new URL('../../../../ui/scripts/prepareUiBrowserBundles.mjs', import.meta.url)), bundles);
   for (const file of ['apps/ui/scripts/sourceUiAssetPaths.mjs', 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs',
+    'apps/ui/tools/resolveUiPostinstallTasks.mjs', 'apps/ui/tools/postinstall/vendorMonaco.mjs',
     'apps/ui/tools/stream/buildStreamWebViewBundle.mjs', 'packages/plugin-sdk/scripts/buildHostedHtmlGuestBootstrap.mjs']) {
     mkdirSync(dirname(fixture.path(file)), { recursive: true });
     writeFileSync(fixture.path(file), `export * from ${JSON.stringify(new URL('../../../../../' + file, import.meta.url).href)};`);

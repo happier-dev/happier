@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { INSTALL_MARKER, basisTreesRoot, estimateBasisInstallDisk, revisionInstallDir } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, processCensusEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
+import { UI_BROWSER_BUNDLE_PATHS } from '../../apps/ui/scripts/sourceUiAssetPaths.mjs';
 import { resolveRemoteStackStorageDir } from '../../apps/stack/scripts/utils/dev_targets/stack_paths.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
@@ -1417,6 +1418,137 @@ exit 0
   assert.match(line.toString('utf8'), /^\d+\n$/u);
   held.end();
   assert.deepEqual(await closed, [0, null], output);
+});
+
+workerTest('ordinary UI checkout custody carries pre-payload assets into a second exact scope', {
+  skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, async t => {
+  const { once } = await import('node:events');
+  const { focusedIdleDirectories } = await import('../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs');
+  const { reapHistoricalTempRoots } = await import('../../apps/stack/scripts/utils/dev_targets/historical_temp_roots.mjs');
+  const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url);
+  const dependencyOwner = '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+  const { request, remote, ref, repo, env } = await workerFixture(t, {
+    component: 'apps/ui',
+    inputCommand: ['--', 'node', 'vitest.mjs', 'run', 'case.test.mjs'],
+    setupInstall(install) {
+      symlinkSync(fileURLToPath(new URL('../../node_modules/shiki', import.meta.url)), join(install, 'node_modules/shiki'), 'dir');
+    },
+    setupSource(root) {
+      const write = (path, contents) => {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), contents);
+      };
+      for (const owner of [
+        'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs',
+        'apps/stack/scripts/utils/dev_targets/remote_commands.mjs',
+        'apps/stack/scripts/utils/proc/dependency_refresh.mjs',
+        'apps/ui/scripts/prepareSourceUiAssets.mjs',
+        'apps/ui/scripts/prepareUiBrowserBundles.mjs',
+      ]) write(owner, `export * from ${JSON.stringify(new URL('../../' + owner, import.meta.url).href)};`);
+      write('packages/plugin-sdk/src/ui/hostedHtmlGuestEntry.ts', 'window.fixtureGuest = true;');
+      write('packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts', 'export function installHappierHtmlKit() {}');
+      write('apps/ui/sources/components/stream/renderers/webview/entry.tsx', 'window.fixtureStream = true;');
+      write('apps/ui/sources/components/artifacts/fixtures.ts', 'export {};');
+      write('apps/ui/sources/components/plugins/hostedWeb/fixtures.ts', 'export {};');
+      write('apps/ui/sources/text/_all.ts', "export const SUPPORTED_LANGUAGE_CODES = ['en'];");
+      write('apps/ui/package.json', '{"name":"@fixture/ui","type":"module"}');
+      for (const config of ['vitest.config.ts', 'vitest.integration.config.ts']) {
+        write(`apps/ui/${config}`, 'export default { test: { globals: true } };');
+      }
+      write('apps/ui/vitest.mjs', `
+        process.argv[1] = ${JSON.stringify(fileURLToPath(vitest))};
+        await import(${JSON.stringify(vitest.href)});
+      `);
+      write('apps/ui/case.test.mjs', `
+        import { createHash } from 'node:crypto';
+        import { readFileSync, statSync, writeFileSync } from 'node:fs';
+        test('uses the producer output and may overwrite the worktree file', () => {
+          const output = ${JSON.stringify(UI_BROWSER_BUNDLE_PATHS.hostedGuest)};
+          const prepared = readFileSync(output, 'utf8');
+          expect(prepared).toMatch(/fixtureGuest/);
+          const digest = createHash('sha256').update(prepared).digest('hex');
+          const scope = readFileSync('/proc/self/cgroup', 'utf8').trim().split('/').at(-1);
+          console.log('SCOPE ' + scope + ' INODE ' + statSync('../..').ino + ' ASSET ' + digest);
+          if (process.env.PILOT_CASE === 'first') writeFileSync(output, 'payload rewrote the generated asset');
+        });
+      `);
+    },
+  });
+  const workerRequest = join(repo, 'focused-ui-worker.json');
+  const sandbox = join(repo, 'scratch');
+  mkdirSync(sandbox, { mode: 0o700 });
+  const preload = join(repo, 'private-scratch.mjs');
+  // Redirect only the production /var/tmp placement boundary. Both scopes,
+  // their cleanup, Git checkout and the selected UI producer remain real.
+  writeFileSync(preload, `
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context);
+      if (url !== ${JSON.stringify(new URL(dependencyOwner, import.meta.url).href)}) return result;
+      return { ...result, source: String(result.source).replace("dirname(path) === '/var/tmp'",
+        ${JSON.stringify('dirname(path) === ' + JSON.stringify(sandbox))}) };
+    } });
+  `);
+  const fixtureEnv = processCensusEnv(repo, [process.pid], buildNativeAdmissionFixtureEnv(env));
+  // Exact validation still checks the committed lockfile. The fixture has no
+  // dependency installation beyond the selected published view.
+  writeFakeBin({ root: repo, name: 'pnpm', content: '#!/bin/sh\nexit 0\n' });
+  writeFakeBin({ root: repo, name: 'mktemp', content: `#!/bin/bash
+if [[ "$*" == '-d /var/tmp/hstack-XXXXXX' ]]; then
+  mkdir -m 700 -- "$PILOT_SCRATCH" || exit
+  printf '%s\\n' "$PILOT_SCRATCH"
+else
+  exec /usr/bin/mktemp "$@"
+fi
+` });
+  const run = async (label, scratch, extraArgs = []) => {
+    writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true,
+      literalTests: ['case.test.mjs'], command: [...request.command, ...extraArgs] }));
+    const custody = new URL('../../apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh', import.meta.url).pathname;
+    const worker = new URL('./runExactTree.mjs', import.meta.url).pathname;
+    const child = spawn('systemd-run', ['--user', '--scope', '--quiet', '--slice=happier-critical.slice', 'env',
+      'HAPPIER_REMOTE_EXEC_LIFELINE=1', 'HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1', '/bin/bash',
+      custody, 'run', join(repo, 'remote-exec', label + '.pid'), label,
+      process.execPath, '--import', preload, worker, '--worker', `--ref=${ref}`, '--phase=GREEN'], {
+      env: { ...fixtureEnv, TMPDIR: sandbox, PILOT_CASE: label, PILOT_SCRATCH: scratch,
+        HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_GIT_WORKER_REPOSITORY: remote,
+        HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_UI_POSTINSTALL_TASKS: '[]' },
+    });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
+    const exited = once(child, 'close');
+    t.after(async () => { child.stdin.end(); await exited; });
+    assert.deepEqual(await exited, [0, null], output);
+    assert.equal(existsSync(scratch), false, output);
+    const match = /SCOPE (happier-jobs-[^ ]+\.scope) INODE (\d+) ASSET ([\da-f]{64})/u.exec(output);
+    assert.ok(match, output);
+    const counts = [...output.matchAll(/phase=source-asset-input-reuse compiled=(\d+)/gu)].map(match => Number(match[1]));
+    t.diagnostic(label + ': ' + output.split('\n').filter(line => /checkout=|SCOPE |source-asset-input-reuse|retained focused checkout/u.test(line)).join('\n'));
+    return { scope: match[1], inode: match[2], asset: match[3], counts };
+  };
+  const alternate = await run('alternate', join(sandbox, 'hstack-uip000'), ['--config', 'vitest.integration.config.ts']);
+  const first = await run('first', join(sandbox, 'hstack-uip001'));
+  const second = await run('second', join(sandbox, 'hstack-uip002'));
+  assert.notEqual(first.scope, second.scope);
+  assert.equal(alternate.inode, first.inode);
+  assert.equal(first.inode, second.inode);
+  assert.equal(first.asset, second.asset);
+  assert.deepEqual(alternate.counts, [3]);
+  assert.deepEqual(first.counts, [4], 'the authored profile must not reuse a capture from an alternate Vitest config');
+  assert.deepEqual(second.counts, [0], 'the second scoped exact test should restore the first pre-payload capture');
+
+  const pending = focusedIdleDirectories(sandbox);
+  assert.equal(pending.length, 1);
+  // Both real scopes are terminal. The test-local empty proc snapshot
+  // represents the idle worker state in which pressure can evict the entry.
+  const proc = join(repo, 'idle-proc');
+  mkdirSync(proc);
+  const retired = reapHistoricalTempRoots(sandbox, proc, {
+    registeredDirectories: pending, minimumAgeMs: null, singleDevice: true,
+  });
+  assert.deepEqual(retired.reclaimedDirectories, pending);
+  assert.deepEqual(focusedIdleDirectories(sandbox), []);
 });
 
 async function assertExactSourceIsolation(t, separateScopes) {

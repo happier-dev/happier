@@ -72,7 +72,7 @@ function pairedAssetPath(directory, repoRoot, path) {
     return resolve(directory, member);
 }
 
-async function retainPairedUiAssets({ directory, installIdentity }, repoRoot, groups) {
+async function retainPairedUiAssets({ directory, installIdentity, tree }, repoRoot, groups) {
     const paths = new Set(groups.flatMap(group => [group.outputPath, ...group.assetPaths]));
     for (const path of paths) {
         const captured = pairedAssetPath(directory, repoRoot, path);
@@ -80,21 +80,52 @@ async function retainPairedUiAssets({ directory, installIdentity }, repoRoot, gr
         await copyFile(path, captured);
     }
     await writeChanged(resolve(directory, SOURCE_UI_ASSET_RECORD_FILENAME),
-        `${JSON.stringify({ repoRoot, installIdentity, groups })}\n`);
+        `${JSON.stringify({ repoRoot, installIdentity, tree, groups })}\n`);
 }
 
 function readPairedUiAssets(pair, repoRoot) {
-    if (!pair || pair.retain) return new Map();
-    const recorded = readSourceUiAssetsRecord(resolve(pair.directory, SOURCE_UI_ASSET_RECORD_FILENAME));
-    if (!recorded || recorded.installIdentity !== pair.installIdentity) return new Map();
+    // A prepared checkout can arrive with a previous capture while the caller
+    // provides a fresh destination for the next one. RED still starts cold.
+    const directory = pair?.retain ? pair.previousDirectory : pair?.directory;
+    if (!directory) return null;
+    let recorded;
+    try { recorded = readSourceUiAssetsRecord(resolve(directory, SOURCE_UI_ASSET_RECORD_FILENAME)); }
+    catch (error) {
+        if (error instanceof SyntaxError) return null;
+        throw error;
+    }
+    if (recorded?.installIdentity !== pair.installIdentity || !Array.isArray(recorded?.groups)) return null;
     const rebase = path => pairedAssetPath(repoRoot, recorded.repoRoot, path);
-    return new Map(recorded.groups.map(group => [rebase(group.outputPath), {
+    const groups = new Map(recorded.groups.map(group => [rebase(group.outputPath), {
         ...group,
         inputPaths: group.inputPaths.map(path => path.startsWith(recorded.repoRoot + sep) ? rebase(path) : path),
         assetPaths: group.assetPaths.map(rebase),
-        capturedOutput: pairedAssetPath(pair.directory, recorded.repoRoot, group.outputPath),
-        capturedAssets: group.assetPaths.map(path => pairedAssetPath(pair.directory, recorded.repoRoot, path)),
+        capturedOutput: pairedAssetPath(directory, recorded.repoRoot, group.outputPath),
+        capturedAssets: group.assetPaths.map(path => pairedAssetPath(directory, recorded.repoRoot, path)),
     }]));
+    return { groups, tree: recorded.tree };
+}
+
+// A metafile names resolved inputs, not absent alternatives. Only regular source
+// edits preserve the set of candidates. The group fingerprint checks their bytes.
+async function browserResolutionUnchanged({ repository, tree }, previousTree) {
+    if (!tree || !previousTree) return false;
+    if (tree === previousTree) return true;
+    if (!repository) return false;
+    const { gitIn, COMMIT_SOURCE_PATH } = await import('../../../scripts/workspaces/commitProducerClosure.mjs');
+    let changes;
+    try {
+        changes = gitIn(repository)(['diff-tree', '-r', '--no-renames', '--raw', '-z', previousTree, tree, '--']);
+    } catch {
+        // The previous tree may no longer be present in this worker's object store.
+        return false;
+    }
+    const fields = changes.split('\0');
+    for (let index = 0; index < fields.length - 1; index += 2) {
+        const status = fields[index];
+        if (!status.startsWith(':100') || !status.endsWith(' M') || !COMMIT_SOURCE_PATH.test(fields[index + 1])) return false;
+    }
+    return true;
 }
 
 /** The existing UI compiler subprocess owns both source-driven asset families. */
@@ -155,7 +186,7 @@ async function readSourceWorkerSpecs(uiPackageDir, includePublicBrowserWorkers) 
 }
 
 async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, retainedRecordPath = recordPath,
-    deferPublication = false, includePublicBrowserWorkers = true, includeLocaleBundles = true, pairedPreparation, preparation }) {
+    deferPublication = false, includePublicBrowserWorkers = true, includeLocaleBundles = true, includeBrowserModules = false, pairedPreparation, preparation }) {
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
     const localeSpecs = [
@@ -169,12 +200,19 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
         { generate: generateShikiGrammarAssets, source: SOURCE_UI_ASSET_OUTPUT_PATHS.shiki, candidate: 'shiki.js' },
         ...await readSourceWorkerSpecs(uiPackageDir, includePublicBrowserWorkers),
     ];
+    if (includeBrowserModules) {
+        const { readSourceBrowserSpecs } = await import('./prepareUiBrowserBundles.mjs');
+        specs.push(...await readSourceBrowserSpecs(uiPackageDir));
+    }
     const assets = [];
     const publications = [];
     const groups = [];
-    const retained = readSourceUiAssetsRecord(retainedRecordPath);
+    // A prior payload could have modified any local publication. Carry forward
+    // only the producer's captured bytes, even when the checkout still has a record.
+    const retained = pairedPreparation?.previousDirectory ? null : readSourceUiAssetsRecord(retainedRecordPath);
     const repoRoot = resolve(uiPackageDir, '../..');
     const paired = readPairedUiAssets(pairedPreparation, repoRoot);
+    const resolutionCurrent = includeBrowserModules && paired && await browserResolutionUnchanged(pairedPreparation, paired.tree);
     // esbuild resolves symlinks in worker metafiles, including macOS scratch.
     const realRoot = await realpath(repoRoot);
     const checkoutPath = path => path.startsWith(realRoot + sep) ? pairedAssetPath(repoRoot, realRoot, path) : path;
@@ -183,13 +221,16 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
     const dependencyMarker = await readJsonIfExists(resolveDependencyRefreshMarkerPath(repoRoot));
     const dependencyIdentity = dependencyMarker && Array.isArray(dependencyMarker.inputs)
         ? dependencyInputsIdentity(dependencyMarker.identity, dependencyMarker.inputs) : dependencyMarker;
-    const identity = inputPaths => readBuildInputIdentity({ sourceDir: repoRoot,
-        files: inputPaths.map(path => relative(repoRoot, path)), options: [process.version, dependencyIdentity] });
     let compiled = 0;
-    for (const { generate, source, candidate, entryPaths } of specs) {
+    for (const { generate, source, candidate, entryPaths, inputOptions = [], pairedOnly, requiresResolution } of specs) {
+        const identity = inputPaths => readBuildInputIdentity({ sourceDir: repoRoot,
+            files: inputPaths.map(path => relative(repoRoot, path)), options: [process.version, dependencyIdentity, ...inputOptions] });
         const publicationPath = resolve(uiPackageDir, source);
         const candidatePath = resolve(outputDir, 'source-assets', candidate);
-        const previous = retained?.groups?.find(group => group.outputPath === publicationPath) ?? paired.get(publicationPath);
+        // Direct browser builds can replace a published module without updating
+        // this record. Only a paired capture still owns those exact bytes.
+        const local = pairedOnly ? undefined : retained?.groups?.find(group => group.outputPath === publicationPath);
+        const previous = local ?? (requiresResolution && !resolutionCurrent ? undefined : paired?.groups.get(publicationPath));
         // The first build (including native → web) has no retained record for
         // new entries. Observe them before compiling so a concurrent edit wins
         // on the next preparation instead of certifying older emitted bytes.

@@ -2836,7 +2836,11 @@ scratch filesystem. Disk admission can reclaim idle checkouts on that
 filesystem until the requested writes fit above the host floor.
 The new command takes exclusive custody, restores the requested exact tree,
 clears leftover test output, and pins its compatible installation before
-running tests. Changes to tracked checkout attributes require fresh
+running tests. Ordinary focused UI tests using authored source assets can
+carry forward the previous scope's captured assets beside the checkout. The
+UI preparation owner uses the current source inputs and pinned installation
+to select reusable assets.
+Changes to tracked checkout attributes require fresh
 materialization so Git reapplies those conversions. Paired checks isolate the
 source for each phase and can use the same compatible dependency installation
 across phases. Disk admission covers a full checkout.

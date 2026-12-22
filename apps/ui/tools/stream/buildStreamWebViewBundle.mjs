@@ -4,9 +4,9 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { UI_BROWSER_BUNDLE_PATHS } from '../../scripts/sourceUiAssetPaths.mjs';
 
-export async function buildStreamWebViewBundle({ expoAppDir, check = false }) {
-    const output = resolve(expoAppDir, UI_BROWSER_BUNDLE_PATHS.stream);
-    const result = await build({ absWorkingDir: expoAppDir,
+export async function buildStreamWebViewBundle({ expoAppDir, check = false,
+    outputFile: output = resolve(expoAppDir, UI_BROWSER_BUNDLE_PATHS.stream), metafile = false }) {
+    const result = await build({ absWorkingDir: expoAppDir, metafile,
         entryPoints: ['sources/components/stream/renderers/webview/entry.tsx'],
         alias: { 'react-native': 'react-native-web' },
         conditions: ['browser', 'happier-source'],
@@ -26,7 +26,7 @@ export async function buildStreamWebViewBundle({ expoAppDir, check = false }) {
         await writeFile(temporary, contents);
         await rename(temporary, output);
     }
-    return { bytes: Buffer.byteLength(js) };
+    return { bytes: Buffer.byteLength(js), ...(metafile ? { metafile: result.metafile } : {}) };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
     const expoAppDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');

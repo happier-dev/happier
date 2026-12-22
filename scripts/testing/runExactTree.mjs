@@ -9,7 +9,10 @@ import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/d
 import { FOCUSED_PREPARATION_NEEDS_BUILD } from '../../apps/stack/scripts/utils/dev_targets/exact_test_start.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { readJsonIfExists } from '../../apps/stack/scripts/utils/fs/json.mjs';
-import { focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, focusedSourceSeedSlot } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
+import {
+  focusedScopeCompletion, focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, focusedSourceSeedSlot,
+  focusedUiAssetPreparation, retainFocusedUiAssets,
+} from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
 import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPreparation.mjs';
 import { readOwnJobScopeMemoryMax } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
@@ -348,6 +351,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   let completedTest = false;
   let canRetainSource = false;
   let needsBuild = false;
+  let retainedUiAssets = false;
   try {
     const { clone, materialize, policies, reused } = await prepareExactGateWorktree({
       repo: repository, state: source, ref: revision, tree, signal,
@@ -375,6 +379,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       let uiAssetPreparation;
+      let focusedUiAssets;
       if (preparationComponent === 'apps/ui' && component === preparationComponent
         && groups.length === 1) {
         const policy = await resolveExactCheckoutPolicy({ source, cwd, env, signal, ...readExactTreeCommand(groups[0].args) });
@@ -403,16 +408,22 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
           preparationScope = sourceTestNativeScope?.(preparationComponent,
             tests.map(file => join(cwd, file)), join(source, preparationComponent));
         }
+        if (canRetainSource && preparationComponent === 'apps/ui'
+          && uiAssetPreparation === 'source-modules-authored' && installIdentity) {
+          focusedUiAssets = focusedUiAssetPreparation(scratch, installIdentity);
+        }
         const pairedUiAssets = flags.includes('--paired-ui-assets') && installIdentity
           ? { directory: join(scratch, 'paired-ui-assets'), retain: name === 'RED', installIdentity }
-          : undefined;
+          : focusedUiAssets;
         const vitestConfig = component === preparationComponent && groups.length === 1
           && (!tests.length || flags.includes('--regular-tests'))
           ? resolveDirectVitestConfig(readExactTreeCommand(groups[0].args).argv, component) : undefined;
         await prepareRemoteValidationWorkspace({ repoDir: source, componentRelativeDir: preparationComponent,
           validationKind: 'source-test', focusedTest: true, requiredTools, vitestConfig,
-          preparationScope, pairedUiAssets, uiAssetPreparation, env, signal });
+          preparationScope, pairedUiAssets: pairedUiAssets && { ...pairedUiAssets, tree, repository },
+          uiAssetPreparation, env, signal });
       }
+      if (canRetainSource) retainedUiAssets = retainFocusedUiAssets(scratch, focusedUiAssets);
       try {
         const pairedRed = flags.includes('--paired-red');
         // A paired grant still needs its writer and setup allowance for GREEN.
@@ -468,7 +479,8 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         await copyFile(join(state, '.git', 'index'), focusedSourceIndexFile(slotScratch), constants.COPYFILE_EXCL);
       }
       signal.throwIfAborted();
-      await writeFile(focusedSourceScopeFile(scratch), `${focusedScope}\n${seedCount}\n`, { flag: 'wx', mode: 0o600 });
+      await writeFile(focusedSourceScopeFile(scratch), `${focusedScopeCompletion(focusedScope, { seedCount, retainedUiAssets })}\n`,
+        { flag: 'wx', mode: 0o600 });
     }
     completedTest = true;
     return failures;
@@ -480,7 +492,10 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     const cleanupStarted = performance.now();
     try {
       if (canRetainSource && completedTest && !signal.aborted) {
-        if (seedCount === undefined) await writeFile(focusedSourceScopeFile(scratch), `${focusedScope}\n`, { flag: 'wx', mode: 0o600 });
+        if (seedCount === undefined) {
+          await writeFile(focusedSourceScopeFile(scratch), `${focusedScopeCompletion(focusedScope, { retainedUiAssets })}\n`,
+            { flag: 'wx', mode: 0o600 });
+        }
       } else {
         removeOwnedDirectorySync(source);
       }

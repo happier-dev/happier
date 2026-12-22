@@ -1,21 +1,50 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { generateArtifactReadOnlyViewerLoaders } from './generateArtifactReadOnlyViewerLoaders.mjs';
+import { generateArtifactReadOnlyViewerLoaders, readArtifactViewerLoaderInputs } from './generateArtifactReadOnlyViewerLoaders.mjs';
 import { UI_BROWSER_BUNDLE_PATHS } from './sourceUiAssetPaths.mjs';
 import { resolveUiPostinstallTasks } from '../tools/resolveUiPostinstallTasks.mjs';
 import { vendorMonaco } from '../tools/postinstall/vendorMonaco.mjs';
 
-export async function prepareHostedHtmlGuest(uiPackageDir) {
+export async function prepareHostedHtmlGuest(uiPackageDir, {
+  outputFile = resolve(uiPackageDir, UI_BROWSER_BUNDLE_PATHS.hostedGuest), metafile = false,
+} = {}) {
   const repoRoot = resolve(uiPackageDir, '../..');
   const { buildHostedHtmlGuestBootstrap } = await import('../../../packages/plugin-sdk/scripts/buildHostedHtmlGuestBootstrap.mjs');
-  await buildHostedHtmlGuestBootstrap({
+  return await buildHostedHtmlGuestBootstrap({
     packageRoot: resolve(repoRoot, 'packages/plugin-sdk'),
-    outputFile: resolve(uiPackageDir, UI_BROWSER_BUNDLE_PATHS.hostedGuest),
+    outputFile, metafile,
     // Hosted HTML draws plugin-ui's controls from plugin-ui's own metrics.
     presentationKit: resolve(repoRoot, 'packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts'),
   });
+}
+
+// The Node resolver imports these source modules, without serving Monaco's public files.
+// Use the same producers as the full browser build, with their actual esbuild working directories.
+export async function readSourceBrowserSpecs(uiPackageDir) {
+  const { readBuildInputPaths } = await import('../tools/sourceAsset.mjs');
+  const { buildStreamWebViewBundle } = await import('../tools/stream/buildStreamWebViewBundle.mjs');
+  const inputs = await readArtifactViewerLoaderInputs(uiPackageDir);
+  const tool = path => fileURLToPath(new URL(path, import.meta.url));
+  const moduleSpec = (source, absWorkingDir, compiler, build) => ({
+    source, candidate: basename(source), requiresResolution: true,
+    generate: async ({ outputPath }) => {
+      const result = await build(outputPath);
+      return { outputPath, assetPaths: [], inputPaths: [tool(compiler), tool('../tools/sourceAsset.mjs'),
+        ...readBuildInputPaths({ ...result, absWorkingDir })] };
+    },
+  });
+  return [
+    moduleSpec(UI_BROWSER_BUNDLE_PATHS.hostedGuest, resolve(uiPackageDir, '../..'),
+      '../../../packages/plugin-sdk/scripts/buildHostedHtmlGuestBootstrap.mjs',
+      outputFile => prepareHostedHtmlGuest(uiPackageDir, { outputFile, metafile: true })),
+    moduleSpec(UI_BROWSER_BUNDLE_PATHS.stream, uiPackageDir, '../tools/stream/buildStreamWebViewBundle.mjs',
+      outputFile => buildStreamWebViewBundle({ expoAppDir: uiPackageDir, outputFile, metafile: true })),
+    { source: UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders, candidate: basename(UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders),
+      inputOptions: [inputs],
+      generate: ({ outputPath }) => generateArtifactReadOnlyViewerLoaders(uiPackageDir, { outputPath, inputs }) },
+  ].map(spec => ({ ...spec, pairedOnly: true, entryPaths: [fileURLToPath(import.meta.url), tool('./sourceUiAssetPaths.mjs')] }));
 }
 
 export async function prepareUiBrowserBundles({
