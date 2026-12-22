@@ -110,7 +110,9 @@ import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestI
   DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 
 
-import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetFindPreviewPullRequestRefV1Schema, DeploymentTargetFindPreviewResultV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
+import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { SignedPrivateBrokerEffectV1Schema } from './deploymentBrokerEffectV1.js';
 import { DeploymentBrokerGrantCloseV1Schema } from './deploymentBrokerGrantV1.js';
@@ -936,14 +938,41 @@ export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
     /** Admitted read-time presentation fact. Absent on older readers, never inferred by clients. */
     cancellable: z.optional(z.boolean()) }), DeploymentActionFailureV1Schema,
 ]));
+export const DeploymentNativePreviewLookupInputV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Optional Environment scope (e.g. Environment detail view targeting one specific standard Environment). */
+  environmentId: z.optional(DeploymentIdentifierV1Schema),
+  pullRequestNumber: z.optional(z.number().check(z.int(), z.positive())),
+  headBranch: z.optional(ScmBranchSourceRefSchema),
+  headSha: z.optional(ScmCommitOidSchema),
+  pullRequests: z.optional(z.array(DeploymentTargetFindPreviewPullRequestRefV1Schema).check(z.minLength(1))),
+}).check(z.refine(
+  input => input.pullRequests !== undefined || (input.headBranch !== undefined && input.headSha !== undefined),
+  { message: 'Native preview lookup requires pullRequests or headBranch and headSha.' },
+)));
+export type DeploymentNativePreviewLookupInputV1 = z.infer<typeof DeploymentNativePreviewLookupInputV1Schema>;
+export const DeploymentNativePreviewLinkResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+    result: DeploymentTargetFindPreviewResultV1Schema,
+  }),
+  z.strictObject({
+    environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+    failure: ActionExecuteFailureSchema,
+  }),
+]));
+export type DeploymentNativePreviewLinkResultV1 = z.infer<typeof DeploymentNativePreviewLinkResultV1Schema>;
 export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, projectSourceId: z.optional(DeploymentIdentifierV1Schema), machineId: z.optional(DeploymentIdentifierV1Schema),
   // Services, Source moves, and exact preview reads can request retained Environments.
   includeDeleted: z.optional(z.literal(true)),
   /** Explicit full-selection header census; ordinary pages do not request it. */
   includeTotal: z.optional(z.literal(true)),
-  /** Account/Source activity, serving preview heads, or Hosted Insights for the visible inventory page. */
-  projection: z.optional(z.enum(['activity', 'previewHead', 'insights'])),
+  /** Explicit opt-in for native preview availability; legacy PR-list callers omit it. */
+  includeNativePreviewAvailability: z.optional(z.literal(true)),
+  /** Account/Source activity, serving preview heads, native preview lookup, or Hosted Insights for the visible inventory page. */
+  projection: z.optional(z.enum(['activity', 'previewHead', 'insights', 'findPreview'])),
   /** Move destination choice: the page's live data links this requester may read, admitted like the exact reader. */
   dataTargetLinks: z.optional(z.literal(true)),
   // Exact visible owner headers, not an inventory crawl. All inventory omits
@@ -954,6 +983,8 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   previewPullRequestIds: z.optional(z.array(deploymentPreviewPullRequestIdV1Schema).check(z.minLength(1))),
   previewTemplateEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
+  /** Exact PR head coordinates for read-only native provider preview lookup (projection: 'findPreview'). */
+  findPreview: z.optional(DeploymentNativePreviewLookupInputV1Schema),
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }).check(z.refine(input => input.includeDeleted !== true || input.projectSourceId !== undefined
     || input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
@@ -965,13 +996,18 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
     { message: 'Preview reads select one repository relation or identity and exact pull request ids together.' }),
   z.refine(input => input.projection !== 'activity' || (input.machineId === undefined && input.environmentIds === undefined
     && input.previewRepositoryId === undefined && input.previewRepository === undefined && input.previewTemplateEnvironmentId === undefined
-    && input.previewCompanionOfEnvironmentId === undefined
+    && input.previewCompanionOfEnvironmentId === undefined && input.findPreview === undefined
     && input.cursor === undefined && input.limit === undefined && input.includeDeleted === undefined && input.includeTotal === undefined
+    && input.includeNativePreviewAvailability === undefined
     && input.dataTargetLinks === undefined),
     { message: 'Activity selects one Home or Source, without an inventory page or Machine filter.' }),
   z.refine(input => input.projection !== 'previewHead' || (input.previewTemplateEnvironmentId !== undefined
     && input.environmentIds === undefined && input.includeDeleted === undefined),
-    { message: 'Preview head projection selects one preview template inventory page.' })));
+    { message: 'Preview head projection selects one preview template inventory page.' }),
+  z.refine(input => (input.projection === 'findPreview') === (input.findPreview !== undefined)
+    && (input.projection !== 'findPreview' || (input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
+      && input.environmentIds === undefined && input.includeDeleted === undefined)),
+    { message: 'Native preview lookup requires projection: findPreview with exact previewRepository, previewPullRequestIds, and findPreview head coordinates.' })));
 /** Person-class Home inventory transport. Agent Actions continue to use the metadata contract. */
 export const DeploymentEnvironmentListWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
   DeploymentEnvironmentListInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
@@ -1025,6 +1061,8 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
             environmentCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
         }, z.core.$strict>>;
         coverage: z.ZodMiniOptional<z.ZodMiniEnum<{ "complete": "complete"; "partial": "partial" }>>;
+        nativePreviewAvailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+        nativePreviews: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentNativePreviewLinkResultV1Schema>>;
     }, z.core.$strict>,
     typeof DeploymentActionFailureV1Schema,
 ]> = lazyZodSchema(() => z.union([
@@ -1053,7 +1091,11 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
       /** Number of readable Environments with at least one deploy attempt (the rail's "has deployments" fact). */
       environmentCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     })),
-    coverage: z.optional(z.enum(['complete', 'partial'])) }),
+    coverage: z.optional(z.enum(['complete', 'partial'])),
+    /** True when the admitted requester can read at least one standard Environment runtime link supporting findPreview for the exact previewRepository. */
+    nativePreviewAvailable: z.optional(z.literal(true)),
+    /** Per-link typed findPreview results when projection: 'findPreview' is requested. */
+    nativePreviews: z.optional(z.array(DeploymentNativePreviewLinkResultV1Schema)) }),
   DeploymentActionFailureV1Schema,
 ]));
 /** The opted-in Account inventory returns only the selected page's authorized Artifact bytes. */

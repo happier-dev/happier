@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { DeploymentTargetRoleResultV1ProtocolSchema as DeploymentTargetRoleResultV1Schema } from '@happier-dev/plugin-sdk';
+import * as entry from '../index.js';
+import { vercelHostedDeploymentSupportsRole } from './hostedDeployment.js';
 import * as provider from './operations.js';
 
 // Constructed boundary vectors from the official REST schemas (2026-10-30),
@@ -540,4 +542,284 @@ it.each(['service_unavailable', undefined])('retains the structured provider dia
   await expect(provider.vercelRequest({ http, signal: new AbortController().signal, now: Date.now },
     'https://api.vercel.com/v11/projects', ['write', 'POST'], undefined, 'link')).rejects.toMatchObject({ code: 'outcome_unknown',
       data: { failureCause: { httpStatus: 503, errorCode: code ?? null } } });
+});
+
+describe('Vercel findPreview role (PF-02)', () => {
+  const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const findPreviewInput = {
+    providerIdentity: { ...identity, providerEnvironment: 'preview' },
+    repository,
+    pullRequestNumber: 42,
+    headBranch: 'feat/preview-lookup',
+    headSha,
+  };
+
+  it('matches an exact single PR + SHA preview deployment and normalizes https URL', async () => {
+    const h = boundary([{
+      body: {
+        deployments: [
+          {
+            uid: 'dpl_wrong_pr',
+            url: 'app-wrong-pr.vercel.app',
+            state: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '99', githubCommitSha: headSha },
+          },
+          {
+            uid: 'dpl_wrong_sha',
+            url: 'app-wrong-sha.vercel.app',
+            state: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: 'f'.repeat(40) },
+          },
+          {
+            uid: 'dpl_pr42_exact',
+            url: 'app-pr42-exact.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha.toUpperCase() },
+          },
+        ],
+      },
+    }]);
+    const result = await provider.findVercelPreviewDeployment(findPreviewInput, h.context);
+    expect(result).toEqual({
+      v: 1,
+      kind: 'matched',
+      providerDeploymentId: 'dpl_pr42_exact',
+      url: 'https://app-pr42-exact.vercel.app',
+      state: 'succeeded',
+    });
+    expect(h.requests).toHaveLength(1);
+    const reqUrl = new URL(h.requests[0].url);
+    expect(h.requests[0].method).toBe('GET');
+    expect(reqUrl.pathname).toBe('/v6/deployments');
+    expect(reqUrl.searchParams.get('projectId')).toBe('prj_exact');
+    expect(reqUrl.searchParams.get('teamId')).toBe('team_exact');
+    expect(reqUrl.searchParams.get('target')).toBe('preview');
+    expect(reqUrl.searchParams.get('sha')).toBe(headSha);
+    expect(reqUrl.searchParams.get('limit')).toBe('10');
+  });
+
+  it('returns unmatched when 0 deployments match or only mismatched PR ID / SHA exist', async () => {
+    const empty = boundary([{ body: { deployments: [] } }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, empty.context)).toEqual({ v: 1, kind: 'unmatched' });
+
+    const mismatched = boundary([{
+      body: {
+        deployments: [
+          { uid: 'dpl_other_pr', url: 'other-pr.vercel.app', state: 'READY', target: 'preview', meta: { githubPrId: '7', githubCommitSha: headSha } },
+          { uid: 'dpl_other_sha', url: 'other-sha.vercel.app', state: 'READY', target: 'preview', meta: { githubPrId: '42', githubCommitSha: 'b'.repeat(40) } },
+          { uid: 'dpl_prod', url: 'prod.vercel.app', state: 'READY', target: 'production', meta: { githubPrId: '42', githubCommitSha: headSha } },
+        ],
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, mismatched.context)).toEqual({ v: 1, kind: 'unmatched' });
+  });
+
+  it('returns unmatched when >1 deployments match (ambiguous) or pullRequestNumber is missing', async () => {
+    const ambiguous = boundary([{
+      body: {
+        deployments: [
+          { uid: 'dpl_one', url: 'one.vercel.app', state: 'READY', target: 'preview', meta: { githubPrId: '42', githubCommitSha: headSha } },
+          { uid: 'dpl_two', url: 'two.vercel.app', state: 'BUILDING', target: 'preview', meta: { githubPrId: '42', githubCommitSha: headSha } },
+        ],
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, ambiguous.context)).toEqual({ v: 1, kind: 'unmatched' });
+
+    const noPr = boundary([]);
+    const { pullRequestNumber: _omitted, ...withoutPr } = findPreviewInput;
+    expect(await provider.findVercelPreviewDeployment(withoutPr, noPr.context)).toEqual({ v: 1, kind: 'unmatched' });
+    expect(noPr.requests).toHaveLength(0);
+  });
+
+  it('keeps 1 read on a terminal page, follows until=<next> on non-terminal pages, and fails closed on duplicates or malformed pagination', async () => {
+    // Terminal single page -> 1 HTTP request
+    const single = boundary([{
+      body: {
+        deployments: [{
+          uid: 'dpl_single',
+          url: 'single-pr42.vercel.app',
+          readyState: 'READY',
+          target: 'preview',
+          meta: { githubPrId: '42', githubCommitSha: headSha },
+        }],
+        pagination: { count: 1, next: null, prev: null },
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, single.context)).toEqual({
+      v: 1, kind: 'matched', providerDeploymentId: 'dpl_single', url: 'https://single-pr42.vercel.app', state: 'succeeded',
+    });
+    expect(single.requests).toHaveLength(1);
+
+    // Non-terminal page 1 with 1 match + hidden duplicate on page 2 -> unmatched (early exit)
+    const hiddenDup = boundary([
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_page1',
+            url: 'page1-pr42.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha },
+          }],
+          pagination: { count: 10, next: 1700000100, prev: null },
+        },
+      },
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_page2_dup',
+            url: 'page2-pr42.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha },
+          }],
+          pagination: { count: 10, next: 1700000000, prev: 1700000100 },
+        },
+      },
+    ]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, hiddenDup.context)).toEqual({ v: 1, kind: 'unmatched' });
+    expect(hiddenDup.requests).toHaveLength(2);
+    expect(new URL(hiddenDup.requests[1].url).searchParams.get('until')).toBe('1700000100');
+
+    // Non-terminal page 1 with 1 match + no duplicate on terminal page 2 -> matched
+    const continuedUnique = boundary([
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_unique_p1',
+            url: 'unique-p1.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '42', githubCommitSha: headSha },
+          }],
+          pagination: { count: 10, next: 1700000200, prev: null },
+        },
+      },
+      {
+        body: {
+          deployments: [{
+            uid: 'dpl_other_p2',
+            url: 'other-p2.vercel.app',
+            readyState: 'READY',
+            target: 'preview',
+            meta: { githubPrId: '99', githubCommitSha: headSha },
+          }],
+          pagination: { count: 1, next: null, prev: 1700000200 },
+        },
+      },
+    ]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, continuedUnique.context)).toEqual({
+      v: 1, kind: 'matched', providerDeploymentId: 'dpl_unique_p1', url: 'https://unique-p1.vercel.app', state: 'succeeded',
+    });
+    expect(continuedUnique.requests).toHaveLength(2);
+    expect(new URL(continuedUnique.requests[1].url).searchParams.get('until')).toBe('1700000200');
+
+    // Malformed pagination -> fails closed
+    const malformed = boundary([{
+      body: {
+        deployments: [{
+          uid: 'dpl_malformed',
+          url: 'malformed.vercel.app',
+          readyState: 'READY',
+          target: 'preview',
+          meta: { githubPrId: '42', githubCommitSha: headSha },
+        }],
+        pagination: { next: 'not-a-number' },
+      },
+    }]);
+    expect(await provider.findVercelPreviewDeployment(findPreviewInput, malformed.context)).toEqual({ v: 1, kind: 'unmatched' });
+  });
+
+  it('batches N=4 visible PRs into exactly 1 Vercel list read and correlates each PR locally (C9)', async () => {
+    const sha41 = '1'.repeat(40);
+    const sha42 = '2'.repeat(40);
+    const sha43 = '3'.repeat(40);
+    const sha44 = '4'.repeat(40);
+    const h = boundary([{
+      body: {
+        deployments: [
+          { uid: 'dpl_41', url: 'pr41.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '41', githubCommitSha: sha41 } },
+          { uid: 'dpl_42', url: 'pr42.vercel.app', readyState: 'BUILDING', target: 'preview', meta: { githubPrId: '42', githubCommitSha: sha42.toUpperCase() } },
+          { uid: 'dpl_43_a', url: 'pr43a.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '43', githubCommitSha: sha43 } },
+          { uid: 'dpl_43_b', url: 'pr43b.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '43', githubCommitSha: sha43 } },
+          { uid: 'dpl_44_prod', url: 'prod.vercel.app', readyState: 'READY', target: 'production', meta: { githubPrId: '44', githubCommitSha: sha44 } },
+        ],
+        pagination: { count: 5, next: null, prev: null },
+      },
+    }]);
+    const result = await provider.findVercelPreviewDeployment({
+      providerIdentity: findPreviewInput.providerIdentity,
+      repository,
+      pullRequests: [
+        { key: 'pr:41', pullRequestNumber: 41, headBranch: 'feat/41', headSha: sha41 },
+        { key: 'pr:42', pullRequestNumber: 42, headBranch: 'feat/42', headSha: sha42 },
+        { key: 'pr:43', pullRequestNumber: 43, headBranch: 'feat/43', headSha: sha43 },
+        { key: 'pr:44', pullRequestNumber: 44, headBranch: 'feat/44', headSha: sha44 },
+      ],
+    }, h.context);
+    expect(h.requests).toHaveLength(1);
+    const reqUrl = new URL(h.requests[0].url);
+    expect(reqUrl.pathname).toBe('/v6/deployments');
+    expect(reqUrl.searchParams.get('projectId')).toBe('prj_exact');
+    expect(reqUrl.searchParams.get('target')).toBe('preview');
+    expect(reqUrl.searchParams.get('sha')).toBeNull();
+    expect(result).toEqual({
+      v: 1,
+      kind: 'batch',
+      results: [
+        { key: 'pr:41', result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_41', url: 'https://pr41.vercel.app', state: 'succeeded' } },
+        { key: 'pr:42', result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_42', url: 'https://pr42.vercel.app', state: 'running' } },
+        { key: 'pr:43', result: { v: 1, kind: 'unmatched' } },
+        { key: 'pr:44', result: { v: 1, kind: 'unmatched' } },
+      ],
+    });
+  });
+
+  it('exposes findPreview on the Vercel manifest, action handler, and hosted deployment roles', async () => {
+    const target = entry.manifest.contributes?.deploymentTargets?.find(t => t.targetKind === 'vercel');
+    expect(target?.role === 'runtime' && target.actions.findPreview).toBe('find-preview');
+    expect(vercelHostedDeploymentSupportsRole('findPreview')).toBe(true);
+
+    const h = boundary([{
+      body: {
+        deployments: [{
+          uid: 'dpl_kit_42',
+          url: 'https://kit-pr42.vercel.app',
+          readyState: 'BUILDING',
+          target: 'preview',
+          meta: { githubPrId: '42', githubCommitSha: headSha },
+        }],
+      },
+    }]);
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http: h.context.http } });
+    try {
+      const credentialRef = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'profile' };
+      const outcome = await kit.invokeAction('find-preview', {
+        v: 1, serverId: 'home', environmentId: 'env-1', expectedRevision: 1,
+        targetLinkId: 'link-1', expectedTargetLinkRevision: 1,
+        credentialRef,
+        credentialPrincipal: {
+          kind: 'account', accountId: 'owner',
+          purpose: { consumer: { pluginId: entry.manifest.id, localId: 'find-preview' }, purpose: 'deploy.manage' },
+          target: { kind: 'account', account: credentialRef },
+        },
+        providerIdentity: findPreviewInput.providerIdentity,
+        providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feat/preview-lookup' } },
+        repository,
+        pullRequestNumber: 42,
+        headBranch: 'feat/preview-lookup',
+        headSha,
+      });
+      expect(outcome).toEqual({
+        v: 1,
+        kind: 'matched',
+        providerDeploymentId: 'dpl_kit_42',
+        url: 'https://kit-pr42.vercel.app',
+        state: 'running',
+      });
+    } finally { await kit.dispose(); }
+  });
 });

@@ -370,6 +370,7 @@ export const DEPLOYMENT_ROOT_ACTION_ROLES_V1: ReadonlyMap<string, ReadonlySet<st
   [DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
   [DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
   [DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, new Set(['inspect', 'link', 'variables.sync'])],
+  [DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, new Set(['findPreview'])],
 ]);
 
 export function isDeploymentRootActionRoleAdmittedV1(rootActionId: string, role: string): boolean {

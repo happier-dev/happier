@@ -23,6 +23,7 @@ const pagesRoles = {
   inspect: pagesPrepare,
   deploy: pagesLifecycleActions['pages-deploy'],
   observe: pagesLifecycleActions['pages-observe'],
+  findPreview: pagesLifecycleActions['pages-find-preview'],
   rollback: pagesTrafficActions['pages-rollback'],
   'variables.read': variableActions['pages-variables-read'],
   'variables.sync': variableActions['pages-variables-sync'],

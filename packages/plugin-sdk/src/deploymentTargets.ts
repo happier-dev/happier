@@ -29,7 +29,8 @@ export type {
     DeploymentTargetPreparationBaseV1, DeploymentTargetCreateInputV1, DeploymentTargetInspectInputV1,
     DeploymentTargetLinkRoleInputV1, DeploymentTargetLifecycleInputV1,
     DeploymentTargetDeployInputV1, DeploymentTargetUploadDeployInputV1,
-    DeploymentTargetObserveInputV1, DeploymentTargetCancelInputV1,
+    DeploymentTargetObserveInputV1, DeploymentTargetFindPreviewInputV1, DeploymentTargetFindPreviewMatchV1,
+    DeploymentTargetFindPreviewPullRequestRefV1, DeploymentTargetFindPreviewResultV1, DeploymentTargetCancelInputV1,
     DeploymentTargetPriorDeploymentRefV1, DeploymentTargetRollbackInputV1,
     DeploymentTargetPromoteInputV1, DeploymentTargetTeardownInputV1,
     DeploymentTargetRuntimeRoleV1, DeploymentTargetRoleInputV1,
@@ -134,6 +135,7 @@ export const DeploymentTargetRoleInputProtocolSchemasV1: Readonly<{
         ReturnType<(typeof canonicalRoleInputs)[TRole]['parse']>
     >;
 }> = canonicalRoleInputs;
+export { DeploymentTargetFindPreviewInputV1ProtocolSchema, DeploymentTargetFindPreviewResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetLogsResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetDataRemovalResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetTeardownVolumePreviewV1ProtocolSchema } from '@happier-dev/protocol/deployments/deploymentVolumeRemovalV1';

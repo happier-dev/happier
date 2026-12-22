@@ -43,6 +43,7 @@ import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { platformTargetSupportsRole, readPlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentDomainEnvironmentIdsForMachineInTx, projectDeploymentDomainMachineReferences, projectDeploymentDomainHeader,
@@ -685,19 +686,67 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     // Deployment content uses the incumbent Artifact-backed structural page budget.
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
     // Newly generated Environment ids lead the finite inventory; continuation visits older ids.
-    const emptyInventoryResult = () => ({
+    const emptyInventoryResult = (nativePreviewAvailable = false) => ({
         ok: true as const,
         items: [],
         projectSources: [],
         currentDeployments: [],
         runtimeTargetLinks: [],
         coverage: 'complete' as const,
+        ...(nativePreviewAvailable ? { nativePreviewAvailable: true as const } : {}),
         ...(input.includeTotal ? { totalCount: 0 } : {}),
         ...(input.environmentIds === undefined ? { servingDeployments: [], liveAddressDomains: [] } : {}),
         ...(input.dataTargetLinks ? { dataTargetLinks: [] } : {}),
         ...(includeArtifacts ? { artifacts: [] } : {}),
         nextCursor: null,
     });
+    const computeNativePreviewAvailable = async (candidateSourceIds: readonly string[]): Promise<boolean> => {
+        if (input.includeNativePreviewAvailability !== true || input.projection === 'findPreview'
+            || !selectedRepository || input.previewPullRequestIds === undefined || candidateSourceIds.length === 0) return false;
+        const scopedSourceIds = input.projectSourceId ? candidateSourceIds.filter(id => id === input.projectSourceId) : candidateSourceIds;
+        if (scopedSourceIds.length === 0) return false;
+        const unchecked = scopedSourceIds.filter(id => !sources.has(id));
+        if (unchecked.length > 0) {
+            for (const [id, source] of await resolveProjectSourcesAccessInTx(tx, actorAccountId, unchecked, authentication, { includeDeleted: true })) {
+                sources.set(id, source.ok ? projectDeploymentSourceAdmission(source) : null);
+            }
+        }
+        const matchingSourceIds = scopedSourceIds.filter(id => {
+            const admission = sources.get(id);
+            const selector = admission?.source.repository;
+            const repository = selector && normalizeScmHostingRepositoryIdentity({
+                kind: selector.provider.kind, deployment: selector.provider.baseUrl, repository: selector.repository.nameWithOwner,
+            });
+            return Boolean(repository && sameScmHostingRepositoryIdentity(repository, selectedRepository));
+        });
+        if (matchingSourceIds.length === 0) return false;
+        const standardEnvs = await tx.deploymentEnvironment.findMany({
+            where: {
+                projectSourceId: { in: matchingSourceIds },
+                purpose: 'standard',
+                deletedAt: null,
+                runtimeTargetLink: { is: { sourceKind: 'plugin', deletedAt: null, detachedAt: null } },
+            },
+            select: {
+                id: true,
+                contentArtifactId: true,
+                runtimeTargetLink: { select: { id: true, pluginId: true, targetKind: true, contentArtifactId: true } },
+            },
+        });
+        if (standardEnvs.length === 0) return false;
+        const capable: typeof standardEnvs = [];
+        for (const env of standardEnvs) {
+            const link = env.runtimeTargetLink;
+            if (!link) continue;
+            const key = readPlatformDeploymentTargetKey(link.pluginId, link.targetKind);
+            if (key && await platformTargetSupportsRole(key, 'findPreview')) capable.push(env);
+        }
+        if (capable.length === 0) return false;
+        const artifactIds = [...new Set(capable.flatMap(env => [env.contentArtifactId, env.runtimeTargetLink!.contentArtifactId]))];
+        const reads = new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds }))
+            .map(item => [item.artifactId, item.read]));
+        return capable.some(env => reads.get(env.contentArtifactId)?.ok && reads.get(env.runtimeTargetLink!.contentArtifactId)?.ok);
+    };
     const hydratedSelect = {
         ...DEPLOYMENT_ENVIRONMENT_HEADER_SELECT,
         principals: deploymentEnvironmentPrincipalSelect,
@@ -939,8 +988,10 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                     ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
                     ...(input.previewCompanionOfEnvironmentId === undefined ? {} : {
                         previewCompanionOfEnvironmentId: input.previewCompanionOfEnvironmentId }),
-                    ...(input.previewPullRequestIds === undefined ? {} : { purpose: 'preview',
-                        previewPullRequestId: { in: previewPullRequestIds ? [...previewPullRequestIds] : undefined } }),
+                    ...(input.projection === 'findPreview' && input.machineId !== undefined
+                        ? { purpose: 'standard', ...(input.findPreview?.environmentId ? { id: input.findPreview.environmentId } : {}) }
+                        : input.previewPullRequestIds === undefined ? {} : { purpose: 'preview',
+                            previewPullRequestId: { in: previewPullRequestIds ? [...previewPullRequestIds] : undefined } }),
                     ...(input.previewRepositoryId === undefined ? {} : { previewRepositoryId: input.previewRepositoryId }),
                     ...(input.previewTemplateEnvironmentId === undefined ? {} : { purpose: 'preview',
                         previewTemplateEnvironmentId: input.previewTemplateEnvironmentId }),
@@ -1141,7 +1192,9 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             if (read.ok) artifacts.push(projectArtifactHttpRead(read.artifact));
         }
     }
+    const nativePreviewAvailable = await computeNativePreviewAvailable(readableSourceIds);
     return { ok: true as const, items, projectSources: [...projectSources.values()], currentDeployments, runtimeTargetLinks, coverage,
+        ...(nativePreviewAvailable ? { nativePreviewAvailable: true as const } : {}),
         ...(artifacts === undefined ? {} : { artifacts }),
         ...(!input.includeTotal || coverage === 'partial' ? {} : { totalCount }),
         ...(input.environmentIds === undefined ? { servingDeployments, liveAddressDomains } : {}),

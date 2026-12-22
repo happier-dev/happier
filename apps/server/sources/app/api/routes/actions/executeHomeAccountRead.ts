@@ -162,11 +162,27 @@ function deploymentReadResult(
     return { ok: false, errorCode, error: errorCode };
 }
 
-async function listHomeDeploymentEnvironments(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+async function listHomeDeploymentEnvironments(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
     const selection = DeploymentEnvironmentListInputV1Schema.parse(input);
+    const authentication = readTeamOperationAuthenticationFromRequest(request);
     const result = await inReadSnapshot(tx => listDeploymentEnvironmentsInTx(
-        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+        tx, request.userId, selection, authentication,
     ));
+    if (result.ok && selection.projection === 'findPreview' && selection.machineId === undefined
+        && selection.previewRepository && selection.findPreview) {
+        const { readHostedNativePreviewsForRepository } = await import('@/app/deployments/hostedDeploymentFindPreview');
+        const nativePreviews = await readHostedNativePreviewsForRepository({
+            serverId: selection.serverId,
+            ...(selection.projectSourceId ? { projectSourceId: selection.projectSourceId } : {}),
+            repository: selection.previewRepository,
+            findPreview: selection.findPreview,
+            requesterAccountId: request.userId,
+            requestId: request.id,
+            authentication,
+            signal: context.signal ?? new AbortController().signal,
+        });
+        return deploymentReadResult({ ...result, nativePreviews });
+    }
     return deploymentReadResult(result);
 }
 

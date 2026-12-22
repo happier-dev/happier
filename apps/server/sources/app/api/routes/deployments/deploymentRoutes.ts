@@ -37,6 +37,7 @@ import { listDeploymentTargetLinksInTx } from '@/app/deployments/deploymentTarge
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readBrokerHostedDeploymentTarget, readHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
+import { readHostedNativePreviewsForRepository } from '@/app/deployments/hostedDeploymentFindPreview';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedCheckInputV1Schema,
     DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema, SignedPrivateBrokerOperationV1Schema,
@@ -407,6 +408,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
             includeDeleted: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             includeTotal: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            includeNativePreviewAvailability: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             includeArtifacts: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             dataTargetLinks: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             environmentIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
@@ -414,6 +416,9 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             previewPullRequestIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
                 z.transform(value => typeof value === 'string' ? [value] : value))),
             previewRepository: z.optional(z.pipe(z.string(), z.transform(value => {
+                try { return JSON.parse(value) as unknown; } catch { return null; }
+            }))),
+            findPreview: z.optional(z.pipe(z.string(), z.transform(value => {
                 try { return JSON.parse(value) as unknown; } catch { return null; }
             }))),
         }), DeploymentEnvironmentListWithArtifactsInputV1Schema),
@@ -460,6 +465,27 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
                 ? [[child.contentArtifactId, child] as const, [serving.contentArtifactId, serving] as const] : []));
             return { ...page, previewArtifactReadAdmissions: [...refs.values()].map(ref => sealDeploymentPreviewArtifactRead(binding, ref)) };
         });
+        if (result.ok && input.projection === 'findPreview' && input.machineId === undefined
+            && input.previewRepository && input.findPreview) {
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            reply.raw.once('close', abort);
+            try {
+                const nativePreviews = await readHostedNativePreviewsForRepository({
+                    serverId: input.serverId,
+                    ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
+                    repository: input.previewRepository,
+                    findPreview: input.findPreview,
+                    requesterAccountId: request.userId,
+                    requestId: request.id,
+                    authentication: readTeamOperationAuthenticationFromRequest(request),
+                    signal: controller.signal,
+                });
+                return reply.code(200).send({ ...result, nativePreviews });
+            } finally {
+                reply.raw.off('close', abort);
+            }
+        }
         return reply.code(status(result)).send(result);
     });
     app.get('/v1/deployments/environments/:environmentId', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,

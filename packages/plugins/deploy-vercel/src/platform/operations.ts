@@ -3,13 +3,15 @@ import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happi
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectDeploymentTargetHttpFailureV1, projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import type {
-  DeploymentTargetDeployInputV1, DeploymentTargetUploadDeployInputV1, DeploymentTargetProviderIdentityV1,
+  DeploymentTargetDeployInputV1, DeploymentTargetFindPreviewInputV1, DeploymentTargetFindPreviewMatchV1,
+  DeploymentTargetFindPreviewResultV1,
+  DeploymentTargetUploadDeployInputV1, DeploymentTargetProviderIdentityV1,
   DeploymentTargetRepositoryAccessV1,
   DeploymentTargetRoleFailureV1, DeploymentTargetRoleResultV1,
 } from '@happier-dev/plugin-sdk';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpMethod, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
-import { projectVercelDeploymentAddresses } from './addresses.js';
+import { projectVercelDeploymentAddresses, readVercelDeploymentUrl } from './addresses.js';
 import type { VercelEnvironment, VercelSelection } from './selection.js';
 
 const { origin, purpose } = VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1;
@@ -505,6 +507,148 @@ function observation(response: HttpResponse, context: VercelPlatformContext, pha
   }
   return { v: 1, state, providerDeploymentId: value.id, observedAtMs: context.now(),
     ...projectVercelDeploymentAddresses(value, production) };
+}
+
+export type VercelFindPreviewInput = Pick<DeploymentTargetFindPreviewInputV1,
+  'providerIdentity' | 'repository' | 'pullRequestNumber' | 'headBranch' | 'headSha' | 'pullRequests'>;
+
+function normalizeVercelPreviewUrl(value: unknown): string | undefined {
+  if (!text(value)) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+        return parsed.pathname === '/' && !parsed.search && !parsed.hash ? parsed.origin : parsed.href;
+      }
+    } catch { return undefined; }
+    return undefined;
+  }
+  return readVercelDeploymentUrl(trimmed);
+}
+
+function vercelPreviewState(value: unknown): Extract<DeploymentTargetFindPreviewResultV1, { kind: 'matched' }>['state'] {
+  switch (value) {
+    case 'QUEUED': return 'queued';
+    case 'INITIALIZING': case 'BUILDING': return 'running';
+    case 'READY': return 'succeeded';
+    case 'ERROR': case 'BLOCKED': return 'failed';
+    case 'CANCELED': return 'cancelled';
+    default: return undefined;
+  }
+}
+
+const MAX_PREVIEW_SEARCH_PAGES = 20;
+
+function projectVercelPreviewMatch(matches: readonly Record<string, unknown>[]): DeploymentTargetFindPreviewMatchV1 {
+  if (matches.length !== 1) return { v: 1, kind: 'unmatched' };
+  const match = matches[0];
+  if (!text(match.uid)) return { v: 1, kind: 'unmatched' };
+  const previewUrl = normalizeVercelPreviewUrl(match.url);
+  if (!previewUrl) return { v: 1, kind: 'unmatched' };
+  const state = vercelPreviewState(match.readyState ?? match.state);
+  return { v: 1, kind: 'matched', providerDeploymentId: match.uid, url: previewUrl, ...(state ? { state } : {}) };
+}
+
+/** Read-only single or keyed-batch PR + commit SHA preview lookup via GET /v6/deployments with pagination completeness. */
+export async function findVercelPreviewDeployment(input: VercelFindPreviewInput, context: VercelPlatformContext)
+  : Promise<DeploymentTargetFindPreviewResultV1 | DeploymentTargetRoleFailureV1> {
+  context.signal.throwIfAborted();
+  const isBatch = input.pullRequests !== undefined;
+  const targets = isBatch
+    ? input.pullRequests!.map(ref => ({
+      key: ref.key,
+      expectedPrId: ref.pullRequestNumber === undefined ? null : String(ref.pullRequestNumber),
+      expectedSha: ref.headSha === undefined ? null : ref.headSha.toLowerCase(),
+      matches: [] as Record<string, unknown>[],
+    }))
+    : [{
+      key: '__single__',
+      expectedPrId: input.pullRequestNumber === undefined ? null : String(input.pullRequestNumber),
+      expectedSha: input.headSha === undefined ? null : input.headSha.toLowerCase(),
+      matches: [] as Record<string, unknown>[],
+    }];
+
+  const eligible = targets.filter(target => target.expectedPrId !== null && target.expectedSha !== null);
+  if (eligible.length === 0) {
+    if (!isBatch) return { v: 1, kind: 'unmatched' };
+    return {
+      v: 1,
+      kind: 'batch',
+      results: targets.map(target => ({ key: target.key, result: { v: 1, kind: 'unmatched' as const } })),
+    };
+  }
+
+  const distinctShas = [...new Set(eligible.map(target => target.expectedSha!))];
+  const shaFilter = !isBatch && distinctShas.length === 1 ? input.headSha : undefined;
+  const pageLimit = isBatch ? '100' : '10';
+  const seenCursors = new Set<number>();
+  let until: number | undefined;
+  let pagesRead = 0;
+  let failedClosed = false;
+
+  while (true) {
+    const url = new URL(endpoint('/v6/deployments', input.providerIdentity.providerAccountId));
+    url.searchParams.set('projectId', input.providerIdentity.providerResourceId);
+    url.searchParams.set('target', 'preview');
+    if (shaFilter) url.searchParams.set('sha', shaFilter);
+    url.searchParams.set('limit', pageLimit);
+    if (until !== undefined) url.searchParams.set('until', String(until));
+    let response: HttpResponse;
+    try {
+      response = await send(context, url.href, ['read', 'GET'], undefined, 'observe');
+    } catch (error) {
+      if (isPluginError(error)) throw error;
+      context.signal.throwIfAborted();
+      return failure('deployment_unavailable', 'observe', { error });
+    }
+    const denied = rejected(response, 'observe');
+    if (denied) return denied;
+    const value = body(response);
+    if (!record(value) || !Array.isArray(value.deployments)) return failure('provider_response_invalid', 'observe');
+    pagesRead += 1;
+
+    for (const deployment of value.deployments) {
+      if (!record(deployment) || deployment.target === 'production' || !record(deployment.meta)) continue;
+      const prId = idText(deployment.meta.githubPrId);
+      const sha = typeof deployment.meta.githubCommitSha === 'string' ? deployment.meta.githubCommitSha.toLowerCase() : null;
+      if (!prId || !sha) continue;
+      for (const target of eligible) {
+        if (target.matches.length > 1) continue;
+        if (target.expectedPrId === prId && target.expectedSha === sha) {
+          target.matches.push(deployment);
+        }
+      }
+    }
+
+    if (eligible.every(target => target.matches.length > 1)) break;
+
+    if (value.pagination === undefined || value.pagination === null) break;
+    if (!record(value.pagination)) { failedClosed = true; break; }
+    const next = value.pagination.next;
+    if (next === undefined || next === null) break;
+    if (typeof next !== 'number' || !Number.isFinite(next) || !Number.isSafeInteger(next) || next <= 0
+      || seenCursors.has(next) || pagesRead >= MAX_PREVIEW_SEARCH_PAGES) {
+      failedClosed = true;
+      break;
+    }
+    seenCursors.add(next);
+    until = next;
+  }
+
+  if (!isBatch) {
+    return failedClosed ? { v: 1, kind: 'unmatched' } : projectVercelPreviewMatch(targets[0].matches);
+  }
+  return {
+    v: 1,
+    kind: 'batch',
+    results: targets.map(target => ({
+      key: target.key,
+      result: failedClosed || target.expectedPrId === null || target.expectedSha === null
+        ? { v: 1, kind: 'unmatched' as const }
+        : projectVercelPreviewMatch(target.matches),
+    })),
+  };
 }
 
 /** One finite exact-id read; the host operation/demand owner decides when to observe. */

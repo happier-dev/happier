@@ -18,7 +18,8 @@ export type {
     DeploymentTargetPreparationBaseV1, DeploymentTargetCreateInputV1, DeploymentTargetInspectInputV1,
     DeploymentTargetLinkRoleInputV1, DeploymentTargetLifecycleInputV1,
     DeploymentTargetDeployInputV1, DeploymentTargetUploadDeployInputV1,
-    DeploymentTargetObserveInputV1, DeploymentTargetCancelInputV1,
+    DeploymentTargetObserveInputV1, DeploymentTargetFindPreviewInputV1, DeploymentTargetFindPreviewMatchV1,
+    DeploymentTargetFindPreviewPullRequestRefV1, DeploymentTargetFindPreviewResultV1, DeploymentTargetCancelInputV1,
     DeploymentTargetPriorDeploymentRefV1, DeploymentTargetRollbackInputV1,
     DeploymentTargetPromoteInputV1, DeploymentTargetTeardownInputV1,
     DeploymentTargetRuntimeRoleV1, DeploymentTargetRoleInputV1,
@@ -28,7 +29,7 @@ export type {
     DeploymentTargetVariablesReadInputV1, DeploymentTargetVariablesReadResultV1,
 } from './deploymentTargets.js';
 export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnelDispositionV1ProtocolSchema,
-    DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetLogsResultV1ProtocolSchema,
+    DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetFindPreviewInputV1ProtocolSchema, DeploymentTargetFindPreviewResultV1ProtocolSchema, DeploymentTargetLogsResultV1ProtocolSchema,
     DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetDraftInspectResultV1ProtocolSchema,
     DeploymentTargetVariablesReadResultV1ProtocolSchema, DeploymentTargetVariablesSyncResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1ProtocolSchema, DeploymentTargetPreparationBaseV1ProtocolSchema,

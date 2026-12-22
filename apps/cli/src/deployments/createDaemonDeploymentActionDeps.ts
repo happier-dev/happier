@@ -155,7 +155,9 @@ import { readProjectAccountRows, createProjectAccountSnapshotMutation } from '@/
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import type { CliAdmittedProjectRowsReader } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { RepositoryFilesPullRequestHost } from '@/scm/actions/repositoryFilesPullRequest';
-import { deploymentMoveToRepositoryReviewedChildrenV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { deploymentMoveToRepositoryReviewedChildrenV1, type DeploymentNativePreviewLinkResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTargetFindPreviewResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
 import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -2475,6 +2477,118 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                 }
                 return contributedTarget.prepareObservation({ input: input.data, context: request.context });
+            }
+            if (request.actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
+                const input = DeploymentActionInputSchemasV1[DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1].safeParse(request.input);
+                if (!input.success) return failure('invalid_parameters');
+                if (input.data.projection !== 'findPreview' || !input.data.previewRepository || !input.data.findPreview) return null;
+                if (input.data.serverId !== host.serverId) return failure('server_scope_mismatch');
+                const selectedRepository = normalizeScmHostingRepositoryIdentity(input.data.previewRepository);
+                if (!selectedRepository) return null;
+                try {
+                    const preparedLinks: Array<{
+                        environmentId: string;
+                        targetLinkId: string;
+                        child: HostReviewedChildrenPreparationV1['children'][number];
+                    }> = [];
+                    const needsGitAccessResults: DeploymentNativePreviewLinkResultV1[] = [];
+                    const seenCursors = new Set<string>();
+                    let cursor: string | null = null;
+                    while (true) {
+                        const rawList = await storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, {
+                            serverId: input.data.serverId,
+                            ...(input.data.projectSourceId ? { projectSourceId: input.data.projectSourceId } : {}),
+                            machineId: host.machineId,
+                            previewRepository: input.data.previewRepository,
+                            previewPullRequestIds: input.data.previewPullRequestIds,
+                            projection: 'findPreview',
+                            findPreview: input.data.findPreview,
+                            ...(cursor ? { cursor } : {}),
+                        }, request.context);
+                        if (isActionExecuteFailure(rawList)) return rawList;
+                        const machinePage = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1].parse(rawList);
+                        if (!machinePage.ok) return failure(machinePage.error, machinePage);
+                        const runtimeLinkById = new Map((machinePage.runtimeTargetLinks ?? []).map(link => [link.id, link]));
+                        for (const envHeader of machinePage.items) {
+                            if (envHeader.purpose !== 'standard' || !envHeader.runtimeTargetLinkId) continue;
+                            if (input.data.findPreview.environmentId && envHeader.id !== input.data.findPreview.environmentId) continue;
+                            const linkHeader = runtimeLinkById.get(envHeader.runtimeTargetLinkId);
+                            if (!linkHeader || linkHeader.source.kind !== 'plugin') continue;
+                            const linkRow = await readTargetLink(linkHeader, request.context);
+                            if (!linkRow.content) continue;
+                            const access = linkRow.content.repositoryAccess;
+                            if (access && !sameScmHostingRepositoryIdentity(access.repository, selectedRepository)) continue;
+                            if (access?.status === 'needsGitAccess') {
+                                needsGitAccessResults.push({
+                                    environmentId: envHeader.id,
+                                    targetLinkId: linkHeader.id,
+                                    result: { v: 1, kind: 'needs_git_access' },
+                                });
+                                continue;
+                            }
+                            const prepared = await contributedTarget.prepareFindPreview({
+                                environment: { environment: envHeader, targetLinks: [linkRow] },
+                                targetLinkId: linkHeader.id,
+                                repository: selectedRepository,
+                                ...(input.data.findPreview.pullRequestNumber === undefined ? {} : { pullRequestNumber: input.data.findPreview.pullRequestNumber }),
+                                ...(input.data.findPreview.headBranch === undefined ? {} : { headBranch: input.data.findPreview.headBranch }),
+                                ...(input.data.findPreview.headSha === undefined ? {} : { headSha: input.data.findPreview.headSha }),
+                                ...(input.data.findPreview.pullRequests === undefined ? {} : { pullRequests: input.data.findPreview.pullRequests }),
+                                context: request.context,
+                            });
+                            if (prepared) {
+                                preparedLinks.push({ environmentId: envHeader.id, targetLinkId: linkHeader.id, child: prepared.child });
+                            }
+                        }
+                        if (!machinePage.nextCursor || seenCursors.has(machinePage.nextCursor)) break;
+                        seenCursors.add(machinePage.nextCursor);
+                        cursor = machinePage.nextCursor;
+                    }
+                    return {
+                        children: preparedLinks.map(entry => entry.child),
+                        executeAdmittedAction: async ({ context }) => {
+                            const rawPage = await storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, input.data, context);
+                            if (isActionExecuteFailure(rawPage)) return rawPage;
+                            const page = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1].parse(rawPage);
+                            if (!page.ok) return failure(page.error, page);
+                            const merged = new Map<string, DeploymentNativePreviewLinkResultV1>(
+                                (page.nativePreviews ?? []).map(entry => [entry.targetLinkId, entry]),
+                            );
+                            for (const entry of needsGitAccessResults) {
+                                if (!merged.has(entry.targetLinkId)) merged.set(entry.targetLinkId, entry);
+                            }
+                            if (preparedLinks.length > 0 && context.hostReviewedChild) {
+                                for (const entry of preparedLinks) {
+                                    if (merged.has(entry.targetLinkId)) continue;
+                                    const outcome = await context.hostReviewedChild.invoke(entry.child);
+                                    if (outcome.ok) {
+                                        const parsed = DeploymentTargetFindPreviewResultV1Schema.safeParse(outcome.result);
+                                        if (parsed.success) {
+                                            merged.set(entry.targetLinkId, {
+                                                environmentId: entry.environmentId,
+                                                targetLinkId: entry.targetLinkId,
+                                                result: parsed.data,
+                                            });
+                                        } else {
+                                            merged.set(entry.targetLinkId, {
+                                                environmentId: entry.environmentId,
+                                                targetLinkId: entry.targetLinkId,
+                                                failure: failure('provider_response_invalid'),
+                                            });
+                                        }
+                                    } else {
+                                        merged.set(entry.targetLinkId, {
+                                            environmentId: entry.environmentId,
+                                            targetLinkId: entry.targetLinkId,
+                                            failure: outcome,
+                                        });
+                                    }
+                                }
+                            }
+                            return { ok: true, result: { ...page, nativePreviews: [...merged.values()] } };
+                        },
+                    };
+                } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
             if (request.actionId === 'deployments.logs.read') {
                 const input = DeploymentActionInputSchemasV1['deployments.logs.read'].safeParse(request.input);

@@ -1,0 +1,344 @@
+import { randomUUID } from 'node:crypto';
+import * as privacyKit from 'privacy-kit';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
+import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
+import { readHostedNativePreviewsForRepository } from './hostedDeploymentFindPreview';
+
+const serverId = `srv_${'e'.repeat(32)}`;
+const secretsPath = '/v1/account/saved-secrets/resources';
+const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+const sourceRepository = {
+    provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+    repository: { nameWithOwner: 'example/backend' },
+    protocol: 'https' as const,
+};
+const previewRepository = {
+    kind: 'github' as const,
+    deployment: 'https://github.com',
+    repository: 'example/backend',
+};
+
+describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview refusals', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-hosted-find-preview-',
+            initAuth: true,
+            initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: serverId },
+        });
+    }, 180_000);
+    afterAll(async () => { if (harness) await harness.close(); });
+
+    async function setupHostedVercelEnvironment(
+        app: Parameters<typeof registerDeploymentRoutes>[0],
+        options: Readonly<{ repositoryAccessStatus?: 'ready' | 'needsGitAccess' }> = {},
+    ) {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: randomUUID(), name: 'Hosted backend', audience: [], repository: sourceRepository,
+        }));
+        if (!source.ok) throw new Error(source.error);
+
+        const secretRes = await app.inject({
+            method: 'POST',
+            url: secretsPath,
+            headers: { authorization: `Bearer ${ownerToken}` },
+            payload: {
+                resourceId: randomUUID(),
+                displayName: 'Vercel token',
+                kind: 'token',
+                encryptionMode: 'plain',
+                storedContent: {
+                    t: 'plain',
+                    v: {
+                        v: 1,
+                        name: 'Vercel token',
+                        kind: 'token',
+                        value: 'vercel-test-secret',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
+                    },
+                },
+            },
+        });
+        expect(secretRes.statusCode, secretRes.body).toBe(200);
+        const secret = secretRes.json<{ resourceId: string; revision: number }>();
+
+        const createdEnvRes = await app.inject({
+            method: 'POST',
+            url: '/v1/deployments/environments',
+            headers: { authorization: `Bearer ${ownerToken}` },
+            payload: {
+                serverId,
+                projectSourceId: source.source.id,
+                requestKey: randomUUID(),
+                controllerMachineId: null,
+                name: 'Production',
+                purpose: 'standard',
+                protection: 'nonProduction',
+                deployerMode: 'managers',
+                definition: { from: 'repository', ref: 'main' },
+            },
+        });
+        expect(createdEnvRes.statusCode, createdEnvRes.body).toBe(200);
+        const createdEnv = createdEnvRes.json<{ ok: true; environmentId: string; revision: number }>();
+        expect(createdEnv.ok).toBe(true);
+
+        const linkContent = {
+            credentialPrincipal: {
+                kind: 'account',
+                accountId: owner.id,
+                purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                target: { kind: 'hosted', hostedCredential: { resourceId: secret.resourceId, resourceRevision: secret.revision } },
+            },
+            providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            sourceMethod: 'gitIntegration' as const,
+            repositoryAccess: options.repositoryAccessStatus === 'needsGitAccess'
+                ? { status: 'needsGitAccess' as const, repository: previewRepository }
+                : { status: 'ready' as const, repository: previewRepository },
+            preparedNative: { projectName: 'backend', gitSource: { type: 'github', repoId: '123' } },
+        };
+        const linkedRes = await app.inject({
+            method: 'POST',
+            url: `/v1/deployments/environments/${createdEnv.environmentId}/targets`,
+            headers: { authorization: `Bearer ${ownerToken}` },
+            payload: {
+                serverId,
+                environmentId: createdEnv.environmentId,
+                expectedRevision: createdEnv.revision,
+                requestKey: randomUUID(),
+                role: 'runtime',
+                targetId: 'runtime',
+                targetKind: 'vercel',
+                machines: [],
+                source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+                hostedProvider: { t: 'plain', v: linkContent },
+            },
+        });
+        expect(linkedRes.statusCode, linkedRes.body).toBe(200);
+        const linked = linkedRes.json<{ ok: true; targetLinkId: string }>();
+        expect(linked.ok).toBe(true);
+
+        return { owner, ownerToken, source: source.source, environment: { id: createdEnv.environmentId }, targetLink: { id: linked.targetLinkId }, linkContent };
+    }
+
+    it('omits nativePreviewAvailable on ordinary PR-filtered list and includes it only when includeNativePreviewAvailability is true', async () => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerSavedSecretResourceRoutes(app);
+        }, async app => {
+            const { owner, ownerToken } = await setupHostedVercelEnvironment(app);
+
+            // (a) Ordinary PR-filtered list WITHOUT includeNativePreviewAvailability -> omitted for legacy strict parsers
+            const legacy = await inTx(tx => listDeploymentEnvironmentsInTx(tx, owner.id, {
+                serverId,
+                previewRepository,
+                previewPullRequestIds: ['42'],
+            }));
+            expect(legacy.ok).toBe(true);
+            if (legacy.ok) {
+                expect('nativePreviewAvailable' in legacy).toBe(false);
+            }
+
+            const legacyHttp = await app.inject({
+                method: 'GET',
+                url: `/v1/deployments/environments?${new URLSearchParams({
+                    serverId,
+                    previewRepository: JSON.stringify(previewRepository),
+                    previewPullRequestIds: '42',
+                })}`,
+                headers: { authorization: `Bearer ${ownerToken}` },
+            });
+            expect(legacyHttp.statusCode, legacyHttp.body).toBe(200);
+            expect('nativePreviewAvailable' in legacyHttp.json<Record<string, unknown>>()).toBe(false);
+
+            // (b) Opt-in includeNativePreviewAvailability: true -> included
+            const optIn = await inTx(tx => listDeploymentEnvironmentsInTx(tx, owner.id, {
+                serverId,
+                previewRepository,
+                previewPullRequestIds: ['42'],
+                includeNativePreviewAvailability: true,
+            }));
+            expect(optIn.ok).toBe(true);
+            if (optIn.ok) {
+                expect(optIn.nativePreviewAvailable).toBe(true);
+            }
+
+            const optInHttp = await app.inject({
+                method: 'GET',
+                url: `/v1/deployments/environments?${new URLSearchParams({
+                    serverId,
+                    previewRepository: JSON.stringify(previewRepository),
+                    previewPullRequestIds: '42',
+                    includeNativePreviewAvailability: 'true',
+                })}`,
+                headers: { authorization: `Bearer ${ownerToken}` },
+            });
+            expect(optInHttp.statusCode, optInHttp.body).toBe(200);
+            expect(optInHttp.json<Record<string, unknown>>().nativePreviewAvailable).toBe(true);
+        }, { authentication: 'real' });
+    });
+
+    it('returns unmatched for 0 or ambiguous matches and preserves typed provider refusals unchanged', async () => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerSavedSecretResourceRoutes(app);
+        }, async app => {
+            const { owner, source, environment, targetLink } = await setupHostedVercelEnvironment(app);
+            const call = (fetchProvider: typeof fetch) => readHostedNativePreviewsForRepository({
+                serverId,
+                projectSourceId: source.id,
+                repository: previewRepository,
+                findPreview: { pullRequestNumber: 42, headBranch: 'feat/pf02', headSha },
+                requesterAccountId: owner.id,
+                requestId: randomUUID(),
+                authentication: { authenticationAuthority: 'present_user' },
+                signal: new AbortController().signal,
+                fetchProvider,
+            });
+
+            // 0 matches -> unmatched
+            const zero = await call(async () => new Response(JSON.stringify({ deployments: [] }), { status: 200 }));
+            expect(zero).toEqual([{
+                environmentId: environment.id,
+                targetLinkId: targetLink.id,
+                result: { v: 1, kind: 'unmatched' },
+            }]);
+
+            // >1 matches (ambiguous) -> unmatched
+            const ambiguous = await call(async () => new Response(JSON.stringify({
+                deployments: [
+                    { uid: 'dpl_1', url: 'one.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '42', githubCommitSha: headSha } },
+                    { uid: 'dpl_2', url: 'two.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '42', githubCommitSha: headSha } },
+                ],
+            }), { status: 200 }));
+            expect(ambiguous).toEqual([{
+                environmentId: environment.id,
+                targetLinkId: targetLink.id,
+                result: { v: 1, kind: 'unmatched' },
+            }]);
+
+            // Typed provider refusal (HTTP 403) -> preserved as typed failure, NEVER downgraded to unmatched
+            const denied = await call(async () => new Response(JSON.stringify({
+                error: { code: 'forbidden', message: 'Forbidden' },
+            }), { status: 403 }));
+            expect(denied).toHaveLength(1);
+            expect(denied[0]).toMatchObject({
+                environmentId: environment.id,
+                targetLinkId: targetLink.id,
+                failure: {
+                    ok: false,
+                    errorCode: 'deployment_access_denied',
+                    error: 'deployment_access_denied',
+                },
+            });
+            expect('result' in denied[0]).toBe(false);
+        }, { authentication: 'real' });
+    });
+
+    it('batches N=4 visible PRs into 1 hosted provider read and emits needs_git_access without calling provider (C9)', async () => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerSavedSecretResourceRoutes(app);
+        }, async app => {
+            // 1. Batch N=4 PRs -> exactly 1 provider HTTP read
+            const ready = await setupHostedVercelEnvironment(app);
+            const sha41 = '1'.repeat(40);
+            const sha42 = '2'.repeat(40);
+            const sha43 = '3'.repeat(40);
+            const sha44 = '4'.repeat(40);
+            let readyCalls = 0;
+            const batched = await readHostedNativePreviewsForRepository({
+                serverId,
+                projectSourceId: ready.source.id,
+                repository: previewRepository,
+                findPreview: {
+                    environmentId: ready.environment.id,
+                    pullRequests: [
+                        { key: 'pr:41', pullRequestNumber: 41, headBranch: 'feat/41', headSha: sha41 },
+                        { key: 'pr:42', pullRequestNumber: 42, headBranch: 'feat/42', headSha: sha42 },
+                        { key: 'pr:43', pullRequestNumber: 43, headBranch: 'feat/43', headSha: sha43 },
+                        { key: 'pr:44', pullRequestNumber: 44, headBranch: 'feat/44', headSha: sha44 },
+                    ],
+                },
+                requesterAccountId: ready.owner.id,
+                requestId: randomUUID(),
+                authentication: { authenticationAuthority: 'present_user' },
+                signal: new AbortController().signal,
+                fetchProvider: async () => {
+                    readyCalls += 1;
+                    return new Response(JSON.stringify({
+                        deployments: [
+                            { uid: 'dpl_41', url: 'pr41.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '41', githubCommitSha: sha41 } },
+                            { uid: 'dpl_42', url: 'pr42.vercel.app', readyState: 'READY', target: 'preview', meta: { githubPrId: '42', githubCommitSha: sha42 } },
+                        ],
+                        pagination: { count: 2, next: null, prev: null },
+                    }), { status: 200 });
+                },
+            });
+            expect(readyCalls).toBe(1);
+            expect(batched).toEqual([{
+                environmentId: ready.environment.id,
+                targetLinkId: ready.targetLink.id,
+                result: {
+                    v: 1,
+                    kind: 'batch',
+                    results: [
+                        { key: 'pr:41', result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_41', url: 'https://pr41.vercel.app', state: 'succeeded' } },
+                        { key: 'pr:42', result: { v: 1, kind: 'matched', providerDeploymentId: 'dpl_42', url: 'https://pr42.vercel.app', state: 'succeeded' } },
+                        { key: 'pr:43', result: { v: 1, kind: 'unmatched' } },
+                        { key: 'pr:44', result: { v: 1, kind: 'unmatched' } },
+                    ],
+                },
+            }]);
+
+            // 2. needsGitAccess link -> returns { kind: 'needs_git_access' } with 0 provider HTTP calls
+            const needsGit = await setupHostedVercelEnvironment(app);
+            const linkRow = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: needsGit.targetLink.id }, select: { contentArtifactId: true } });
+            await db.artifact.update({
+                where: { id: linkRow.contentArtifactId },
+                data: {
+                    body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
+                        body: JSON.stringify({ ...needsGit.linkContent, repositoryAccess: { status: 'needsGitAccess', repository: previewRepository } }),
+                    })),
+                },
+            });
+            let needsGitCalls = 0;
+            const needsGitResult = await readHostedNativePreviewsForRepository({
+                serverId,
+                projectSourceId: needsGit.source.id,
+                repository: previewRepository,
+                findPreview: { pullRequestNumber: 42, headBranch: 'feat/pf02', headSha },
+                requesterAccountId: needsGit.owner.id,
+                requestId: randomUUID(),
+                authentication: { authenticationAuthority: 'present_user' },
+                signal: new AbortController().signal,
+                fetchProvider: async () => {
+                    needsGitCalls += 1;
+                    throw new Error('Provider must not be called when needsGitAccess');
+                },
+            });
+            expect(needsGitCalls).toBe(0);
+            expect(needsGitResult).toEqual([{
+                environmentId: needsGit.environment.id,
+                targetLinkId: needsGit.targetLink.id,
+                result: { v: 1, kind: 'needs_git_access' },
+            }]);
+        }, { authentication: 'real' });
+    });
+});

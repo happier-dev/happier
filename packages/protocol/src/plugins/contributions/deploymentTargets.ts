@@ -15,6 +15,7 @@ import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../de
 import type { PluginResourceContributionV2 } from './v2.js';
 import { DeploymentTargetRoleInputProtocolSchemasV1,
     DeploymentTargetDataRemovalResultV1ProtocolSchema,
+    DeploymentTargetFindPreviewResultV1ProtocolSchema,
     DeploymentTargetRoleResultV1ProtocolSchema, DeploymentTargetLinkProviderContentV1ProtocolSchema, DeploymentTargetLogsResultV1ProtocolSchema, DeploymentTargetDomainResultV1ProtocolSchema, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema,
     DeploymentTargetVariablesReadResultV1ProtocolSchema, DeploymentTargetVariablesSyncResultV1ProtocolSchema,
     DeploymentTargetPreparationBaseV1ProtocolSchema } from './deploymentTargetRolesV1.js';
@@ -37,7 +38,7 @@ export function createDeploymentTargetRuntimeActionsV1Schema<TSchema extends z.Z
     return z.strictObject({
         inspect: action, link: action, deploy: action, observe: action, create: z.optional(action),
         uploadDeploy: z.optional(action), cancel: z.optional(action), rollback: z.optional(action),
-        promote: z.optional(action), teardown: z.optional(action),
+        promote: z.optional(action), teardown: z.optional(action), findPreview: z.optional(action),
         variables: z.optional(z.strictObject({ read: z.optional(action), sync: z.optional(action) })),
         domains: z.optional(z.strictObject({ read: z.optional(action), add: z.optional(action), verify: z.optional(action), remove: z.optional(action) })),
         previews: z.optional(z.strictObject({ read: z.optional(action), remove: z.optional(action) })),
@@ -218,7 +219,7 @@ export type DeploymentTargetReferenceRoleV1 = Readonly<{
 /** Role grammar decides read-only classification for declaration and host admission. */
 export function isDeploymentTargetRoleReadOnlyV1(role: string): boolean {
     const [group, operation] = role.split('.');
-    return operation === undefined ? group === 'inspect' || group === 'observe'
+    return operation === undefined ? group === 'inspect' || group === 'observe' || group === 'findPreview'
         : operation === 'list' || operation === 'provisionOptions' || operation === 'link' || operation === 'observe'
             || operation === 'read' || operation === 'verify' || role === 'connectionSecret.reference' || group === 'logs'
             || role === DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1;
@@ -313,6 +314,7 @@ export function* checkDeploymentTargetContributionsV1(
                         ? DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema
                         : DeploymentTargetRoleInputProtocolSchemasV1[role]).jsonSchema;
                     const result = (role === 'create' ? DeploymentTargetLinkProviderContentV1ProtocolSchema
+                        : role === 'findPreview' ? DeploymentTargetFindPreviewResultV1ProtocolSchema
                         : binding.role.startsWith('domains.') ? DeploymentTargetDomainResultV1ProtocolSchema
                         : binding.role.startsWith('logs.') ? DeploymentTargetLogsResultV1ProtocolSchema
                         : role === 'variables.read' ? DeploymentTargetVariablesReadResultV1ProtocolSchema

@@ -17,8 +17,10 @@ import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/
 import { readDeploymentTargetDisplayNameV1, readPlatformResourceName, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import type { DeploymentTeardownRequestInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import type { DeploymentExecutionFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { DeploymentTargetRoleCommonInputV1Schema, DeploymentTargetRoleInputSchemasV1,
-    DeploymentTargetRoleResultV1Schema, type DeploymentTargetRuntimeRoleV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { DeploymentTargetFindPreviewInputV1Schema,
+    DeploymentTargetRoleCommonInputV1Schema, DeploymentTargetRoleInputSchemasV1,
+    DeploymentTargetRoleResultV1Schema, type DeploymentTargetFindPreviewInputV1,
+    type DeploymentTargetRuntimeRoleV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -198,7 +200,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const link = row.targetLink;
             const registry = lease.registry.contributes;
             const descriptor = readRuntimeDescriptor(link, registry);
-            if (absent && role === 'cancel' && descriptor.actions.cancel === undefined) return absent();
+            if (absent && (role === 'cancel' && descriptor.actions.cancel === undefined
+                || role === 'findPreview' && descriptor.actions.findPreview === undefined)) return absent();
             const rootActionId = request.context.externalActionExecutionAuthorization?.binding.actionId;
             if (rootActionId && DEPLOYMENT_ROOT_ACTION_ROLES_V1.has(rootActionId)
                 && !isDeploymentRootActionRoleAdmittedV1(rootActionId, role)) return refuse('action_forbidden');
@@ -206,7 +209,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             // A retry can observe the retained receipt instead of sending it again.
             // Both declarations come from this same selected target and registry lease.
             const children: HostReviewedChildrenPlanV1['children'] = [{ action, role },
-                ...(role !== 'observe' && !role.includes('.') && descriptor.actions.observe
+                ...(role !== 'observe' && role !== 'findPreview' && !role.includes('.') && descriptor.actions.observe
                     ? [{ action: readRoleAction(descriptor, 'observe', registry).action, role: 'observe' }] : [])];
             const principal = row.content?.credentialPrincipal;
             const credentialRef = principal?.kind === 'team' && principal.selection.deliveryMode === 'direct'
@@ -977,5 +980,35 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 remedy: 'Choose a log kind declared by this deployment target.' } } : projected;
         }
     }
-    return { withTargetRole: withRole, prepareVariablesSyncChild, prepareCandidate, prepareAction, prepareTeardown, prepareTeardownChildren, prepareCancellation, prepareObservation, prepareLogs, execute };
+    /** Admit and build the read-only findPreview child for a contributed runtime target without a deployment receipt. */
+    async function prepareFindPreview(request: Readonly<{
+        environment: DeploymentTargetRoleEnvironment;
+        targetLinkId: string;
+        repository: DeploymentTargetFindPreviewInputV1['repository'];
+        pullRequestNumber?: number;
+        headBranch?: string;
+        headSha?: string;
+        pullRequests?: DeploymentTargetFindPreviewInputV1['pullRequests'];
+        context: ActionExecutorContext;
+    }>): Promise<Readonly<{ child: HostReviewedChildrenPlanV1['children'][number] }> | null> {
+        return await withRole<Readonly<{ child: HostReviewedChildrenPlanV1['children'][number] }> | null>(
+            { environmentId: request.environment.environment.id, targetLinkId: request.targetLinkId, context: request.context },
+            request.environment,
+            'findPreview',
+            async scope => {
+                const input = DeploymentTargetFindPreviewInputV1Schema.parse({
+                    ...scope.common,
+                    repository: request.repository,
+                    ...(request.pullRequestNumber === undefined ? {} : { pullRequestNumber: request.pullRequestNumber }),
+                    ...(request.headBranch === undefined ? {} : { headBranch: request.headBranch }),
+                    ...(request.headSha === undefined ? {} : { headSha: request.headSha }),
+                    ...(request.pullRequests === undefined ? {} : { pullRequests: request.pullRequests }),
+                });
+                await scope.admit(input, 'execution');
+                return { child: { action: scope.action, role: 'findPreview', input: normalizeStrictJsonValue(input) } };
+            },
+            () => null,
+        );
+    }
+    return { withTargetRole: withRole, prepareVariablesSyncChild, prepareCandidate, prepareAction, prepareTeardown, prepareTeardownChildren, prepareCancellation, prepareObservation, prepareLogs, prepareFindPreview, execute };
 }
