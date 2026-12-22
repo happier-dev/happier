@@ -48,7 +48,7 @@ import { parseTerminalConnectLinkV4Parameters } from '@happier-dev/protocol/auth
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { firstOpenAppUrl, requireFirstOpenFixtureHome, resolveFirstOpenExternalUrls, resolveFirstOpenFixtureTarget } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
+import { firstOpenAppUrl, requireFirstOpenFixtureHome, prepareFirstOpenExternalFixture, resolveFirstOpenFixtureTarget } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
@@ -90,17 +90,9 @@ const liveStack = target.kind === 'external';
 
 test.beforeAll(async () => {
     if (target.kind === 'external') {
-        const { appUrl, homeUrl } = resolveFirstOpenExternalUrls(target);
+        const { appUrl, homeUrl } = await prepareFirstOpenExternalFixture(target);
         uiBaseUrl = appUrl;
-        const features = await requireFirstOpenFixtureHome(homeUrl);
-        const advertised = features.capabilities.server;
-        if (advertised?.canonicalServerUrl) {
-            if (new URL(advertised.canonicalServerUrl).origin !== new URL(homeUrl).origin) {
-                await requireFirstOpenFixtureHome(advertised.canonicalServerUrl);
-            }
-            uiBaseUrl = firstOpenAppUrl(appUrl, '/', advertised.canonicalServerUrl);
-        }
-        console.log('First Open worker Home ready', new URL(uiBaseUrl).searchParams.get('server'));
+        console.log('First Open worker Home ready', homeUrl);
         return;
     }
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiEnv));

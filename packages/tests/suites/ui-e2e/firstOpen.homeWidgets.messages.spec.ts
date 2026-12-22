@@ -9,7 +9,7 @@ import tweetnacl from 'tweetnacl';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { BOARDS_ROUTE, readOpenBoardId } from '../../../../apps/ui/sources/components/boards/boardsRoutes';
-import { ensureQaUiUrlHasHmrDisabled } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { prepareFirstOpenExternalFixture, resolveFirstOpenExternalFixture } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { buildTestAccountCliAuthCredentials, type TestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { gotoCommittedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
@@ -79,13 +79,12 @@ async function openArtifactStore(page: Page, app: URL, home: string, token: stri
 }
 
 test('firstOpen.07.F5 | retains legacy Messages at Medium and copies it to a WorkBoard', async ({ page }) => {
-    const bed = process.env.HAPPIER_QA_FIRST_OPEN_UI_URL;
-    test.skip(!bed, 'Requires the controlled First Open App and disposable QA Home URL');
-    if (!bed) return;
+    const target = resolveFirstOpenExternalFixture(process.env);
+    test.skip(!target?.uiUrl, 'Requires the controlled First Open App and disposable QA Home URL');
+    if (!target?.uiUrl) return;
     test.setTimeout(900_000);
-    const app = new URL(ensureQaUiUrlHasHmrDisabled(bed));
-    const home = app.searchParams.get('server');
-    if (!home) throw new Error('The controlled First Open URL must identify its QA Home');
+    const { appUrl, homeUrl: home } = await prepareFirstOpenExternalFixture(target);
+    const app = new URL(appUrl);
     const openHome = async () => {
         await gotoCommittedWithRetries(page, app.href);
         await expect(page.getByTestId('home-hub')).toBeVisible({ timeout: coldAppMs });

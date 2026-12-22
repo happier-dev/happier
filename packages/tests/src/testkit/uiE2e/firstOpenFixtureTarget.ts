@@ -28,6 +28,18 @@ export function resolveFirstOpenExternalUrls(target: FirstOpenExternalFixture): 
     return { appUrl, homeUrl };
 }
 
+/** Prove reachability in the browser test worker before sending the App to the fixture Home. */
+export async function prepareFirstOpenExternalFixture(target: FirstOpenExternalFixture) {
+    const { appUrl, homeUrl } = resolveFirstOpenExternalUrls(target);
+    const features = await requireFirstOpenFixtureHome(homeUrl);
+    const canonicalHome = features.capabilities.server?.canonicalServerUrl;
+    if (!canonicalHome) return { appUrl, homeUrl };
+    if (new URL(canonicalHome).origin !== new URL(homeUrl).origin) {
+        await requireFirstOpenFixtureHome(canonicalHome);
+    }
+    return { appUrl: firstOpenAppUrl(appUrl, appUrl, canonicalHome), homeUrl: canonicalHome };
+}
+
 /** Run in the browser test worker, since a controller can reach a Home the worker cannot. */
 export async function requireFirstOpenFixtureHome(homeUrl: string) {
     const url = new URL('/v1/features', homeUrl);

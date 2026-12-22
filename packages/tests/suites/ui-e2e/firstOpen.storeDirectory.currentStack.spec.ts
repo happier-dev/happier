@@ -3,15 +3,15 @@ import { expect, test } from '@playwright/test';
 import { AuthStatusEnvelopeSchema } from '@happier-dev/protocol';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 
-import { ensureQaUiUrlHasHmrDisabled, resolveQaUiUrl, withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { prepareFirstOpenExternalFixture, resolveFirstOpenExternalFixture } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { gotoCommittedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 
-const appUrl = process.env.HAPPIER_QA_FIRST_OPEN_UI_URL;
-const stackRuntimePath = process.env.HAPPIER_QA_STACK_RUNTIME_JSON_PATH;
+const target = resolveFirstOpenExternalFixture(process.env);
 const placement = 'store.discover.directory';
 
 test.use({
@@ -33,12 +33,10 @@ for (const width of [390, 1440]) {
             });
 
             test('First Open Store Discover aligns its last Add glyph with All', async ({ page }, testInfo) => {
-                test.skip(!appUrl && !stackRuntimePath, 'Requires a live First Open App paired with a disposable-signup Home');
-                if (!appUrl && !stackRuntimePath) return;
+                test.skip(!target, 'Requires a live First Open App paired with a disposable-signup Home');
+                if (!target) return;
                 test.setTimeout(420_000);
-                const app = ensureQaUiUrlHasHmrDisabled(appUrl || resolveQaUiUrl());
-                const home = new URL(app).searchParams.get('server');
-                if (!home) throw new Error('The First Open App URL must specify its fixture Home in the server parameter');
+                const { appUrl: app, homeUrl: home } = await prepareFirstOpenExternalFixture(target);
                 const appOrigin = new URL(app).origin;
                 let bundleResponses = 0;
                 page.on('response', response => {

@@ -8,15 +8,15 @@ import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
-import { ensureQaUiUrlHasHmrDisabled, resolveQaUiUrl, withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { prepareFirstOpenExternalFixture, resolveFirstOpenExternalFixture } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { gotoCommittedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 
-const appUrl = process.env.HAPPIER_QA_FIRST_OPEN_UI_URL;
-const stackRuntimePath = process.env.HAPPIER_QA_STACK_RUNTIME_JSON_PATH;
+const target = resolveFirstOpenExternalFixture(process.env);
 
 test.use({
     ...secretBearingBrowserCapturePolicy,
@@ -26,13 +26,11 @@ test.use({
 });
 
 test('firstOpen.07 Palette reaches a recovered Home without visiting Machines', async ({ page, request }, testInfo) => {
-    test.skip(!appUrl && !stackRuntimePath, 'Requires the routed App and its fixture Home');
-    if (!appUrl && !stackRuntimePath) return;
+    test.skip(!target, 'Requires the routed App and its fixture Home');
+    if (!target) return;
     test.setTimeout(300_000);
-    const app = ensureQaUiUrlHasHmrDisabled(appUrl || resolveQaUiUrl());
+    const { appUrl: app, homeUrl: home } = await prepareFirstOpenExternalFixture(target);
     const appTarget = new URL(app);
-    const home = appTarget.searchParams.get('server');
-    if (!home) throw new Error('The Palette journey requires the routed App and its Home');
     const homeOrigin = new URL(home).origin;
     appTarget.search = '';
     appTarget.hash = '';

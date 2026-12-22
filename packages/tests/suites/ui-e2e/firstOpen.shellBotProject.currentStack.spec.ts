@@ -3,7 +3,8 @@ import { expect, test } from '@playwright/test';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { SessionListResultSchema } from '@happier-dev/protocol/sessions/control/listResult';
 
-import { ensureQaUiUrlHasHmrDisabled, withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { withQaUiBase } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { prepareFirstOpenExternalFixture, resolveFirstOpenExternalFixture } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { createTestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
@@ -13,7 +14,7 @@ import { gotoCommittedWithRetries } from '../../src/testkit/uiE2e/pageNavigation
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 
-const appUrl = process.env.HAPPIER_QA_FIRST_OPEN_UI_URL;
+const target = resolveFirstOpenExternalFixture(process.env);
 let account: { baseUrl: string; token: string } | undefined;
 
 test.use({
@@ -41,11 +42,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
         test('firstOpen.05.F1 keeps the first Project heading below the Bot Row', async ({ page }, testInfo) => {
             test.setTimeout(420_000);
-            test.skip(!appUrl, 'Requires an explicit disposable Account QA App URL');
-            if (!appUrl) return;
-            const uiBaseUrl = ensureQaUiUrlHasHmrDisabled(appUrl);
-            const baseUrl = new URL(uiBaseUrl).searchParams.get('server');
-            if (!baseUrl) throw new Error('The App URL must specify its fixture Home in the server parameter');
+            test.skip(!target?.uiUrl, 'Requires an explicit disposable Account QA App URL');
+            if (!target?.uiUrl) return;
+            const { appUrl: uiBaseUrl, homeUrl: baseUrl } = await prepareFirstOpenExternalFixture(target);
             const appOrigin = new URL(uiBaseUrl).origin;
             let bundleResponses = 0;
             page.on('response', response => {
