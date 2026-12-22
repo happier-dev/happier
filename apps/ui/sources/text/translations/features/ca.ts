@@ -262,6 +262,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: 'Torna a comparar',
     start: 'Compara els desplegaments',
     unavailable: 'La comparació de desplegaments no està disponible',
+    versionRecovery: 'Actualitza el component més antic, el teu Home o el dimoni de la màquina, i torna-ho a provar.',
     inconclusive: 'Sense conclusió',
     change: 'Canvi des del desplegament anterior',
     incompleteMeasurements: 'En un interval falten mesures comparables.',

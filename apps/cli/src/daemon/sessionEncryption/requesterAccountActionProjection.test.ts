@@ -10,7 +10,7 @@ import { createPluginReloadController } from '@/plugins/runtime/reload/controlle
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -2897,7 +2897,7 @@ describe('admitted requester Action projection', () => {
       ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
         deploymentReadAdmission: {
           actionId,
-          action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
+          action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1),
           telemetryCollector: { serverId: 'stable-home', environmentIds: [candidate.input.environmentId] },
         },
         deploymentTelemetryRead: [{ environmentId: candidate.input.environmentId, revision: 1, capabilities: { metrics: true } }],

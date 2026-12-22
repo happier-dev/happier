@@ -14243,6 +14243,14 @@ independently unavailable breakdown card returns null and can be retried
 through the existing breakdown operation. Load matching 0.3 App, Protocol,
 and Home on this cut. Released 0.2 has no Hosted Analytics query.
 
+The unreleased 0.3 `happier.telemetry/actions/capture/regressions/compare`
+Action uses the admitted Account's selected Environment. Its public input and
+result and the Hosted Analytics query contract keep their existing shapes.
+Collector-backed comparisons dispatch through the Account Action to the
+admitted Collector. Load matching 0.3 Home, daemon, and Telemetry declarations.
+The signed admission reader rejects the prior public Collector scope with a
+typed refusal. The released 0.2 client has no Compare carrier.
+
 Unreleased 0.3 adds `webVitals` and `referralChannels` to the same Hosted
 Analytics query. Web Vitals returns paged p75 and sample counts by time bucket,
 metric, pathname, and deployment. The optional pathname filters the samples

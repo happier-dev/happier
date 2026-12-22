@@ -66,7 +66,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
-    TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -228,8 +228,9 @@ describe('current Source deployment authority', () => {
                 const target = { kind: 'machine' as const, machineId };
                 const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
                 const input = operation === 'regression'
-                    ? { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
-                        input: { serverId, environmentId: environment.id, serviceName: 'app', measure: 'http.error_rate', windowMs: 1000 } }
+                    ? { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1),
+                        input: { serverId, environmentId, serviceName: 'app',
+                            measure: { kind: 'route', routes: [{ method: 'GET', route: '/checkout' }], statistic: 'errorRate' }, windowMs: 1000 } }
                     : { action: parseQualifiedPluginActionId({
                         clear: DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
                         list: DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
@@ -370,6 +371,10 @@ describe('current Source deployment authority', () => {
                 return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
             };
             const regression = await admitRegression();
+            expect(regression.binding).toMatchObject({
+                accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id,
+            });
+            expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, 'regression').body)).statusCode).toBe(403);
             expect.soft(regression.binding.deploymentTelemetryRead).toMatchObject([{
                 environmentId: environment.id, servingDeploymentId: null,
             }]);

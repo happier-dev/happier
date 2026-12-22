@@ -6,6 +6,7 @@ import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFiel
 import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX } from './issueRecord.js';
 import { TELEMETRY_ENVIRONMENT_ISSUE_FACTS_READ, TELEMETRY_LAST_ISSUE_SEEN_FACT_ID, TELEMETRY_LATEST_ISSUE_ENTRY_FACT_ID, TELEMETRY_OPEN_ISSUES_FIELD } from './serviceFactIds.js';
 import { environmentFactsResult, TELEMETRY_ACCOUNT_EXECUTION, TELEMETRY_EXCEPTION_SOURCE_ACTIONS } from './sourceActions.js';
+import { telemetryAccountRegressionActions } from '../accountRegression.js';
 
 const actionFailureDetails = defineProtocolJsonValue();
 
@@ -60,6 +61,6 @@ export const TELEMETRY_SERVICE_ISSUE_RESOURCES = {
 export const TELEMETRY_ACCOUNT_DEFINITION = {
     id: 'happier.telemetry', version: '0.0.0', displayName: 'Telemetry',
     hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Read the Project capture preference and keep native exception issues.', scope: { enabled: true } }], optional: [] },
-    actions: TELEMETRY_EXCEPTION_SOURCE_ACTIONS,
+    actions: { ...TELEMETRY_EXCEPTION_SOURCE_ACTIONS, ...telemetryAccountRegressionActions },
     resources: TELEMETRY_SERVICE_ISSUE_RESOURCES,
 } as const;

@@ -262,6 +262,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: '再比較',
     start: 'デプロイを比較',
     unavailable: 'デプロイを比較できません',
+    versionRecovery: 'Home とマシンのデーモンのうち、古い方を更新してからもう一度お試しください。',
     inconclusive: '判定不能',
     change: '前回のデプロイからの変化',
     incompleteMeasurements: '一方の期間に比較可能な測定値がありません。',

@@ -262,6 +262,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: 'Porównaj ponownie',
     start: 'Porównaj wdrożenia',
     unavailable: 'Porównanie wdrożeń jest niedostępne',
+    versionRecovery: 'Zaktualizuj starszy element, Home lub demona na komputerze, i spróbuj ponownie.',
     inconclusive: 'Brak jednoznacznego wyniku',
     change: 'Zmiana od poprzedniego wdrożenia',
     incompleteMeasurements: 'W jednym okresie brakuje porównywalnych pomiarów.',

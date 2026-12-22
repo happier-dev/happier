@@ -264,7 +264,6 @@ function HostedProductAnalyticsPanel(
         serverIdentityId: serverId,
         environmentId,
         telemetryFunnel: detail.content?.telemetryFunnel ?? null,
-        servingDeploymentId: props.servingDeploymentId,
       },
       {
         queryHostedAnalytics: transportOverride.queryHostedAnalytics,
@@ -279,7 +278,7 @@ function HostedProductAnalyticsPanel(
         },
       },
     ),
-    [detail.content?.telemetryFunnel, environment, environmentId, lifetime, props.servingDeploymentId, props.onChanged, serverId,
+    [detail.content?.telemetryFunnel, environment, environmentId, lifetime, props.onChanged, serverId,
       transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
   );
   return (

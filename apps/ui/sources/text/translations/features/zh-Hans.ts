@@ -262,6 +262,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: '再次比较',
     start: '比较部署',
     unavailable: '无法比较部署',
+    versionRecovery: '请更新 Home 和机器守护进程中版本较旧的一方，然后重试。',
     inconclusive: '无法得出结论',
     change: '自上次部署以来的变化',
     incompleteMeasurements: '其中一个时间段缺少可比较的测量数据。',

@@ -139,6 +139,9 @@ stores new events. The View keeps its saved period and filters.
 In 0.3 development builds, open **Product** and choose a range up to 30 days.
 Product filters are part of the Environment link. Select the live deployment
 marker to compare with the previous distinct release over equal windows.
+Product and external callers use the same `telemetry.regressions.compare` Action.
+It reads the selected Environment through the requesting Account and uses the
+Environment's Collector for comparisons backed by a Collector.
 Environment managers can edit saved funnels from **Product** without a
 collector Machine.
 The comparison shows measured event shifts and before-and-after breakdowns.

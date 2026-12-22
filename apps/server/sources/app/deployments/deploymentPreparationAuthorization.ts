@@ -100,6 +100,11 @@ function readDeclaredPreparationScope(binding: ExternalActionExecutionAuthorizat
 /** Only the binding root's own `environmentScopedReads` admits an Environment-scoped dependent read. */
 export function declaresEnvironmentScopedRead(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string | undefined): boolean {
     if (binding.environmentId === undefined || effectActionId === undefined) return false;
+    const admission = binding.deploymentReadAdmission;
+    if (admission && 'telemetryComparison' in admission) {
+        const query = getActionSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1);
+        return effectActionId === query.id || query.environmentScopedReads?.some(actionId => actionId === effectActionId) === true;
+    }
     const action = ActionIdSchema.safeParse(binding.actionId);
     return action.success && getActionSpec(action.data).environmentScopedReads?.some(actionId => actionId === effectActionId) === true;
 }

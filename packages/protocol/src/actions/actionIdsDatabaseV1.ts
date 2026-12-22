@@ -57,6 +57,7 @@ export const DATABASE_CAPTURE_CLEAR_ACTION_ID_V1 = 'happier.telemetry/actions/ca
 export const DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1 = 'happier.telemetry/actions/capture/configure' as const;
 export const TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1 = 'happier.telemetry/actions/health/key-flow' as const;
 export const TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 = 'happier.telemetry/actions/capture/regressions/compare' as const;
+export const TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 = 'happier.telemetry/actions/capture/regressions/compare-collector' as const;
 export const TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 = 'happier.telemetry/actions/capture/regressions/schedule' as const;
 export const TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_LOCAL_ID_V1 = 'production-finding-observed/setup' as const;
 export const TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1 =
@@ -117,7 +118,7 @@ export function telemetryCollectorActionSourceV1(id: string): 'source' | 'source
         case TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
         case TELEMETRY_FUNNEL_SET_ACTION_ID_V1:
-        case TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1:
+        case TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1:
             return 'environment';
         case TELEMETRY_METRICS_READ_ACTION_ID_V1:
             return 'metrics';
@@ -179,6 +180,7 @@ export const DATABASE_ACTION_IDS_V1 = [
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
     TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
+    TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1,
     TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1,
     TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1,
     TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,

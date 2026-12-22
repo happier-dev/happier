@@ -11,7 +11,7 @@ import {
     TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1,
     TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
-    TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
+    TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1,
     databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
@@ -98,7 +98,7 @@ describe('native analytics end-to-end activation journey', () => {
                         environment: { ...input, revision: eventsEnabled ? 2 : 1 },
                         collectorMachineId: 'collector',
                         // The signed Home fact names the serving deployment even after Fleet Add.
-                        ...(fleetAddSettled && { servingDeploymentId: 'dep-v2' }),
+                        servingDeploymentId: 'dep-v2',
                         capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: eventsEnabled },
                         readProductAnalytics: async () => ({ eventsEnabled, funnel: { revision: 1, steps: funnelSteps } }),
                     };
@@ -240,11 +240,11 @@ describe('native analytics end-to-end activation journey', () => {
                 });
 
                 // 5. Deploy comparison returns exact before/after product event & funnel conversion deltas
-                const compare = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), {
+                const compare = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), {
                     serverId: 'home', environmentId: 'env-prod',
                     windowMs: 45_000,
                     measure: { kind: 'product' },
-                }) as {
+                }, { surface: 'plugin' }) as {
                     status: string;
                     change?: number;
                     liveDeploymentId?: string;
@@ -280,11 +280,11 @@ describe('native analytics end-to-end activation journey', () => {
                 } });
 
                 fleetAddSettled = true;
-                const afterFleetAdd = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), {
+                const afterFleetAdd = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), {
                     serverId: 'home', environmentId: 'env-prod',
                     windowMs: 60_000,
                     measure: { kind: 'product' },
-                });
+                }, { surface: 'plugin' });
                 expect(afterFleetAdd).toMatchObject({
                     status: 'comparable', liveDeploymentId: 'dep-v2', previousDeploymentId: 'dep-v1',
                     change: -1, funnelConversion: { status: 'comparable' },
@@ -318,9 +318,9 @@ describe('native analytics end-to-end activation journey', () => {
                 });
                 expect(coverage.status).toBe(200);
                 expect(await coverage.json()).toEqual({ accepted: 12 });
-                const truncated = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), {
+                const truncated = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), {
                     ...scope, windowMs: 30_000, measure: { kind: 'product' },
-                });
+                }, { surface: 'plugin' });
                 expect(truncated).toMatchObject({ status: 'comparable', productDetails: { pages: expect.arrayContaining([
                     { key: '/z-rank', before: null, after: 1, change: null },
                 ]) } });

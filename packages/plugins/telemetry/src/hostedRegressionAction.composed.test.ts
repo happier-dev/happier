@@ -1,0 +1,184 @@
+import {
+    databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
+} from '@happier-dev/database-protocol';
+import { parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import {
+    DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+    DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
+    DeploymentTargetLinkHeaderV1Schema,
+} from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import {
+    createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1,
+} from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { expect, it, vi } from 'vitest';
+
+import { activate as activateAccount } from './exceptions/accountRuntime.js';
+import { activate, PLUGIN_MANIFEST } from './manifest.js';
+
+it('compares the same Hosted release for an App and an Agent Session without a Collector', async () => {
+    const address = { serverId: 'home', environmentId: 'env-hosted' };
+    const sourceId = 'application-source';
+    const targetLinkId = 'runtime-target';
+    const requesterId = 'team-member';
+    const environment = createDeploymentEnvironmentHeaderV1({
+        id: address.environmentId, serverId: address.serverId, projectSourceId: sourceId,
+        owner: { kind: 'team', teamId: 'team' }, controllerMachineId: null,
+        telemetryMachineId: null, telemetryPlacement: 'hosted', runtimeTargetLinkId: targetLinkId,
+    });
+    const runtimeTarget = DeploymentTargetLinkHeaderV1Schema.parse({
+        v: 1, id: targetLinkId, environmentId: environment.id, revision: 1,
+        role: 'runtime', source: { kind: 'host', id: 'own-server' }, targetKind: 'ownServer', state: 'deployed',
+        machines: ['runtime-machine'], members: [{ machineId: 'runtime-machine', installationId: 'runtime-install', state: 'active' }],
+        activeDeploymentId: 'serving', createdByAccountId: requesterId, createdAtMs: 100, updatedAtMs: 2600,
+        contentArtifactId: 'artifact-runtime', contentHeaderVersion: 1, contentBodyVersion: 1,
+    });
+    const items = [
+        { id: 'later-but-not-serving', at: 3000 }, { id: 'serving', at: 2600 },
+        { id: 'same-release', at: 2000 }, { id: 'previous-release', at: 500 },
+    ].map(({ id, at }) => createDeploymentReceiptHeaderV1({
+        id, environmentId: environment.id, targetLinkId, requestedAtMs: at - 2, startedAtMs: at - 1, settledAtMs: at,
+    }));
+    const windows: unknown[] = [];
+    const readReceipts: string[] = [];
+    let serving: 'active' | 'idle' | 'unassigned' | 'missing' = 'active';
+    // The testkit supplies the registered Action and real comparison. The port
+    // represents results from Home's authenticated typed child Actions.
+    function actionsFor(accountId: string): ActionsService {
+        const execute = async (id: string, value: Record<string, unknown>) => {
+            if (id === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+                expect(value).toEqual(address);
+                const header = serving === 'unassigned'
+                    ? createDeploymentEnvironmentHeaderV1({ ...environment, runtimeTargetLinkId: undefined }) : environment;
+                const targetLinks = serving === 'active' ? [runtimeTarget] : serving === 'idle'
+                    ? [DeploymentTargetLinkHeaderV1Schema.parse({ ...runtimeTarget, activeDeploymentId: undefined })] : [];
+                return accountId === requesterId
+                    ? DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, environment: header, targetLinks })
+                    : DeploymentEnvironmentGetResultV1Schema.parse({ ok: false, error: 'deployment_access_denied' });
+            }
+            expect(accountId, 'a refusal must settle before history or telemetry reads').toBe(requesterId);
+            if (id === DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1) return { ok: true, items, nextCursor: null };
+            if (id === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1) {
+                const deployment = items.find(receipt => receipt.id === value.deploymentId);
+                if (!deployment) throw new Error('Unexpected receipt');
+                readReceipts.push(deployment.id);
+                const sha = (deployment.id === 'previous-release' ? 'a' : 'b').repeat(40);
+                return DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment, investigation: {
+                    source: { kind: 'repository', projectSourceId: sourceId, sourceRevision: 1, sha },
+                    sourceLabel: { kind: 'repository', sha },
+                } });
+            }
+            if (id === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
+                expect(value.operation).toBe('trend');
+                const selection = value.input as { since: number };
+                windows.push(selection);
+                return { ok: true, result: { totalEvents: selection.since === 1000 ? 2 : 5, uniqueActors: 1, buckets: [] } };
+            }
+            throw new Error(`Unexpected Home Action ${id}`);
+        };
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected non-execute Action service'); };
+        return {
+            execute: execute as ActionsService['execute'], observe: unexpected, executeWithExecutionOrigin: unexpected,
+            executeAdmittedTargetedOperation: unexpected, observeAdmittedTargetedOperation: unexpected,
+            executeAdmittedTargetedOperationWithExecutionOrigin: unexpected,
+        };
+    }
+    const host = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(4000);
+    try {
+        const invoke = (accountId: string, surface: 'ui' | 'agent') => host.invokeAction(
+            databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
+            { ...address, serviceName: 'checkout', windowMs: 1000, measure: { kind: 'events' } },
+            { accountScope: { serverId: address.serverId, accountId }, surface,
+                ...(surface === 'agent' ? { sessionId: 'requester-session', agentCaller: true } : {}),
+                services: { actions: actionsFor(accountId) } },
+        );
+        const mounted = invoke(requesterId, 'ui');
+        await expect(mounted).resolves.toMatchObject({
+            status: 'comparable', change: 3, liveDeploymentId: 'serving', previousDeploymentId: 'previous-release',
+            projectSourceId: sourceId,
+        });
+        await expect(invoke(requesterId, 'agent')).resolves.toEqual(await mounted);
+        const filters = [{ kind: 'service', operator: 'is', value: 'checkout' }];
+        const before = { ...address, since: 1000, until: 2000, bucketMs: 1000, filters };
+        const after = { ...address, since: 3000, until: 4000, bucketMs: 1000, filters };
+        expect(windows).toEqual([before, after, before, after]);
+        expect(readReceipts.sort()).toEqual(['previous-release', 'previous-release', 'same-release', 'same-release', 'serving', 'serving']);
+        await expect(invoke('outsider', 'agent')).rejects.toMatchObject({ code: 'deployment_access_denied' });
+        for (const empty of ['unassigned', 'idle'] as const) {
+            serving = empty;
+            await expect(invoke(requesterId, 'ui')).resolves.toMatchObject({
+                status: 'inconclusive', reasons: ['previous_deployment_required'],
+            });
+        }
+        serving = 'missing';
+        await expect(invoke(requesterId, 'agent')).resolves.toMatchObject({
+            status: 'inconclusive', reasons: ['deployment_source_unavailable'],
+        });
+        expect(windows).toHaveLength(4);
+        expect(readReceipts).toHaveLength(6);
+    } finally {
+        vi.useRealTimers();
+        await host.dispose();
+    }
+});
+
+it('runs Collector comparison for the initiating Agent Session and refuses an outsider before dispatch', async () => {
+    const address = { serverId: 'home', environmentId: 'app' };
+    const owner = 'installed-owner';
+    const requester = 'team-member';
+    const collector = 'collector-machine';
+    const collectorAction = parseQualifiedPluginActionId('happier.telemetry/actions/capture/regressions/compare-collector')!;
+    const measure = { ...address, windowMs: 1000, measure: { kind: 'events' } };
+    const environment = createDeploymentEnvironmentHeaderV1({
+        serverId: address.serverId, id: address.environmentId, owner: { kind: 'team', teamId: 'team' },
+        telemetryMachineId: collector, telemetryPlacement: 'machine',
+    });
+    const ownerBoundaries: unknown[] = [];
+    const host = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
+    try {
+        const unsupported = async (): Promise<never> => { throw new Error('Unexpected non-comparison service'); };
+        const run = (accountId: string) => {
+            const execute = async (id: unknown, input: typeof measure, options: { machineId?: string }) => {
+                if (id === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+                    expect(input).toEqual(address);
+                    return accountId === requester
+                        ? DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, environment, targetLinks: [] })
+                        : DeploymentEnvironmentGetResultV1Schema.parse({ ok: false, error: 'deployment_access_denied' });
+                }
+                expect(id).toEqual(collectorAction);
+                expect(options.machineId).toBe(collector);
+                // This boundary delivers the typed child to the installed Collector. The
+                // registered child uses the admitted reader's facts before opening history.
+                return host.invokeAction(collectorAction.localId, input, {
+                    surface: 'plugin', authority: 'account_automation', requesterAccount: { accountId },
+                    services: { deploymentDatabases: {
+                        listTargets: unsupported, resolve: unsupported, admit: unsupported,
+                        admitTelemetryRead: async demand => {
+                            ownerBoundaries.push({ accountId, owner, ...demand });
+                            return { environment: { ...address, revision: 1 }, collectorMachineId: collector,
+                                capabilities: { events: false } };
+                        },
+                    } },
+                });
+            };
+            return host.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), measure, {
+                surface: 'agent', sessionId: 'agent-session', agentCaller: true, authority: 'account_automation',
+                accountScope: { serverId: address.serverId, accountId },
+                services: { actions: { execute: execute as ActionsService['execute'],
+                    observe: unsupported, executeWithExecutionOrigin: unsupported, executeAdmittedTargetedOperation: unsupported,
+                    observeAdmittedTargetedOperation: unsupported, executeAdmittedTargetedOperationWithExecutionOrigin: unsupported } },
+            });
+        };
+        await expect(run(requester)).resolves.toMatchObject({ status: 'inconclusive', reasons: ['events_disabled'] });
+        await expect(run('outsider')).rejects.toMatchObject({ code: 'deployment_access_denied' });
+        expect(ownerBoundaries).toEqual([{ ...address, accountId: requester, owner }]);
+    } finally {
+        await host.dispose();
+    }
+});

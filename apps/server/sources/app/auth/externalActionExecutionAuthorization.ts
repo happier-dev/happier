@@ -13,7 +13,8 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isLiveAgentInventoryActionIdV1, isContributedActionRoot } from '@happier-dev/protocol/actions/actionIds';
-import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_REMOVE_ACTION_ID_V1, MACHINE_REPLACEMENT_SET_ACTION_ID_V1, MACHINE_REPLACEMENT_CLEAR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
@@ -144,7 +145,7 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
     isDeploymentDomainMetadataReadActionIdV1, isDeploymentReceiptReadActionIdV1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1,
     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
-    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1,
+    DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
@@ -4479,12 +4480,62 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
     return readFiniteDeploymentArtifactInTx(verified, admission, artifactId);
 }
 
+async function readDeploymentComparisonReceiptHttpPurpose(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof, serverId: string, environmentIds: readonly string[], artifactId: string | null):
+    Promise<Pick<VerifiedExternalActionExecutionRequest, 'acceptedDeploymentReceipt' | 'deploymentChildArtifactRead'> | false> {
+    if (artifactId) {
+        const receipt = await db.deployment.findFirst({ where: { contentArtifactId: artifactId,
+            environmentId: { in: [...environmentIds] } }, select: { id: true, environmentId: true } });
+        const scope = receipt && await readAdmittedDeploymentReadScopeInTx(db, { environmentId: receipt.environmentId, deploymentId: receipt.id });
+        const content = scope?.artifactContents.find(reference => reference.contentArtifactId === artifactId);
+        return content ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : false;
+    }
+    const effect = verified.effectActionId;
+    if ((effect !== DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 && effect !== DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)
+        || !isAccountActionHttpOperation(effect, proof)) return false;
+    const input = DeploymentActionInputSchemasV1[effect].safeParse(proof.routeInput);
+    return input.success && input.data.serverId === serverId
+        && input.data.environmentId !== undefined && environmentIds.includes(input.data.environmentId)
+        && (!('projection' in input.data) || input.data.projection === undefined)
+        ? { acceptedDeploymentReceipt: { read: { environmentId: input.data.environmentId,
+            ...('deploymentId' in input.data ? { deploymentId: input.data.deploymentId } : {}) } } } : false;
+}
+
+function isBoundHostedAnalyticsQueryHttpPurpose(proof: ExternalActionExecutionRequestProof, serverId: string,
+    environmentId: string | undefined): boolean {
+    if (!isAccountActionHttpOperation(DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, proof)) return false;
+    const query = HostedAnalyticsQueryInputV1Schema.safeParse(proof.routeInput ?? proof.body);
+    return query.success && query.data.input.serverId === serverId && query.data.input.environmentId === environmentId;
+}
+
 /** Query retains one signed finite read admission, including its exact installed secret acquisition. */
 async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): Promise<Pick<VerifiedExternalActionExecutionRequest,
         'acceptedDeploymentReceipt' | 'deploymentChildArtifactRead'> | false> {
     const admission = verified.binding.deploymentReadAdmission;
     if (!admission) return false;
+    if ('telemetryComparison' in admission) {
+        const { environmentId, serverId } = admission.telemetryComparison;
+        const effect = verified.effectActionId;
+        if (effect === verified.binding.actionId && isAccountEncryptionCurrentnessHttpRead(proof)) return {};
+        if (effect === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
+            return isBoundHostedAnalyticsQueryHttpPurpose(proof, serverId, environmentId) ? {} : false;
+        }
+        if (effect === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
+            if (!isAccountActionHttpOperation(effect, proof)) return false;
+            const input = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
+            return input.success && input.data.serverId === serverId && input.data.environmentId === environmentId
+                ? { acceptedDeploymentReceipt: { read: { environmentId } } } : false;
+        }
+        const artifactId = effect === ARTIFACT_GET_ACTION_ID_V1 || effect === verified.binding.actionId
+            ? readArtifactGetHttpPurpose(proof) : null;
+        if (artifactId) {
+            const content = await db.deploymentEnvironment.findFirst({ where: { id: environmentId, contentArtifactId: artifactId, deletedAt: null },
+                select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
+            if (content) return { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } };
+        }
+        return readDeploymentComparisonReceiptHttpPurpose(verified, proof, serverId, [environmentId], artifactId);
+    }
     if ('telemetryCollector' in admission) {
         const facts = verified.binding.deploymentTelemetryRead;
         if (!facts) return false;
@@ -4539,24 +4590,9 @@ async function readDeploymentDataQueryHttpPurpose(verified: VerifiedSignedChildR
             ) === true ? {} : false;
         }
         // Compare uses settled receipt headers to choose its two sample windows.
-        if (qualifiedTelemetryActionId !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return false;
-        if (artifactId) {
-            // Each Receipt's recorded source label is in that exact Receipt's own content.
-            const receipt = await db.deployment.findFirst({ where: { contentArtifactId: artifactId,
-                environmentId: { in: [...admission.telemetryCollector.environmentIds] } }, select: { id: true, environmentId: true } });
-            const scope = receipt && await readAdmittedDeploymentReadScopeInTx(db, { environmentId: receipt.environmentId, deploymentId: receipt.id });
-            const content = scope?.artifactContents.find(reference => reference.contentArtifactId === artifactId);
-            return content ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : false;
-        }
-        const effect = verified.effectActionId;
-        if ((effect !== DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 && effect !== DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1)
-            || !isAccountActionHttpOperation(effect, proof)) return false;
-        const input = DeploymentActionInputSchemasV1[effect].safeParse(proof.routeInput);
-        return input.success && input.data.serverId === admission.telemetryCollector.serverId
-            && input.data.environmentId !== undefined && admission.telemetryCollector.environmentIds.includes(input.data.environmentId)
-            && (!('projection' in input.data) || input.data.projection === undefined)
-            ? { acceptedDeploymentReceipt: { read: { environmentId: input.data.environmentId,
-                ...('deploymentId' in input.data ? { deploymentId: input.data.deploymentId } : {}) } } } : false;
+        if (qualifiedTelemetryActionId !== TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1) return false;
+        return readDeploymentComparisonReceiptHttpPurpose(verified, proof, admission.telemetryCollector.serverId,
+            admission.telemetryCollector.environmentIds, artifactId);
     }
     if (!('databaseTarget' in admission) && admission.actionId !== DEPLOYMENT_DATA_SIZE_ACTION_ID_V1) return false;
     // Requester Account mode prepares the typed Action response even when database custody was refused.
@@ -5411,6 +5447,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             || !('environmentId' in proof.routeInput) || proof.routeInput.environmentId !== verified.binding.environmentId)) {
         proof.onRefusal?.('deployment_metadata_environment');
         return false;
+    }
+    if (root === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 && verified.effectActionId === root
+        && proof.path === HOSTED_ANALYTICS_QUERY_PATH_V1) {
+        return isBoundHostedAnalyticsQueryHttpPurpose(proof, verified.binding.serverIdentityId, verified.binding.environmentId);
     }
     const linkPreparation = await readDeploymentLinkPreparationHttpPurpose(db, verified.binding, verified.effectActionId, proof,
         actionId => isAccountActionHttpOperation(actionId, proof));

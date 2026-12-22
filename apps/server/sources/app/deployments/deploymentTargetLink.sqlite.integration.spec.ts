@@ -34,7 +34,7 @@ import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActi
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -1293,7 +1293,7 @@ describe('current runtime membership replacement', () => {
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
             telemetryMachineId: activeMachine!.id, telemetryEventsEnabled: true,
         } });
-        const compareInput = { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
+        const compareInput = { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1),
             input: { serverId, environmentId: environment.id, measure: { kind: 'product' }, windowMs: 60_000 } };
         const ownerToken = await auth.createToken(owner.id, undefined,
             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });

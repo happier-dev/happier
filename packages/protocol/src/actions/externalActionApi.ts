@@ -2208,6 +2208,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.environmentId !== undefined && ((!API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === value.actionId)
     && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)
+    && !(qualifiedManagedQueryRead && value.deploymentReadAdmission && 'telemetryComparison' in value.deploymentReadAdmission)
     && value.actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
     && !(native && 'kind' in native && (native.kind === 'backup' || native.kind === 'restore')

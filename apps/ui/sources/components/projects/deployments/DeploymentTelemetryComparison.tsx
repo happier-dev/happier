@@ -21,7 +21,7 @@ import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import { TelemetryChartHead } from './TelemetryChartHead';
-import { telemetryCaptureFailure, type TelemetryCaptureReads } from './telemetryCaptureReads';
+import { telemetryCaptureFailure, telemetryCompareRecoveryReason, type TelemetryCaptureReads } from './telemetryCaptureReads';
 
 type RouteMetric = 'p95' | 'errorRate';
 type Metric = RouteMetric | 'heap';
@@ -119,9 +119,9 @@ function ComparisonRead({ reads, lifetime, serviceName, route, metric, windowMs,
 function ComparisonFailure({ error }: Readonly<{ error: unknown }>) {
   const failure = telemetryCaptureFailure(error);
   const refused = readDeploymentActionError(error);
-  const reason = refused.kind === 'refused' && refused.code !== 'unknown_error'
+  const reason = telemetryCompareRecoveryReason(failure.code) ?? (refused.kind === 'refused' && refused.code !== 'unknown_error'
     ? presentActionFailureOutcome(refused.failure ?? { errorCode: refused.code, error: refused.code }, 'deployment').reason
-    : null;
+    : null);
   return <SurfaceStateCard kind="unavailable" size="line"
     title={t('deploymentTelemetry.comparison.unavailable')}
     reason={reason} diagnosticCode={failure.code} diagnosticDetail={formatActionFailureDetails(failure)} />;

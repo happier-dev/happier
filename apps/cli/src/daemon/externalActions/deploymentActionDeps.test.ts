@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 
@@ -75,7 +76,7 @@ it.each([
   ],
   [
     'telemetry regression comparison',
-    telemetryReadAdmission('capture/regressions/compare', {
+    telemetryReadAdmission(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), {
       serverId: 'srv_home',
       environmentId: 'environment',
       measure: { kind: 'errorRate', route: '/shipments' },

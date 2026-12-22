@@ -232,6 +232,7 @@ const databaseActionDeclarations = {
         confirmation: { title: 'Save this Environment’s product funnel?' },
     },
     [database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Compare retained deployment windows' },
+    [database.TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Compare retained Collector windows' },
     [database.TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read regression check time' },
     [database.TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'files', title: 'Read exception occurrences' },
     [database.TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read Environment issues' },

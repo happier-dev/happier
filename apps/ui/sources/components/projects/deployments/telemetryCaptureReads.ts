@@ -51,12 +51,11 @@ import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResult
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { compareProductRegression, productAnalyticsBreakdownLimit, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression, resolveFunnelPatch } from '@happier-dev/plugins-telemetry/capture-views';
+import { projectCapturedLogBody, regressionCompareResultSchema, resolveFunnelPatch } from '@happier-dev/plugins-telemetry/capture-views';
 import {
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_DELETE_ACTOR_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
-  DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
   DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -67,7 +66,7 @@ import {
 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { HostedAnalyticsOverviewInputV1Schema, HostedAnalyticsOverviewResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { decodeDeploymentReceiptHistoryPageV1, DeploymentReceiptGetResultV1Schema, type DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { decodeDeploymentReceiptHistoryPageV1, type DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -78,6 +77,7 @@ import type { observeHostedAnalyticsChanges } from '@/sync/api/deployments/obser
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import type { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
 
@@ -163,7 +163,9 @@ export function createTelemetryCaptureTransport(execute: ReturnType<typeof creat
     invoke: request => execute('action.invoke',
       { action: parseQualifiedPluginActionId(request.actionId)!, input: request.input },
       {
-        externalActionTarget: { kind: 'machine', machineId: request.collectorMachineId },
+        ...(request.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 ? {} : {
+          externalActionTarget: { kind: 'machine', machineId: request.collectorMachineId },
+        }),
         ...(request.signal ? { signal: request.signal } : {}),
       }),
     readPrices: request => execute(USAGE_PRICE_ACTION_IDS.get, { modelIds: [...request.modelIds] },
@@ -198,6 +200,10 @@ export function telemetryCostsGranularity(windowMs: number): 'hour' | 'day' {
 
 export function telemetryCaptureFailureCode(error: unknown): string {
   return telemetryCaptureFailure(error).code;
+}
+
+export function telemetryCompareRecoveryReason(code: string): string | undefined {
+  return code === 'invalid_envelope' ? t('deploymentTelemetry.comparison.versionRecovery') : undefined;
 }
 
 /** The existing capture error and Action envelopes share one diagnostic projection. */
@@ -672,7 +678,6 @@ export function createHostedAnalyticsReads(
     environmentId: string;
     /** Decrypted local funnel definition from the opened Environment Artifact (`null` when none is saved yet). */
     telemetryFunnel?: TelemetryAnalyticsResult<'funnelRead'>['definition'];
-    servingDeploymentId?: string | null | undefined;
   }>,
   options?: Readonly<{
     queryHostedAnalytics?: HostedAnalyticsQuery;
@@ -732,39 +737,13 @@ export function createHostedAnalyticsReads(
       }, signal)).items;
     },
     async compareProduct(windowMs, funnelId, signal) {
-      const invokedAtMs = Date.now();
-      const address = { serverId: environment.scope.serverId, environmentId: environment.environmentId };
       const execute = scopedHomeActionExecutor(environment.scope);
-      const resolved = await resolveDeploymentRegression({
-        invokedAtMs, windowMs, servingDeploymentId: environment.servingDeploymentId,
-        readPage: cursor => readProductDeploymentReceiptPage(readReceipts, {
-          ...address, state: 'succeeded', orderBy: 'settledAt', ...(cursor ? { cursor } : {}),
-        }, signal),
-        async readSource(deploymentId) {
-          const result = await execute(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, { ...address, deploymentId, projection: 'investigation' },
-            { surface: 'ui', authority: 'present_user', signal });
-          requireActionSuccess(result);
-          const receipt = DeploymentReceiptGetResultV1Schema.parse(result.result);
-          if (!receipt.ok) throw new HappyError(receipt.error, false, { code: receipt.error });
-          const investigation = receipt.investigation;
-          if (!investigation?.sourceLabel) return undefined;
-          return {
-            label: investigation.sourceLabel,
-            ...(investigation.source?.kind === 'repository' ? { projectSourceId: investigation.source.projectSourceId } : {}),
-          };
-        },
-      });
-      if ('status' in resolved) return resolved;
-      const funnels = resolveDeploymentTelemetryFunnelsV1(environment.telemetryFunnel);
-      const active = funnelId === null ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
-      return compareProductRegression({
-        resolved, kind: 'product', invokedAtMs, funnelRequested: funnelId !== null,
-        readTrend: async window => TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse(await executeQuery('trend', window, signal)),
-        readProductWindow: async window => HostedAnalyticsOverviewResultV1Schema.parse(await executeQuery(
-          'overview', { ...window, limit: productAnalyticsBreakdownLimit }, signal,
-        )),
-        readFunnel: active && (window => readFunnel(active, window, signal)),
-      });
+      const result = await execute('action.invoke', {
+        action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)!,
+        input: { ...address, windowMs, measure: { kind: 'product' }, ...(funnelId === null ? {} : { funnelId }) },
+      }, { surface: 'ui', authority: 'present_user', signal });
+      requireActionSuccess(result, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1);
+      return regressionCompareResultSchema.parse(result.result);
     },
     async productOverview(input, signal) {
       return HostedAnalyticsOverviewResultV1Schema.parse(await executeQuery('overview', input, signal));

@@ -256,6 +256,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: 'Erneut vergleichen',
     start: 'Bereitstellungen vergleichen',
     unavailable: 'Der Vergleich ist nicht verfügbar',
+    versionRecovery: 'Aktualisiere die ältere Komponente, dein Home oder den Daemon des Computers, und versuche es erneut.',
     inconclusive: 'Keine eindeutige Aussage',
     change: 'Änderung seit der vorherigen Bereitstellung',
     incompleteMeasurements: 'In einem Zeitfenster fehlen vergleichbare Messwerte.',

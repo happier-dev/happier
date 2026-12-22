@@ -620,6 +620,18 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
         if (actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 && 'hostedEvents' in input
             && input.hostedEvents !== undefined) return saveHostedTelemetry({ ...input, hostedEvents: input.hostedEvents }, context);
+        if (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && 'includeTelemetryFunnel' in input && input.includeTelemetryFunnel) {
+            const { includeTelemetryFunnel: _includeTelemetryFunnel, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
+            const read = await storage(actionId, address, context);
+            if (isDeploymentActionFailure(read)) return read;
+            const detail = DeploymentEnvironmentGetResultV1Schema.parse(read);
+            if (!detail.ok) return detail;
+            const opened = readDeploymentEnvironmentArtifactV1(detail.environment,
+                await account.readArtifactContent(detail.environment.contentArtifactId, { signal: context.signal }));
+            account.assertCurrent();
+            if (!opened.ok) return { ...failure(opened.error), failureCause: opened.failureCause };
+            return { ...detail, telemetryFunnel: opened.content.telemetryFunnel ?? null };
+        }
         if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && 'projection' in input && input.projection === 'investigation') {
             const { projection, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
             const read = await storage(actionId, address, context);

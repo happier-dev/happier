@@ -270,6 +270,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: 'Повторить сравнение',
     start: 'Сравнить развёртывания',
     unavailable: 'Сравнение развёртываний недоступно',
+    versionRecovery: 'Обновите тот компонент, который старше, Home или демон машины, и повторите попытку.',
     inconclusive: 'Нет однозначного результата',
     change: 'Изменение с предыдущего развёртывания',
     incompleteMeasurements: 'В одном из периодов нет сопоставимых измерений.',

@@ -262,6 +262,7 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: 'Comparer à nouveau',
     start: 'Comparer les déploiements',
     unavailable: 'La comparaison des déploiements est indisponible',
+    versionRecovery: 'Mettez à jour le composant le plus ancien, votre Home ou le daemon de la machine, puis réessayez.',
     inconclusive: 'Non concluant',
     change: 'Évolution depuis le déploiement précédent',
     incompleteMeasurements: 'Il manque des mesures comparables sur une période.',

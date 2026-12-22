@@ -1249,6 +1249,28 @@ describe('ProductAnalyticsView', () => {
     ).toBeNull();
   });
 
+  it('retains the signed refusal code and shows how to reopen release impact', async () => {
+    const { reads, calls } = productReads({
+      compare: () => ({ ok: false, errorCode: 'invalid_envelope', error: 'invalid_envelope' }),
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const screen = await renderScreen(productTab(reads));
+    const product = 'project-deployments.telemetry.product';
+    try {
+      await layOutTrend(screen, product);
+      await screen.pressByTestIdAsync(`${product}.trend.tag.release-2`);
+      await vi.waitFor(() => {
+        expect(screen.findAll(node => node.props.testID === `${product}.impact-failed`
+          && node.props.diagnosticCode === 'invalid_envelope')).not.toHaveLength(0);
+      });
+      expect(screen.getTextContent()).toMatch(/update.*home.*daemon.*try again/i);
+      expect(calls.filter(call => call.actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+      await screen.unmount();
+    }
+  });
+
   it('opens Live now from the live count with the last 30 minutes', async () => {
     const screen = await renderScreen(view());
     expect(screen.findByTestId(`${TEST_ID}.live.panel`)).toBeNull();

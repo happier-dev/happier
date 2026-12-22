@@ -262,6 +262,7 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: 'Comparar novamente',
     start: 'Comparar implantações',
     unavailable: 'A comparação de implantações está indisponível',
+    versionRecovery: 'Atualize o componente mais antigo, seu Home ou o daemon da máquina, e tente novamente.',
     inconclusive: 'Inconclusivo',
     change: 'Mudança desde a implantação anterior',
     incompleteMeasurements: 'Faltam medições comparáveis em um dos intervalos.',

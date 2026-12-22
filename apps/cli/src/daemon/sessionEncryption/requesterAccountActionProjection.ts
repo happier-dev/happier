@@ -25,7 +25,8 @@ import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/external
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { isDeploymentTelemetryCompareAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, readRequesterAccountActionTransportContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
@@ -823,10 +824,9 @@ async function projectAdmittedAccountCustody(
           const read = root.deploymentReadAdmission;
           const telemetryActionId = read !== undefined && 'telemetryCollector' in read
             ? formatQualifiedPluginActionId(read.action) : undefined;
-          const telemetryReadDocument = root.actionId === ACTION_INVOKE_ACTION_ID_V1 && root.deploymentTelemetryRead !== undefined
-            && (telemetryActionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
-              || telemetryActionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1
-              || telemetryActionId === TELEMETRY_FUNNEL_SET_ACTION_ID_V1);
+          const telemetryReadDocument = isDeploymentTelemetryCompareAdmissionV1(read)
+            || root.actionId === ACTION_INVOKE_ACTION_ID_V1 && root.deploymentTelemetryRead !== undefined
+                && (telemetryActionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || telemetryActionId === TELEMETRY_FUNNEL_SET_ACTION_ID_V1);
           const signedDocument = appUpdate || setup || sourcePublication || acceptedSetup || telemetryReadDocument;
           const supplied = ExternalActionExecutionAuthorizationV1Schema.safeParse(options?.authorization);
           const http = options?.authorization?.requesterHttpProjection;

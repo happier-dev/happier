@@ -5,7 +5,8 @@ import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FIND
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
-import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
@@ -277,6 +278,24 @@ const answers = (call: Call, admittedSource: DatabaseCaptureSourceV1 = source) =
 };
 
 describe('Environment Telemetry tabs', () => {
+  it('explains how to recover from a signed release comparison refusal', async () => {
+    const { invoke, calls } = collector(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1
+      ? { ok: false, errorCode: 'invalid_envelope', error: 'invalid_envelope' }
+      : answers(call));
+    const detail = setUpDetail('reader');
+    const screen = await renderScreen(panel(invoke, { ...detail, content: { ...detail.content,
+      telemetry: { ...detail.content.telemetry, metrics: true } } }));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.endpoint.POST /checkout');
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.compare');
+      await settle();
+      expect(calls.filter(call => call.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)).toHaveLength(1);
+      expect(screen.getTextContent()).toMatch(/update.*home.*daemon.*try again/i);
+    } finally { await screen.unmount(); }
+  });
+
   it('compares a selected route on demand and reruns the same operands after an inconclusive result', async () => {
     let comparisonCount = 0;
     function evidence(value: number, version: string, since: number) {
@@ -2494,7 +2513,7 @@ describe('Environment Telemetry capability views', () => {
     installHomeGovernanceBoundaries(homes);
     const serverUrl = 'https://hosted-analytics.test';
     const accountId = lifetime.scope.accountId;
-    const homeIdentity = 'hosted-analytics-home';
+    const homeIdentity = 'srv_hosted-analytics-home';
     const serverId = await homes.addHome({ name: 'Hosted Analytics', serverUrl, serverIdentityId: homeIdentity, accountId, currentAccount: true });
     expect(serverId).not.toBe(homeIdentity);
     const scope = { serverId, accountId };
@@ -2584,6 +2603,20 @@ describe('Environment Telemetry capability views', () => {
     } });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => account.dispose());
+    const [{ PLUGIN_MANIFEST: manifest }, { activate: activateAccount }, { installPortableAccountPluginReleaseForTest }] = await Promise.all([
+      import('../../../../../../packages/plugins/telemetry/src/manifest'),
+      import('../../../../../../packages/plugins/telemetry/src/exceptions/accountRuntime'),
+      import('@/dev/testkit/harness/portableAccountPlugin'),
+    ]);
+    const installed = await installPortableAccountPluginReleaseForTest({
+      manifest, activate: activateAccount, accountLifetime: account.accountLifetime, publishProjection: true,
+    });
+    onTestFinished(() => installed.dispose());
+    const environmentArtifact = await account.createArtifactDocument({
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+      body: JSON.stringify(hostedDetail.content),
+    });
     const receiptFixture = createDeploymentReceiptDetailV1();
     const source = receiptFixture.content.sourceIntent;
     if (source.kind !== 'repository') throw new Error('Expected repository receipt fixture');
@@ -2613,7 +2646,23 @@ describe('Environment Telemetry capability views', () => {
     const original = await addReceipt('deploy-first', releaseStart, range.headOid);
     const previous = await addReceipt('deploy-previous', now - 600_000, range.baseOid);
     const nonServing = await addReceipt('deploy-non-serving', now - 20_000, 'c'.repeat(40));
-    account.dispose();
+    const targetLink = createDeploymentTargetLinkHeaderV1({
+      id: receipt.targetLinkId, environmentId: hostedDetail.environment.id, activeDeploymentId: receipt.id,
+    });
+    let comparisonEnvironmentReads = 0;
+    homes.answer(serverId, `GET /v1/deployments/environments/${hostedDetail.environment.id}`, {
+      select: () => {
+        comparisonEnvironmentReads += 1;
+        const environment = {
+          ...hostedDetail.environment,
+          runtimeTargetLinkId: targetLink.id,
+          contentArtifactId: environmentArtifact.artifactId,
+          contentHeaderVersion: environmentArtifact.revision.headerVersion,
+          contentBodyVersion: environmentArtifact.revision.bodyVersion,
+        };
+        return { body: { ok: true, environment, targetLinks: [targetLink] } };
+      },
+    });
     let exposePrevious = true;
     homes.answer(serverId, `/v1/deployments/environments/${hostedDetail.environment.id}/deployments`, {
       select: () => ({ body: { ok: true, items: exposePrevious ? [nonServing, receipt, original, previous] : [receipt, original], nextCursor: null } }),
@@ -2715,6 +2764,7 @@ describe('Environment Telemetry capability views', () => {
       await waitForHomeGovernance(() => expect(activeActorCounts('2').every(count => count > 0)).toBe(true));
       expect(retentionReads()).toBe(2);
       const beforeComparison = hostedCalls.length;
+      const beforeComparisonEnvironmentReads = comparisonEnvironmentReads;
       const chart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && typeof node.props.onLayout === 'function')[0];
       await act(async () => {
         invokeTestInstanceHandler(chart, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 280 } } }, 'trend chart');
@@ -2731,10 +2781,14 @@ describe('Environment Telemetry capability views', () => {
       exposePrevious = false;
       await chooseServingRelease();
       await waitForHomeGovernance(() => {
+        const refusalCodes = screen.findAll(node => node.props.testID === `${testId}.impact-failed`
+          && typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode);
+        expect(refusalCodes, 'mounted Account comparison refused').toEqual([]);
         expect(screen.findAll(node => node.props.testID === `${testId}.inconclusive`
           && node.props.diagnosticCode === 'previous_deployment_required').length).toBeGreaterThan(0);
       });
       expect(hostedCalls.slice(beforeComparison).filter(call => call.operation !== 'retention')).toEqual([]);
+      expect(comparisonEnvironmentReads).toBeGreaterThan(beforeComparisonEnvironmentReads);
       await screen.pressByTestIdAsync(`${testId}.inconclusive-action`);
       exposePrevious = true;
       await chooseServingRelease();

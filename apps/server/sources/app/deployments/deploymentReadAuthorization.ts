@@ -14,7 +14,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1,
-    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
@@ -201,6 +201,14 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     callerAuthority?: ExternalActionBindingAuthorityV1,
 ): Promise<DeploymentTargetAuthorization> {
     if ('action' in admission) {
+        if ('telemetryComparison' in admission) {
+            const { serverId, environmentId } = admission.telemetryComparison;
+            if (binding.actionId !== admission.actionId || binding.environmentId !== environmentId
+                || binding.serverIdentityId !== serverId) return null;
+            const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, serverId, environmentId, authentication);
+            return loaded.ok && !loaded.row.deletedAt && loaded.admission.canDeployMember ? { ok: true, artifactIds: [] }
+                : { ok: false, code: 'source_access_denied' };
+        }
         if (binding.actionId !== admission.actionId || binding.target.kind !== 'machine'
             || binding.target.machineId !== binding.machineId) return null;
         const readInstalledController = () => tx.machine.findFirst({ where: { id: binding.machineId,
@@ -260,7 +268,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 }] };
             }
             const includeAssignment = actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
-            const isRegressionCompare = actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+            const isRegressionCompare = actionId === TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1;
             const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || isRegressionCompare;
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
                 & { projectSourceId: string; revision: number; telemetryTokenHash?: string | null;

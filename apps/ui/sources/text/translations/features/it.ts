@@ -262,6 +262,7 @@ const it: Shared_deploymentTelemetryTranslations.Copy = {
     rerun: 'Confronta di nuovo',
     start: 'Confronta le distribuzioni',
     unavailable: 'Il confronto delle distribuzioni non è disponibile',
+    versionRecovery: 'Aggiorna il componente meno recente, il tuo Home o il daemon della macchina, e riprova.',
     inconclusive: 'Non conclusivo',
     change: 'Variazione dalla distribuzione precedente',
     incompleteMeasurements: 'In un intervallo mancano misurazioni confrontabili.',

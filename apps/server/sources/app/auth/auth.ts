@@ -29,6 +29,7 @@ import { projectDeploymentNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
     projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
+import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
@@ -1169,7 +1170,9 @@ class AuthModule {
                 throw refuse('stop_receipt_controller', 'target_unavailable');
             }
         }
-        const environmentId = metadataEnvironmentId
+        const comparison = input.deploymentReadAdmission && 'telemetryComparison' in input.deploymentReadAdmission
+            ? input.deploymentReadAdmission.telemetryComparison : undefined;
+        const environmentId = metadataEnvironmentId ?? comparison?.environmentId
             ?? (input.actionId === 'deployments.deploy' || input.actionId === 'action.operations.get'
                 || domainRoot || nativeMemberRoot || ingressUpdateRoot || configureRoot || telemetryRoot
                 || 'authentication' in input && (input.actionId === 'deployments.rollback' || input.actionId === 'deployments.promote'
@@ -1291,6 +1294,9 @@ class AuthModule {
                 }
                 contributedActionId = qualified;
             }
+        }
+        if (contributedActionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !comparison) {
+            throw refuse('read_admission_missing', 'invalid_envelope');
         }
         if ('sessionPluginChild' in input) throw refuse('session_plugin_child_supplied');
         const sessionPluginChild = contributedActionId && 'authentication' in input ? projectExternalActionSessionPluginChildV1({

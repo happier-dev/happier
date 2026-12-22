@@ -18,7 +18,8 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema, DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
-  isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
+  isDatabaseActionIdV1, isTelemetrySavedCheckReadActionIdV1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1,
+  TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1.js';
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -88,6 +89,9 @@ export const DeploymentReadAdmissionV1Schema = lazyZodSchema(() => z.union([z.di
     z.refine(action => telemetryCollectorActionSourceV1(formatQualifiedPluginActionId(action)) !== undefined)),
     telemetryCollector }),
   z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
+    z.refine(action => formatQualifiedPluginActionId(action) === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)),
+    telemetryComparison: z.strictObject(telemetryEnvironment.shape) }),
+  z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
     z.refine(action => formatQualifiedPluginActionId(action) === savedHealthReadActionId)), savedHealthWatcher }),
   // The Environment database listing (mounted Data page) reads one Environment before any target is chosen.
   z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
@@ -102,8 +106,8 @@ export type DeploymentSavedHealthReadAdmissionV1 = Extract<DeploymentReadAdmissi
 export type DeploymentEnvironmentMachineReadAdmissionV1 = DeploymentTelemetryReadAdmissionV1 | DeploymentSavedHealthReadAdmissionV1;
 
 export function isDeploymentTelemetryCompareAdmissionV1(admission: DeploymentReadAdmissionV1 | undefined): boolean {
-  return admission !== undefined && 'telemetryCollector' in admission
-    && formatQualifiedPluginActionId(admission.action) === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+  return admission !== undefined && ('telemetryComparison' in admission || 'telemetryCollector' in admission
+    && formatQualifiedPluginActionId(admission.action) === TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1);
 }
 
 /** These Environment reads use the signed codec with no requester Account custody transfer. */
@@ -173,6 +177,7 @@ export function readDeploymentReadAdmissionHomeIdV1(admission: DeploymentReadAdm
   if ('databaseTarget' in admission) return admission.databaseTarget.environment.serverId;
   if ('databaseEnvironment' in admission) return admission.databaseEnvironment.serverId;
   if ('telemetryCollector' in admission) return admission.telemetryCollector.serverId;
+  if ('telemetryComparison' in admission) return admission.telemetryComparison.serverId;
   if ('savedHealthWatcher' in admission) return admission.savedHealthWatcher.serverId;
   const serverId = readRecord(input).serverId;
   return typeof serverId === 'string' ? serverId : null;
@@ -237,6 +242,10 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
     const invoked = ActionInvokeInputSchema.safeParse(input);
     if (!invoked.success || invoked.data.input === undefined) return undefined;
     const qualifiedId = formatQualifiedPluginActionId(invoked.data.action);
+    if (qualifiedId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
+      const selected = readDeploymentTelemetryEnvironmentAddressV1(invoked.data.input);
+      return selected.success ? { actionId, action: invoked.data.action, telemetryComparison: selected.data } : undefined;
+    }
     if (qualifiedId === savedHealthReadActionId) {
       const selected = savedHealthWatcher.safeParse(invoked.data.input);
       return selected.success ? { actionId, action: invoked.data.action, savedHealthWatcher: {

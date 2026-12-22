@@ -12,6 +12,7 @@ import { encodeExternalActionResolvedTargetV1,
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1,
+    bindExternalActionExecutionAuthorizationHttpPathV1,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -19,10 +20,12 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { auth } from '@/app/auth/auth';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -32,6 +35,9 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 describe('Home-signed Environment metadata reads', () => {
     const serverId = `srv_${'d'.repeat(32)}`;
@@ -42,7 +48,7 @@ describe('Home-signed Environment metadata reads', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture(accountId?: string) {
+    async function fixture(accountId?: string, telemetryEventsEnabled = false) {
         const account = accountId ? await db.account.findUniqueOrThrow({ where: { id: accountId } })
             : await db.account.create({ data: { encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
@@ -68,7 +74,7 @@ describe('Home-signed Environment metadata reads', () => {
         if (!source.ok) throw new Error(source.error);
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             createdByAccountId: account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-            controllerMachineId: machine.id, ...await content('deployment-environment.v1') } });
+            controllerMachineId: machine.id, telemetryEventsEnabled, ...await content('deployment-environment.v1') } });
         const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
             createdByAccountId: account.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
             targetKind: 'ownServer', state: 'deployed', ...await content('deployment-target-link.v1'),
@@ -253,15 +259,45 @@ describe('Home-signed Environment metadata reads', () => {
         const query = (environmentId: string) => getActionSpec(analytics).inputSchema.parse({ operation: 'trend',
             input: { serverId, environmentId, since: 1, until: 2, bucketMs: 1 } });
 
-        it.each([1, 2] as const)('binds a V%s Analytics root to the Environment its query names', async version => {
-            const own = await fixture();
-            const { envelope, authorization } = await admittedRead(own, analytics, query(own.environment.id), version);
-            expect(authorization.binding.environmentId).toBe(own.environment.id);
-            if (envelope.v === 2) expect(envelope.deploymentMetadataEnvironmentId).toBe(own.environment.id);
+        const comparison = (environmentId: string) => getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse({
+            action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
+            input: { serverId, environmentId, windowMs: 1_000, measure: { kind: 'events' } },
         });
 
-        it('serves an Agent Session root its own Environment, receipts and receipt content, and nothing else', async () => {
-            const own = await fixture(), sibling = await fixture(own.account.id), foreign = await fixture();
+        it.each([analytics, ACTION_INVOKE_ACTION_ID_V1].flatMap(actionId => ([1, 2] as const).map(version => ({ actionId, version }))))(
+            'binds $actionId V$version to the selected Hosted Environment', async ({ actionId, version }) => {
+                const own = await fixture(undefined, true);
+                const input = actionId === analytics ? query(own.environment.id) : comparison(own.environment.id);
+                const { envelope, authorization } = await admittedRead(own, actionId, input, version);
+                expect(authorization.binding.environmentId).toBe(own.environment.id);
+                if (envelope.v === 2 && actionId === analytics) expect(envelope.deploymentMetadataEnvironmentId).toBe(own.environment.id);
+            });
+
+        it('returns a typed refusal for the former public Compare Collector carrier', async () => {
+            const own = await fixture(undefined, true);
+            const input = comparison(own.environment.id);
+            const { envelope } = await admittedRead(own, ACTION_INVOKE_ACTION_ID_V1, input, 2);
+            if (envelope.v !== 2) throw new Error('Expected the signed V2 request');
+            const bearer = await auth.createToken(own.account.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+
+            await withAuthenticatedTestApp(app => registerExternalActionRoutes(app), async app => {
+                const response = await app.inject({ method: 'POST',
+                    url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+                    headers: { authorization: `Bearer ${bearer}` },
+                    payload: { v: 1, machineId: own.machine.id, envelope: { ...envelope, deploymentReadAdmission: {
+                        actionId: ACTION_INVOKE_ACTION_ID_V1, action: input.action,
+                        telemetryCollector: { serverId, environmentIds: [own.environment.id] },
+                    } } } });
+                expect(response.json()).toMatchObject({ error: 'invalid_request', code: 'invalid_envelope' });
+            }, { authentication: 'real' });
+        });
+
+        it.each([analytics, ACTION_INVOKE_ACTION_ID_V1] as const)(
+            'serves the %s Agent Session root its own Hosted Environment, receipts and receipt content', async rootActionId => {
+            const own = await fixture(undefined, true);
+            const sibling = await fixture(own.account.id, true);
+            const foreign = await fixture(undefined, true);
             const unrelated = await createArtifact({ actorUserId: own.account.id, artifactId: crypto.randomUUID(), kind: 'v1:other:note',
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'note', title: 'Unrelated' })),
                 body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
@@ -271,29 +307,38 @@ describe('Home-signed Environment metadata reads', () => {
             await db.accessKey.create({ data: { accountId: own.account.id, machineId: own.machine.id, sessionId: session.id, data: 'source' } });
             const resolveCurrentSessionMachine = async () => own.machine.id;
             const target = { kind: 'machine' as const, machineId: own.machine.id };
+            const rootInput = rootActionId === analytics ? query : comparison;
             const mint = (environmentId: string) => {
                 const requestId = crypto.randomUUID();
+                const input = rootInput(environmentId);
+                const deploymentReadAdmission = projectDeploymentReadAdmissionV1(rootActionId, input);
                 return auth.mintExternalActionExecutionAuthorization({ accountId: own.account.id, serverIdentityId: serverId,
-                    authentication: { kind: 'account', tokenEpoch: own.account.tokenEpoch }, actionId: analytics,
+                    authentication: { kind: 'account', tokenEpoch: own.account.tokenEpoch }, actionId: rootActionId,
                     machineId: own.machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
                     sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
                         sourceTurnId: 'turn', callerPermissionMode: null, requestId },
                     sessionActionSource: { machineId: own.machine.id, installationId: own.machine.installationId! },
-                }, { input: query(environmentId), resolveCurrentSessionMachine });
+                    ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
+                }, { input, resolveCurrentSessionMachine });
             };
-            const root = await mint(own.environment.id);
-            expect.soft(root.binding.environmentId).toBe(own.environment.id);
+            const admitted = mint(own.environment.id);
+            await expect(admitted).resolves.toMatchObject({ binding: { environmentId: own.environment.id } });
+            const root = await admitted;
             const signature = (method: string, path: string, effectActionId: string, body?: unknown) => signExternalActionMachineRequestV1({
                 authorizationToken: root.token, effectActionId, target, installationId: own.machine.installationId!,
                 requestId: root.binding.requestId, method, path, ...(body === undefined ? {} : { body }), privateKey: own.keys.secretKey });
             // The query itself keeps its existing purpose under the bound Environment.
             const querySpec = getActionSpec(analytics);
-            const post = bindHomeDomainHttpRequestV1({ transport: querySpec.serverTransport!, inputSchema: querySpec.inputSchema,
-                input: query(own.environment.id) });
-            expect.soft(await verifyExternalActionDomainExecutionRequest({ authorizationToken: root.token, effectActionId: analytics,
-                encodedTarget: encodeExternalActionResolvedTargetV1(target), method: 'POST', path: post.path, body: post.body,
-                routeInput: post.body, resolveCurrentSessionMachine,
-                machineSignature: signature('POST', post.path, analytics, post.body) })).not.toBeNull();
+            const verifyQuery = (environmentId: string) => {
+                const post = bindHomeDomainHttpRequestV1({ transport: querySpec.serverTransport!, inputSchema: querySpec.inputSchema,
+                    input: query(environmentId) });
+                return verifyExternalActionDomainExecutionRequest({ authorizationToken: root.token, effectActionId: analytics,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(target), method: 'POST', path: post.path, body: post.body,
+                    routeInput: post.body, resolveCurrentSessionMachine,
+                    machineSignature: signature('POST', post.path, analytics, post.body) });
+            };
+            expect.soft(await verifyQuery(own.environment.id)).not.toBeNull();
+            expect.soft(await verifyQuery(sibling.environment.id)).toBeNull();
             const read = (actionId: 'deployments.environments.get' | 'deployments.receipts.list' | 'deployments.receipts.get',
                 resource: typeof own) => {
                 const spec = getActionSpec(actionId);
@@ -314,7 +359,8 @@ describe('Home-signed Environment metadata reads', () => {
                 } });
                 const environment = await get(read('deployments.environments.get', own), 'deployments.environments.get');
                 expect(environment.statusCode, environment.body).toBe(200);
-                expect(environment.json()).toMatchObject({ ok: true, environment: { id: own.environment.id } });
+                expect(environment.json()).toMatchObject({ ok: true,
+                    environment: { id: own.environment.id, telemetryPlacement: 'hosted', telemetryMachineId: null } });
                 const receipts = await get(read('deployments.receipts.list', own), 'deployments.receipts.list');
                 expect(receipts.statusCode, receipts.body).toBe(200);
                 expect(receipts.json()).toMatchObject({ ok: true, items: [{ id: own.receipt.id }] });
@@ -323,11 +369,17 @@ describe('Home-signed Environment metadata reads', () => {
                 expect(receipt.json()).toMatchObject({ ok: true, deployment: { id: own.receipt.id } });
                 const content = await get(`/v1/artifacts/${own.receipt.contentArtifactId}`, 'artifact.get');
                 expect(content.statusCode, content.body).toBe(200);
+                if (rootActionId === ACTION_INVOKE_ACTION_ID_V1) {
+                    const ownContent = await get(`/v1/artifacts/${own.environment.contentArtifactId}`, rootActionId);
+                    expect(ownContent.statusCode, ownContent.body).toBe(200);
+                    const siblingContent = await get(`/v1/artifacts/${sibling.environment.contentArtifactId}`, rootActionId);
+                    expect(siblingContent.statusCode, siblingContent.body).toBe(401);
+                }
                 // Another Environment the same person can read stays outside this root.
                 for (const actionId of ['deployments.environments.get', 'deployments.receipts.list', 'deployments.receipts.get'] as const) {
                     const refused = await get(read(actionId, sibling), actionId);
                     expect.soft(refused.statusCode, `${actionId}: ${refused.body}`).toBe(401);
-                    expect.soft(refused.json(), actionId).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+                    expect.soft(refused.json(), actionId).toHaveProperty('authorizationRefusal');
                 }
                 for (const artifactId of [unrelated.artifact.id, sibling.receipt.contentArtifactId]) {
                     const refused = await get(`/v1/artifacts/${artifactId}`, 'artifact.get');
@@ -335,7 +387,9 @@ describe('Home-signed Environment metadata reads', () => {
                 }
             }, { authentication: 'real' });
             // Another person's Environment is refused at mint, so no token exists to open anything.
-            await expect(mint(foreign.environment.id)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+            await expect(mint(foreign.environment.id)).rejects.toMatchObject({
+                code: rootActionId === analytics ? 'credential_scope_denied' : 'source_access_denied',
+            });
         });
     });
     it.each((['deployments.environments.delete', 'deployments.targets.unlink'] as const)

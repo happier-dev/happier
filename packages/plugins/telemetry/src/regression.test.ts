@@ -2,6 +2,7 @@ import { Session } from 'node:inspector/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
 import { captureMigrations } from './store/capture.js';
@@ -13,6 +14,7 @@ import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
 import { SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 
+const collectorCompare = databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1);
 const oldLabel = { kind: 'repository', sha: 'a'.repeat(40) } as const;
 const liveLabel = { kind: 'repository', sha: 'b'.repeat(40) } as const;
 
@@ -168,8 +170,8 @@ describe('retained regression Actions', () => {
                 { id: 'cost-after', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 2500, serviceName: 'checkout',
                     serviceVersion: 'live', genAi: { ...genAi, tokens: doubled, tokenCategories: doubled } },
             ]);
-            const compare = (environmentId = 'env') => host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId,
-                serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } });
+            const compare = (environmentId = 'env') => host.invokeAction(collectorCompare, { serverId: 'home', environmentId,
+                serviceName: 'checkout', windowMs: 1000, measure: { kind: 'spend', costMode: 'api_equivalent' } }, { surface: 'plugin' });
             await expect(compare('')).rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
             expect(admissions).toBe(0);
             const comparison = compare();
@@ -272,7 +274,7 @@ describe('retained regression Actions', () => {
             ]);
             fixture.statements.length = 0;
             const compare = (measure: TelemetryKeyFlowMeasureV1 = { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' }) =>
-                host.invokeAction('capture/regressions/compare', { serverId: 'home', environmentId: 'env', serviceName: 'checkout', windowMs, measure });
+                host.invokeAction(collectorCompare, { serverId: 'home', environmentId: 'env', serviceName: 'checkout', windowMs, measure }, { surface: 'plugin' });
             expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'live', previousDeploymentId: 'old',
                 before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
                 after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } },
@@ -290,10 +292,10 @@ describe('retained regression Actions', () => {
                     dimensions: { 'http.request.method': 'POST', 'http.route': '/checkout', 'http.response.status_code': 500 },
                 } },
             ]);
-            expect.soft(await host.invokeAction('capture/regressions/compare', {
+            expect.soft(await host.invokeAction(collectorCompare, {
                 serverId: 'home', environmentId: 'env', serviceName: 'billing', windowMs,
                 measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'errorRate' },
-            })).toMatchObject({ status: 'comparable', change: 1, changePercent: null, changePercentUnavailableReason: 'zero_baseline',
+            }, { surface: 'plugin' })).toMatchObject({ status: 'comparable', change: 1, changePercent: null, changePercentUnavailableReason: 'zero_baseline',
                 before: { measurements: { value: 0 } }, after: { measurements: { value: 1 } } });
             historyPages.length = 0;
             calls.length = 0;

@@ -28,7 +28,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import { TelemetryCard } from '../TelemetryCard';
-import { telemetryCaptureFailure } from '../telemetryCaptureReads';
+import { telemetryCaptureFailure, telemetryCompareRecoveryReason } from '../telemetryCaptureReads';
 import {
   PRODUCT_BREAKDOWN_CARDS,
   ProductBreakdownCard,
@@ -732,6 +732,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               kind="unavailable"
               size="line"
               title={t('deploymentTelemetry.product.unavailable')}
+              reason={telemetryCompareRecoveryReason(impactState.code)}
               diagnosticCode={impactState.code}
               action={{
                 label: t('deploymentTelemetry.product.impact.backToTrend'),
