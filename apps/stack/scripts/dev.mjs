@@ -1187,7 +1187,10 @@ async function main() {
     debounceMs: 500,
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
-    ...(committedWorktree ? { readSourceRevision: async () => ({ rev: await readCommittedHead(repoDir), overlay: [] }) } : {}),
+    ...(committedWorktree ? {
+      readSourceRevision: async () => ({ rev: await readCommittedHead(repoDir), overlay: [] }),
+      onActiveRefresh: activeRefresh => recordStackRuntimeUpdate(runtimeStatePath, { activeRefresh }),
+    } : {}),
     logger: console,
   });
   if (reloadWatcher) watchers.push(reloadWatcher);
@@ -1203,6 +1206,7 @@ async function main() {
     if (!followCommittedRuntime) console.warn('[local] committed mode with --no-watch: server and daemon refresh on explicit restart');
     watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
       requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
+      readActiveRefresh: followCommittedRuntime ? reloadWatcher?.readActiveRefresh : undefined,
       isShuttingDown: () => shuttingDown }));
   }
   if (!watchEnabled && !followCommittedRuntime && reloadWatcher) {

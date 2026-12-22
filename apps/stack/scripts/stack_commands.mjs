@@ -1809,6 +1809,10 @@ async function cmdInfo({ rootDir, argv }) {
       console.log(`  ${target}: ${preparation.phase}${preparation.component ? ` (${preparation.component})` : ''}`);
     }
   }
+  if (out.runtime?.activeRefresh) {
+    const { component, phase, generation, revision, since } = out.runtime.activeRefresh;
+    console.log(`- active refresh: generation ${generation} ${revision} ${component} ${phase} since ${since}`);
+  }
   if (out.runtime?.sourceReload) {
     const reload = out.runtime.sourceReload;
     if (reload.status) console.log(`- source reload: ${reload.status}${reload.sourceTimes ? ` ${formatSourceRuntimeSourceTimes(reload.sourceTimes)}` : ''}${formatSourceReloadRefusal(reload)}${reload.message ? `\n${reload.message}` : ''}`);

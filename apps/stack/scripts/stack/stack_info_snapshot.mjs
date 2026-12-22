@@ -667,6 +667,7 @@ export async function readStackInfoSnapshot({
       // live = hot-reloads the shared checkout; committed = revision tree following HEAD.
       sourceMode: isCommittedSourceMode(stackEnv) ? 'committed' : runtimeMode === 'source' ? 'live' : null,
       committedHead: runtimeState?.committedHead ?? null,
+      activeRefresh: ownerAlive ? runtimeState?.activeRefresh ?? null : null,
       activeSnapshotId: runtimeInspection.activeSnapshotId,
       selectedSnapshotId,
       selectedProducerStackName: runtimeInspection.producerStackName,

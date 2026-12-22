@@ -339,6 +339,7 @@ export function startDevReloadCoordinator(
     ignorePath = isDevRuntimeReloadIgnoredPath,
     isShuttingDown,
     readSourceRevision,
+    onActiveRefresh,
     logger = console,
   } = {},
   {
@@ -359,6 +360,16 @@ export function startDevReloadCoordinator(
     normalizedDescriptors.flatMap((descriptor) => descriptor.paths).filter(Boolean).map((p) => resolve(p)),
   ));
   if (!watchPaths.length) return null;
+  let activeRefresh = null;
+  const projectActiveRefresh = async (value) => {
+    activeRefresh = value;
+    try { await onActiveRefresh(value); }
+    catch (error) { logger.error?.('[local] watch: could not record active refresh', formatError(error)); }
+  };
+  const projectPhase = (context, component, phase) => projectActiveRefresh({
+    generation: context.generation, revision: context.sourceRevision?.rev ?? null,
+    component, phase, since: new Date().toISOString(),
+  });
   const descriptorIdsByWatchPath = new Map();
   const generationInvalidatingWatchPaths = new Set();
   for (const descriptor of normalizedDescriptors) {
@@ -748,6 +759,7 @@ export function startDevReloadCoordinator(
       const targetContext = contextForTarget(target);
       let buildResult;
       try {
+        if (onActiveRefresh) await projectPhase(context, target, 'preparing');
         buildResult = await executor?.build?.(targetContext);
       } catch (error) {
         if (closed || isShuttingDown?.()) return;
@@ -780,6 +792,7 @@ export function startDevReloadCoordinator(
 
       if (buildResult?.skipped !== true) {
         try {
+          if (onActiveRefresh && executor?.restart) await projectPhase(context, target, 'replacing');
           const result = await executor?.restart?.({
             ...targetContext,
             allowSupersededActivation: mayActivateSuperseded,
@@ -853,7 +866,8 @@ export function startDevReloadCoordinator(
         do {
           pending = false;
           pendingNamedChangeTargets.clear();
-          await runCycle();
+          try { await runCycle(); }
+          finally { if (activeRefresh) await projectActiveRefresh(null); }
         } while (pending && !closed && !isShuttingDown?.());
       } catch (error) {
         logger.error?.('[local] watch: unexpected reload coordinator error (continuing):');
@@ -926,6 +940,7 @@ export function startDevReloadCoordinator(
   }
   return {
     ...watcher,
+    readActiveRefresh: () => activeRefresh,
     requestReconcile() {
       if (closed || isShuttingDown?.()) return;
       // Committed checkout writes may have no native observations. Reconcile

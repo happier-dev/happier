@@ -14,6 +14,7 @@ import { resolveHeadReflogPath } from '../../build/source_revision.mjs';
 import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
+import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
 import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, readCommittedHead, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -427,6 +428,9 @@ test('repo-dev follows published commits during a pending runtime build and coal
   await git('update-ref', '--create-reflog', ref, incumbent);
   await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
   const worktree = await prepareCommittedStackWorktree({ worktreeDir, logger: quiet });
+  const runtimeStatePath = sandbox.path('runtime.json');
+  const board = sandbox.path('board.md');
+  await writeFile(board, '# Board\n');
   const held = deferred();
   const builds = [];
   let active = incumbent;
@@ -434,6 +438,8 @@ test('repo-dev follows published commits during a pending runtime build and coal
   const failures = [];
   const reloadWatcher = startDevReloadCoordinator({
     observeChanges: false,
+    readSourceRevision: async () => ({ rev: await readCommittedHead(worktreeDir) }),
+    onActiveRefresh: activeRefresh => recordStackRuntimeUpdate(runtimeStatePath, { activeRefresh }),
     descriptors: [{ id: 'source-producer:revision', target: 'server', paths: [await resolveHeadReflogPath(worktreeDir)] }],
     executors: [{ target: 'server',
       async build() {
@@ -449,18 +455,29 @@ test('repo-dev follows published commits during a pending runtime build and coal
     logger: { ...quiet, error(message) { failures.push(message); } },
   });
   const follower = await startCommittedStackFollower({ worktree, stackName: 'repo-dev-a1cc5e0671',
-    requestRuntimeReconcile: reloadWatcher.requestReconcile, logger: quiet });
+    runtimeStatePath, env: { HAPPIER_STACK_BOARD: board },
+    readActiveRefresh: reloadWatcher.readActiveRefresh, requestRuntimeReconcile: reloadWatcher.requestReconcile, logger: quiet });
+  const readRefresh = async () => JSON.parse(await readFile(runtimeStatePath, 'utf8')).activeRefresh;
+  const readBoard = () => readFile(board, 'utf8');
   try {
     await git('update-ref', ref, first, incumbent);
     await waitFor(() => builds.includes(first), 'first runtime build');
+    const refresh = await readRefresh();
+    assert.deepEqual({ ...refresh, since: undefined }, {
+      revision: first, generation: 1, component: 'server', phase: 'preparing', since: undefined,
+    });
+    assert.ok(Number.isFinite(Date.parse(refresh.since)));
     await git('update-ref', ref, middle, first);
+    await waitFor(async () => (await readBoard()).includes('refresh is behind HEAD'), 'board notice of the pending refresh');
     await git('update-ref', ref, latest, middle);
     await waitFor(async () => await readCommittedHead(worktreeDir) === latest, 'checkout to reach latest HEAD while the first build waits');
     assert.equal(active, incumbent);
     assert.deepEqual(builds, [first], 'one runtime build can be in flight');
     held.resolve();
     await waitFor(() => active === latest, 'trailing activation after a typed build refusal');
+    await waitFor(async () => (await readRefresh()) === null, 'active refresh to clear after settlement');
     assert.deepEqual(builds, [first, latest]);
+    assert.equal((await readBoard()).match(/refresh is behind HEAD/g)?.length, 1, 'one board notice for both later checkout moves');
     assert.ok(failures.some(message => message.includes('code="HSTACK_DISK_UNAVAILABLE"')));
   } finally {
     held.resolve();
