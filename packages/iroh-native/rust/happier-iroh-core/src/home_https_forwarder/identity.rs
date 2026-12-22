@@ -26,9 +26,6 @@ pub fn client_config(
     }
     let key = PlatformKey { algorithm, schemes, sign };
     let certificate = CertifiedKey::new(chain, Arc::new(key));
-    #[cfg(target_os = "ios")]
-    let provider = rustls::crypto::ring::default_provider();
-    #[cfg(not(target_os = "ios"))]
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()?
@@ -86,5 +83,31 @@ fn supported_algorithm(scheme: SignatureScheme) -> Option<SignatureAlgorithm> {
         RSA_PSS_SHA256 | RSA_PSS_SHA384 | RSA_PSS_SHA512 => Some(SignatureAlgorithm::RSA),
         ECDSA_NISTP256_SHA256 | ECDSA_NISTP384_SHA384 | ECDSA_NISTP521_SHA512 => Some(SignatureAlgorithm::ECDSA),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_the_native_aws_lc_key_exchange_configuration() {
+        let config = client_config(
+            vec![CertificateDer::from(vec![0])],
+            &[u16::from(SignatureScheme::ECDSA_NISTP256_SHA256)],
+            Arc::new(|_, _| None),
+        )
+        .unwrap();
+        let groups = |provider: &rustls::crypto::CryptoProvider| {
+            provider
+                .kx_groups
+                .iter()
+                .map(|group| group.name())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            groups(config.crypto_provider()),
+            groups(&rustls::crypto::aws_lc_rs::default_provider()),
+        );
     }
 }
