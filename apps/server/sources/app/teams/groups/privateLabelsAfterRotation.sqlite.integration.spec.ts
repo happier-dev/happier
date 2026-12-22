@@ -30,10 +30,12 @@ describe('directory-written Team Group labels after rotation', () => {
 
     it('delivers Directory Group labels to ready Team members while another member is waiting', async () => {
         const author = await createRotatedE2eeAccount({ seed: 58 });
+        const member = await createRotatedE2eeAccount({ seed: 59 });
         const waiting = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const team = await db.team.create({ data: { name: 'Mixed Directory' } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: author.accountId, role: 'owner' },
+            { teamId: team.id, accountId: member.accountId, role: 'member' },
             { teamId: team.id, accountId: waiting.id, role: 'member' },
         ] });
         const groupId = 'mixed-directory-group';
@@ -48,22 +50,25 @@ describe('directory-written Team Group labels after rotation', () => {
         expect(renamed.kind).toBe('ready');
         if (renamed.kind !== 'ready') throw new Error('Expected the renamed Directory Group label');
 
+        const kem = await loadXWingDraft11();
         for (const [result, value] of [[initial, 'Initial label'], [renamed, 'Renamed label']] as const) {
-            const projection = projectTeamGroupNameForRecipient({
-                serialized: result.serialized, recipientAccountId: author.accountId,
-            });
-            if (projection.kind !== 'available' || !projection.label.recipientEnvelope) {
-                throw new Error('Expected the ready member to receive the label');
+            for (const recipient of [author, member]) {
+                const projection = projectTeamGroupNameForRecipient({
+                    serialized: result.serialized, recipientAccountId: recipient.accountId,
+                });
+                if (projection.kind !== 'available' || !projection.label.recipientEnvelope) {
+                    throw new Error('Expected the author and ready member to receive the label');
+                }
+                const dataKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(projection.label.recipientEnvelope.encryptedDataKey),
+                    recipient: recipient.currentRecipient, purpose: 'private-label', kem,
+                });
+                if (!dataKey) throw new Error('Expected the author and ready member to open the label key');
+                expect(openPrivateLabelV1({
+                    binding: { entity: 'team_group', field: 'name', id: groupId },
+                    label: projection.label, dataKey, readPolicy: { kind: 'team-resource' },
+                })).toBe(value);
             }
-            const dataKey = openEncryptedDataKeyEnvelopeV1({
-                envelope: decodeBase64(projection.label.recipientEnvelope.encryptedDataKey),
-                recipient: author.currentRecipient, purpose: 'private-label', kem: await loadXWingDraft11(),
-            });
-            if (!dataKey) throw new Error('Expected the ready member to open the label key');
-            expect(openPrivateLabelV1({
-                binding: { entity: 'team_group', field: 'name', id: groupId },
-                label: projection.label, dataKey, readPolicy: { kind: 'team-resource' },
-            })).toBe(value);
             expect(projectTeamGroupNameForRecipient({ serialized: result.serialized, recipientAccountId: waiting.id }))
                 .toMatchObject({ kind: 'available', label: { recipientEnvelope: null } });
         }
