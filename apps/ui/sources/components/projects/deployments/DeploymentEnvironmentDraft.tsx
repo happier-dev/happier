@@ -2819,6 +2819,11 @@ export const DeploymentEnvironmentDraft = React.memo(
         {placeMachine ? null : hostNeedsSetupLine}
         {hostBlocks}
         {extraGroups}
+        {catalogTemplate?.firstRunSetup ? (
+          <AttentionBanner testID="project-deployments.draft.firstRunWarning"
+            title={t('capabilities.store.appPage.firstRunWarningTitle')}
+            description={t('capabilities.store.appPage.firstRunWarningBody')} />
+        ) : null}
         {stepResult}
         {platformNotice}
         {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}

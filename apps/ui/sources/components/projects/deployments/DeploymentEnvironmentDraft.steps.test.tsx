@@ -340,13 +340,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
 
   it.each([
     { label: 'no domains', domains: [] },
+    { label: 'first administrator', domains: [], firstRun: true },
     { label: 'required domain', domains: [{ key: 'web', service: 'app', containerPort: 20128, protocol: 'http', required: true }] },
     { label: 'Machine review', domains: [], machineReview: true },
     { label: 'Umami with required variables', domains: [], umami: true },
   ] as const)('a catalog app carries its exact pin and required choices through Setup’s one press ($label)', async (testCase) => {
     const umami = 'umami' in testCase ? await readUmamiTemplate() : null;
     const domains = umami?.template.domains ?? testCase.domains;
-    const title = umami ? 'Umami' : 'Plausible';
+    const expectsFirstRun = 'firstRun' in testCase;
+    const title = umami ? 'Umami' : expectsFirstRun ? 'First-run monitor' : 'Plausible';
     const serverId = await homes.addHome({ name: 'Deploy catalog', serverUrl: 'https://draft-steps-catalog.test', accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -355,9 +357,16 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const frames: DeploymentDraftFrame[] = [];
     const machineReview = 'machineReview' in testCase;
     const reviewDigest = 'R'.repeat(43);
-    const templateRef = umami?.templateRef
-      ?? { sourceId: 'apps', itemId: 'plausible', version: '2.1.0', ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } };
-    const catalogApp = { templateRef, title, template: umami?.template ?? catalogTemplate(title, [...domains]) };
+    const { readHappierAppCatalogItemV1 } = await import('@happier-dev/protocol/registries/formats/happierAppCatalog');
+    const { readStoreAppTemplate } = await import('@/components/store/presets/storePresetDoor');
+    const catalogEntry = readStoreAppTemplate(readHappierAppCatalogItemV1({
+      sourceId: 'apps', fetchedAt: 1, itemId: 'plausible',
+      catalog: { schemaVersion: 1, apps: [{ itemId: 'plausible', app: { ...catalogTemplate(title, [...domains]),
+        ...(expectsFirstRun ? { firstRunSetup: true } : {}) } }] },
+    }));
+    if (!catalogEntry) throw new Error('Expected the exact ready Store app');
+    const templateRef = umami?.templateRef ?? catalogEntry.templateRef;
+    const catalogApp = { templateRef, title, template: umami?.template ?? catalogEntry.app };
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
@@ -401,6 +410,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
       await settle(() => expect(frame().step).toBe('configure'));
+      expect(authored).toEqual([]);
+      expect(deployed).toEqual([]);
+      expect(Boolean(screen.findByTestId('project-deployments.draft.firstRunWarning')),
+        'catalog Setup discloses first-admin setup before Create').toBe(expectsFirstRun);
       // Under deploy-flow-final-1203, a catalog app with domains renders them above the Release on connector;
       // one with no domains omits the empty code section so the Release on connector opens flush at the top.
       expect(screen.findByTestId('project-deployments.draft.catalogApp')).toBeNull();
