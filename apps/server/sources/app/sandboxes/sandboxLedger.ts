@@ -38,6 +38,12 @@ const hostedComputeSizeToTier = {
     xlarge: '16vcpu_32gb',
 } as const satisfies Record<keyof typeof HOSTED_COMPUTE_SIZES, SandboxResourceTier>;
 
+/** The tier whose size exactly matches a provider resource, or undefined when none does. */
+export function findSandboxResourceTierForSize(size: Readonly<{ cpuCores: number; memoryMB: number }>): SandboxResourceTier | undefined {
+    return (Object.keys(resourceSizes) as SandboxResourceTier[]).find(tier =>
+        resourceSizes[tier].cpuCores === size.cpuCores && resourceSizes[tier].memoryGb * 1024 === size.memoryMB);
+}
+
 export function resolveSandboxResourceTier(candidate: unknown): SandboxResourceTier {
     if (typeof candidate !== 'string') throw new SandboxCreditError('lease_unavailable');
     if (Object.hasOwn(resourceSizes, candidate)) return candidate as SandboxResourceTier;

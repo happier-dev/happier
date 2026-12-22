@@ -13,6 +13,9 @@ const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
 const launch = { templateId: 'base', timeoutSeconds: 300 };
 const name = 'happier-prepared-operation-one';
 const operation = { name, launch, templateId: 'template-one', buildId: 'build-one' };
+// Preparation builds at the default small tier (2 vCPU / 4 GB) and records it on the prepared launch.
+const preparedLaunch = { ...launch, size: 'small' as const };
+const prepared = { ...operation, launch: preparedLaunch };
 const reference = <T>(value: T) => ({ contributionRef: provider, schemaVersion: 1, value });
 const input = { operationId: 'operation-one', input: {
   launch: { provider, schemaVersion: 1, choices: launch },
@@ -94,9 +97,9 @@ describe('E2B native preparation through admitted public Actions', () => {
       expect(await kit.invokeAction('options', {}, { surface: 'plugin' })).toMatchObject({ dimensions: { image: [{ nativeFacts: {
         preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' },
       } }] } });
-      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toEqual({ kind: 'pending', nativeOperationRef: reference(operation) });
+      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toEqual({ kind: 'pending', nativeOperationRef: reference(prepared) });
       expect(v.calls.filter(call => call.method === 'POST')).toEqual([
-        { path: '/v3/templates', method: 'POST', body: { name } },
+        { path: '/v3/templates', method: 'POST', body: { name, cpuCount: 2, memoryMB: 4096 } },
         { path: '/v2/templates/template-one/builds/build-one', method: 'POST', body: {
           fromTemplate: 'base', steps: [
             { type: 'COPY', args: ['.', expect.any(String), 'root', ''],
@@ -121,10 +124,21 @@ describe('E2B native preparation through admitted public Actions', () => {
       expect(started).not.toContain(input.input.setupScript);
       expect(started).not.toContain('private-api-key');
       v.setState('ready');
-      expect(await kit.invokeAction('prepare-inspect', { nativeOperation: reference(operation) }, { surface: 'plugin' }))
+      expect(await kit.invokeAction('prepare-inspect', { nativeOperation: reference(prepared) }, { surface: 'plugin' }))
         .toEqual({ kind: 'ready', artifact: reference({ name, templateId: operation.templateId, buildId: operation.buildId,
-          launch: { ...launch, templateId: operation.templateId } }) });
+          launch: { ...preparedLaunch, templateId: operation.templateId } }) });
       expect(MACHINE_PROVISIONER.preparation?.artifactLaunchPath).toBe('launch');
+    } finally { await kit.dispose(); }
+  });
+
+  it('builds the template at the operator-chosen hosted size and reports that size', async () => {
+    const v = vendor();
+    const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
+    try {
+      const large = { ...launch, size: 'large' as const };
+      await expect(kit.invokeAction('prepare-build', { ...input, input: { ...input.input, launch: { ...input.input.launch, choices: large } } },
+        { surface: 'plugin' })).resolves.toEqual({ kind: 'pending', nativeOperationRef: reference({ ...operation, launch: large }) });
+      expect(v.calls.find(call => call.path === '/v3/templates')?.body).toEqual({ name, cpuCount: 8, memoryMB: 16384 });
     } finally { await kit.dispose(); }
   });
 
@@ -149,7 +163,7 @@ describe('E2B native preparation through admitted public Actions', () => {
       if (lost === 'start') v.setState('ready');
       const recovered = await kit.invokeAction('prepare-inspect', { operationId: input.operationId, launch }, { surface: 'plugin' });
       expect(recovered).toMatchObject(lost === 'start' ? { kind: 'ready', artifact: { value: { templateId: operation.templateId } } }
-        : { kind: 'failed', code: 'e2b_template_build_not_started', nativeOperationRef: reference(operation) });
+        : { kind: 'failed', code: 'e2b_template_build_not_started', nativeOperationRef: reference(prepared) });
       expect(v.calls.filter(call => call.method === 'POST')).toHaveLength(posts);
       expect(v.calls.some(call => call.path === '/templates/aliases/' + name)).toBe(true);
       expect(v.calls.some(call => call.path.startsWith('/v2/templates?') || call.path === '/v2/templates')).toBe(false);
@@ -169,7 +183,7 @@ describe('E2B native preparation through admitted public Actions', () => {
         ...input.input, setupScript,
         cli: { ...input.input.cli, binaryPath, files: [], installScript: 'touch ' + quote(binaryPath) + '\nchmod +x ' + quote(binaryPath) },
       } }, { surface: 'plugin' }))
-        .toEqual({ kind: 'pending', nativeOperationRef: reference(operation) });
+        .toEqual({ kind: 'pending', nativeOperationRef: reference(prepared) });
       expect(JSON.stringify(v.calls.at(-1)?.body)).not.toContain('large-setup-marker');
       expect(v.uploads).toHaveLength(1);
       const archive = join(dir, 'context.tar');
@@ -203,8 +217,8 @@ describe('E2B native preparation through admitted public Actions', () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
     try {
       expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }))
-        .toEqual({ kind: 'unknown', code: 'e2b_http_400', nativeOperationRef: reference(operation) });
-      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: reference(operation) }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+        .toEqual({ kind: 'unknown', code: 'e2b_http_400', nativeOperationRef: reference(prepared) });
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: reference(prepared) }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
     } finally { await kit.dispose(); }
   });
 
@@ -213,7 +227,7 @@ describe('E2B native preparation through admitted public Actions', () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
     try {
       expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toEqual({ kind: 'refused', code: 'e2b_http_401' });
-      expect(v.calls).toEqual([{ path: '/v3/templates', method: 'POST', body: { name } }]);
+      expect(v.calls).toEqual([{ path: '/v3/templates', method: 'POST', body: { name, cpuCount: 2, memoryMB: 4096 } }]);
     } finally { await kit.dispose(); }
   });
 
