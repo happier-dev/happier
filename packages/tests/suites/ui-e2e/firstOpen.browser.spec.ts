@@ -24,6 +24,7 @@ import { createMachineInstallationIdentityFixture, registerMachineIdentity } fro
 import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import tweetnacl from 'tweetnacl';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionTurnMutationV1Schema } from '@happier-dev/protocol';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -47,7 +48,7 @@ import { parseTerminalConnectLinkV4Parameters } from '@happier-dev/protocol/auth
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { ensureQaUiUrlHasHmrDisabled, resolveQaUiUrl } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
+import { firstOpenAppUrl, requireFirstOpenFixtureHome, resolveFirstOpenExternalUrls, resolveFirstOpenFixtureTarget } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
@@ -84,22 +85,22 @@ test.describe.configure({ timeout: 120_000 });
 let server: StartedServer | undefined;
 let ui: StartedUiWeb | undefined;
 let uiBaseUrl: string;
-const liveStack = Boolean(process.env.HAPPIER_QA_STACK_RUNTIME_JSON_PATH);
+const target = resolveFirstOpenFixtureTarget(process.env);
+const liveStack = target.kind === 'external';
 
 test.beforeAll(async () => {
-    if (liveStack) {
-        uiBaseUrl = ensureQaUiUrlHasHmrDisabled(resolveQaUiUrl());
-        const serverUrl = new URL(uiBaseUrl).searchParams.get('server');
-        if (!serverUrl) throw new Error('First-open QA requires a running Expo web and Home server');
-        const response = await fetch(new URL('/v1/features', serverUrl));
-        const features = await response.json();
-        const advertised = features.capabilities?.server;
+    if (target.kind === 'external') {
+        const { appUrl, homeUrl } = resolveFirstOpenExternalUrls(target);
+        uiBaseUrl = appUrl;
+        const features = await requireFirstOpenFixtureHome(homeUrl);
+        const advertised = features.capabilities.server;
         if (advertised?.canonicalServerUrl) {
-            const url = new URL(uiBaseUrl);
-            url.searchParams.set('server', advertised.canonicalServerUrl);
-            uiBaseUrl = url.href;
+            if (new URL(advertised.canonicalServerUrl).origin !== new URL(homeUrl).origin) {
+                await requireFirstOpenFixtureHome(advertised.canonicalServerUrl);
+            }
+            uiBaseUrl = firstOpenAppUrl(appUrl, '/', advertised.canonicalServerUrl);
         }
-        console.log('First-open Home', response.status, advertised?.webappUrl);
+        console.log('First Open worker Home ready', new URL(uiBaseUrl).searchParams.get('server'));
         return;
     }
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiEnv));
@@ -116,6 +117,11 @@ test.beforeAll(async () => {
             HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '0',
         },
     });
+    await requireFirstOpenFixtureHome(server.baseUrl);
+    if (target.kind === 'shared-expo') {
+        uiBaseUrl = firstOpenAppUrl(target.uiUrl, '/', server.baseUrl);
+        return;
+    }
     ui = await startUiWeb({
         testDir,
         env: { ...uiEnv, EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl },
@@ -132,18 +138,16 @@ test.afterAll(async () => {
 });
 
 async function openApp(page: Page, path = '/') {
-    const url = new URL(path, uiBaseUrl);
-    if (liveStack) {
-        for (const [key, value] of new URL(uiBaseUrl).searchParams) {
-            if (!url.searchParams.has(key)) url.searchParams.set(key, value);
-        }
+    if (target.kind !== 'local') {
         page.on('response', response => {
             if (new URL(response.url()).pathname.endsWith('/index.ts.bundle')) {
                 console.log('First-open bundle', response.status(), response.url());
             }
         });
     }
-    await gotoCommittedWithRetries(page, url.href);
+    await gotoCommittedWithRetries(page, firstOpenAppUrl(
+        uiBaseUrl, path, target.kind === 'shared-expo' ? server?.baseUrl : undefined,
+    ));
 }
 
 async function expectHome(page: Page) {
@@ -1713,6 +1717,174 @@ test.afterEach(async ({ request }) => {
     expect(deleted.status(), 'Disposable Home Account deletion').toBe(200);
     const profile = await request.get(new URL('/v1/account/profile', account.baseUrl).href, { headers });
     expect(profile.status(), 'Deleted Home Account bearer').toBe(401);
+    console.log('FO_QA1_ACCOUNT_ERASURE', { erase: deleted.status(), readback: profile.status() });
+});
+
+function measureTriageTraffic(page: Page, home: string) {
+    const origin = new URL(home).origin;
+    let sent = 0;
+    let received = 0;
+    const methods = new Map<string, number>();
+    page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.origin !== origin || !/^\/v[123]\//.test(url.pathname)) return;
+        const path = /^\/v1\/artifacts\/[0-9a-f-]{36}$/.test(url.pathname)
+            ? '/v1/artifacts/:id' : url.pathname;
+        const key = `${request.method()} ${path}`;
+        methods.set(key, (methods.get(key) ?? 0) + 1);
+    });
+    page.on('websocket', socket => {
+        if (new URL(socket.url()).host !== new URL(home).host) return;
+        socket.on('framesent', () => sent++);
+        socket.on('framereceived', () => received++);
+    });
+    return () => ({ http: Object.fromEntries([...methods].sort()), socketFrames: { sent, received } });
+}
+
+test('firstOpen.07.F3 edits Triage inputs in the signed second client and reopens them', async ({ page, browser }) => {
+    test.setTimeout(300_000);
+    const baseUrl = server?.baseUrl ?? new URL(uiBaseUrl).searchParams.get('server');
+    if (!baseUrl) throw new Error('First Open F3 requires a fixture Home');
+    const home = new URL(baseUrl);
+    const workerTraffic = measureTriageTraffic(page, baseUrl);
+    try {
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await openApp(page);
+        await waitForWelcomeMethods(page);
+        const [signup] = await Promise.all([
+            page.waitForResponse(response => {
+                const url = new URL(response.url());
+                return url.origin === home.origin && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create')
+                    && response.request().method() === 'POST' && response.ok();
+            }),
+            page.getByTestId('welcome-primary-start').click(),
+        ]);
+        const auth: unknown = await signup.json();
+        if (!auth || typeof auth !== 'object' || !('token' in auth) || typeof auth.token !== 'string') {
+            throw new Error('Welcome did not return the disposable F3 Account bearer');
+        }
+        homeJourneyAccount = { baseUrl, token: auth.token };
+        await expectHome(page);
+        const recoveryKey = await revealRecoveryKey(page);
+        const accountId = await readOriginalAccountId(baseUrl, auth.token);
+        const layoutUrl = new URL(`/v1/artifacts/${buildHomeHubArtifactIdV1(accountId)}`, home);
+        const isLayoutWrite = (request: Request) => request.method() === 'POST' && request.url() === layoutUrl.href;
+        await openApp(page);
+        await expectHome(page);
+
+        const section = 'default:happier.triage/latest';
+        const headerId = `home-hub.section.${section}.headerInput`;
+        const header = page.getByTestId(headerId);
+        await expect(header).toContainText('Needs you');
+        await page.getByTestId('home-hub.customize').click();
+        await page.getByTestId('home-hub.customizing.add').click();
+        await page.getByTestId('home-hub.add.search').fill('PRs & Issues');
+        await page.getByTestId('home-hub.add.entry.plugin-happier.triage/latest').click();
+        await page.getByTestId('home-hub.add.detail.field.view.option.1').click();
+        await page.getByTestId('home-hub.add.detail.submit').click();
+        await page.keyboard.press('Escape');
+        await page.getByTestId('home-hub.customizing.done').click();
+        const sibling = page.getByTestId(/^home-hub\.section\..*\.headerInput$/).filter({ hasText: 'By repository' });
+        await expect(sibling).toHaveCount(1);
+        const siblingId = await sibling.getAttribute('data-testid');
+        if (!siblingId || siblingId === headerId) throw new Error('The second Triage placement must have its own identity');
+        await expect(header).toContainText('Needs you');
+
+        await header.press('Enter');
+        const needsYou = page.getByRole('menuitemradio', { name: 'Needs you' });
+        const byRepository = page.getByRole('menuitemradio', { name: 'By repository' });
+        await expect(needsYou).toHaveAttribute('aria-checked', 'true');
+        await expect(byRepository).toHaveAttribute('aria-checked', 'false');
+        await Promise.all([
+            page.waitForResponse(response => response.ok() && isLayoutWrite(response.request())),
+            byRepository.press('Enter'),
+        ]);
+        await expect(header).toContainText('By repository');
+
+        const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+        try {
+            const second = await context.newPage();
+            const receiverTraffic = measureTriageTraffic(second, baseUrl);
+            try {
+                await openApp(second);
+                await openRecoveryKeyWay(second);
+                await enterRecoveryKey(second, recoveryKey).catch(() => {
+                    throw new Error('F3 Recovery Key sign-in did not open Home on the second client');
+                });
+                const secondHeader = second.getByTestId(headerId);
+                const secondSibling = second.getByTestId(siblingId);
+                await expect(secondHeader).toContainText('By repository');
+                await expect(secondSibling).toContainText('By repository');
+
+                await second.bringToFront();
+                await second.getByTestId(`home-hub.section.${section}.frame`).hover();
+                const triggerId = `home-hub.${section}.menuTrigger`;
+                const trigger = second.getByTestId(triggerId);
+                const editInputs = second.getByTestId('editInputs').and(second.getByRole('button', { name: /Edit inputs/ }));
+                await trigger.click();
+                try {
+                    await expect(editInputs).toBeVisible();
+                } catch (error) {
+                    const state = await second.evaluate((id) => ({
+                        focused: document.hasFocus(),
+                        visibility: document.visibilityState,
+                        expanded: document.querySelector(`[data-testid="${id}"]`)?.getAttribute('aria-expanded'),
+                        visibleActionRows: [...document.querySelectorAll('[role="button"][data-testid]')]
+                            .filter(item => item.getClientRects().length > 0 && !item.closest('[aria-hidden="true"]'))
+                            .map(item => item.getAttribute('data-testid')),
+                    }), triggerId).catch(() => null);
+                    await test.info().attach('second-client-triage-overflow-state', { body: JSON.stringify(state), contentType: 'application/json' });
+                    throw error;
+                }
+                await second.keyboard.press('Escape');
+                await expect(editInputs).toBeHidden();
+                await expect(trigger).toBeFocused();
+                await trigger.click();
+                await editInputs.click();
+
+                const wizard = `home-hub.section.${section}.editInputs`;
+                const view = `${wizard}.field.view`;
+                const submit = second.getByTestId(`${wizard}.submit`);
+                await expect(second.getByTestId(`${view}.option.1`)).toHaveAttribute('aria-checked', 'true');
+                let unchangedWrites = 0;
+                const countUnchanged = (request: Request) => { if (isLayoutWrite(request)) unchangedWrites++; };
+                second.on('request', countUnchanged);
+                try {
+                    await submit.click();
+                    await expect(submit).toBeHidden();
+                    expect(unchangedWrites, 'The second client keeps the existing layout on unchanged submit').toBe(0);
+                } finally {
+                    second.off('request', countUnchanged);
+                }
+
+                await trigger.click();
+                await editInputs.click();
+                await second.getByTestId(`${view}.option.0`).click();
+                await Promise.all([
+                    second.waitForResponse(response => response.ok() && isLayoutWrite(response.request())),
+                    submit.click(),
+                ]);
+                await expect(secondHeader).toContainText('Needs you');
+                await expect(secondSibling).toContainText('By repository');
+                await second.reload({ waitUntil: 'commit' });
+                await expectHome(second);
+                await expect(secondHeader).toContainText('Needs you');
+                await expect(secondSibling).toContainText('By repository');
+
+                await page.reload({ waitUntil: 'commit' });
+                await expectHome(page);
+                await expect(header).toContainText('Needs you');
+                await expect(page.getByTestId(siblingId)).toContainText('By repository');
+                console.log('FO_QA1_TRIAGE_SECOND_CLIENT_PASSED');
+            } finally {
+                console.log('FO_QA1_SECOND_CLIENT_TOTAL', JSON.stringify(receiverTraffic()));
+            }
+        } finally {
+            await context.close();
+        }
+    } finally {
+        console.log('FO_QA1_PRIMARY_CLIENT_TOTAL', JSON.stringify(workerTraffic()));
+    }
 });
 
 test('firstOpen.07 ship journey | default Home, Usage, saved inputs and compact reachability', async ({ page, browser }) => {
@@ -1812,49 +1984,6 @@ test('firstOpen.07 ship journey | default Home, Usage, saved inputs and compact 
     await openApp(page);
     await expectHome(page);
 
-    await test.step('firstOpen.07.F3 | both Triage edits reach another client on reload', async () => {
-        const section = 'default:happier.triage/latest';
-        const frame = page.getByTestId(`home-hub.section.${section}.frame`);
-        const headerId = `home-hub.section.${section}.headerInput`;
-        const header = page.getByTestId(headerId);
-        await expect(header).toContainText('Needs you');
-        await header.press('Enter');
-        const needsYou = page.getByRole('menuitemradio', { name: 'Needs you' });
-        const byRepository = page.getByRole('menuitemradio', { name: 'By repository' });
-        await expect(needsYou).toHaveAttribute('aria-checked', 'true');
-        await expect(byRepository).toHaveAttribute('aria-checked', 'false');
-        await byRepository.press('Enter');
-        await expect(header).toContainText('By repository');
-
-        const auth = await captureAuthBootstrapStorageSnapshot(page);
-        const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-        try {
-            const second = await context.newPage();
-            await installAuthBootstrapStorageSnapshot(second, auth);
-            await openApp(second);
-            await expectHome(second);
-            const secondHeader = second.getByTestId(headerId);
-            await expect(secondHeader).toContainText('By repository');
-            await context.setOffline(true);
-
-            await frame.hover();
-            await page.getByTestId(`home-hub.${section}.menuTrigger`).click();
-            await page.getByRole('menuitem', { name: /Edit inputs/ }).click();
-            const wizard = `home-hub.section.${section}.editInputs`;
-            const view = `${wizard}.field.view`;
-            await expect(page.getByTestId(`${view}.option.1`)).toHaveAttribute('aria-checked', 'true');
-            await page.getByTestId(`${view}.option.0`).click();
-            await page.getByTestId(`${wizard}.submit`).click();
-            await expect(header).toContainText('Needs you');
-
-            await context.setOffline(false);
-            await second.reload({ waitUntil: 'commit' });
-            await expectHome(second);
-            await expect(secondHeader).toContainText('Needs you');
-        } finally {
-            await context.close();
-        }
-    });
     try {
         const customize = page.getByTestId('home-hub.customize');
         await customize.click();
