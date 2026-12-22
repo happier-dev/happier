@@ -9309,6 +9309,14 @@ relay start RPC is unavailable, or when the Home does not support the relay.
 A denied stream does not trigger that fallback. Older clients can continue
 using the V1 watch RPC.
 
+An expanded **More from** viewer selects `vitals.overview_details`, with the
+same Vitals family and Use admission. Its parked V1 counterpart selects
+`view: 'overview_details'`. A prior development daemon lacking this source can
+still serve the base Overview through its original request once it rejects the
+new selector. Older clients continue to request `summary` or `overview`. The
+new selection changes demand only, with the existing optional sample and
+attention fields.
+
 Guard Keep running retains its existing V1 request and response. The current
 development Home admits Use; the daemon still applies the existing Session/PTY
 warning-ownership check. A development Home retaining the prior custodian-only

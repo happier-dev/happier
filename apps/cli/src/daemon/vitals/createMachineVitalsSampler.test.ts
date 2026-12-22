@@ -367,6 +367,35 @@ describe('createMachineVitalsSampler', () => {
         } finally { releaseOverview(); releaseSummary(); await sampler.stop(); }
     });
 
+    it('uses the existing cadence for the inotify census until the expanded Vitals stream stops', async () => {
+        await writeCounters();
+        const reads: MachineVitalsReaderInput[] = [];
+        const sampler = await setup({ readPolicy: policyAtInterval(2_000) }, undefined, input => reads.push(input));
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const retirement = new AbortController();
+        registerMachineVitalsLiveStream({ registry, sampler, signal: retirement.signal, readAttention: () => undefined });
+        const releaseOverview = sampler.demandOverview();
+        try {
+            await sampler.start();
+            const stream = { streamId: 'vitals-details', sourceMachineId: 'machine', targetMachineId: 'machine',
+                streamFamily: MACHINE_VITALS_STREAM_FAMILY };
+            const capture = await createDaemonMachineLiveStreamCaptureAdapter(registry).start({
+                ...stream, caps: {}, startedAtMs: Date.now(), expiresAtMs: Date.now() + 180_000, nowMs: Date.now,
+                startRequest: { ...stream, v: 1, routeKind: 'server_relay', sourceId: MACHINE_VITALS_STREAM_SOURCES.overview_details, caps: {} },
+                offerFrame: () => ({ ok: true }), applyControl: () => ({ ok: true }), emitReceipt: () => {},
+            });
+            expect(capture.ok).toBe(true);
+            if (!capture.ok) throw new Error(capture.reasonCode);
+            try {
+                await vi.advanceTimersByTimeAsync(2_000); await sampler.start();
+            } finally { await capture.session.stop(); }
+            await vi.advanceTimersByTimeAsync(2_000); await sampler.start();
+            expect(reads.map(read => [read.sampledAt - initialTime, read.overviewExtras, read.includeInotify])).toEqual([
+                [0, true, false], [2_000, true, true], [4_000, true, false],
+            ]);
+        } finally { retirement.abort(); releaseOverview(); await sampler.stop(); }
+    });
+
     it('answers immediately and aggregates minutes at the selected 15-second interval while a Live viewer holds demand', async () => {
         await writeCounters();
         const sampler = await setup({ readPolicy: policyAtInterval(15_000) });

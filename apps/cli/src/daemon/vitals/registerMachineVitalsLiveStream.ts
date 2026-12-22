@@ -1,6 +1,6 @@
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
-import { MACHINE_VITALS_STREAM_FAMILY, MACHINE_VITALS_STREAM_SOURCES, type MachineVitalsStreamUpdateV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import { MACHINE_VITALS_STREAM_FAMILY, MACHINE_VITALS_STREAM_SOURCES, MACHINE_VITALS_WATCH_VIEWS, type MachineVitalsStreamUpdateV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 
 import type { MachineLiveStreamCaptureRegistry } from '@/daemon/peer/mediation/stream/captureRegistry';
 import type { MachineVitalsSampler } from './createMachineVitalsSampler';
@@ -14,7 +14,7 @@ export function registerMachineVitalsLiveStream(options: Readonly<{
     signal: AbortSignal;
 }>): void {
     const { registry, sampler } = options;
-    for (const view of ['summary', 'overview'] as const) {
+    for (const view of MACHINE_VITALS_WATCH_VIEWS) {
         registry.register({ sourceId: MACHINE_VITALS_STREAM_SOURCES[view], streamFamily: MACHINE_VITALS_STREAM_FAMILY,
             retirementSignal: options.signal,
             adapter: { async start(input) {
@@ -41,7 +41,7 @@ export function registerMachineVitalsLiveStream(options: Readonly<{
                         cursor = sample.sampledAt;
                     }
                 });
-                const release = view === 'overview' ? sampler.demandOverview() : sampler.demand('summary');
+                const release = view === 'summary' ? sampler.demand('summary') : sampler.demandOverview(view === 'overview_details');
                 return { ok: true, session: { stop() { stopObserving(); release(); } } };
             } },
         });

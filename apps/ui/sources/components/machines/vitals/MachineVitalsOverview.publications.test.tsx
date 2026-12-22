@@ -5,13 +5,15 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { MachineVitalsHistoryGetInputV1Schema, MachineVitalsWatchInputV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import type { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: boundary.push } }).module);
@@ -21,7 +23,12 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 // Only the network boundary is replaced; Actions, projections, hooks and render bodies stay real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
     (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(boundary.rpc));
-installDisconnectedServerSocketBoundary();
+const vitalsMoreHomeUrl = 'https://vitals-more.test';
+installDisconnectedServerSocketBoundary((socket, serverUrl) => {
+    if (serverUrl !== vitalsMoreHomeUrl) return;
+    socket.id = 'vitals-more-viewer';
+    configureConnectedServerSocketBoundary(socket);
+});
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
@@ -40,6 +47,70 @@ afterEach(() => {
     machineProcessesStore.reset();
     boundary.rpc.mockReset();
     boundary.push.mockReset();
+});
+
+it('demands the inotify observation only while More from is open and keeps ordinary Overview live', async () => {
+    const serverId = 'srv_vitals_more';
+    await home.addHome({ name: 'Vitals More Home', serverUrl: vitalsMoreHomeUrl, serverIdentityId: serverId,
+        accountId: 'owner', currentAccount: true });
+    const machine = createMachineFixture({ id: 'machine-more', active: true, activeAt: Date.now(), storageMode: 'plain' });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    const sample = {
+        v: 1, sampledAt: Date.now(), intervalMs: 2_000, cpu: { reported: true, busyPct: 12 },
+        memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+        disk: { reported: false, reason: 'unavailable' }, network: { reported: true, rxBps: 12, txBps: 3 },
+        limits: { files: { used: 20, max: 100 } },
+    };
+    const watches: { view: string; signal?: AbortSignal }[] = [];
+    let sentEstimate = false;
+    boundary.rpc.mockImplementation(async ({ method, payload, signal, onDispatched }: Parameters<typeof machineRpcWithServerScope>[0]) => {
+        // Model a daemon that serves the finite watch but does not support the live relay.
+        if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+            return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+        }
+        if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+            const { view } = MachineVitalsWatchInputV1Schema.parse(payload);
+            watches.push({ view, signal });
+            onDispatched?.();
+            if (view === 'overview_details' && !sentEstimate) {
+                sentEstimate = true;
+                return { changed: true, samples: [{ ...sample, sampledAt: sample.sampledAt + 2_000,
+                    limits: { ...sample.limits, inotify: { used: 128, max: 128 } } }] };
+            }
+            return await new Promise(resolve => {
+                const onAbort = () => resolve({ changed: false });
+                if (signal?.aborted) onAbort();
+                else signal?.addEventListener('abort', onAbort, { once: true });
+            });
+        }
+        if (method === RPC_METHODS.MACHINES_VITALS_GET) return { state: 'reporting', sample,
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        if (method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET) return {
+            range: MachineVitalsHistoryGetInputV1Schema.parse(payload).range,
+            bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 },
+        };
+        throw new Error(`Unexpected Vitals RPC ${method}`);
+    });
+    const key = { serverId, machineId: machine.id, expectedAccountId: 'owner', view: 'overview' as const };
+    await machineResourceStore.read(key);
+    expect(machineResourceStore.getState(key).status).toBe('ready');
+    const screen = await renderScreen(<MachineVitalsOverview serverId={serverId} machine={machine} machineName="Vitals Machine" online />);
+    try {
+        await waitForHomeGovernance(() => expect(watches.at(-1)).toMatchObject({ view: 'overview', signal: { aborted: false } }));
+        expect(watches.some(watch => watch.view === 'overview_details')).toBe(false);
+        expect(screen.findByTestId('machine-vitals-more')).toBeNull();
+        expect(screen.findByTestId('machine-vitals-more-toggle')).not.toBeNull();
+        await screen.pressByTestIdAsync('machine-vitals-more-toggle');
+        await waitForHomeGovernance(() => expect(watches.at(-1)?.view).toBe('overview_details'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-limits')?.props.accessibilityLabel).toContain('≈128'));
+        const detailWatch = watches.at(-1)!;
+        expect(detailWatch.signal?.aborted).toBe(false);
+        await screen.pressByTestIdAsync('machine-vitals-more-toggle');
+        expect(detailWatch.signal?.aborted).toBe(true);
+        await waitForHomeGovernance(() => expect(watches.at(-1)).toMatchObject({ view: 'overview', signal: { aborted: false } }));
+        expect(screen.findByTestId('machine-vitals-more')).toBeNull();
+        expect(screen.findByTestId('machine-vitals-sheet')).not.toBeNull();
+    } finally { await screen.unmount(); }
 });
 
 it('keeps three changing process and storage publications at their leaves while vitals leave the Alerts row untouched', async () => {

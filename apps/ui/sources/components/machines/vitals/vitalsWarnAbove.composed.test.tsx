@@ -544,6 +544,8 @@ describe('retained vitals readings', () => {
       const screen = await renderScreen(
         <MachineMoreFrom
           machineName="laptop"
+          expanded
+          onExpandedChange={() => {}}
           attention={null}
           extras={{
             limits: {

@@ -810,8 +810,10 @@ export function selectMachineVitalsExtras(
         thermal = sample.thermal;
       if (sharedMemory === undefined && sample.sharedMemory !== undefined)
         sharedMemory = sample.sharedMemory;
-      if (limits === undefined && sample.limits !== undefined)
-        limits = sample.limits;
+      if (limits === undefined && sample.limits !== undefined) {
+        const { inotify: _inotify, ...heldLimits } = sample.limits;
+        limits = heldLimits;
+      }
       if (
         gpu !== undefined &&
         battery !== undefined &&

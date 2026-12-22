@@ -11616,7 +11616,10 @@ Home/Account/Machine and selects the strongest currently demanded detail; closin
 the last detail view leaves any summary consumer live without a second transport.
 Summary and Overview share availability facts, so older failure metadata cannot
 hide an authorized recovered reading. Their compact/full presentation remains
-surface-owned. These are development-source contracts, not loaded QA evidence.
+surface-owned. The Overview's **More from** disclosure requests the Linux
+same-principal inotify census on the existing sampler cadence. Ordinary Overview
+does not traverse process descriptor trees. These are development-source
+contracts, not loaded QA evidence.
 
 Proposal receipts borrow one qualified complete-Trash category projection and
 the existing 30-day Activity observation per Home/Account/Machine. The category
@@ -11678,10 +11681,10 @@ then runs at most one system-tool call per extras read; a missing or failing too
 does not hide the base sample. Non-Overview responses omit extras even when a
 concurrent Overview requested them.
 
-Linux does not walk other processes' descriptor trees for an inotify count.
-The optional file-watch count and its limit attention are therefore unreported;
-file, PTY, daemon-descriptor and cgroup-process limits remain available from
-their direct kernel facts.
+Linux estimates file watches from readable same-principal descriptors while
+More from is open. Duplicated and inherited descriptors can inflate the
+estimate. It does not drive limit attention or alerts. Open files, PTYs, daemon
+descriptors and cgroup processes use their direct kernel facts.
 The client's history range remains one global device UI lens, held by keyed
 persistent UI state rather than Settings; the existing migration owner imports
 its retired local-settings value without replacing a current lens.

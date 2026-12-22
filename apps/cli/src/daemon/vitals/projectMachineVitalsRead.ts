@@ -1,21 +1,24 @@
 import { appendMachineVitalsSeriesV1, type MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
-import type { MachineVitalsSnapshotV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import type { MachineVitalsSnapshotV1, MachineVitalsWatchView } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { MachineVitalsSampler } from './createMachineVitalsSampler';
 
+export function omitMachineVitalsInotify(sample: MachineVitalsSampleV1): MachineVitalsSampleV1 {
+    if (!sample.limits?.inotify) return sample;
+    const { inotify: _inotify, ...limits } = sample.limits;
+    return { ...sample, limits };
+}
+
 /** Independent Overview extras are filtered; a memory observation stays whole. */
-export function projectMachineVitalsSample(sample: MachineVitalsSampleV1, view: 'summary' | 'overview'): MachineVitalsSampleV1 {
-    if (view === 'overview') return sample;
+export function projectMachineVitalsSample(sample: MachineVitalsSampleV1, view: MachineVitalsWatchView): MachineVitalsSampleV1 {
+    if (view === 'overview_details') return sample;
+    if (view === 'overview') return omitMachineVitalsInotify(sample);
     const { gpu: _gpu, battery: _battery, thermal: _thermal, sharedMemory: _sharedMemory, ...base } = sample;
-    const limits = base.limits ? (() => {
-        const { inotify: _inotify, ...limits } = base.limits;
-        return limits;
-    })() : undefined;
-    return { ...base, ...(limits ? { limits } : {}) };
+    return omitMachineVitalsInotify(base);
 }
 
 export function projectMachineVitalsSnapshot(
-    sampler: MachineVitalsSampler, view: 'summary' | 'overview', attention?: MachineResourceAttentionV1,
+    sampler: MachineVitalsSampler, view: MachineVitalsWatchView, attention?: MachineResourceAttentionV1,
 ): MachineVitalsSnapshotV1 {
     const latest = sampler.latest();
     const end = latest?.sampledAt ?? Date.now();

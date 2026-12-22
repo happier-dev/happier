@@ -3,6 +3,7 @@ import type { MachineVitalsHistoryV1, MachineVitalsHostFactsV1, MachineVitalsMin
 import { effectiveMachineMemoryPressureV1 } from '@happier-dev/protocol/machines/vitals/effectiveMachineMemoryPressureV1';
 import { MachineResourcesPolicyV1Schema, type MachineResourcesPolicyV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { MachineServiceUsageV1, MachineVitalsHistoryPointV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
+import type { MachineVitalsWatchView } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 
 import { logger } from '@/ui/logger';
 
@@ -10,6 +11,7 @@ import { downsampleMachineVitalsHistory, machineVitalsHistoryWindow } from './hi
 import type { MinuteHistoryStore } from './history/minuteHistoryStore';
 import { createCounterRateReader } from './readers/counterRates';
 import type { MachineVitalsMinuteCountersV1, MachineVitalsReader, MachineVitalsReaderResult } from './readers/types';
+import { omitMachineVitalsInotify } from './projectMachineVitalsRead';
 
 const MINUTE_MS = 60_000;
 export const MACHINE_VITALS_LIVE_INTERVAL_MS = 2_000;
@@ -56,12 +58,12 @@ export interface MachineVitalsSampler {
     /** Observe each settled tick, including repeated reader failures. */
     subscribe(listener: () => void, phase: 'settled'): () => void;
     demand(view: 'summary' | 'live'): () => void;
-    demandOverview(): () => void;
+    demandOverview(includeInotify?: boolean): () => void;
     /** A successful parked reply can resume its accounting from the delivered cursor. */
-    demandWatch(view: 'summary' | 'overview', cursor: number): (rearming: boolean) => void;
+    demandWatch(view: MachineVitalsWatchView, cursor: number): (rearming: boolean) => void;
     hasMinutes(): boolean;
     minutes(sinceMs: number): readonly MachineVitalsMinuteRecordV1[];
-    samplesSince(cursor: number, view?: 'summary' | 'overview'): readonly MachineVitalsSampleV1[];
+    samplesSince(cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[];
     history(range: MachineVitalsHistoryV1['range'], serviceId?: string): MachineVitalsHistoryV1;
 }
 
@@ -94,6 +96,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     let summaries = 0;
     let lives = 0;
     let overviews = 0;
+    let inotifyViewers = 0;
     let releaseMonitoring: (() => void) | null = null;
     let cpuCounterDelta = createCounterRateReader();
     let networkCounterDelta = createCounterRateReader();
@@ -220,7 +223,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 // admission. Maintenance remains the sole owner of due times.
                 const power = overviews > 0 || policy?.guard.keepAwake === 'on_power'
                     || policy?.storage.wholeDiskEnabled === true;
-                result = await input.readers.read({ sampledAt, monotonicMs: monotonicAt, intervalMs, overview: overviews > 0, power, overviewExtras: overviews > 0 });
+                result = await input.readers.read({ sampledAt, monotonicMs: monotonicAt, intervalMs, overview: overviews > 0,
+                    power, overviewExtras: overviews > 0, includeInotify: inotifyViewers > 0 });
             } catch (error) {
                 onError(error);
                 result = { state: 'unavailable', reason: 'reader_failed' };
@@ -239,7 +243,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 return;
             }
             changeState({ state: 'reporting' });
-            const point = result.sample;
+            // A census begun for a departing viewer must not publish after the last viewer closes.
+            const point = inotifyViewers > 0 ? result.sample : omitMachineVitalsInotify(result.sample);
             const firstReading = lastBucketMinute === null;
             latest = point;
             // The reader re-observes static facts on every tick; only changed host facts get a new identity.
@@ -295,15 +300,21 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         return reading;
     }
 
-    function demand(view: 'summary' | 'live', overview = false, cursor?: number): (rearming?: boolean) => void {
+    function demand(view: 'summary' | 'live' | 'overview' | 'overview_details', cursor?: number): (rearming?: boolean) => void {
         const wasSampling = samplingAllowed();
         // Preserve the parked watch's observations through transport settlement,
         // but restart accounting if the cursor is unrelated or a minute was missed.
         if (!wasSampling && (cursor === undefined || cursor !== latest?.sampledAt && cursor !== lastReadSampledAt
             || lastReadStartedAt !== null && monotonicMs() - lastReadStartedAt > MINUTE_MS)) resetAccounting();
-        if (overview) overviews++;
-        else if (view === 'live') lives++;
-        else summaries++;
+        function adjustDemand(by: 1 | -1) {
+            if (view === 'live') lives += by;
+            else if (view === 'summary') summaries += by;
+            else {
+                overviews += by;
+                if (view === 'overview_details') inotifyViewers += by;
+            }
+        }
+        adjustDemand(1);
         if (hasViewers()) viewerDepartedAt = null;
         if (samplingAllowed() !== wasSampling) monitoringChanged();
         else schedule();
@@ -313,9 +324,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             released = true;
             const wasSampling = samplingAllowed();
             const hadViewer = hasViewers();
-            if (overview) overviews--;
-            else if (view === 'live') lives--;
-            else summaries--;
+            adjustDemand(-1);
             if (hadViewer && !hasViewers()) viewerDepartedAt = monotonicMs();
             if (wasSampling && !samplingAllowed() && !rearming) resetAccounting();
             publishSampling();
@@ -375,11 +384,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             return () => { listeners.delete(subscription); };
         },
         demand,
-        demandOverview: () => demand('live', true),
-        demandWatch: (view, cursor) => demand('summary', view === 'overview', cursor),
+        demandOverview: includeInotify => demand(includeInotify ? 'overview_details' : 'overview'),
+        demandWatch: demand,
         hasMinutes: () => input.historyStore.hasMinutes(),
         minutes: (sinceMs: number) => input.historyStore.minutes(sinceMs),
-        samplesSince: (cursor: number, view?: 'summary' | 'overview'): readonly MachineVitalsSampleV1[] => {
+        samplesSince: (cursor: number, view?: MachineVitalsWatchView): readonly MachineVitalsSampleV1[] => {
             // A retained cursor identifies a position in observation order even after a wall-clock step.
             let after = ring.length;
             while (after > 0 && ring[after - 1].sample.sampledAt !== cursor) after--;

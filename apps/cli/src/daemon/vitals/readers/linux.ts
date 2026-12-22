@@ -12,6 +12,7 @@ import { createCounterRateReader } from './counterRates';
 import { NVIDIA_VITALS_ARGS, parseNvidiaVitalsGpu } from './extras/gpu';
 import { resolvePrimaryDiskTotalBytes } from './primaryDiskTotal';
 import { resolveDataFolderVolumeId } from './dataFolderVolume';
+import { readLinuxInotifyWatches } from './linuxInotify';
 import type { MachinePlatformFactsReader, MachineVitalsReader, MachineVitalsReaderInput } from './types';
 
 type VolumeStats = { bsize: number; blocks: number; bfree: number; bavail: number; files: number; ffree: number };
@@ -257,7 +258,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             counters: { interfaceIds: counted.map((entry) => entry.id), rxBytes: counted.reduce((sum, entry) => sum + entry.rx, 0), txBytes: counted.reduce((sum, entry) => sum + entry.tx, 0) } };
     }
 
-    async function limits(group: Cgroup | undefined): Promise<MachineVitalsSampleV1['limits']> {
+    async function limits(group: Cgroup | undefined, includeInotify: boolean): Promise<MachineVitalsSampleV1['limits']> {
         const result: NonNullable<MachineVitalsSampleV1['limits']> = {};
         const [files, ptyUsed, ptyMax, ownLimits, ownFds] = await Promise.all([text('/proc/sys/fs/file-nr'), text('/proc/sys/kernel/pty/nr'), text('/proc/sys/kernel/pty/max'), text('/proc/self/limits'), list('/proc/self/fd')]);
         const fileValues = files?.trim().split(/\s+/u).map(Number);
@@ -266,6 +267,13 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
         const soft = /^Max open files\s+(\d+)/mu.exec(ownLimits ?? '');
         if (soft) result.daemonFiles = { used: ownFds.length, max: Number(soft[1]) };
         if (group?.pids) result.processes = group.pids;
+        if (includeInotify) {
+            const max = Number(await text('/proc/sys/fs/inotify/max_user_watches'));
+            if (Number.isSafeInteger(max) && max > 0) {
+                const inotify = await readLinuxInotifyWatches(options.root, max);
+                if (inotify) result.inotify = inotify;
+            }
+        }
         return Object.keys(result).length ? result : undefined;
     }
 
@@ -484,7 +492,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                 topologyCoreCount = logicalCores;
             }
             if (quota === undefined && topology.clusters) cpu.clusters = topology.clusters;
-            const [disk, net, limitFacts, extraFacts, powerFacts] = await Promise.all([volumes(mounts), network(netRaw, input), limits(group), input.overviewExtras ? extras(containerEnvironment) : Promise.resolve({}),
+            const [disk, net, limitFacts, extraFacts, powerFacts] = await Promise.all([volumes(mounts), network(netRaw, input), limits(group, input.includeInotify === true), input.overviewExtras ? extras(containerEnvironment) : Promise.resolve({}),
                 input.power !== false || input.overviewExtras ? readPower(!input.overviewExtras) : undefined]);
             const bootedAt = Number(/^btime\s+(\d+)/mu.exec(cpuRaw ?? '')?.[1] ?? 0) * 1000;
             const diskTotalBytes = resolvePrimaryDiskTotalBytes(disk);

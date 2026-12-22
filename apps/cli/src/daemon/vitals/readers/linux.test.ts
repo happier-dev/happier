@@ -571,9 +571,9 @@ describe('Linux machine vitals reader', () => {
         if (result.state === 'reporting') expect(result.sample.gpu).toEqual([{ name: 'NVIDIA Test', busyPct: 42, memUsedBytes: 104857600, memTotalBytes: 1048576000 }]);
     });
 
-    it('reports Overview metrics without traversing 128 process descriptor trees', async () => {
+    it('estimates inotify watches on expanded Overview without treating duplicates as saturation', async () => {
         const f = await fixture();
-        await f.put('/proc/sys/fs/inotify/max_user_watches', '100');
+        await f.put('/proc/sys/fs/inotify/max_user_watches', '128');
         await f.put('/proc/sys/fs/file-nr', '20 2 100');
         await f.put('/proc/sys/kernel/pty/nr', '5');
         await f.put('/proc/sys/kernel/pty/max', '20');
@@ -587,14 +587,21 @@ describe('Linux machine vitals reader', () => {
             await symlink('anon_inode:inotify', join(f.root, `/proc/${pid}/fd/3`));
             await f.put(`/proc/${pid}/fdinfo/3`, 'inotify wd:1 ino:1\n');
         }
+        // A duplicated descriptor exposes the same watch in a second fdinfo.
+        await symlink('anon_inode:inotify', join(f.root, '/proc/1000/fd/4'));
+        await f.put('/proc/1000/fdinfo/4', 'inotify wd:1 ino:1\n');
+        await f.put('/proc/2000/status', `Uid:\t${(process.getuid?.() ?? 0) + 1}\t0\t0\t0\n`);
         // Observe genuine filesystem boundaries while the production reader parses real fixture files.
         const directories = vi.spyOn(filesystem, 'readdir');
         const contents = vi.spyOn(filesystem, 'readFile');
         const links = vi.spyOn(filesystem, 'readlink');
         try {
-            const result = await createLinuxMachineVitalsReader({ root: f.root }).read(input(0, true));
-            const paths = [...directories.mock.calls, ...contents.mock.calls, ...links.mock.calls].map(([path]) => String(path));
-            expect(paths.filter(path => path === join(f.root, '/proc') || /\/proc\/\d+(?:\/|$)/u.test(path))).toHaveLength(0);
+            const processReads = () => [...directories.mock.calls, ...contents.mock.calls, ...links.mock.calls]
+                .map(([path]) => String(path))
+                .filter(path => path === join(f.root, '/proc') || /\/proc\/\d+(?:\/|$)/u.test(path));
+            const reader = createLinuxMachineVitalsReader({ root: f.root });
+            const result = await reader.read(input(0, true));
+            expect(processReads()).toHaveLength(0);
             expect(result).toMatchObject({ state: 'reporting', sample: {
                 cpu: { reported: true }, memory: { reported: true, usedBytes: 61_440_000 },
                 disk: { reported: true }, network: { reported: true },
@@ -602,7 +609,51 @@ describe('Linux machine vitals reader', () => {
                 thermal: { tempC: 45 }, gpu: [{ name: 'card0', busyPct: 25 }],
             } });
             if (result.state === 'reporting') expect(result.sample.limits?.inotify).toBeUndefined();
+
+            const expandedInput = { ...input(2_000, true), includeInotify: true };
+            const expanded = await reader.read(expandedInput);
+            expect(expanded).toMatchObject({ state: 'reporting', sample: { limits: { inotify: { used: 129, max: 128 } } } });
+            if (expanded.state === 'reporting') {
+                const attention = deriveMachineVitalsAttentionV1({ recent: [expanded.sample], previous: [], nearlyFull: null });
+                expect(attention).not.toContainEqual(expect.objectContaining({ kind: 'limit_reached', limit: 'inotify' }));
+            }
+            // One census, 129 PID statuses, 128 fd listings, 129 links, and 129 fdinfo reads.
+            expect(processReads()).toHaveLength(1 + 129 + 128 + 2 * 129);
+            expect(processReads().filter(path => /\/2000\//u.test(path))).toEqual([join(f.root, '/proc/2000/status')]);
+
+            for (const reads of [directories, contents, links]) reads.mockClear();
+            const collapsed = await reader.read(input(4_000, true));
+            expect(processReads()).toHaveLength(0);
+            if (collapsed.state === 'reporting') {
+                expect(collapsed.sample.limits?.inotify).toBeUndefined();
+            }
         } finally { links.mockRestore(); contents.mockRestore(); directories.mockRestore(); }
+    });
+
+    it('keeps base Vitals when an optional inotify read fails, and skips exited PIDs', async () => {
+        const f = await fixture();
+        await f.put('/proc/sys/fs/inotify/max_user_watches', '128');
+        await f.put('/proc/1001/status', `Uid:\t${process.getuid?.() ?? 0}\t0\t0\t0\n`);
+        await mkdir(join(f.root, '/proc/1001/fd'), { recursive: true });
+        await symlink('anon_inode:inotify', join(f.root, '/proc/1001/fd/3'));
+        await f.put('/proc/1001/fdinfo/3', 'inotify wd:1 ino:1\n');
+        const statusPath = join(f.root, '/proc/1001/status');
+        const readFile = filesystem.readFile;
+        const contents = vi.spyOn(filesystem, 'readFile');
+        let error = 'ESRCH';
+        contents.mockImplementation(async (...args) => {
+            if (args[0] === statusPath) throw Object.assign(new Error('proc status read failed'), { code: error });
+            return await readFile(...args);
+        });
+        try {
+            const reader = createLinuxMachineVitalsReader({ root: f.root });
+            const read = (sampledAt: number) => reader.read({ ...input(sampledAt, true), includeInotify: true });
+            expect(await read(0)).toMatchObject({ state: 'reporting', sample: { limits: { inotify: { used: 0, max: 128 } } } });
+            error = 'EIO';
+            const result = await read(2_000);
+            expect(result).toMatchObject({ state: 'reporting', sample: { cpu: { reported: true } } });
+            if (result.state === 'reporting') expect(result.sample.limits?.inotify).toBeUndefined();
+        } finally { contents.mockRestore(); }
     });
 
     it('caches nvidia-smi samples for 15s across 2s ticks while keeping D3cold PCI checks live', async () => {

@@ -47,7 +47,8 @@ function reasonsForSample(sample: MachineVitalsSampleV1, nearlyFull: MachineVita
             metric: 'disk', kind, volumeId: volume.id, volumeLabel: volume.label,
         });
     }
-    for (const limit of ['files', 'ptys', 'processes', 'inotify'] as const) {
+    // Inotify's descriptor census can count the same kernel watch more than once.
+    for (const limit of ['files', 'ptys', 'processes'] as const) {
         const candidates = [sample.limits?.[limit], ...(limit === 'files' ? [sample.limits?.daemonFiles] : [])];
         const reached = candidates.find(facts => facts && facts.max > 0 && facts.used >= facts.max);
         if (reached) reasons.push({ key: `limit:${limit}`, level: 'needs_you', since: sample.sampledAt,
