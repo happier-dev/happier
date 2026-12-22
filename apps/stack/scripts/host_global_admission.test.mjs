@@ -13,7 +13,7 @@ import { writeFakeBin } from './testkit/core/fake_bin_harness.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from './testkit/core/native_admission_fixture.mjs';
 import { withWorkspaceBundleLock } from '../../../packages/cli-common/workspaceBundleLock.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from './utils/dev_targets/remote_commands.mjs';
-import { HOST_MEMORY_EMERGENCY_KIB } from './utils/proc/admission_memory.mjs';
+import { hostMemoryEmergencyKiB } from './utils/proc/admission_memory.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../packages/cli-common/fileChangeObserver.mjs';
 
 // Standalone fixture leases are not the routed runner's charged workspace
@@ -66,12 +66,13 @@ async function createSocketAdmissionFixture(t, totalSlots = 3) {
     : new URL('./utils/proc/admission_broker.mjs', import.meta.url).href;
   const { brokerAddress, createAdmissionBroker, readAdmissionMemorySample } = await import(owner);
   const floorKiB = resolveHeavyweightMemoryFloorKiB('validation');
-  const totalMemoryKiB = HOST_MEMORY_EMERGENCY_KIB + floorKiB * totalSlots;
+  const totalMemoryKiB = 128 * 1024 * 1024;
+  const availableMemoryKiB = hostMemoryEmergencyKiB(totalMemoryKiB) + floorKiB * totalSlots;
   let physicalReads = 0;
   const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: join(native.admissionRoot, 'old-admission.lock'), sampleResources: ({ slots }) => readAdmissionMemorySample({ slots,
     // OS memory and process observations are the only substituted boundary.
-    readMemory: () => { physicalReads++; return { availableMemoryKiB: totalMemoryKiB, totalMemoryKiB,
-      hostAvailableMemoryKiB: totalMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }; },
+    readMemory: () => { physicalReads++; return { availableMemoryKiB, totalMemoryKiB,
+      hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }; },
     readProcesses: () => new Map(),
   }) });
   await broker.start();
@@ -123,17 +124,24 @@ test('broker shares capacity samples across queued arrivals, releases and recove
   const fixture = await createSocketAdmissionFixture(t);
   const holder = fixture.acquire(3 * fixture.floorKiB);
   assert.equal((await holder.admitted).kind, 'admitted');
+  assert.equal(fixture.broker.status().unreservedMemoryKiB, 0, 'holder must fill the simulated host before queuing demand');
   // LOAD-AUDIT E1 observed 273 waiters on nl3. Keep that actual queue scale.
   const waitingPids = Array.from({ length: 273 }, (_, index) => 100_000 + index);
   const waiters = waitingPids.map(pid => fixture.acquire(fixture.floorKiB, pid));
-  while (fixture.broker.status().waitingCount !== waiters.length) await new Promise(setImmediate);
+  while (fixture.broker.status().waitingCount !== waiters.length) {
+    t.signal.throwIfAborted();
+    await new Promise(setImmediate);
+  }
   assert.equal(fixture.physicalReads(), 3, 'startup, holder and first waiting demand each sample once; queued arrivals share capacity');
   const before = fixture.physicalReads();
   t.mock.timers.tick(100);
   await new Promise(setImmediate);
   assert.equal(fixture.physicalReads(), before, 'queued demand performs no walks between recovery ticks');
   t.mock.timers.tick(DEFAULT_FILE_CHANGE_CATCH_UP_MS);
-  while (fixture.broker.status().sampleCount === before) await new Promise(setImmediate);
+  while (fixture.broker.status().sampleCount === before) {
+    t.signal.throwIfAborted();
+    await new Promise(setImmediate);
+  }
   assert.equal(fixture.physicalReads(), before + 1, 'one shared recovery tick samples once for all 273 waiters');
   assert.equal(fixture.broker.status().unreservedMemoryKiB, 0, 'waiting clients do not create headroom');
   await holder.release();
@@ -256,7 +264,10 @@ test('cancelling a workspace-blocked command removes only its demand and acquire
 });
 
 test('physical capacity refusal is typed and work starts at its exact measured floor', { skip: process.platform !== 'linux', timeout: 30_000 }, async t => {
-  const floor = HOST_MEMORY_EMERGENCY_KIB + resolveHeavyweightMemoryFloorKiB('compilation');
+  const cost = resolveHeavyweightMemoryFloorKiB('compilation');
+  // On small hosts the emergency level depends on the simulated total itself.
+  let floor = cost;
+  while (floor - hostMemoryEmergencyKiB(floor) < cost) floor = cost + hostMemoryEmergencyKiB(floor);
   const fixture = await createJointAdmissionFixture(t, floor - 1);
   await fixture.setMemoryObservation({ availableMemoryKiB: floor - 1, totalMemoryKiB: floor - 1 });
   const refused = fixture.start(null, ['/usr/bin/printf', 'unexpected'], 'compilation', ['--no-wait', '--failure-id=physical-floor']);
