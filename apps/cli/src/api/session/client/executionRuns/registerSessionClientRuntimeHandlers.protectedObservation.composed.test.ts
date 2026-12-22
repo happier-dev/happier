@@ -82,6 +82,22 @@ it('lists a scoped requester’s own Session Runs without an installed Account s
             // A different person sees their own Run only.
             expect(await listAs('other-account')).toMatchObject({ runs: [{ runId: 'other-run' }] });
             expect((await listAs('other-account') as { runs: unknown[] }).runs).toHaveLength(1);
+            // The Session owner lists only their own Account's Runs; a legacy Run with no requester is hidden, as for Get.
+            await retainExecutionRunState({
+                runId: 'owner-run', callId: 'owner-call', sidechainId: 'owner-sidechain', sessionId, depth: 0,
+                intent: 'delegate', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+                instructions: 'Owner work', permissionMode: 'read_only', retentionPolicy: 'resumable',
+                runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+                requesterWorkAttributionV1: { serverId: homeId, accountId: 'custodian-account', machineId, installationId: 'custodian-installation' },
+            });
+            await retainExecutionRunState({
+                runId: 'legacy-run', callId: 'legacy-call', sidechainId: 'legacy-sidechain', sessionId, depth: 0,
+                intent: 'delegate', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+                instructions: 'Unattributed work', permissionMode: 'read_only', retentionPolicy: 'resumable',
+                runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+            });
+            expect(await listAs('custodian-account')).toMatchObject({ runs: [{ runId: 'owner-run' }] });
+            expect((await listAs('custodian-account') as { runs: unknown[] }).runs).toHaveLength(1);
         } finally {
             await registration.dispose();
             vi.unstubAllEnvs();
