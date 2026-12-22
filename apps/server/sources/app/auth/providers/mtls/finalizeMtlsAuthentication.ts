@@ -65,6 +65,42 @@ export async function isMtlsAcceptedByCurrentTeamPolicyInTx(
     }
 }
 
+export async function readMtlsAuthenticationIdentityInTx(tx: Tx, providerUserId: string) {
+    return await tx.accountIdentity.findFirst({
+        where: { provider: "mtls", providerUserId },
+        select: { id: true, accountId: true, providerUserId: true, providerLogin: true, profile: true, eligibilityStatus: true },
+    });
+}
+
+export async function readMtlsAuthenticationAccountInTx(tx: Tx, accountId: string) {
+    return await tx.account.findUnique({
+        where: { id: accountId },
+        select: { status: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+    });
+}
+
+export type PreparedExistingMtlsSignIn = Readonly<{
+    identity: NonNullable<Awaited<ReturnType<typeof readMtlsAuthenticationIdentityInTx>>>;
+    account: NonNullable<Awaited<ReturnType<typeof readMtlsAuthenticationAccountInTx>>>;
+}>;
+
+export async function prepareExistingMtlsIdentityForSignInInTx(
+    tx: Tx,
+    current: PreparedExistingMtlsSignIn["identity"],
+    next: MtlsIdentity,
+): Promise<void> {
+    if (isDeepStrictEqual(current.profile, next.profile) && current.providerLogin === next.providerLogin) {
+        await acquireAccountSessionOwnerMetadataFencesInTx(tx, [current.accountId], "content");
+        return;
+    }
+    try {
+        await applyMtlsIdentityChangesInTx(tx, [{ current, next }]);
+    } catch (error) {
+        if (error instanceof MtlsIdentitySnapshotStaleError) abort("not-eligible");
+        throw error;
+    }
+}
+
 export async function finalizeMtlsAuthenticationInTx(
     tx: Tx,
     params: Readonly<{
@@ -75,10 +111,10 @@ export async function finalizeMtlsAuthenticationInTx(
             invitation?: MtlsTeamInvitationReference;
         }>;
         claim?: AcquiredMtlsAuthenticationClaim;
-        expectedAccountId?: string;
         env: NodeJS.ProcessEnv;
         homeGovernancePolicy: HomeGovernancePolicyRecord;
     }>,
+    prepared?: PreparedExistingMtlsSignIn,
 ): Promise<Readonly<{
     token: string;
     accountId: string;
@@ -95,14 +131,10 @@ export async function finalizeMtlsAuthenticationInTx(
         : null;
     if (params.team && (!team || team.archivedAt !== null)) abort("not-eligible");
 
-    const existingIdentity = await tx.accountIdentity.findFirst({
-        where: { provider: "mtls", providerUserId: params.identity.providerUserId },
-        select: { id: true, accountId: true, providerUserId: true, providerLogin: true, profile: true, eligibilityStatus: true },
-    });
+    const existingIdentity = prepared?.identity ?? await readMtlsAuthenticationIdentityInTx(tx, params.identity.providerUserId);
     const settings = readAuthMtlsFeatureEnv(env);
     const mapping = readMtlsMappingAdmission(env, settings);
     if (mapping === "changed") abort("not-eligible");
-    if (params.expectedAccountId !== undefined && existingIdentity?.accountId !== params.expectedAccountId) abort("not-eligible");
     const invitation = params.team?.invitation;
     const admission = resolveMtlsHomeAdmission({
         env,
@@ -113,30 +145,11 @@ export async function finalizeMtlsAuthenticationInTx(
     let accountId: string;
     if (existingIdentity) {
         if (!admission.keylessLogin && !admission.restoreExisting) abort("not-eligible");
-        if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity, settings)) abort("not-eligible");
-        // Unchanged sign-ins keep the standard Account fence and leave the private profile untouched.
-        const evidenceChanged = !isDeepStrictEqual(existingIdentity.profile, params.identity.profile)
-            || existingIdentity.providerLogin !== params.identity.providerLogin;
-        if (evidenceChanged) {
-            try {
-                await applyMtlsIdentityChangesInTx(tx, [{ current: existingIdentity, next: params.identity }]);
-            } catch (error) {
-                if (error instanceof MtlsIdentitySnapshotStaleError) abort("not-eligible");
-                throw error;
-            }
-        } else {
-            await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existingIdentity.accountId], "content");
+        if (!prepared) {
+            if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity, settings)) abort("not-eligible");
+            await prepareExistingMtlsIdentityForSignInInTx(tx, existingIdentity, params.identity);
         }
-        const account = await tx.account.findUnique({
-            where: { id: existingIdentity.accountId },
-            select: {
-                status: true,
-                publicKey: true,
-                encryptionMode: true,
-                contentPublicKey: true,
-                contentPublicKeySig: true,
-            },
-        });
+        const account = prepared?.account ?? await readMtlsAuthenticationAccountInTx(tx, existingIdentity.accountId);
         if (!account) abort("not-eligible");
         if (account.status !== "active") abort("account-disabled");
         const currentness = deriveAccountEncryptionCurrentnessFromRow(account);

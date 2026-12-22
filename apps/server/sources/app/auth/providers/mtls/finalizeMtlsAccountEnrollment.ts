@@ -19,7 +19,13 @@ import { isTeamMembershipAdmissionEnabled } from '@/app/teams/memberships/member
 import type { Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 
-import { finalizeMtlsAuthenticationInTx, MtlsFinalizationAbort } from './finalizeMtlsAuthentication';
+import {
+    MtlsFinalizationAbort,
+    prepareExistingMtlsIdentityForSignInInTx,
+    readMtlsAuthenticationAccountInTx,
+    readMtlsAuthenticationIdentityInTx,
+    type PreparedExistingMtlsSignIn,
+} from './finalizeMtlsAuthentication';
 import { consumeAcquiredMtlsAuthenticationClaimInTx, type AcquiredMtlsAuthenticationClaim, type MtlsTeamInvitationReference } from './mtlsClaimCode';
 import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, type MtlsIdentity } from './mtlsIdentity';
 
@@ -36,7 +42,8 @@ export class MtlsEnrollmentIdentityUnavailable extends Error {}
 export async function resolveMtlsAccountEnrollmentInTx(
     tx: Tx,
     context: EnrollmentContext,
-): Promise<{ kind: 'existing_plain'; accountId: string } | { kind: 'new_enrollment' }> {
+    mode: 'sign_in_existing' | 'confirm_new',
+): Promise<{ kind: 'existing_plain'; prepared: PreparedExistingMtlsSignIn } | { kind: 'new_enrollment' }> {
     const { env, homeGovernancePolicy, requestIp, identity } = context;
     const invitation = context.team?.invitation;
     const settings = readAuthMtlsFeatureEnv(env);
@@ -47,17 +54,17 @@ export async function resolveMtlsAccountEnrollmentInTx(
         homeAuthenticationPolicy: homeGovernancePolicy.authentication,
         ...(invitation ? { admission: { kind: 'team_invitation' } } : {}),
     });
-    const existing = await tx.accountIdentity.findFirst({
-        where: { provider: 'mtls', providerUserId: identity.providerUserId },
-        select: { accountId: true, profile: true, providerUserId: true, eligibilityStatus: true },
-    });
+    const existing = await readMtlsAuthenticationIdentityInTx(tx, identity.providerUserId);
     if (existing) {
         if (!acceptsMtlsIdentityBinding(env, existing, identity, settings)) throw new MtlsFinalizationAbort('not-eligible');
-        await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existing.accountId], 'content');
-        const account = await tx.account.findUnique({
-            where: { id: existing.accountId },
-            select: { status: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true },
-        });
+        if (mode === 'sign_in_existing') {
+            // Choose the fence before reading Account state. Refreshing changed certificate
+            // evidence requires exclusive admission, and rolls back if sign-in is refused.
+            await prepareExistingMtlsIdentityForSignInInTx(tx, existing, identity);
+        } else {
+            await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existing.accountId], 'content');
+        }
+        const account = await readMtlsAuthenticationAccountInTx(tx, existing.accountId);
         if (!account) throw new MtlsFinalizationAbort('not-eligible');
         if (account.status !== 'active') throw new MtlsFinalizationAbort('account-disabled');
         const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
@@ -65,7 +72,8 @@ export async function resolveMtlsAccountEnrollmentInTx(
             if (admission.restoreExisting) throw new MtlsFinalizationAbort('restore-required');
             throw new MtlsFinalizationAbort('not-eligible');
         }
-        return { kind: 'existing_plain', accountId: existing.accountId };
+        if (mode === 'confirm_new') throw new MtlsEnrollmentIdentityUnavailable();
+        return { kind: 'existing_plain', prepared: { identity: existing, account } };
     }
 
     if (!admission.provision.e2ee || (!invitation && shouldDenyPublicSignupProvisioningAction({
@@ -95,8 +103,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
 ): Promise<Readonly<{ token: string; teamId?: string | null }>> {
     const { env, homeGovernancePolicy, identity } = context;
     const invitation = context.team?.invitation;
-    const admission = await resolveMtlsAccountEnrollmentInTx(tx, context);
-    if (admission.kind === 'existing_plain') throw new MtlsEnrollmentIdentityUnavailable();
+    await resolveMtlsAccountEnrollmentInTx(tx, context, 'confirm_new');
 
     let locator: ReturnType<typeof privacyKit.decodeBase64>;
     let signature: Uint8Array;
@@ -178,17 +185,4 @@ export async function finalizeMtlsAccountEnrollmentInTx(
         authenticationEvidence,
     });
     return { token, ...(team ? { teamId: joined && joined.outcome === 'seat_pending' ? null : team.id } : {}) };
-}
-
-export async function signInExistingPlainMtlsAccountInTx(
-    tx: Tx,
-    context: EnrollmentContext,
-    accountId: string,
-    claim?: AcquiredMtlsAuthenticationClaim,
-) {
-    const { env, homeGovernancePolicy, identity, requestIp, team } = context;
-    return await finalizeMtlsAuthenticationInTx(tx, {
-        env, homeGovernancePolicy, identity, requestIp, expectedAccountId: accountId, claim,
-        ...(team ? { team } : {}),
-    });
 }

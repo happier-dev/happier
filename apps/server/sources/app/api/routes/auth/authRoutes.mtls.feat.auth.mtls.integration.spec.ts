@@ -2,6 +2,7 @@ import { createApiServer } from "../../apiServer";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { createHash } from "node:crypto";
+import type { InjectOptions } from "fastify";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import {
@@ -50,11 +51,13 @@ function createTestApp() {
 
 describe("authRoutes (mTLS) (integration)", () => {
     let harness: LightSqliteHarness;
+    let captureSqliteStatement: ((sql: string) => void) | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-auth-mtls-",
             initAuth: true,
+            onSqliteStatementAttempt: sql => captureSqliteStatement?.(sql),
         });
     }, 120_000);
     afterEach(async () => {
@@ -1180,6 +1183,76 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(res.json()).toEqual({ error: "not-eligible" });
 
         await app.close();
+    });
+
+    it.each(["native start", "browser claim"] as const)("reuses existing Plain enrollment admission at %s", async (entry) => {
+        harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
+            AUTH_SIGNUP_PROVIDERS: "mtls",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
+            HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES: "happier://",
+        });
+        const app = createTestApp();
+        registerMtlsAuthRoutes(app);
+        await app.ready();
+
+        const certificate = {
+            headers: { "x-happier-client-cert-email": "alice@example.com" },
+            remoteAddress: "127.0.0.1",
+        } as const;
+        const initial = await app.inject({ method: "POST", url: "/v1/auth/mtls", ...certificate });
+        expect(initial.statusCode, initial.body).toBe(200);
+        const account = await db.account.findFirstOrThrow({ select: { id: true, encryptionMode: true } });
+        expect(account.encryptionMode).toBe("plain");
+
+        const purpose = "mtls_account_enrollment";
+        const proof = "native-certificate-enrollment-initiating-app-proof";
+        const proofHash = createHash("sha256").update(proof).digest("hex");
+        let request: InjectOptions = {
+            method: "POST", url: "/v1/auth/mtls", ...certificate,
+            payload: { purpose, proofHash },
+        };
+        let code: string | null = null;
+        if (entry === "browser claim") {
+            const query = new URLSearchParams({ purpose, proofHash, returnTo: "happier://auth/return" });
+            const start = await app.inject({ url: `/v1/auth/mtls/start?${query}` });
+            expect(start.statusCode, start.body).toBe(302);
+            const complete = await app.inject({ url: String(start.headers.location), ...certificate });
+            expect(complete.statusCode, complete.body).toBe(302);
+            code = new URL(String(complete.headers.location)).searchParams.get("code");
+            expect(code).toEqual(expect.any(String));
+            request = { method: "POST", url: "/v1/auth/mtls/claim", payload: { purpose, code, proof } };
+        }
+
+        const sql: string[] = [];
+        captureSqliteStatement = statement => sql.push(statement);
+        const signedIn = await app.inject(request).finally(() => { captureSqliteStatement = undefined; });
+        expect(signedIn.statusCode, signedIn.body).toBe(200);
+        expect(signedIn.json()).toMatchObject({ success: true, token: expect.any(String) });
+        expect((await auth.verifyToken(signedIn.json().token))?.userId).toBe(account.id);
+
+        const selects = sql.filter(statement => /^SELECT\b/iu.test(statement.trim()));
+        expect({
+            identityReads: selects.filter(statement => /\bAccountIdentity\b/u.test(statement)).length,
+            currentnessReads: selects.filter(statement =>
+                /\bAccount\b/u.test(statement) && /\bcontentPublicKeySig\b/u.test(statement)).length,
+            fences: sql.filter(statement => statement === 'UPDATE "Account" SET "settingsVersion" = "settingsVersion" WHERE "id" = ?').length,
+        }).toEqual({ identityReads: 1, currentnessReads: 1, fences: 1 });
+        if (code) {
+            const replay = await app.inject(request);
+            expect(replay.statusCode).toBe(401);
+            expect(replay.json()).toEqual({ error: "invalid-code" });
+        }
     });
 
     it("starts a purpose-bound browser enrollment without enabling keyless login", async () => {

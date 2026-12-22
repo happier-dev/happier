@@ -62,7 +62,6 @@ import {
     finalizeMtlsAccountEnrollmentInTx,
     MtlsEnrollmentIdentityUnavailable,
     resolveMtlsAccountEnrollmentInTx,
-    signInExistingPlainMtlsAccountInTx,
 } from "./finalizeMtlsAccountEnrollment";
 import { readRequestHomeEnv, readRequestHomeGovernancePolicy, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
 import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx';
@@ -549,9 +548,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             env, homeGovernancePolicy, identity, requestIp: request.ip,
                             ...(team ? { team } : {}),
                         };
-                        const admissionState = await resolveMtlsAccountEnrollmentInTx(tx, context);
+                        const admissionState = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing");
                         if (admissionState.kind === "existing_plain") {
-                            return await signInExistingPlainMtlsAccountInTx(tx, context, admissionState.accountId);
+                            return await finalizeMtlsAuthenticationInTx(tx, context, admissionState.prepared);
                         }
                         const pending = await createMtlsAccountClaimCodeInTx(tx, {
                             env,
@@ -770,9 +769,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             ...(team ? { team } : {}),
                         };
                         if ("challengeId" in body) return await finalizeMtlsAccountEnrollmentInTx(tx, context, acquired, body);
-                        const admission = await resolveMtlsAccountEnrollmentInTx(tx, context);
+                        const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing");
                         if (admission.kind === "existing_plain") {
-                            return await signInExistingPlainMtlsAccountInTx(tx, context, admission.accountId, acquired);
+                            return await finalizeMtlsAuthenticationInTx(tx, { ...context, claim: acquired }, admission.prepared);
                         }
                         return { pending: body.code };
                     }
