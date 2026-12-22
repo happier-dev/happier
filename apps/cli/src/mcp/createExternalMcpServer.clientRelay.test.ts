@@ -628,6 +628,88 @@ describe('standalone MCP client Action admission', () => {
     }
   });
 
+  it('delivers certificate management from standalone MCP to the signed-in requester App', async () => {
+    const accountId = 'certificate-requester';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+    const deliveries: ReturnType<typeof UiActionDispatchRequestV1Schema.parse>[] = [];
+    const machineId = 'certificate-requester-machine';
+    const controlToken = 'private-certificate-control';
+    const home = createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+      }));
+      else if (request.url === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
+    });
+    home.listen(0, '127.0.0.1'); await once(home, 'listening');
+    const homeAddress = home.address();
+    if (!homeAddress || typeof homeAddress === 'string') throw new Error('Missing Home address');
+    const serverHttpBaseUrl = `http://127.0.0.1:${homeAddress.port}`;
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+    // The RPC boundary stands in for the App. Its certificate review is covered
+    // in the mounted Account Security tests with the real App receiver.
+    const clientActionExecute = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (_method, raw, options) => {
+        const request = UiActionDispatchRequestV1Schema.parse(raw);
+        deliveries.push(request); options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true,
+          result: request.actionId === 'account.identity.disconnect' ? { success: true } : { connected: true } } } };
+      },
+    }));
+    const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '',
+      mode: 'plain', ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl,
+    }, { clientActionExecute });
+    const daemon = createDaemonControlApp({
+      getChildren: () => [], machineId, controlToken,
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      externalActionApi: { currentServerId: configuration.activeServerId, executor,
+        verifyPat: async () => { throw new Error('Certificate review requires the signed-in Account'); },
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+      },
+    });
+    await daemon.listen({ host: '127.0.0.1', port: 0 });
+    const address = daemon.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing daemon address');
+    const { mcp } = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createExternalMcpServer({
+      credentials, machineId, defaultSessionId: 'mcp-session-active',
+      daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken },
+    }));
+    const client = new Client({ name: 'standalone-certificate-review', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    const operations = [
+      { actionId: 'account.identity.connect', input: { provider: 'mtls', intent: 'connect' }, output: { connected: true } },
+      { actionId: 'account.identity.connect', input: { provider: 'mtls', intent: 'replace' }, output: { connected: true } },
+      { actionId: 'account.identity.disconnect', input: { provider: 'mtls' }, output: { success: true } },
+    ];
+    try {
+      await mcp.connect(serverTransport); await client.connect(clientTransport);
+      for (const { actionId, input, output } of operations) {
+        const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+          arguments: { actionId, input } }));
+        expect(result.isError, JSON.stringify(result)).not.toBe(true);
+        const content = result.content.find(item => item.type === 'text');
+        expect(content?.type === 'text' ? JSON.parse(content.text) : null).toEqual(output);
+      }
+      expect(deliveries.map(({ actionId, input, context }) => ({ actionId, input, context }))).toEqual(
+        operations.map(({ actionId, input }) => ({ actionId, input,
+          context: expect.objectContaining({ surface: 'mcp', authority: 'account_automation' }) })),
+      );
+      for (const delivery of deliveries) {
+        expect(delivery).not.toHaveProperty('sessionId');
+        expect(delivery.context).not.toHaveProperty('defaultSessionId');
+      }
+    } finally {
+      await client.close(); await mcp.close(); await daemon.close();
+      home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
+    }
+  });
+
   it('keeps every relayed MCP client or registry Action in the existing signed Account admission vocabulary', () => {
     const ids = ACTION_IDS.filter(id => getActionSpec(id).surfaces.mcp && (
       getActionSpec(id).executionPlacement === 'client' || REGISTRY_ACTION_IDS_V1.some(registryId => registryId === id)

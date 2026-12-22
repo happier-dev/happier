@@ -365,6 +365,7 @@ export function createExternalMcpServer(params: Readonly<{
             }
             if (!builtInActionId.success || !builtInSpec || (
               executionPlacement !== 'client'
+              && !placement?.requesterAppReview
               && !linkedSourceSession
               && !(hasDeclaredActionDaemonIngress(builtInSpec, 'cli')
                 && (!workflowActionId.success || executionPlacement !== 'account')
