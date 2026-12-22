@@ -1425,6 +1425,68 @@ describe('createManagedConnectionSupervisor', () => {
     });
   });
 
+  describe('retry steps after a connection that had come back', () => {
+    // One outage long enough to reach the longer steps, then a connection that holds for `heldMs`.
+    async function reconnectAfterLongOutage(heldMs: number) {
+      vi.useFakeTimers();
+      let reachable = true;
+      const harnesses: ReturnType<typeof createTransportHarness>[] = [];
+      const supervisor = createManagedConnectionSupervisor({
+        ...DEFAULT_MANAGED_CONNECTION_POLICY, jitterRatio: 0,
+        createTransport: () => { const next = createTransportHarness(); harnesses.push(next); return next.transport; },
+        probeReadiness: async () => reachable ? { status: 'ready' } : { status: 'server_unreachable', errorMessage: 'off' },
+      });
+      await supervisor.start();
+      reachable = false;
+      harnesses.at(-1)!.emitDisconnect();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(supervisor.getState().attempt).toBeGreaterThan(4);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(supervisor.getState().phase).toBe('online');
+      await vi.advanceTimersByTimeAsync(heldMs);
+      return { supervisor, drop: () => harnesses.at(-1)!.emitDisconnect() };
+    }
+
+    it.each(['a dropped connection', 'a reported outage'] as const)('starts from the first step after a connection that held (%s)', async (outage) => {
+      try {
+        const { supervisor, drop } = await reconnectAfterLongOutage(120_000);
+        if (outage === 'a dropped connection') drop();
+        else supervisor.reportProbeResult?.({ status: 'server_unreachable', errorMessage: 'off' }, supervisor.captureProbeReportScope?.());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(supervisor.getState()).toMatchObject({ phase: 'offline', attempt: 1 });
+        await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.initialFastRetryDelayMs);
+        expect(supervisor.getState().phase).toBe('online');
+        await supervisor.stop();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('keeps lengthening the pauses of a connection that drops again every second', async () => {
+      vi.useFakeTimers();
+      try {
+        const harnesses: ReturnType<typeof createTransportHarness>[] = [];
+        const supervisor = createManagedConnectionSupervisor({
+          ...DEFAULT_MANAGED_CONNECTION_POLICY, jitterRatio: 0,
+          createTransport: () => { const next = createTransportHarness(); harnesses.push(next); return next.transport; },
+          probeReadiness: async () => ({ status: 'ready' }),
+        });
+        await supervisor.start();
+        const pauses: number[] = [];
+        for (let round = 0; round < 6; round += 1) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          harnesses.at(-1)!.emitDisconnect();
+          await vi.advanceTimersByTimeAsync(0);
+          const pause = supervisor.getState().nextRetryAt! - Date.now();
+          pauses.push(pause);
+          await vi.advanceTimersByTimeAsync(pause);
+          expect(supervisor.getState().phase).toBe('online');
+        }
+        expect(pauses).toEqual([250, 2_000, 4_000, 8_000, 16_000, 32_000]);
+        await supervisor.stop();
+      } finally { vi.useRealTimers(); }
+    });
+  });
+
   it('cancels pending retries on intentional stop', async () => {
     vi.useFakeTimers();
     const harness = createTransportHarness();
