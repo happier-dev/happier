@@ -148,3 +148,40 @@ it.each(['waiting', 'approved'] as const)('settles an admitted invocation aborte
     coordinator.dispose();
   }
 });
+
+it('refuses to approve a retained invocation whose request another writer already settled', async () => {
+  const coordinator = createBlockingApprovalCoordinator();
+  let stored: ApprovalRequest | null = null;
+  let effects = 0;
+  const executor = createActionExecutor({
+    // Substitute only the durable Artifact boundary; creation, decisions and settlement stay real.
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'settled-elsewhere' }; },
+    approvalsGet: async () => stored,
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (expectedStatus && stored?.status !== expectedStatus) return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { ok: true };
+    },
+    approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+    approvalsWaitForDecision: async args => {
+      // Another writer cancels the durable request after the live decision read it as open.
+      stored = ApprovalRequestV2Schema.parse({ ...args.request, status: 'canceled', updatedAtMs: args.request.updatedAtMs + 1 });
+      return { decision: 'approve', request: args.request };
+    },
+  });
+  try {
+    const result = await executor.requestApprovalForAdmittedInvocation({
+      actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+      input: { source: 'fixture', tool: 'echo', args: { text: 'never delivered' } },
+      context: { surface: 'cli', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+        runtimeAccountId: 'requester', expectedAccountId: 'requester', actionRequestId: 'settled-elsewhere',
+        actionCaller: { kind: 'host' } },
+      execute: async () => { effects++; return { ok: true, result: { delivered: true } }; },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(effects).toBe(0);
+    expect(stored).toMatchObject({ status: 'canceled' });
+  } finally {
+    coordinator.dispose();
+  }
+});

@@ -2129,7 +2129,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           decision: { kind: 'approve' as const, decidedAtMs: Date.now() },
         };
     if (decision.request.status === 'open') {
-      const approved = await deps.approvalsUpdate({ artifactId, request: approvedRequest, serverId: effectiveServerId });
+      const approved = await deps.approvalsUpdate({ artifactId, request: approvedRequest, serverId: effectiveServerId,
+        ...(retainedInvocation ? { expectedStatus: 'open' as const } : {}) });
       const approvalFailure = readActionFailureEnvelope(approved);
       if (approvalFailure) return approvalFailure;
     }
