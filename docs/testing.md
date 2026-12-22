@@ -1090,8 +1090,9 @@ On `v0.3`, the `--rolling-generated` verifier has its own lock and publishes
 website Action data, Plugin SDK Action DTO types, API documentation, workflow
 starters, and bundled plugin manifest assets in one follow-up commit. It renders from the newest committed
 tree. If the branch advances without changing any generator input, the writer
-applies the finished projections to the newer parent. It renders again if an
-input changed and leaves the branch alone when the projections are current. Its
+applies the finished projections to the newer parent. If an input changed, it
+lands the proven copies on the current tree, except files that changed there, and
+renders again. It leaves the branch alone when the projections are current. Its
 expanded checkpoint starts with a full verification. Ordinary source packets
 leave these paths to the writer unless a source change needs a matching generated
 module to pass the import check.
@@ -1248,6 +1249,16 @@ file, including those that run in the product. Cold entry-load
 workers release their admission and exact checkout lease between stages, and
 the first execution arrival survives dependency preparation.
 
+Each landing starts `--rolling-types` unless one is already running. It compares
+the TypeScript files changed since its last completed verdict, and their direct
+importers, at one exact HEAD. Commits that land during a comparison share the
+next one, which runs in a new process with the current tooling. A new error goes
+to the lane that last changed the file in that range, or to P03 ORCH if the
+range left the file alone. `ROLLING-TYPES` lines in `verdicts.log` name the
+base and HEAD. An `INCOMPLETE` line means the comparison did not finish, and its
+range stays in the next one. Importers reached only through a barrel are left
+to the complete package and app check below, which can take hours.
+
 The rolling verifier checks the newest committed HEAD for package and app
 type errors, entry-load failures, producer closure, stale generated outputs,
 and bundled plugin failures. A new HEAD is picked up on the next pass. For a
@@ -1260,7 +1271,8 @@ from that tree. The verified ref advances after a complete green batch. Red comp
 attribution uses the recorded batch bounds. The executor ranks eligible hosts
 using available capacity and expected admission. Apps publish their accepted
 compiler results as their scopes finish. Package completion ages independently
-from the whole-HEAD verdict. The rolling coordinator stays active between commits
+from the whole-HEAD verdict. The rolling coordinator stays active between commits,
+restarts between batches when `scripts/workspaces` or the installed compiler changed,
 and posts one board HOLD when a package reaches three hours without a completed
 result. Disk advisories run after publication.
 

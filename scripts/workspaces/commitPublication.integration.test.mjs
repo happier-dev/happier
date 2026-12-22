@@ -491,6 +491,60 @@ if [ "$1" = refs/heads/v0.3 ] && git log -1 --format=%s "$3" | grep -q '^chore(g
   assert.deepEqual(posts, []);
 });
 
+test('generated copies land on a branch whose inputs moved during the render', async t => {
+  allowFixtureCapture(t);
+  const source = 'packages/protocol/src/actions/actionSpecs.ts';
+  const output = 'packages/protocol/src/actions/actionSpecFamilies.generated.ts';
+  const other = 'packages/protocol/src/actions/actionRpcRegistrations.generated.ts';
+  const lazy = 'packages/protocol/src/actions/actionSpecFamiliesAsync.generated.ts';
+  const result = value => `export const actionId = ${JSON.stringify(value)};\n`;
+  const control = mkdtempSync(join(tmpdir(), 'happier-rolling-refresh-fixture-'));
+  t.after(() => rmSync(control, { recursive: true, force: true }));
+  const move = join(control, 'move.json');
+  const { repo, git, base, commit } = fixture(t, {
+    [source]: result('captured'),
+    ...Object.fromEntries([output, lazy, other].map(path => [path, result('before')])),
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/protocol/scripts/generateActionSpecFamilies.mjs': `
+      import { execFileSync } from 'node:child_process';
+      import { existsSync, readFileSync, rmSync } from 'node:fs';
+      import { fileURLToPath } from 'node:url';
+      export function renderCatalogOutputs() {
+        const root = new URL('../../../', import.meta.url);
+        const text = readFileSync(new URL(${JSON.stringify(source)}, root), 'utf8');
+        const move = ${JSON.stringify(move)};
+        if (existsSync(move)) {
+          const { repo, from, to } = JSON.parse(readFileSync(move, 'utf8'));
+          rmSync(move);
+          execFileSync('git', ['update-ref', 'refs/heads/v0.3', to, from], { cwd: repo });
+          execFileSync('git', ['push', '-q', 'origin', 'v0.3'], { cwd: repo });
+        }
+        return new Map(${JSON.stringify([output, lazy, other])}.map(path => [fileURLToPath(new URL(path, root)), text]));
+      }
+    `,
+  });
+  git('branch', '-m', 'v0.3');
+  const origin = join(repo, 'fixture-origin.git');
+  git('init', '--bare', '-qb', 'v0.3', origin);
+  git('remote', 'add', 'origin', origin);
+  git('push', '-q', 'origin', 'HEAD');
+  commit(source, result('moved'));
+  const moved = commit(other, result('landed with its source'));
+  git('read-tree', base);
+  writeFileSync(move, JSON.stringify({ repo, from: base, to: moved }));
+  const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+  const log = [];
+  await rollingGenerated(repo, { post: () => {}, log: entry => log.push(entry) });
+  const refresh = git('rev-list', '--reverse', '--first-parent', `${moved}..refs/heads/v0.3`).split('\n')[0];
+  assert.ok(refresh, 'the finished render must land although its input moved\n' + log.join('\n'));
+  assert.equal(git('rev-parse', refresh + '^'), moved);
+  assert.deepEqual(git('diff', '--name-only', moved, refresh).split('\n').sort(), [output, lazy].sort());
+  assert.equal(git('show', `${refresh}:${output}`), result('captured').trim());
+});
+
 test('an unrelated broken import does not hold back the generated proof', async t => {
   allowFixtureCapture(t);
   const { repo, git, base, commit } = fixture(t, {
@@ -630,6 +684,7 @@ test('publish-first rolling loses the older sibling proof lease to a newer captu
 
   const peer = join(repo, 'peer');
   git('clone', '-q', origin, peer);
+  for (const [key, value] of [['name', 'Commit Fixture'], ['email', 'commit@example.invalid']]) git('-C', peer, 'config', 'user.' + key, value);
   git('-C', peer, 'fetch', '-q', 'origin', `${proofRef}:${proofRef}`);
   git('-C', peer, 'remote', 'remove', 'origin');
   assert.equal(await rollingGenerated(peer), 0);
@@ -972,7 +1027,8 @@ for (const intervening of ['unrelated file', 'generator source', 'archive attrib
     assert.equal(await rollingGenerated(repo, { post: () => {} }), 0);
     const unchanged = intervening === 'unrelated file';
     assert.equal(readFileSync(calls, 'utf8'), 'rendered\n'.repeat(unchanged ? 1 : 2));
-    assert.equal(git('rev-parse', 'HEAD^'), after);
+    // A moved input lands the proven copy first, then the new render.
+    assert.equal(git('rev-parse', intervening === 'generator source' ? 'HEAD^^' : 'HEAD^'), after);
     const output = {
       'unrelated file': 'after',
       'generator source': 'after-input-move',
@@ -1091,6 +1147,7 @@ test('website Action catalog follows source publication without a publication wo
 
   const staleRepo = join(repo, 'stale-controller');
   git('clone', '-q', '--branch', 'v0.3', origin, staleRepo);
+  for (const [key, value] of [['name', 'Commit Fixture'], ['email', 'commit@example.invalid']]) git('-C', staleRepo, 'config', 'user.' + key, value);
   git('-C', staleRepo, 'update-ref', 'HEAD', unchanged, beforeDiskRefusal);
   assert.equal(await rollingGenerated(staleRepo), 0);
   assert.equal(proof(), afterRaceProof);
@@ -2418,7 +2475,8 @@ test('a queued lockfile is rechecked when archive attributes change', async t =>
   assert.equal(turns, 2);
 });
 
-test('publication rechecks a removed export when the parent adds an importer', async t => {
+// A packet is checked against its captured parent. The rolling types pass reports a pair that only conflicts together.
+test('publication leaves an importer that lands beside a removed export to the rolling types pass', async t => {
   const producer = 'packages/plugin-sdk/scripts/publicationSpecProducer.mjs';
   const importer = 'packages/plugin-sdk/scripts/publicationSpecImporter.mjs';
   const { repo, base, git, commit } = fixture(t, { [producer]: 'export const removed = 1;\n' });
@@ -2431,9 +2489,8 @@ test('publication rechecks a removed export when the parent adds an importer', a
     git('update-ref', ref, parent);
     return await run();
   }, async () => ({ generated: [] }));
-  assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
-  assert.match(result.gate.findings.join('\n'), /publicationSpecImporter.*removed/u);
-  assert.equal(git('rev-parse', ref), parent);
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('rev-parse', ref + '^'), parent);
 });
 
 test('a queued migration checks the new parent for a timestamp collision', t => {

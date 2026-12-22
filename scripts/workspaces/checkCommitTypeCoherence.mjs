@@ -792,11 +792,11 @@ function typeDiagnosticHunks(git, base, tree, path) {
   return diagnosticHunks(git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--unified=0', base, tree, '--', path]));
 }
 
-async function compileDiagnostics({ repo, base, tree, env, bundledPluginSources = false }) {
+export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bundledPluginSources = false, queueFirst = false }) {
   const checker = fileURLToPath(import.meta.url);
   return await new Promise((resolve, reject) => {
     const child = spawnForegroundCommand(process.execPath, [checker, `--base=${base}`, `--tree=${tree}`,
-      '--diagnostics', '--follow-head', ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
+      '--diagnostics', '--follow-head', ...(queueFirst ? ['--queue-first'] : []), ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
       stdio: ['ignore', 'pipe', 'inherit'], ownedProcessGroup: true });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
@@ -814,7 +814,7 @@ async function compileDiagnostics({ repo, base, tree, env, bundledPluginSources 
 
 /** Compare TypeScript diagnostics in the landed range, with compiler admission. */
 export async function commitTypeCoherenceFindings({ repo, base, tree, env, bundledPluginSources = false }) {
-  const { fresh, unowned } = await compileDiagnostics({ repo, base, tree, env, bundledPluginSources });
+  const { fresh, unowned } = await commitTypeCoherenceDiagnostics({ repo, base, tree, env, bundledPluginSources });
   return [
     ...fresh.map(row => `${row.file}:${row.line}:${row.column} TS${row.code} ${row.text}`),
     ...unowned.map(path => `${path}: source has no compiler project`),

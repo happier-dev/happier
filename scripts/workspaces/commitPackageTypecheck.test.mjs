@@ -4469,6 +4469,105 @@ test('kick leaves a busy HEAD follower in charge and wakes it again after releas
 });
 
 
+test('rolling types reports a landed type error to its lane and never passes an unfinished comparison', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, HAPPIER_COMMIT_GATE_ARRIVED_AT: '1' };
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const checkpoint = join(state, 'rolling-head-types');
+  await writeFile(checkpoint, base);
+  const file = 'packages/protocol/src/index.ts';
+  const importer = 'packages/sdk/src/index.ts';
+  const broken = await commit(file, 'export const value: string = 1;', 'fix: break protocol\n\nLane: LANE-A');
+  const head = await commit('packages/leaf/src/index.ts', 'export const value = 2;', 'fix: unrelated\n\nLane: LANE-B');
+  const posts = [];
+  const requests = [];
+  const run = compare => rollingTypesPass({ repo, env, head, post: entry => posts.push(entry), log: () => {},
+    compare: async request => { requests.push(request); return compare(); } });
+  const verdicts = () => readFile(join(state, 'verdicts.log'), 'utf8');
+  const row = path => ({ file: path, line: 1, column: 14, code: 2322, text: 'Type number is not assignable to type string.' });
+
+  assert.equal(await run(() => { throw new Error('worker unavailable'); }), 75);
+  assert.equal(await run(() => ({ fresh: [{ ...row('<global>'), line: 0 }], unowned: [], roots: 1 })), 75);
+  assert.equal(await readFile(checkpoint, 'utf8'), base, 'an unfinished comparison keeps its range');
+  assert.doesNotMatch(await verdicts(), /status=(?:GREEN|RED)/u);
+  assert.equal(posts.length, 0);
+
+  assert.equal(await run(() => ({ fresh: [row(file), row(importer)], unowned: [], roots: 2 })), 10);
+  assert.deepEqual([requests.at(-1).base, requests.at(-1).tree], [base, head]);
+  assert.notEqual(requests.at(-1).env.HAPPIER_COMMIT_GATE_ARRIVED_AT, '1');
+  assert.equal(requests.at(-1).queueFirst, true);
+  assert.match(await verdicts(), new RegExp(`ROLLING-TYPES status=RED base=${base} head=${head} new=2 `, 'u'));
+  assert.equal(posts.length, 2);
+  const [owned, inherited] = posts;
+  assert.match(owned, / → LANE-A — URGENT — /u);
+  assert.ok(owned.includes(head) && owned.includes(broken.slice(0, 11)) && owned.includes(`${file}:1:14 TS2322`), owned);
+  assert.match(inherited, / → P03 ORCH — URGENT — /u);
+  assert.ok(inherited.includes(`${importer}:1:14 TS2322`) && inherited.includes('No commit in that range changed these files'), inherited);
+  assert.equal(await readFile(checkpoint, 'utf8'), head);
+
+  const tooling = await commit('scripts/tool.d.mts', 'export const value: string;');
+  assert.equal(await rollingTypesPass({ repo, env, head: tooling, post: entry => posts.push(entry), log: () => {},
+    compare: async request => { requests.push(request); return { fresh: [], unowned: [], roots: 1 }; } }), 0);
+  assert.equal(requests.at(-1).queueFirst, false, 'a tooling comparison runs on this host without worker priority');
+  assert.equal(posts.length, 2);
+});
+
+test('rolling types starts a new process for commits that landed during its comparison', async t => {
+  const { rollingTypes } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const started = [];
+  const spawned = t.mock.method(childProcess, 'spawn', (_program, args) => {
+    started.push(args.at(-1));
+    return { unref() {} };
+  });
+  syncBuiltinESMExports();
+  try {
+    const checked = [];
+    const pass = async ({ head }) => { checked.push(head); return 0; };
+    await rollingTypes(repo, { env, pass });
+    assert.deepEqual(started, []);
+    let head;
+    await rollingTypes(repo, { env, pass: async request => {
+      kickRollingHeadTypecheck({ repo, env });
+      assert.ok(!started.includes('--rolling-types'), 'one comparison runs at a time');
+      started.length = 0;
+      head = await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+      return pass(request);
+    } });
+    assert.deepEqual(started, ['--rolling-types']);
+    await rollingTypes(repo, { env, pass });
+    assert.equal(checked.at(-1), head);
+  } finally {
+    spawned.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a rolling follower with outdated tooling stops between batches', { timeout: 60_000 }, async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  let outdated = false;
+  const batches = [];
+  await runRollingHeadBatches({ repo, env, follow: true, post: () => {}, toolingChanged: () => outdated,
+    remoteForScope: () => async (_tree, dirs) => {
+      if (!outdated) {
+        outdated = true;
+        await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+      }
+      return new Map(dirs.map(dir => [dir, []]));
+    },
+    log: entry => { if (entry.includes('batch starting')) batches.push(entry); } });
+  assert.equal(batches.length, 1);
+  assert.ok(batches[0].includes(`head=${head}`));
+});
+
 test('kick recognizes a live rolling follower after its other scopes finish', async t => {
   const { repo } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');

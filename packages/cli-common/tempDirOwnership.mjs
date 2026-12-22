@@ -3,8 +3,10 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { lstat, rm, unlink } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { readProcessInstanceFingerprintSync } from './processInstance.mjs';
+import { readProcessHostIdentitySync, readProcessInstanceFingerprintSync } from './processInstance.mjs';
 import { writeExclusiveSecureFileSync } from './secureFileSync.mjs';
+
+const readPidNamespace = () => process.platform === 'linux' ? readProcessHostIdentitySync()?.pidNamespace ?? undefined : undefined;
 
 export function validateHappierTempDirPurpose(purpose) {
   if (!purpose || purpose === '.' || purpose === '..' || /[/\\\0]/u.test(purpose)) throw new Error('Invalid temporary directory purpose');
@@ -103,7 +105,8 @@ export function createHappierTempDir({ purpose, root, lifetime }, { platform = p
   try {
     if (windowsAcl) windowsAcl.applyAndVerify({ path: directory, kind: 'directory' });
     else chmodSync(directory, 0o700);
-    const owner = { v: 1, purpose, pid: process.pid, processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid) };
+    const owner = { v: 1, purpose, pid: process.pid, processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid),
+      pidNamespace: readPidNamespace() };
     writeExclusiveSecureFileSync(getHappierTempDirOwnerPath(directory), JSON.stringify(owner), windowsAcl);
     if (lifetime === 'process') {
       if (processDirectories.size === 0) process.once('exit', removeProcessDirectories);
@@ -127,7 +130,8 @@ export function readHappierTempDirOwner(directory) {
       || !(value.processInstanceFingerprint === null
         || (typeof value.processInstanceFingerprint === 'string' && value.processInstanceFingerprint.trim().length > 0))) return null;
     validateHappierTempDirPurpose(value.purpose);
-    return { v: 1, purpose: value.purpose, pid: value.pid, processInstanceFingerprint: value.processInstanceFingerprint };
+    return { v: 1, purpose: value.purpose, pid: value.pid, processInstanceFingerprint: value.processInstanceFingerprint,
+      ...(typeof value.pidNamespace === 'string' ? { pidNamespace: value.pidNamespace } : {}) };
   } catch { return null; }
 }
 
@@ -171,6 +175,8 @@ export function prepareHappierTempDirOwnerCleanup(directory, ownerUid, retainMar
 
 export function readHappierTempDirOwnerLiveness(owner) {
   if (!owner.processInstanceFingerprint) return 'unknown';
+  // A sandbox cannot see the host's processes. Its missing PID proves nothing about an owner outside it.
+  if (owner.pidNamespace && owner.pidNamespace !== readPidNamespace()) return 'unknown';
   const fingerprint = readProcessInstanceFingerprintSync(owner.pid, { expectedFingerprint: owner.processInstanceFingerprint });
   if (fingerprint !== null) return fingerprint === owner.processInstanceFingerprint ? 'alive' : 'gone';
   try { process.kill(owner.pid, 0); }

@@ -77,12 +77,14 @@ const ROLLING_INFO_AGE_MS = 30 * 60 * 1000;
 const ROLLING_STALE_MS = 2 * 60 * 60 * 1000;
 const rollingHeadSuperseded = Symbol('rolling HEAD superseded');
 const WORKER_ROUND_SUPERSEDED = 'worker-round-superseded';
+const rollingToolingChanged = Symbol('rolling tooling changed');
 const attributionDeferred = Symbol('rolling attribution needs another compiler turn');
 const BROAD_REPLAY_PATH = /^(?:(?:apps|packages|scripts)\/.*\.(?:[cm]?[jt]sx?|json)$|pnpm-(?:lock|workspace)\.yaml$|[^/]+\.(?:json|d\.[cm]?ts)$|\.npmrc$|\.github\/feature-policy\/|patches\/)/u;
 const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 /** App workspaces the rolling HEAD typecheck follows, one scope each. */
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
+const TYPES_SCOPE = 'types';
 const RUNTIME_ENTRY_LANE = 'entryloads';
 const LINUX_GIT_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'nl2', 'nl4', 'linux1'];
 const LINUX_EXACT_GIT_WORKERS = [...LINUX_GIT_WORKERS, 'windows1-linux'];
@@ -1497,9 +1499,9 @@ function postBoardEntry(repo, entry) {
   }
 }
 
-function postRollingStall(repo, head, subject, detail) {
+function postRollingStall(repo, head, subject, detail, post) {
   try {
-    postRollingVerdict({ repo, git: gitAt(repo), head, kind: subject, status: 'INCOMPLETE', rows: [detail],
+    postRollingVerdict({ repo, git: gitAt(repo), head, post, kind: subject, status: 'INCOMPLETE', rows: [detail],
       subject: `${subject} at ${head.slice(0, 11)}`,
       body: `INCOMPLETE. ${detail} See the rolling log for ${head}.` });
   } catch (error) {
@@ -3945,6 +3947,7 @@ const activeRollingScope = state => ROLLING_VERDICT_SCOPES.some(scope =>
 function activeHeadFollower(state, mode) {
   const active = lane => isWorkspaceBundleLockActive(join(state, `${lane}.lock`));
   if (mode === '--rolling') return active('rolling') || activeRollingScope(state);
+  if (mode === '--rolling-types') return active('rolling-types');
   if (mode === '--rolling-entry-loads') return active('runtime-entry-loads');
   if (mode === '--rolling-generated') return active('rolling-generated');
   if (mode === '--rolling-changed-tests') return active(CHANGED_TESTS_LANE);
@@ -3991,7 +3994,7 @@ export function kickRollingHeadTypecheck({ repo, env = process.env }) {
   const requested = readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT));
   const selection = !requested && compilerSelection({ repo, base: EMPTY_TREE, tree: 'HEAD' });
   if (requested || selection.packages.length || selection.apps.length) {
-    modes.push('--rolling', '--rolling-entry-loads', '--rolling-reports');
+    modes.push('--rolling-types', '--rolling', '--rolling-entry-loads', '--rolling-reports');
   }
   const git = gitAt(repo);
   if (git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === 'refs/heads/v0.3'
@@ -4150,6 +4153,26 @@ function treeWithGeneratedOutputs(git, tree, outputs, publishFirst) {
       const blob = git(['hash-object', '-w', '--stdin'], { input: Buffer.from(output.content, 'base64') }).trim();
       return `${output.mode} ${blob}\t${path}\0`;
     });
+    git(['update-index', '-z', '--index-info'], { env, input: updates.join('') });
+    return git(['write-tree'], { env }).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Carry a render onto a newer tree, except for outputs that changed there since the capture. */
+function rebaseGeneratedOutputs(git, { source, rendered, current, moved }) {
+  const skipped = new Set(moved);
+  const fields = nulList(git(['diff-tree', '-r', '-z', '--no-renames', source, rendered]));
+  const updates = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    const [, mode, , oid] = fields[index].split(' ');
+    if (!skipped.has(fields[index + 1])) updates.push(`${mode === '000000' ? '0' : mode} ${oid}\t${fields[index + 1]}\0`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'happier-rolling-generated-'));
+  try {
+    const env = { ...gitEnv(), GIT_INDEX_FILE: join(dir, 'index') };
+    git(['read-tree', current], { env });
     git(['update-index', '-z', '--index-info'], { env, input: updates.join('') });
     return git(['write-tree'], { env }).trim();
   } finally {
@@ -4335,11 +4358,18 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           onIsolation: error => log(`[rolling-generated] isolating output families: ${redactFailureDiagnostic(error.message, env)}`),
         };
         const applyOutputs = (tree, outputs) => treeWithGeneratedOutputs(git, tree, outputs, publishFirst);
+        let phaseStarted = performance.now();
+        const reportPhase = phase => {
+          log(`[rolling-generated] phase head=${revision.slice(0, 11)} ${phase}=${((performance.now() - phaseStarted) / 1000).toFixed(1)}s`);
+          phaseStarted = performance.now();
+        };
         if (publishFirst) tree = await renderRollingRuntimeGeneratedOutputs({ ...renderOptions, tree, paths, applyOutputs });
+        reportPhase('runtime');
         const runtimeChanged = tree !== sourceTree;
         const producerPaths = runtimeChanged ? [...new Set([...paths, ...pathsBetween(sourceTree, tree)])] : paths;
         const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths: producerPaths });
         tree = applyOutputs(tree, sdk);
+        reportPhase('sdk');
         let parent = revision;
         if (!detachedProof && tree !== sourceTree && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length) {
           const current = head();
@@ -4355,6 +4385,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           ? [...new Set([...producerPaths, ...pathsBetween(sourceTree, tree)])] : producerPaths;
         const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths: catalogPaths });
         const renderedTree = applyOutputs(tree, catalog);
+        reportPhase('catalog');
         const parentTree = parent === revision ? sourceTree : git(['rev-parse', `${parent}^{tree}`]).trim();
         const outputChanged = renderedTree !== parentTree;
         let proven;
@@ -4389,9 +4420,17 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
             throw refusalError(gate, result);
           }
           proven = publishGeneratedCurrent(git, { branch: ref, checked: proofCandidate, recorded, isAncestor });
+          reportPhase('proof');
         }
         if (outputChanged && (!proven || proven === proofCandidate)) {
-          const candidate = generatedFollowupCommit(git, parent, renderedTree);
+          // Inputs usually move during a render. The proof is already published, so v0.3 can take these newer copies
+          // on its current tree. Building there leaves only the landing itself exposed to another input change.
+          const current = proven ? head() : revision;
+          const moved = pathsBetween(revision, current);
+          // Attributes can change what a generator reads without naming an input. Leave those copies to the next render.
+          const candidate = current === revision || moved.some(path => /(?:^|\/)\.gitattributes$/u.test(path))
+            ? generatedFollowupCommit(git, parent, renderedTree)
+            : generatedFollowupCommit(git, current, rebaseGeneratedOutputs(git, { source: sourceTree, rendered: renderedTree, current, moved }));
           let gate;
           let result;
           try {
@@ -4414,6 +4453,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
             log(`[rolling-generated] v0.3 refresh after proof ${proven}: ${redactFailureDiagnostic(refusalError(gate, result).message, env)}`);
           }
           landed = result?.commit;
+          reportPhase('refresh');
           if (result?.head === revision) attempted = landed;
           generatedImportFindings.push(...(result?.importFindings ?? []));
         }
@@ -4657,6 +4697,89 @@ async function rollingAttribution(repo) {
       if (!attempted) return 0;
     }
   });
+}
+
+/**
+ * Compare the TypeScript changed since the last completed verdict, and its direct importers, at one exact HEAD.
+ * Commits that land meanwhile are covered by the next comparison, never by one of their own. The full package and
+ * app sweep takes hours and still covers importers reached only through barrels.
+ */
+export async function rollingTypesPass({ repo, env = process.env, head, compare,
+  post = entry => postBoardEntry(repo, entry), log = console.error }) {
+  const git = gitAt(repo);
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const { recorded } = rollingRevisions(repo, state);
+  // The broad report owned this comparison before it had a checkpoint of its own.
+  const base = rollingBase(repo, recorded(TYPES_SCOPE) || recorded(BROAD_SCOPE), head);
+  const started = Date.now();
+  const append = (status, detail) => {
+    const line = `ROLLING-TYPES status=${status} base=${base} head=${head} ${detail} ms=${Date.now() - started}`;
+    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ${line}\n`);
+    log(`[rolling-types] ${line}`);
+  };
+  const incomplete = reason => {
+    append('INCOMPLETE', `reason=${JSON.stringify(redactFailureDiagnostic(reason, env))}`);
+    try { syncRollingFreshness({ repo, state, scope: TYPES_SCOPE, checkpoint: base, head, post: (...stall) => postRollingStall(...stall, post) }); }
+    catch (error) { log(`[rolling-types] freshness update failed: ${error.message}`); }
+    return COMMIT_GATE_EXIT.unavailable;
+  };
+  log(`[rolling-types] comparing base=${base} head=${head}`);
+  let result;
+  try {
+    compare ??= (await import('./checkCommitTypeCoherence.mjs')).commitTypeCoherenceDiagnostics;
+    // Each comparison arrives now. An inherited packet arrival would age across every later pass.
+    // A tooling-only comparison compiles on this host, where priority admission does not apply.
+    const tooling = nulList(git(['diff', '--name-only', '--no-renames', '-z', base, head])).every(path => path.startsWith('scripts/'));
+    result = await compare({ repo, base, tree: head, queueFirst: !tooling,
+      env: { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(started) } });
+  } catch (error) {
+    return incomplete(error.message);
+  }
+  if (hasGlobalDiagnostic(result.fresh)) {
+    return incomplete(formatRollingDiagnostic(result.fresh.find(row => row.file === '<global>')));
+  }
+  const findings = [...result.fresh.map(row => ({ file: row.file, text: formatRollingDiagnostic(row) })),
+    ...result.unowned.map(file => ({ file, text: `${file}: source has no compiler project` }))];
+  append(findings.length ? 'RED' : 'GREEN', `new=${findings.length} roots=${result.roots}`);
+  for (const { text } of findings) log(`[rolling-types] ${head} ${text}`);
+  const byCommit = Map.groupBy(findings, ({ file }) =>
+    git(['--literal-pathspecs', 'log', '--first-parent', '--format=%H', `${base}..${head}`, '--', file]).split('\n')[0]);
+  try {
+    for (const [commit, items] of byCommit) {
+      const lane = commit ? commitLane(git, commit) : undefined;
+      await postRollingVerdict({ repo, git, head, kind: 'type errors', status: 'RED', noticeRevision: commit || head, lane, post,
+        rows: items.map(({ text }) => text), subject: `${items.length} new type error(s) at ${head.slice(0, 11)}`,
+        body: [
+          `- ${lane ? `${lane}: fix forward` : `${ROLLING_NOTICE_OWNER}: route for a fix forward`}. Checked HEAD ${head}; ${base} does not have these errors.`,
+          commit ? `- Last change to these files in that range: ${inlineCode(commit.slice(0, 11))} (${git(['log', '-1', '--format=%an, "%s"', commit]).trim()}).`
+            : '- No commit in that range changed these files, so a source they import did.',
+          ...items.slice(0, 8).map(({ text }) => `  - ${text}`),
+          ...(items.length > 8 ? [`  - ${items.length - 8} more in ${inlineCode('runs/rolling.log')}`] : []),
+        ].join('\n') });
+    }
+  } catch (error) {
+    // Keep the old checkpoint: an unreported error must stay in the next range.
+    log(`[rolling-types] board post failed for ${head}: ${error.message}`);
+    return COMMIT_GATE_EXIT.unavailable;
+  }
+  const checkpoint = rollingHeadPath(state, TYPES_SCOPE);
+  writeFileSync(`${checkpoint}.tmp`, head);
+  renameSync(`${checkpoint}.tmp`, checkpoint);
+  syncRollingFreshness({ repo, state, scope: TYPES_SCOPE, checkpoint: head, head });
+  return findings.length ? 10 : 0;
+}
+
+export async function rollingTypes(repo, { env = process.env, pass = rollingTypesPass } = {}) {
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const { head, recorded } = rollingRevisions(repo, state);
+  let attempted;
+  const status = await withRollingLane(state, 'rolling-types', async () => {
+    attempted = head();
+    return attempted === recorded(TYPES_SCOPE) ? 0 : await pass({ repo, env, head: attempted });
+  });
+  // A new process checks the newer HEAD, so every pass runs the current tooling and dependencies.
+  if (attempted && attempted !== head()) spawnRollingModes(repo, env, state, ['--rolling-types']);
+  return status;
 }
 
 async function rollingReports(repo) {
@@ -4973,7 +5096,7 @@ function rollingBatchComparison({ repo, state, env, revision, verified, baseline
 /** Publish each exact batch from its own evidence while free scopes follow newer HEAD. */
 export async function runRollingHeadBatches({ repo, env = process.env, log = console.error,
   post = entry => postBoardEntry(repo, entry), remoteForScope, kickAttribution = () => {},
-  follow = false, now = Date.now }) {
+  follow = false, now = Date.now, toolingChanged = () => false }) {
   const git = gitAt(repo);
   const state = commitPackageTypecheckStateDir(repo, env);
   const head = () => git(['rev-parse', 'HEAD']).trim();
@@ -5071,6 +5194,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
         return turn.result;
       };
       for (;;) {
+        if (follow && toolingChanged()) return rollingToolingChanged;
         attempted = head();
         const revision = attempted;
         const lines = readLedger();
@@ -5338,14 +5462,26 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
       }
     });
     // A kick can see the lease held immediately before it is released.
-    if (status === COMMIT_GATE_EXIT.unavailable || head() === attempted) return status;
+    if (status === rollingToolingChanged || status === COMMIT_GATE_EXIT.unavailable || head() === attempted) return status;
   }
 }
 
 async function rolling(repo, follow) {
   const state = commitPackageTypecheckStateDir(repo);
-  return runRollingHeadBatches({ repo, follow,
+  // Node keeps loaded modules and resolved package paths for the life of the process. A dependency
+  // refresh retired the compiler path under a three-day follower, and apps/ui then never compiled.
+  const tooling = () => {
+    let compiler = null;
+    try { compiler = realpathSync(join(repo, 'node_modules/tsrs')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return JSON.stringify([gitAt(repo)(['rev-parse', 'HEAD:scripts/workspaces']).trim(), compiler]);
+  };
+  const loaded = follow && tooling();
+  const status = await runRollingHeadBatches({ repo, follow, toolingChanged: () => tooling() !== loaded,
     kickAttribution: () => spawnRollingModes(repo, process.env, state, ['--rolling-attribution']) });
+  if (status !== rollingToolingChanged) return status;
+  spawnRollingModes(repo, process.env, state, ['--rolling']);
+  return 0;
 }
 
 function compilerWorkerRows(request, state, env = process.env, borrowed = false) {
@@ -5478,6 +5614,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   }
   if (argv.includes('--rolling')) return await rolling(repo, argv.includes('--follow'));
   if (argv.includes('--rolling-attribution')) return await rollingAttribution(repo);
+  if (argv.includes('--rolling-types')) return await rollingTypes(repo);
   if (argv.includes('--rolling-reports')) return await rollingReports(repo);
   if (argv.includes('--rolling-changed-tests')) return await rollingChangedTests(repo);
   if (argv.includes('--rolling-entry-loads')) return await rollingEntryLoads(repo);
