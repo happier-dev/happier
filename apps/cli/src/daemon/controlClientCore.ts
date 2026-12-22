@@ -809,7 +809,7 @@ export function createPublishedDaemonOwnerObservation(
   };
 }
 
-async function waitForProcessDeath(
+export async function waitForProcessDeath(
   pid: number,
   timeout: number | null,
   observation?: PublishedDaemonOwnerObservation,
@@ -827,11 +827,12 @@ async function waitForProcessDeath(
   }
   const start = Date.now();
   while (timeout === null || Date.now() - start < timeout) {
+    signal?.throwIfAborted();
     const liveness = probeProcessLiveness(pid);
     if (liveness === 'absent') return;
     // A pid we may not signal cannot be watched to its death here; fail as before rather than wait.
     if (liveness === 'access_denied') throw new Error(`Process ${pid} cannot be observed by this user`);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await delay(100, undefined, { signal });
   }
   throw new Error('Process did not die within timeout');
 }

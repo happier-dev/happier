@@ -570,6 +570,7 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
   actionExecutor?: RpcActionExecutor;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   machineId?: string;
+  predecessorDaemonPid?: number;
   executeExternalSessionHistoricalImportCommand?: Parameters<
     typeof createDefaultExternalSessionMaterializeActionExecutor
   >[0]['sendHistoricalCommand'];
@@ -743,6 +744,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
         const listener = startQualifiedExternalSessionHookListener({
           activeServerDir: configuration.activeServerDir,
           ingress,
+          predecessorPid: params.predecessorDaemonPid,
+          signal: sessionHookLifecycleStop.signal,
         });
         const host = createPluginSessionHookManagementHost({
           machineId: params.machineId!,

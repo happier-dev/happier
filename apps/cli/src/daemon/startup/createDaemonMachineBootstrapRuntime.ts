@@ -190,6 +190,7 @@ export function createDaemonMachineBootstrapRuntime(
   params: Readonly<{
     api: ApiClient;
     controlPort: number;
+    predecessorDaemonPid?: number;
     organizationPolicySummaryV1?: BootstrapRuntime['organizationPolicySummaryV1'];
     onMachineControlReadinessChange?: ApiMachineClientLifecycleDependencies['onMachineControlReadinessChange'];
     credentials: StoredCredentials;
@@ -587,6 +588,7 @@ export function createDaemonMachineBootstrapRuntime(
             ...(params.projectOpenReceiptPersistence !== undefined
               ? { projectOpenReceiptPersistence: params.projectOpenReceiptPersistence } : {}),
             controlPort: params.controlPort,
+            predecessorDaemonPid: params.predecessorDaemonPid,
             acquireServiceExportForward: params.acquireServiceExportForward,
             onMachineControlReadinessChange: params.onMachineControlReadinessChange,
             ...(params.resolveCurrentServerIdentityId ? { resolveCurrentServerIdentityId: params.resolveCurrentServerIdentityId } : {}),

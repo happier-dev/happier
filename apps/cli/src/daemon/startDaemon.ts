@@ -4312,6 +4312,7 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isFinalShutdown,
       isQuiescing: admissionDrain.isPublicationQuiescing,
       bootstrapRuntime: machineBootstrapRuntime = createDaemonMachineBootstrapRuntime({
+        predecessorDaemonPid: ownershipGate.predecessorPid,
         readStartingTrackedSessions: () => trackedSessionsByKey.values(),
         cleanupArchivedManagedCheckout,
         sessionLaunchActivity,

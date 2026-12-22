@@ -31,7 +31,7 @@ export async function ensureDaemonStartupOwnership(
     runtimeId: string;
   }>,
   exitProcess: (code: number) => never = (code) => process.exit(code),
-): Promise<Readonly<{ action: 'continue' }> | Readonly<{ action: 'exit' }>> {
+): Promise<Readonly<{ action: 'continue'; predecessorPid?: number }> | Readonly<{ action: 'exit' }>> {
   const startupSource = params.startupSource ?? 'unknown';
   const ownership = await evaluateCurrentDaemonOwner();
   const takeoverDecision = resolveDaemonTakeoverDecision({
@@ -103,6 +103,8 @@ export async function ensureDaemonStartupOwnership(
     if (takeoverDecision.owner.source === 'process') {
       await forceStopKnownDaemonPid(takeoverDecision.owner.state.pid);
     }
+  } else if (startupSource === 'self-restart' && ownership.kind === 'compatible' && ownership.owner.status === 'running') {
+    return { action: 'continue', predecessorPid: ownership.owner.state.pid };
   }
 
   return { action: 'continue' };

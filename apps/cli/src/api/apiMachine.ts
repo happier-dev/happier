@@ -608,6 +608,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     installedCredentials?: StoredCredentials;
     /** Current daemon control listener port, published only after machine-control readiness. */
     controlPort?: number;
+    predecessorDaemonPid?: number;
     /** Publish this client’s acknowledged control readiness to daemon-local status. */
     onMachineControlReadinessChange?: (ready: boolean) => void;
     /** A committed Workflow original return wakes the incumbent custody reader. */
@@ -3091,6 +3092,7 @@ export class ApiMachineClient {
                         await this.enqueueSessionPendingByMachine(request, options),
                 },
                 externalSessionStatusDemandChannel: this,
+                predecessorDaemonPid: this.lifecycleDependencies.predecessorDaemonPid,
                 subscribeSessionArchivedStateChanges:
                     deps?.subscribeSessionArchivedStateChanges
                     ?? ((listener) => this.onSessionArchivedStateChange(listener)),

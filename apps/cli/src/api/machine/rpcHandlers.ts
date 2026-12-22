@@ -443,6 +443,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   /** Exact authenticated Account policy shared with detached execution-run Actions. */
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   externalSessionStatusDemandChannel?: ExternalSessionStatusDemandChannel;
+  predecessorDaemonPid?: number;
   subscribeSessionArchivedStateChanges?: (
     listener: (
       change: ExternalSessionArchivedStateChange,
@@ -908,6 +909,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     transientMediaReadAllowance: params.deps?.transientMediaReadAllowance,
     getServerFeaturesSnapshot: params.deps?.getServerFeaturesSnapshot,
     machineId: params.deps?.currentMachineId,
+    predecessorDaemonPid: params.deps?.predecessorDaemonPid,
     ...(params.deps?.subscribeSessionArchivedStateChanges
       ? {
           subscribeSessionArchivedStateChanges:
