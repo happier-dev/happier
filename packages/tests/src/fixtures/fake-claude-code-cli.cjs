@@ -431,7 +431,13 @@ async function runSdkStreamUntilEof() {
   }
 
   const continuityScenario = scenario === 'daemon-runtime-continuity';
-  const sdkModel = (continuityScenario ? findArgValue(argv, '--model') : null) || 'fake-claude';
+  const usageAccounting = scenario === 'usage-accounting';
+  const sdkModel = usageAccounting
+    ? 'recap-private-model-witness'
+    : (continuityScenario ? findArgValue(argv, '--model') : null) || 'fake-claude';
+  const sdkUsage = usageAccounting
+    ? { input_tokens: 19, output_tokens: 7, cache_read_input_tokens: 5, cache_creation_input_tokens: 3 }
+    : { input_tokens: 1, output_tokens: 1 };
 
   function createSystemInitMessage() {
     const mcpServers = Object.keys(mergedMcpServers || {}).map((name) => ({
@@ -491,7 +497,7 @@ async function runSdkStreamUntilEof() {
         content,
         stop_reason: 'end_turn',
         stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 1 },
+        usage: sdkUsage,
       },
     };
   }
@@ -512,10 +518,17 @@ async function runSdkStreamUntilEof() {
       subtype: 'success',
       result: `FAKE_CLAUDE_DONE_${turn}`,
       num_turns: turn,
-      usage: { input_tokens: 1, output_tokens: 1 },
-      modelUsage: {},
+      usage: sdkUsage,
+      modelUsage: usageAccounting ? {
+        [sdkModel]: {
+          inputTokens: sdkUsage.input_tokens,
+          outputTokens: sdkUsage.output_tokens,
+          cacheReadInputTokens: sdkUsage.cache_read_input_tokens,
+          cacheCreationInputTokens: sdkUsage.cache_creation_input_tokens,
+        },
+      } : {},
       permission_denials: [],
-      total_cost_usd: 0,
+      total_cost_usd: usageAccounting ? 0.85 : 0,
       duration_ms: 1,
       duration_api_ms: 1,
       is_error: false,
