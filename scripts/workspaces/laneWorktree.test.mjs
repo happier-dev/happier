@@ -11,6 +11,7 @@ import { COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from './commitGateD
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
 import { readyDevTargetSyncResult } from '../../apps/stack/scripts/testkit/core/dev_target_sync.mjs';
 import { parseDevTargetsConfig } from '../../apps/stack/scripts/utils/dev_targets/config.mjs';
+import { prepareCommandRepository } from '../../apps/stack/scripts/utils/dev_targets/native_execution_projection.mjs';
 import { resolveDevTargetMutagenRuntime } from '../../apps/stack/scripts/utils/dev_targets/mutagen_runtime.mjs';
 import { renderMutagenProject, resolveMutagenSessionName } from '../../apps/stack/scripts/utils/dev_targets/mutagen_project.mjs';
 import { prepareDevTargetCommandSync } from '../../apps/stack/scripts/utils/dev_targets/sync_service.mjs';
@@ -442,6 +443,50 @@ test('routed UI and CLI checks can load their preparation tools from a sparse la
       await assert.rejects(readFile(join(lane.path, omitted)), { code: 'ENOENT' });
     });
   }
+});
+
+test('sparse Protocol source supplies both embedded policies when preparing a sibling test command', async t => {
+  const repo = await fixture(t);
+  const generator = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  const files = {
+    'package.json': '{"private":true,"packageManager":"pnpm@12.14.0"}',
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'pnpm-lock.yaml': 'lockfileVersion: 9\n',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol","type":"module"}',
+    'packages/protocol/src/features/embeddedFeaturePolicy.ts': await readFile(new URL('../../packages/protocol/src/features/embeddedFeaturePolicy.ts', import.meta.url)),
+    'packages/protocol/src/features/catalog/index.ts': 'export {};',
+    'packages/protocol/src/featuresOther/index.ts': 'export {};',
+    'packages/protocol/scripts/tools/index.mjs': 'export {};',
+    [generator]: await readFile(new URL('../../' + generator, import.meta.url)),
+    '.github/feature-policy/preview.json': JSON.stringify({ buildPolicy: { allow: ['preview-only'] } }),
+    '.github/feature-policy/production.json': JSON.stringify({ buildPolicy: { deny: ['production-only'] } }),
+  };
+  for (const [file, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), contents);
+  }
+  repo.git('add', '--', ...Object.keys(files));
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'Protocol test inputs');
+  const configPath = join(repo.env.TMPDIR, 'dev-targets.json');
+  await writeFile(configPath, JSON.stringify({ version: 3, targets: [
+    { name: 'worker', platform: 'posix', ssh: 'worker', repoDir: '/worker/0.3', cliHomeDir: '/home/worker' },
+  ] }));
+  const create = (name, selection) => runLaneWorktreeCommand({
+    ...repo, args: ['create', name, '--sparse=packages/protocol/' + selection], write() {},
+  });
+  for (const [index, selection] of ['src', 'src/features', 'src/features/catalog', 'scripts/tools'].entries()) {
+    await t.test(selection, async () => {
+      const lane = await create('LANE-POLICIES-' + index, selection);
+      await prepareCommandRepository({ configPath, executorRepoRoot: repo.repo, repoRoot: lane.path, synchronize: false,
+        env: { ...repo.env, HAPPIER_STACK_STORAGE_DIR: join(repo.env.TMPDIR, 'stacks') } });
+      const output = join(lane.path, 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts');
+      const { EMBEDDED_FEATURE_BUILD_POLICY_RAW } = await import(pathToFileURL(output).href);
+      assert.equal(EMBEDDED_FEATURE_BUILD_POLICY_RAW.preview.allowRaw, 'preview-only');
+      assert.equal(EMBEDDED_FEATURE_BUILD_POLICY_RAW.production.denyRaw, 'production-only');
+    });
+  }
+  const unrelated = await create('LANE-OTHER', 'src/featuresOther');
+  await assert.rejects(readFile(join(unrelated.path, generator)), { code: 'ENOENT' });
 });
 
 test('sparse lanes exposing Server can check Prisma schemas without pulling migration history', async t => {

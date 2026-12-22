@@ -15,6 +15,7 @@ import { parsePnpmWorkspacePackages, workspaceManifestCandidates } from '../../a
 import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
+import { PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { assertControllerDiskFloor, CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from './workspaceBundleLock.mjs';
@@ -612,12 +613,19 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     await publishRegistry(registry, [...current, record]);
     try {
       await git(['worktree', 'add', '--detach', '--no-checkout', '--', path, record.base]);
-      const includesExactTesting = sparse.some(directory => {
-        const selected = normalize(directory).replace(/[/\\]+$/u, '');
-        return selected === 'scripts' || selected === join('scripts', 'testing');
-      });
+      const selected = sparse.map(directory => normalize(directory).replace(/[/\\]+$/u, ''));
+      const includesExactTesting = selected.includes('scripts') || selected.includes(join('scripts', 'testing'));
       const testingTools = includesExactTesting ? exactTestingDirectories : [];
       const directories = new Set([...sparse, ...sparseInstallDirectories, ...testingTools]);
+      // Git cones include files in every parent as well as the selected subtree.
+      // Sibling preparation needs the policies wherever the consumer or generator is visible.
+      const exposesFile = file => {
+        const dir = dirname(normalize(file));
+        return selected.some(cone => cone === dir || cone.startsWith(dir + sep) || dir.startsWith(cone + sep));
+      };
+      if (exposesFile(embeddedPoliciesOutput) || exposesFile(PROTOCOL_POLICY_INPUTS[0])) {
+        for (const input of PROTOCOL_POLICY_INPUTS) directories.add(input);
+      }
       // The install owner keys on all workspace manifests. Select them as
       // cone leaves from the lane base so disjoint source selections can
       // borrow the same installation, including when primary has dirty inputs.
