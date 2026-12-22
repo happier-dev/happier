@@ -14,6 +14,7 @@ import {
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
 
 import { createPluginProtocolCallbackQueue } from './callbackQueue';
+import type { SessionHolderAdoption } from '@/subprocess/supervision/sessionHolderAdoption';
 
 type ReadableStreamControls = NodeJS.ReadableStream & Readonly<{
     pause?: () => unknown;
@@ -28,10 +29,17 @@ export type CreateJsonStreamProcessClientParams = Readonly<{
     maxFrameBytes?: number;
     readStderrPreview?: () => string;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
+    /**
+     * A held Agent's adopt contract (`sessionHolderAdoption.ts`, with the
+     * stream's declared codec): every record passes through it.
+     */
+    sessionHolderAdoption?: (deliver: (record: Record<string, unknown>) => void) => SessionHolderAdoption | null;
 }>;
 
 export type JsonStreamProcessClient = Readonly<{
     client: JsonStreamClientV1;
+    /** The held Agent's adoption, or null for a directly spawned process. */
+    sessionHolderAdoption: SessionHolderAdoption | null;
     dispose(error?: Error): void;
     settleExit(error: Error): void;
 }>;
@@ -51,6 +59,8 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
     let disposedError: Error | null = null;
     let closedSettled = false;
     let cleanStreamEndCanYieldToProcessExit = false;
+    let drainingExitedReplay = false;
+    let retainedExitError: Error | undefined;
     let resolveClosed: () => void = () => undefined;
     let rejectClosed: (error: Error) => void = () => undefined;
     let detachLineReader: () => void = () => undefined;
@@ -130,6 +140,12 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
         deliveryQueue.enqueue(byteLength, () => deliverRecord(record));
     }
 
+    const isRecordObject = (value: unknown): value is Record<string, unknown> =>
+        typeof value === 'object' && value !== null && !Array.isArray(value);
+    const adoption = params.sessionHolderAdoption?.((record) => {
+        if (!closedSettled) enqueueRecord(record, Buffer.byteLength(JSON.stringify(record)));
+    }) ?? null;
+
     function handleLine(line: string): void {
         if (line.trim().length === 0) {
             return;
@@ -139,16 +155,29 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
             return;
         }
         try {
-            enqueueRecord(JSON.parse(line), Buffer.byteLength(line));
+            let record: unknown = JSON.parse(line);
+            if (adoption && isRecordObject(record)) {
+                record = adoption.incoming(record);
+                if (record === null) return;
+            }
+            enqueueRecord(record, Buffer.byteLength(line));
         } catch (error) {
             failClient(createPluginExecClientProtocolError('Invalid JSON stream record', error, readStderrPreview()));
         }
     }
 
     function onStreamEnd(): void {
-        if (!closedSettled) {
+        if (closedSettled || drainingExitedReplay) return;
+        const replay = adoption?.waitForExitedReplayRelease();
+        if (!replay) {
             settleClosed();
+            return;
         }
+        drainingExitedReplay = true;
+        void replay.then(async () => {
+            await deliveryQueue.drained();
+            settleClosed(retainedExitError);
+        });
     }
 
     function onStreamError(error: unknown): void {
@@ -190,6 +219,19 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
             if (options?.signal?.aborted) {
                 return { kind: 'rejected_before_write', error: createPluginExecClientAbortError() };
             }
+            if (adoption && isRecordObject(record)) {
+                try {
+                    record = await adoption.outgoing(record);
+                } catch (error) {
+                    return { kind: 'rejected_before_write', error: error instanceof Error ? error : new Error(String(error)) };
+                }
+                // A cached handshake answer is delivered through the incoming record queue.
+                if (record === null) return { kind: 'written' };
+                if (disposedError) return { kind: 'rejected_before_write', error: disposedError };
+                if (options?.signal?.aborted) {
+                    return { kind: 'rejected_before_write', error: createPluginExecClientAbortError() };
+                }
+            }
             let encodedRecord: string | undefined;
             try {
                 encodedRecord = JSON.stringify(record);
@@ -225,6 +267,7 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
 
     return Object.freeze({
         client,
+        sessionHolderAdoption: adoption,
         dispose(error = new PluginExecClientError('PLUGIN_EXEC_CLIENT_DISPOSED', 'Plugin exec client was disposed')) {
             if (cleanStreamEndCanYieldToProcessExit) {
                 cleanStreamEndCanYieldToProcessExit = false;
@@ -235,6 +278,10 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
             failClient(error);
         },
         settleExit(error: Error) {
+            if (!closedSettled && adoption?.waitForExitedReplayRelease()) {
+                retainedExitError = error;
+                return;
+            }
             if (cleanStreamEndCanYieldToProcessExit) {
                 if (error instanceof PluginExecClientError && error.cleanProcessExit === true) {
                     return;
