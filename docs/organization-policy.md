@@ -28,7 +28,9 @@ If both sources are absent the Machine is unmanaged. A present unreadable or inv
 
 ## Managed phone lifecycle
 
-Android delivers `organizationPolicyJson` through app restrictions. iOS and iPadOS 18.4 or later deliver the same string in a ManagedApp configuration plist. Both feed `resolveInstalledOrganizationPolicy` with a mobile source observation. The App reads the startup result before it mounts the router or starts sync. When the OS delivers a configuration change, the App reads the current observation again.
+Android delivers `organizationPolicyJson` through app restrictions. iOS and iPadOS 18.4 or later deliver the same string in a ManagedApp configuration plist. Both feed `resolveInstalledOrganizationPolicy` with a mobile source observation. The App registers its native router synchronously and resolves the policy before selecting Home credentials or preparing a protected request. When the OS delivers a configuration change, the App reads the current observation again. A failed read surfaces the policy diagnostic.
+
+The local iOS development simulator can exercise ordinary Home startup without a ManagedApp deployment. Verify managed configuration and managed identities on an enrolled physical device.
 
 The certificate endpoint resolves the applicable Home or Account Service reference through the native grant provider. It scopes the association to the HTTPS origin and the policy entry. Android uses a KeyChain alias authorized for the app in its device profile. iOS uses the ManagedApp identity identifier. The native adapters retire access when the OS withdraws the grant and create a fresh endpoint when a new leaf is observed. Personal credentials remain under the local selection owner. The development implementation still requires enrolled-device verification and a managed proxy path.
 

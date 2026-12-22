@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({
     readManagedOrganizationPolicy: vi.fn(),
@@ -9,12 +9,23 @@ const boundary = vi.hoisted(() => ({
     isEndpointListening: vi.fn(async () => true),
     addListener: vi.fn(() => ({ remove() {} })),
 }));
+const platform = vi.hoisted((): { os: 'android' | 'ios'; isDevice: boolean } => ({
+    os: 'android',
+    isDevice: true,
+}));
 
 vi.mock('./native', () => ({ homeClientCertificateNative: boundary }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { OS: 'android' }, AppState: { currentState: 'active' } });
+    return createReactNativeWebMock({
+        Platform: { get OS() { return platform.os; } },
+        AppState: { currentState: 'active' },
+    });
 });
+vi.mock('expo-device', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-device')>(),
+    get isDevice() { return platform.isDevice; },
+}));
 
 const home = 'https://company.example.test:8443/home';
 const service = 'https://company.example.test:8443/account';
@@ -29,6 +40,8 @@ const raw = JSON.stringify({
 beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    platform.os = 'android';
+    platform.isDevice = true;
     boundary.readManagedOrganizationPolicy.mockResolvedValue(raw);
     boundary.prepareManagedBinding.mockImplementation(async (_origin, reference, _locked, policy, scope) => (
         policy === raw && (scope === 'home' ? reference === 'home-grant' : scope === 'accountService' && reference === 'service-grant')
@@ -36,6 +49,8 @@ beforeEach(() => {
             : { status: 'failed', code: 'client_certificate_unavailable' }
     ));
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('managed phone Home certificate admission', () => {
     it('uses the app grant before discovery and keeps other ports and credential purposes separate', async () => {
@@ -114,6 +129,8 @@ describe('managed phone Home certificate admission', () => {
     });
 
     it('admits an unmanaged phone when the native policy bridge requires zero arguments', async () => {
+        platform.os = 'ios';
+        vi.stubGlobal('__DEV__', true);
         boundary.readManagedOrganizationPolicy.mockImplementationOnce(async (...args: unknown[]) => {
             if (args.length !== 0) throw new Error('Expected zero arguments for the native policy read');
             return null;
@@ -125,6 +142,17 @@ describe('managed phone Home certificate admission', () => {
             'https://company.example.test:8443',
             null,
         );
+    });
+
+    it('admits an ordinary Home on the iOS development simulator without waiting on ManagedApp', async () => {
+        platform.os = 'ios';
+        platform.isDevice = false;
+        vi.stubGlobal('__DEV__', true);
+        boundary.readManagedOrganizationPolicy.mockRejectedValue(new Error('ManagedApp unavailable on the simulator'));
+        const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
+
+        await expect(prepareHomeClientCertificateEndpoint(home, null)).resolves.toBeNull();
+        expect(boundary.readManagedOrganizationPolicy).not.toHaveBeenCalled();
     });
 
     it('surfaces a rejected managed policy read and does not prepare an ordinary binding', async () => {

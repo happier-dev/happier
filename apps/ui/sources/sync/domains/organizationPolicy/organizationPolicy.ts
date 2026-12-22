@@ -7,6 +7,7 @@ import {
     type OrganizationPolicyLoadResult,
     type OrganizationPolicyLock,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { isDevice } from 'expo-device';
 import { Platform } from 'react-native';
 import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
@@ -26,6 +27,9 @@ export function initializeMobileOrganizationPolicy(): Promise<void> | undefined 
     if (mobileRead) return mobileRead;
     const native = homeClientCertificateNative;
     if (!native?.readManagedOrganizationPolicy || (Platform.OS !== 'ios' && Platform.OS !== 'android')) return;
+    // The local iOS development simulator cannot receive a managed app deployment.
+    // ManagedApp can keep its first configuration read pending there.
+    if (Platform.OS === 'ios' && __DEV__ && isDevice === false) return;
     const kind = Platform.OS === 'ios' ? 'ios_managed' : 'android_managed';
     const read = native.readManagedOrganizationPolicy.bind(native);
 
