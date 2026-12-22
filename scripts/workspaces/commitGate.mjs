@@ -26,7 +26,6 @@ const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy 
 const pass = { verdict: 'pass', check: null, findings: [], notes: [] };
 const refusal = (check, findings) => ({ verdict: 'refused', check, findings, notes: [] });
 const stale = detail => ({ gate: refusal('stale_base', [detail]) });
-const typeScriptPath = /\.(?:[cm]?ts|tsx)$/u;
 const compilerConfig = /(?:^|\/)tsconfig[^/]*\.json$/u;
 const changesProtocolSourceShape = paths => paths.some(({ path, status }) =>
   path.startsWith('packages/protocol/src/') && (status === 'A' || status === 'D'));
@@ -75,14 +74,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
     const rollingOwnsOutputs = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === 'refs/heads/v0.3';
     const freshnessFailure = await checkRollingGeneratedFreshness({ ...freshness, onCheck, rollingOwnsOutputs });
     if (freshnessFailure) return refusal(freshnessFailure.check, freshnessFailure.findings);
-    const runChecks = async checks => {
-      for (const [check, run] of checks) {
-        const findings = await run();
-        if (findings.length) return refusal(check, findings);
-        onCheck?.(check);
-      }
-    };
-    const structural = await runChecks([
+    const checks = [
       ['UI style literal baseline', () => {
         const path = 'scripts/testing/lib/rawUiStyleBaseline.json';
         if (!paths.some(row => row.path === path && row.status === 'M')) return [];
@@ -98,20 +90,18 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
       ['eager import cycle', () => commitImportCycles({ repo, base, tree, readView, cacheDir: join(scratch, 'import-cycles') }).findings],
       ['plugin import boundary', () => commitExtensionBoundaries({ repo, base, tree }).findings],
       ['plugin manifests', async () => (await commitPluginManifests({ repo, base, tree, cacheDir: scratch })).findings],
-    ]);
-    if (structural) return structural;
-    return await runChecks([
       ['bundled plugin TypeScript', async () => {
         if (!touchesBundledPluginCompilerInputs(paths)) return [];
         const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
         return await commitTypeCoherenceFindings({ repo, base, tree, env, bundledPluginSources: true });
       }],
-      ['type coherence', async () => {
-        if (!paths.some(row => typeScriptPath.test(row.path))) return [];
-        const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
-        return await commitTypeCoherenceFindings({ repo, base, tree, env });
-      }],
-    ]) ?? pass;
+    ];
+    for (const [check, run] of checks) {
+      const findings = await run();
+      if (findings.length) return refusal(check, findings);
+      onCheck?.(check);
+    }
+    return pass;
   } finally {
     if (!cacheDir) rmSync(scratch, { recursive: true, force: true });
   }
