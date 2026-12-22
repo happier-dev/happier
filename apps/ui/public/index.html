@@ -80,6 +80,39 @@
       }
       .launch-planet-still[data-theme="dark"] { background-image: url("/launch-planet-dark.png"); }
       .launch-planet-still:has(> #launch-planet) { background: none; }
+      /* The App's code didn't load (boot/launchShellLoadFailure.web.ts): the launch screen says so, on its own canvas,
+         in the system's text and button colours for the shell's theme. */
+      html.launch-load-failed #launch-planet { display: none; }
+      #launch-load-failure {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        padding: 24px;
+        box-sizing: border-box;
+        text-align: center;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: var(--launch-canvas, Canvas);
+        color: CanvasText;
+        color-scheme: light;
+      }
+      html[data-launch-theme="dark"] #launch-load-failure { color-scheme: dark; }
+      #launch-load-failure h1 { margin: 0; font-size: 20px; font-weight: 600; }
+      #launch-load-failure p { margin: 0; font-size: 15px; opacity: 0.72; max-width: 320px; }
+      #launch-load-failure button {
+        margin-top: 8px;
+        padding: 8px 18px;
+        font: inherit;
+        font-size: 15px;
+        border-radius: 10px;
+        border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+        background: color-mix(in srgb, CanvasText 6%, transparent);
+        color: CanvasText;
+        cursor: pointer;
+      }
     </style>
     <script>
       // Embed previews and desktop auxiliary webviews own their canvas, including transparent presenters.
