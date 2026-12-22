@@ -217,7 +217,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 : input.definition.from === 'repository' ? { kind: input.definition.from, ref: input.definition.ref,
                     ...(input.definition.compose === undefined ? {} : { compose: input.definition.compose }),
                     ...(input.definition.railpack === undefined ? {} : { railpack: input.definition.railpack }) }
-                    : await normalizeStoredComposeDefinitionInput(input.definition);
+                    : await normalizeStoredComposeDefinitionInput(input.definition, targetLinkContent.nativeOrigin);
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: input.name,
                 retainPreviousDeployments: input.retainPreviousDeployments, definition, bindings: [],
                 ...(input.intendedPlatform ? { intendedPlatform: input.intendedPlatform } : {}),

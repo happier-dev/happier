@@ -6,7 +6,7 @@ import type { DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments
 import { lstat, mkdir, mkdtemp, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import type { DeploymentSourceMaterializationPortV1, DeploymentSourceMaterializationRequestV1, DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import type { WorkspaceManifestEntry } from '@happier-dev/protocol';
-import type { OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentNativeComposeOriginV1, OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ScmBackendRegistry } from '@/scm/registry';
@@ -26,6 +26,7 @@ export { resolveDeploymentSourcePathForHost } from './paths';
 // the original source entries with the same physical materialization custody.
 const sourceManifests = new WeakMap<DeploymentSourceMaterializationV1, Readonly<{
     entries: readonly WorkspaceManifestEntry[]; operationLog?: boolean; commitSubject?: string;
+    nativeOrigin?: DeploymentNativeComposeOriginV1;
 }>>();
 
 /** Check only the selected bind subtree, including extra runtime-created files.
@@ -46,13 +47,17 @@ export function readDeploymentSourceManifestForHost(source: DeploymentSourceMate
     return manifest.entries;
 }
 
+export function readDeploymentSourceNativeOriginForHost(source: DeploymentSourceMaterializationV1): DeploymentNativeComposeOriginV1 | undefined {
+    return sourceManifests.get(source)?.nativeOrigin;
+}
+
 /** Observation of source already proven by retained receipt custody. It owns no
  * staging bytes, so settlement cannot transfer or remove the serving release. */
 export function observeRetainedDeploymentSourceForHost(input: Omit<DeploymentSourceMaterializationV1, 'commit' | 'abort'>
-    & Readonly<{ manifest: readonly WorkspaceManifestEntry[] }>): DeploymentSourceMaterializationV1 {
-    const { manifest, ...identity } = input;
+    & Readonly<{ manifest: readonly WorkspaceManifestEntry[]; nativeOrigin?: DeploymentNativeComposeOriginV1 }>): DeploymentSourceMaterializationV1 {
+    const { manifest, nativeOrigin, ...identity } = input;
     const source: DeploymentSourceMaterializationV1 = Object.freeze({ ...identity, async commit() {}, async abort() {} });
-    sourceManifests.set(source, { entries: manifest });
+    sourceManifests.set(source, { entries: manifest, ...(nativeOrigin ? { nativeOrigin } : {}) });
     return source;
 }
 
@@ -154,6 +159,8 @@ export type DeploymentSourceAdmissionForHost = Readonly<{
     maintenanceOperationId?: string;
     /** Retain the pinned operation log admitted on this exact installation. */
     operationLog?: boolean;
+    /** Opened from the exact selected native target link. */
+    nativeOrigin?: DeploymentNativeComposeOriginV1;
 }> & DeploymentSourceMaterializationForHost;
 type DeploymentSourceMaterializationForHost =
     Readonly<{ sourcePath: string; commitSha: string; definition?: never; folderExport?: never; repositoryOnly?: never;
@@ -185,8 +192,9 @@ export function matchesDeploymentSourceIntentForHost(source: DeploymentSourceAdm
 }
 export type AdmittedDeploymentSourceV1 = DeploymentSourceAdmissionForHost & Readonly<{ assertCurrent(): Promise<void> }>;
 
-async function exportStoredDefinition(admitted: AdmittedDeploymentSourceV1 & Readonly<{ definition: StoredComposeDefinition }>) {
-    const definition = await admitStoredComposeDefinition(admitted.definition);
+async function exportStoredDefinition(admitted: AdmittedDeploymentSourceV1 & Readonly<{ definition: StoredComposeDefinition }>,
+    nativeOrigin?: DeploymentNativeComposeOriginV1) {
+    const definition = await admitStoredComposeDefinition(admitted.definition, nativeOrigin ? { nativeOrigin } : 'stored');
     await mkdir(admitted.artifactDirectory, { recursive: true, mode: 0o700 });
     const directory = await mkdtemp(join(admitted.artifactDirectory, 'stored-compose-'));
     try {
@@ -246,6 +254,10 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                     await admitted.assertCurrent();
                     options?.signal?.throwIfAborted();
                 };
+                // Only the original stored revision came from the native capture.
+                const nativeOrigin = admitted.definition?.contentRevision === 1
+                    && admitted.nativeOrigin?.capture?.installationId === admitted.installationId
+                    ? admitted.nativeOrigin : undefined;
                 let targetPath: string;
                 let exported;
                 try {
@@ -274,7 +286,7 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                     }
                     exported = admitted.folderExport ? admitted.folderExport
                         : admitted.definition
-                        ? await exportStoredDefinition({ ...admitted, definition: admitted.definition })
+                        ? await exportStoredDefinition({ ...admitted, definition: admitted.definition }, nativeOrigin)
                         : admitted.sourcePath && admitted.commitSha
                         ? await runAdmittedScm(() => exportWorkspaceCommit({ sourcePath: admitted.sourcePath!, commitSha: admitted.commitSha!,
                             artifactDirectory: admitted.artifactDirectory, registry: input.registry, signal: options?.signal })).catch(rethrowDeploymentSourceAcquisitionFailure)
@@ -318,6 +330,7 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                             environmentInstanceId: admitted.environmentInstanceId, deploymentId: admitted.deploymentId,
                             machineId: admitted.machineId, installationId: admitted.installationId, rootPath: targetPath,
                             manifestFingerprint, manifest: exported.workspaceExportArtifacts.manifest.entries,
+                            ...(nativeOrigin ? { nativeOrigin } : {}),
                             assertCurrent: assertRetained });
                     }
                     if (admitted.operationLog && (admitted.materializationRole || admitted.restorationForDeploymentId)) {
@@ -371,6 +384,7 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                     });
                     sourceManifests.set(source, { entries: exported.workspaceExportArtifacts.manifest.entries,
                         ...('commitSubject' in exported && typeof exported.commitSubject === 'string' ? { commitSubject: exported.commitSubject } : {}),
+                        ...(nativeOrigin ? { nativeOrigin } : {}),
                         ...(admitted.operationLog ? { operationLog: admitted.operationLog } : {}) });
                     return source;
                 } finally {

@@ -141,7 +141,9 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             signal.throwIfAborted();
             if (request.input.serverId !== host.serverId || request.input.environmentId !== environment.environment.id) return refuse('target_mismatch');
             const identity = readInstallationIdentityIfExistsSync();
-            const link = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId)?.targetLink;
+            const selectedLink = environment.targetLinks.find(item => item.targetLink.id === request.input.targetLinkId);
+            const link = selectedLink?.targetLink;
+            const nativeOrigin = selectedLink?.content?.nativeOrigin;
             const build = request.executionRole === 'build';
             const requestedMaterialization = 'materialization' in request ? request.materialization : undefined;
             const preparation = !requestedMaterialization || requestedMaterialization.kind === 'review';
@@ -469,7 +471,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         ...(build ? { materializationRole: 'build' as const } : {}),
                         ...(maintenanceOperationId === undefined ? {} : { maintenanceOperationId }),
                         ...(restorationForDeploymentId === undefined ? {} : { restorationForDeploymentId }),
-                        ...(repoOnlyBackup ? { repositoryOnly: true as const } : selectDeploymentSourceMaterializationForHost(capturedSource)), deploymentRoot,
+                        ...(repoOnlyBackup ? { repositoryOnly: true as const } : selectDeploymentSourceMaterializationForHost(capturedSource)),
+                        ...(nativeOrigin ? { nativeOrigin } : {}), deploymentRoot,
                         artifactDirectory: join(configuration.happyHomeDir, 'tmp', 'deployment-source') },
                     secrets,
                     ...(deferredTelemetryCollectorMachineId ? { deferredTelemetryCollectorMachineId } : {}),
@@ -690,11 +693,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     async assertAuthority() { signal.throwIfAborted(); } },
                     request: { environment, context, retainFolderExport: true, actionId: 'deployments.environments.update' } });
                 const intent = captured.sourceIntent;
+                const nativeOrigin = environment.targetLinks.find(item => item.targetLink.id === environment.environment.runtimeTargetLinkId)?.content?.nativeOrigin;
                 const port = createDeploymentSourceMaterializationPort({ async admit() {
                     return { environmentId: environment.environment.id, environmentInstanceId: placement.environmentInstanceId,
                         deploymentId: 'definition', machineId: host.machineId, installationId: identity.installationId,
                         deploymentRoot: root, artifactDirectory: join(root, 'artifacts'), assertCurrent: captured.assertSourceCurrent,
-                        ...selectDeploymentSourceMaterializationForHost(captured) };
+                        ...selectDeploymentSourceMaterializationForHost(captured), ...(nativeOrigin ? { nativeOrigin } : {}) };
                 } });
                 source = await port.materialize({ environmentId: environment.environment.id, deploymentId: 'definition' }, { signal });
                 native = createOwnServerNativeRuntime({ cwd: source.rootPath, signal, isCurrent: () => !released });

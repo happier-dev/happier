@@ -191,9 +191,10 @@ export async function captureNativeComposeDefinition(input: Readonly<{
     model.name = source.projectName;
     const document = JSON.stringify(valueFree(model));
     const services = Object.keys(model.services);
-    await normalizeStoredComposeDefinitionInput({ from: 'compose', document, profiles, services });
+    const origin = { projectName: source.projectName, dockerEndpoint: source.engineId, workingDirectory: source.workingDirectory };
+    await normalizeStoredComposeDefinitionInput({ from: 'compose', document, profiles, services }, origin);
     options?.signal?.throwIfAborted();
-    return { origin: { projectName: source.projectName, dockerEndpoint: source.engineId, workingDirectory: source.workingDirectory },
+    return { origin,
         configFiles: [...source.configFiles], containerIds: [...source.containerIds].sort(), document, services, profiles,
         availableProfiles: [...availableProfiles].sort(), variables: [...rows.values()].sort((a, b) => a.name.localeCompare(b.name)) };
 }

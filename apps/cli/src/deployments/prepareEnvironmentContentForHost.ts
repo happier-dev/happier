@@ -28,7 +28,8 @@ import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRe
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentContentArtifactIdV1,
     isDeploymentEnvironmentUpdateNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedChildV1, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { isAdmittedTelemetryFunnelUpdate } from './deploymentDefinitionAdmission';
 
 type LoadedEnvironment = Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>;
@@ -277,7 +278,11 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                 }
                 if (previousDefinition?.kind !== 'stored' || previousDefinition.contentRevision !== candidate.content.definition.contentRevision) {
-                    await admitStoredComposeDefinition(candidate.content.definition);
+                    // Adopt admits the captured source before publishing this exact Create input.
+                    const admittedAdoption = request.actionId === 'deployments.environments.create'
+                        && readHostAdmittedReviewedChildRoleV1(request.context, request.actionId, request.input) === MACHINE_SERVICE_ADOPT_CREATE_ROLE_V1
+                        && readHostReviewedParentV1(request.context)?.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID;
+                    if (!admittedAdoption) await admitStoredComposeDefinition(candidate.content.definition);
                 }
             }
             request.context.signal?.throwIfAborted();

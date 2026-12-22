@@ -1776,6 +1776,15 @@ with a typed result. Requester-chosen workspace roots remain physical-owner-only
 at the shared native/upload source acquisition owner. Missing signed role never
 grants Use deployment authority; existing owner/Manage behavior is retained.
 
+In 0.3 development, stored Compose from a catalog, paste or definition edit
+keeps file references and relative bind sources within the captured source
+folder. A source that depends on a path outside that folder needs a repository.
+Adopting a watched native Compose project preserves its resolved absolute bind
+sources. The captured target link associates the definition with the original
+installation, Docker engine and project. The native renderer checks the exact
+service, source, destination and mount mode on that project before reusing a
+bind outside the captured folder.
+
 In 0.3 development, native Compose resolves relative build contexts from the
 first selected Compose file's directory. Dockerfiles resolve from their build
 context, following [Docker Compose's path rules](https://docs.docker.com/reference/compose-file/build/).
