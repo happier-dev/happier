@@ -211,8 +211,13 @@ describe('PublicProfileWidgetPreviewRead', () => {
       <PublicProfileWidgetSurface instance={store} descriptor={descriptor} testID="store-preview" />
     </MountedPreview>);
     try {
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Triage Bot Workflow'));
+      // The block is drawn once the page preview is ready; only then does what it draws tell anything.
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store-preview.awaiting')).toBeNull();
+        expect(screen.getTextContent()).not.toBe('');
+      });
       const text = screen.getTextContent();
+      expect(text).toContain('Triage Bot Workflow');
       expect(text).toContain('Triages open questions.');
       expect(text).toContain(t('capabilities.store.community.listing.uses', { count: 1200, shown: '1.2k' }));
       expect(text).toContain(t('capabilities.store.community.listing.likes', { count: 1, shown: '1' }));
