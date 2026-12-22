@@ -265,13 +265,16 @@ test('compiler leaf uses the package admission policy instead of escalating CLI 
   const workspaceDir = fileURLToPath(new URL('../../', import.meta.url));
   for (const component of ['cli', 'ui', 'server']) {
     for (const config of ['tsconfig.json', 'node_modules/.cache/tsc/tsconfig.source.json']) {
+      // Only authored projects are guaranteed to exist before preparation.
+      const tsrs = config === 'tsconfig.json';
       const invocation = resolveTypeScriptCliInvocation({
         workspaceDir, args: ['--noEmit', '-p', `apps/${component}/${config}`],
-        platform: 'linux', env: {},
-        requireResolve: () => '/repo/node_modules/@typescript/native/package.json',
+        platform: 'linux', arch: 'x64', env: tsrs ? {} : { HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' },
+        requireResolve: specifier => `/repo/node_modules/${specifier}`,
         readFileSyncImpl: () => JSON.stringify({ bin: { tsc: './bin/tsc', tsrs: './bin/tsrs' } }),
       });
-      assert.ok(invocation.argsPrefix.includes(`--class=compilation-${component}`), invocation.argsPrefix.join(' '));
+      const expected = component === 'ui' && tsrs ? 'compilation-ui-tsrs' : `compilation-${component}`;
+      assert.ok(invocation.argsPrefix.includes(`--class=${expected}`), invocation.argsPrefix.join(' '));
     }
   }
 });
