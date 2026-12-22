@@ -85,10 +85,10 @@ export function useWidgetInstanceDescriptor(
     addressed?: AddressedWidgetDefinition,
     accountLifetime?: ServerAccountScopeLifetime,
 ): WidgetCandidate | null {
-    const activeViewer = useActiveServerAccountScope();
+    const artifactId = instance?.definition.kind === 'artifact' ? instance.definition.artifactId : null;
+    const activeViewer = useActiveServerAccountScope(undefined, artifactId !== null && !accountLifetime);
     const viewer = accountLifetime?.scope ?? activeViewer;
-    const artifactId = instance?.definition.kind === 'artifact' ? instance.definition.artifactId : '';
-    const stored = useArtifact(artifactId);
+    const stored = useArtifact(addressed ? null : artifactId);
     const artifact = addressed ? addressed.artifact : stored;
     return React.useMemo(() => resolveWidgetInstanceDescriptor(scope, viewer, instance, candidate, artifact),
         [viewer, scope?.serverId, scope?.accountId, artifact, instance?.definition, candidate]);
