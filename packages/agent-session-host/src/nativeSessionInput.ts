@@ -70,10 +70,11 @@ export function resolveNativeSteerAuthority(
     )) return null;
     const sourceAuthority = steerSource ?? turnSource;
     if (!sourceAuthority || steerSource) return { permissionAuthority: requested, inputId: steer.inputId };
-    return { inputId: inheritedInputId, permissionAuthority: materializeSessionInputCausalPermissionAuthorityV1({
+    const permissionAuthority = materializeSessionInputCausalPermissionAuthorityV1({
         ...requested,
         sourceAuthority: { ...sourceAuthority, admittedPermissionCeiling: requested.admittedPermissionCeiling },
-    }) };
+    });
+    return permissionAuthority === null ? null : { inputId: inheritedInputId, permissionAuthority };
 }
 
 export type NativeAgentNewTurnAdmissionOptions = Readonly<{

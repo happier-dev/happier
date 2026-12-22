@@ -349,6 +349,7 @@ export const PLUGIN_SERVICE_DEFAULTS = Object.freeze({
                 mutateModelSettings: fail,
             }),
             usage: Object.freeze({ refresh: fail }),
+            batch: Object.freeze({ run: fail }),
             migrations: Object.freeze({
                 preview: fail,
                 confirm: fail,
@@ -445,6 +446,7 @@ export const PLUGIN_SERVICE_DEFAULTS = Object.freeze({
             stageMedia: fail,
         });
     },
+    homeMedia(): undefined { return undefined; },
     growthPlacement(): undefined { return undefined; },
     interactions(): InteractionsService { return createUnavailableInteractions(); },
 } satisfies {
