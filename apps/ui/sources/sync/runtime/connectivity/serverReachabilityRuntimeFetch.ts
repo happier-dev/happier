@@ -2,6 +2,7 @@ import {
     prepareHomeClientCertificateEndpoint,
     type PreparedHomeCertificateEndpoint,
 } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
 import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from '@/sync/http/requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -177,8 +178,9 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
     try {
         // URL-only Home callers share this exact HTTPS admission with explicit Home readers.
         // Requests aimed elsewhere never borrow the selected Home's native identity.
-        if (homeClientCertificateNative && !params.certificateEndpoint && transportOrigin?.protocol === 'https:'
-            && tryParseUrl(requestUrl, requestTransportOrigin)?.origin === transportOrigin.origin) {
+        if (!params.certificateEndpoint && transportOrigin?.protocol === 'https:'
+            && tryParseUrl(requestUrl, requestTransportOrigin)?.origin === transportOrigin.origin
+            && (homeClientCertificateNative || readOrganizationPolicy().status !== 'absent')) {
             ownedCertificate = await prepareHomeClientCertificateEndpoint(requestTransportOrigin, null, signal);
         }
         const certificateEndpoint = params.certificateEndpoint ?? ownedCertificate ?? undefined;

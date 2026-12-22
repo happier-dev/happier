@@ -5,21 +5,26 @@ import { createAbortedSignal, throwIfAborted } from '@/utils/runtime/abortSignal
 import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { HomeClientCertificateTransportError } from './types';
 
-type BindingScope = Readonly<{ origin: string; bindingId: string }>;
+export type DesktopManagedCertificateGrant = Readonly<{ address: string; reference: string }>;
+type BindingScope = Readonly<{ origin: string; bindingId: string; desktopGrant?: DesktopManagedCertificateGrant }>;
 type CertificateEndpointRequest = LoopbackTunnelRequest & BindingScope;
-type EndpointMetadata = Readonly<{ handle: string; port: number; capability: string; direct?: true }>;
+type EndpointMetadata = Readonly<{ handle: string; port: number }> & (
+    Readonly<{ capability: string; direct?: true; host?: never }>
+    | Readonly<{ host: true; capability?: never; direct?: never }>
+);
 type CertificateEndpointLease = LoopbackTunnelLease & Readonly<{ dial: EndpointMetadata }>;
 
 export type HomeCertificateEndpointAdapter = Readonly<{
-    startEndpoint(origin: string, bindingId: string): Promise<EndpointMetadata>;
+    startEndpoint(origin: string, bindingId: string, desktopGrant?: DesktopManagedCertificateGrant): Promise<EndpointMetadata>;
     stopEndpoint(handle: string): Promise<void>;
     isEndpointListening(origin: string, bindingId: string, port: number): Promise<boolean>;
-    retireUpstreamConnections?(handles: readonly string[]): Promise<void>;
+    retireUpstreamConnections?(handles: readonly string[]): Promise<void | readonly string[]>;
 }>;
 
 export type HomeCertificateEndpoint = Readonly<{
     leaseId: string;
     direct?: true;
+    host?: true;
     requestUrl(upstream: string): string;
     socketDial(endpoint: string, extraHeaders?: Readonly<Record<string, string>>): Readonly<{ endpoint: string; extraHeaders: Readonly<Record<string, string>> }>;
     requestHeaders(headers: Headers): Headers;
@@ -39,7 +44,7 @@ function scopedDialUrl(upstream: string, origin: string, dial: EndpointMetadata)
     const url = new URL(upstream.replace(/^wss:/i, 'https:'));
     if (url.origin !== origin || url.username || url.password || url.hash) throw new Error('client_certificate_origin_mismatch');
     assertHomeCertificateDispatchActive();
-    return dial.direct ? url.href : `http://127.0.0.1:${dial.port}${url.pathname}${url.search}`;
+    return dial.direct || dial.host ? url.href : `http://127.0.0.1:${dial.port}${url.pathname}${url.search}`;
 }
 
 /** Keep the local dial capability behind the native endpoint lease, never in the saved Home identity. */
@@ -47,7 +52,7 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
     const supervisor = createLoopbackTunnelSupervisor<CertificateEndpointRequest, CertificateEndpointLease, never, EndpointMetadata>({
         adapter: {
             async startLoopbackTunnel(request) {
-                const native = await adapter.startEndpoint(request.origin, request.bindingId);
+                const native = await adapter.startEndpoint(request.origin, request.bindingId, request.desktopGrant);
                 return { nativeTunnelId: native.handle, localPort: native.port, native };
             },
             stopLoopbackTunnel: adapter.stopEndpoint,
@@ -84,13 +89,15 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
             const requestHeaders = (headers: Headers) => {
                 const result = new Headers(headers);
                 result.delete('Cookie');
-                result.set(admissionHeader, lease.dial.capability);
+                result.delete(admissionHeader);
+                if (lease.dial.capability !== undefined) result.set(admissionHeader, lease.dial.capability);
                 return result;
             };
             let release: Promise<void> | null = null;
             return {
                 leaseId: lease.leaseId,
                 ...(lease.dial.direct ? { direct: lease.dial.direct } : {}),
+                ...(lease.dial.host ? { host: lease.dial.host } : {}),
                 requestUrl,
                 socketDial(endpoint, extraHeaders) {
                     return { endpoint: requestUrl(endpoint), extraHeaders: Object.fromEntries(requestHeaders(new Headers(extraHeaders))) };

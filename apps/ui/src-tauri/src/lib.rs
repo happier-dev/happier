@@ -82,8 +82,15 @@ mod iroh;
 #[cfg(any(desktop, test))]
 mod secure_storage;
 
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 mod desktop_http;
+
+#[cfg(desktop)]
+mod home_certificate;
+
+#[cfg(desktop)]
+#[path = "home_certificate/socket.rs"]
+mod home_certificate_socket;
 
 #[cfg(any(desktop, test))]
 mod desktop_downloads;
@@ -226,6 +233,8 @@ pub fn run() {
             .manage(hosted_artifact_desktop::DesktopHostedArtifactState::default())
             .manage(secure_storage::DesktopSecureStorage::for_build(&context.config().identifier))
             .manage(desktop_http::DesktopHttp::default())
+            .manage(home_certificate::HomeCertificates::default())
+            .manage(home_certificate_socket::HomeCertificateSockets::default())
             .invoke_handler(with_desktop_commands!(desktop_invoke_handler));
     }
 
@@ -285,6 +294,11 @@ pub fn run() {
             #[cfg(desktop)]
             if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
                 first_open::on_window_event(app_handle, label, event);
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    use tauri::Manager;
+                    app_handle.state::<home_certificate::HomeCertificates>().close_window(label);
+                    app_handle.state::<home_certificate_socket::HomeCertificateSockets>().close_window(label);
+                }
             }
             #[cfg(desktop)]
             match event {

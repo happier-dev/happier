@@ -151,7 +151,7 @@ async function prepareRequest(input: RequestInfo | URL, init?: RequestInit): Pro
 }
 
 /** Compose the host frame from prepared body bytes and the headers supplied at issuance. */
-function encodeRequestFrame(requestId: number, prepared: PreparedRequest, init?: RequestInit): Uint8Array {
+function encodeRequestFrame(requestId: number, prepared: PreparedRequest, init?: RequestInit, certificateLease?: string): Uint8Array {
     const headers = new Headers(init?.headers ?? prepared.requestHeaders);
     if (prepared.defaultContentType && !headers.has('content-type')) headers.set('content-type', prepared.defaultContentType);
     const head = sharedTextEncoder.encode(JSON.stringify({
@@ -159,6 +159,7 @@ function encodeRequestFrame(requestId: number, prepared: PreparedRequest, init?:
         method: prepared.method,
         url: prepared.url,
         headers: Array.from(headers.entries()),
+        ...(certificateLease === undefined ? {} : { certificateLease }),
         // The host reads redirect control from here, not from RequestInit.redirect.
         ...(init?.redirect === 'manual' ? { maxRedirections: 0 } : {}),
     }));
@@ -211,7 +212,9 @@ function streamHostBody(requestId: number, signal: AbortSignal | null | undefine
     });
 }
 
-const desktopHttpFetch: RuntimeFetchAtIssue = async (input, init, onIssued) => {
+async function desktopHttpFetch(
+    input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void, certificateLease?: string,
+): Promise<Response> {
     const signal = init?.signal;
     if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
     const requestId = nextDesktopRequestId++;
@@ -226,7 +229,7 @@ const desktopHttpFetch: RuntimeFetchAtIssue = async (input, init, onIssued) => {
         decoded = decodeFetchFrame(await invokeDesktopHost<unknown>(DESKTOP_HTTP_COMMANDS.fetch, () => {
             if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
             onIssued?.();
-            const frame = encodeRequestFrame(requestId, prepared, init);
+            const frame = encodeRequestFrame(requestId, prepared, init, certificateLease);
             signal?.addEventListener('abort', cancelHost, { once: true });
             return frame;
         }));
@@ -251,7 +254,11 @@ const desktopHttpFetch: RuntimeFetchAtIssue = async (input, init, onIssued) => {
     Object.defineProperty(response, 'url', { value: head.url });
     Object.defineProperty(response, 'headers', { value: new Headers(head.headers) });
     return response;
-};
+}
+
+export function desktopCertificateFetch(certificateLease: string): RuntimeFetchAtIssue {
+    return (input, init, onIssued) => desktopHttpFetch(input, init, onIssued, certificateLease);
+}
 
 export async function resolveTauriRuntimeFetch(input: RequestInfo | URL): Promise<RuntimeFetchAtIssue | null> {
     return shouldUseTauriRuntimeFetch(input) && isDesktopHost() ? desktopHttpFetch : null;

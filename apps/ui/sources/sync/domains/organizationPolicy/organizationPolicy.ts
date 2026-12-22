@@ -66,8 +66,11 @@ export function readOrganizationCertificate(
     address: string,
     scope: 'home' | 'accountService',
 ) {
-    const selector = getOrganizationPolicyClientCertificateSelector(readOrganizationPolicy(), scope, address);
-    if (selector) return { ...selector, policy: mobilePolicy?.raw ?? null };
+    const policy = readOrganizationPolicy();
+    const selector = getOrganizationPolicyClientCertificateSelector(policy, scope, address);
+    if (selector && policy.status === 'loaded') {
+        return { ...selector, policy: mobilePolicy?.raw ?? null, address: policy.policy[scope]!.url };
+    }
 }
 
 function hasOrganizationPolicyInputs(config: HappierWebRuntimeConfig | null): config is HappierWebRuntimeConfig {

@@ -1,5 +1,6 @@
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { desktopCertificateFetch } from '@/utils/platform/tauri/transferFetch';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { runtimeFetch, runtimeFetchManualResponse, type RuntimeFetchAtIssue } from '@/utils/system/runtimeFetch';
 
@@ -16,6 +17,7 @@ export function createHomeTransportFetch(
     const issueOrdinary: RuntimeFetchAtIssue = !prepareBearer && options?.redirectPolicy === 'platform'
         ? runtimeFetch : runtimeFetchManualResponse;
     const certificate = options?.certificateEndpoint;
+    const issueCertificate = certificate?.endpoint.host ? desktopCertificateFetch(certificate.endpoint.leaseId) : runtimeFetchManualResponse;
     const issue: (
         input: RequestInfo | URL, init?: RequestInit, beforeIssue?: (headers?: Headers) => void,
     ) => Promise<Response> = homeCarrier
@@ -25,9 +27,15 @@ export function createHomeTransportFetch(
             if (new URL(url).origin !== certificate.origin) return runtimeFetchManualResponse(input, init, beforeIssue);
             const headers = certificate.endpoint.requestHeaders(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
             const request = input instanceof Request ? new Request(certificate.endpoint.requestUrl(url), input) : certificate.endpoint.requestUrl(url);
-            const response = await runtimeFetchManualResponse(request, {
-                ...init, headers, credentials: 'omit', redirect: 'manual',
-            }, beforeIssue && (() => beforeIssue(headers)));
+            const requestInit = { ...init, headers, credentials: 'omit', redirect: 'manual' } as const;
+            let response: Response;
+            try {
+                response = await issueCertificate(request, requestInit, beforeIssue && (() => beforeIssue(headers)));
+            } catch (error) {
+                const failure = certificate.endpoint.host && typeof error === 'string' ? readHomeClientCertificateFailureCode(error) : undefined;
+                if (failure) throw new HomeClientCertificateTransportError(failure.code);
+                throw error;
+            }
             // The native listener strips these fields from upstream responses.
             // Read them only for this acquired loopback route.
             if (certificate.endpoint.direct || response.status !== 502) return response;

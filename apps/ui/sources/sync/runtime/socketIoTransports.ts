@@ -1,4 +1,8 @@
 import { config } from '@/config';
+import type { CreateHappierSocketParams } from '@happier-dev/sync-client/socket/createHappierSocket';
+
+import { createHomeTransportFetch } from '@/sync/http/createHomeTransportFetch';
+import { createDesktopCertificateSocket } from '@/sync/runtime/homeClientCertificates/desktopSocket';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 
@@ -60,7 +64,7 @@ function mapCertificateDialResponse(status: unknown, code?: unknown): HomeClient
     return failure ? new HomeClientCertificateTransportError(failure.code) : undefined;
 }
 
-function mapHomeCertificateSocketError(error: unknown, dialOrigin: string, forwarded: boolean): unknown {
+function mapHomeCertificateSocketError(error: unknown, dialOrigin: string, forwarded: boolean, host = false): unknown {
     if (!(error instanceof Error) || !('type' in error) || error.type !== 'TransportError') return error;
     // Engine.IO supplies an XHR only for the actual polling request that failed.
     const xhr = 'context' in error ? error.context : undefined;
@@ -77,10 +81,16 @@ function mapHomeCertificateSocketError(error: unknown, dialOrigin: string, forwa
     // WebSocket headers are exposed only by the native failure event for the
     // concrete socket. Socket.IO's server-supplied error data is not a source.
     const event = 'description' in error ? error.description : undefined;
+    if (host && event instanceof HomeClientCertificateTransportError) return event;
     const failure = event && typeof event === 'object' && 'socketFailure' in event ? event.socketFailure : undefined;
     if (failure && typeof failure === 'object' && 'url' in failure && 'status' in failure
         && belongsToCertificateDial(failure.url, dialOrigin)) {
-        return mapCertificateDialResponse(failure.status, forwarded && 'code' in failure ? failure.code : undefined) ?? error;
+        const code = forwarded && 'code' in failure ? failure.code : undefined;
+        if (host && failure.status === 0 && typeof code === 'string') {
+            const typed = readHomeClientCertificateFailureCode(code);
+            if (typed) return new HomeClientCertificateTransportError(typed.code);
+        }
+        return mapCertificateDialResponse(failure.status, code) ?? error;
     }
     return error;
 }
@@ -95,8 +105,32 @@ export function resolveSocketIoDial(
     engineOptions?: Readonly<Record<string, unknown>>;
     withCredentials?: false;
     mapTransportError?: (error: unknown) => unknown;
+    resolveSocketTransport?: CreateHappierSocketParams['resolveSocketTransport'];
 }> {
     if (!certificateEndpoint) return { endpoint, ...(engineOptions ? { engineOptions } : {}) };
+    if (certificateEndpoint.endpoint.host) {
+        const lease = certificateEndpoint.endpoint;
+        const fetchPolling = createHomeTransportFetch(null, undefined, undefined, { certificateEndpoint });
+        return {
+            endpoint,
+            engineOptions,
+            withCredentials: false,
+            resolveSocketTransport: async signal => {
+                signal.throwIfAborted();
+                return {
+                    pollingFetch(url, init) {
+                        lease.requestUrl(url);
+                        return fetchPolling(url, init);
+                    },
+                    websocketFactory(url) {
+                        const dial = lease.socketDial(url, engineOptions?.extraHeaders);
+                        return createDesktopCertificateSocket(dial.endpoint.replace(/^https:/, 'wss:'), lease.leaseId, dial.extraHeaders);
+                    },
+                };
+            },
+            mapTransportError: error => mapHomeCertificateSocketError(error, certificateEndpoint.origin, true, true),
+        };
+    }
     const dial = certificateEndpoint.endpoint.socketDial(endpoint, engineOptions?.extraHeaders);
     const dialOrigin = new URL(dial.endpoint).origin;
     return {

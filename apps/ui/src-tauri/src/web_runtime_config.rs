@@ -19,6 +19,8 @@ struct DesktopWebRuntimeConfig {
     organization_policy_managed: Option<ManagedPolicyObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_open_candidate: Option<crate::first_open::Candidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desktop_managed_home_certificates: Option<bool>,
 }
 
 fn read_non_empty_env_with<F>(read_env: &F, key: &str) -> Option<String>
@@ -111,6 +113,7 @@ where
         DesktopWebRuntimeConfig::default()
     };
 
+    config.desktop_managed_home_certificates = (policy.is_some() || managed.is_some()).then_some(true);
     config.organization_policy_file = policy;
     config.organization_policy_managed = managed;
 

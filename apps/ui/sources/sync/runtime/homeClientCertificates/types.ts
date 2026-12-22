@@ -79,13 +79,14 @@ export type HomeCertificateBindingResolution =
     | Readonly<{ status: 'ready'; bindingId: string }>;
 
 export type HomeClientCertificateNative = Partial<Omit<HomeCertificateEndpointAdapter, 'startEndpoint'>> & Readonly<{
-    startEndpoint?(origin: string, bindingId: string): Promise<
+    managedOnly?: true;
+    startEndpoint?(...args: Parameters<HomeCertificateEndpointAdapter['startEndpoint']>): Promise<
         Awaited<ReturnType<HomeCertificateEndpointAdapter['startEndpoint']>> | NativeCertificateFailure
     >;
     readManagedOrganizationPolicy?(): Promise<string | null>;
-    prepareManagedBinding?(origin: string, reference: string, locked: boolean, policy: string,
+    prepareManagedBinding?(origin: string, reference: string, locked: boolean, policy: string | null,
         scope: 'home' | 'accountService'): Promise<HomeCertificateBindingResolution>;
-    readManagedBinding?(origin: string, reference: string, locked: boolean, policy: string,
+    readManagedBinding?(origin: string, reference: string, locked: boolean, policy: string | null,
         scope: 'home' | 'accountService'): Promise<HomeClientCertificateDisplay | NativeCertificateFailure | null>;
     prepareBinding(origin: string, attempt: string | null): Promise<HomeCertificateBindingResolution>;
     readBinding(origin: string): Promise<HomeClientCertificateDisplay | NativeCertificateFailure | null>;

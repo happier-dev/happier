@@ -53,6 +53,7 @@ import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import {
     prepareHomeClientCertificateEndpoint,
     subscribeHomeClientCertificateEndpointRecovery,
+    refreshHeldDesktopHomeClientCertificate,
     type PreparedHomeCertificateEndpoint,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -703,6 +704,7 @@ async function retryActiveHomeConnection(failedCertificate?: PreparedHomeCertifi
             await withdrawServerReachabilityTransport(snapshot.serverUrl, credentials?.token ?? null, failedCertificate);
             if (getActiveServerCertificateEndpoint() !== failedCertificate) return;
         } else {
+            await refreshHeldDesktopHomeClientCertificate(getActiveServerCertificateEndpoint());
             fireAndForget(invalidateAllServerReachabilitySupervisors(), {
                 tag: 'connectionManager.retryActiveServerConnection.reachability',
             });
