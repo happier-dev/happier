@@ -4,7 +4,9 @@ import { readHuntReview, saveReviewHunt } from '../../../src/testkit/uiE2e/revie
 
 const { ReviewModelFindingSchema } = await fromRepo('packages/protocol/src/reviews/ReviewFinding.ts');
 const { InternalTaskListOutputSchema } = await fromRepo('packages/protocol/src/actions/internalTaskActions.ts');
-const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await fromRepo('packages/protocol/src/tasks/entryRefV1.ts');
+const {
+  INTERNAL_TASK_SOURCE_V1, internalTaskAddressFromRefV1, internalTaskLocalRefV1,
+} = await fromRepo('packages/protocol/src/tasks/entryRefV1.ts');
 const { readTriageEntryRouteSegmentV1 } = await fromRepo('packages/triage-protocol/src/v1/entryRoute.ts');
 const {
   TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TriageReadTaskOriginReviewResultV1Schema,
@@ -75,7 +77,8 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
   assert.equal(matches.length, 1);
   const [task] = matches;
   const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.id, accountId) };
-  assert.deepEqual(openedTask, entryRef, 'Create task must open the exact persisted Task');
+  assert.deepEqual(internalTaskAddressFromRefV1(openedTask, accountId),
+    { ownerAccountId: accountId, taskId: task.id }, 'Create task must open the exact persisted Task');
   const id = `${INTERNAL_TASK_SOURCE_V1.pluginId}/actions/${TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1}`;
   const relation = TriageReadTaskOriginReviewResultV1Schema.parse(await action(id, { v: 1, entryRef }));
   assert.equal(relation.originReview.reviewId, reviewId);

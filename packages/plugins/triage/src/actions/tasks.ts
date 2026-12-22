@@ -206,6 +206,7 @@ export function createTriageCreateTaskActionHandler(): TriageDataActionHandler<T
                 const nextReviewLink = originReview === undefined ? undefined : await attemptLink(async () => {
                     const result = await setTaskOriginReview({
                         collections: bindCorpusCollections(requireTriageAccountStorage(context)), entryRef,
+                        viewerAccountId: context.accountScope?.accountId,
                         displayAtMark: { title: creation.observation.snapshot.title, scopeLabel: creation.observation.snapshot.scopeLabel },
                         originReview, nowMs: context.invokedAtMs, signal: context.signal,
                     });

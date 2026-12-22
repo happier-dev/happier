@@ -16,6 +16,7 @@ export const TRIAGE_TASK_ORIGIN_RESOURCE_RUNTIME: PluginDynamicResourceRuntime =
         }));
         const { originError, originReview } = await readTaskOrigin({
             entryRef: input.entryRef, collections, signal: options.signal,
+            viewerAccountId: options.requesterAccount?.accountId,
         });
         return JSON.stringify({ v: 1, originError, originReview } satisfies ReturnType<typeof TriageTaskOriginResourceResultV1Schema.parse>);
     },

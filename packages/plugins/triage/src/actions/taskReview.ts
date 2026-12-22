@@ -27,6 +27,7 @@ export function createTriageSetTaskOriginReviewActionHandler(): TriageDataAction
         if (input.originReview !== null) await admitTaskReviewSelection(input.originReview, context);
         return { v: 1, ...await setTaskOriginReview({
             ...input, collections: bindCorpusCollections(requireTriageAccountStorage(context)),
+            viewerAccountId: context.accountScope?.accountId,
             nowMs: context.invokedAtMs, signal: context.signal,
         }) };
     };
@@ -37,5 +38,6 @@ export function createTriageReadTaskOriginReviewActionHandler(): TriageDataActio
 > {
     return async (input, context) => ({ v: 1, originReview: await readTaskOriginReview({
         entryRef: input.entryRef, collections: bindCorpusCollections(requireTriageAccountStorage(context)), signal: context.signal,
+        viewerAccountId: context.accountScope?.accountId,
     }) });
 }

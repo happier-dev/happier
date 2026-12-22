@@ -17,6 +17,9 @@ import { planTriageFilterFacetsV1 } from '../ui/filters/plan.js';
 import { readTriageFilterConditionModelV1 } from '../ui/filters/rail.js';
 import { planTriageTaskViewInventoryV1 } from '../ui/list/viewInventory.js';
 import { TriageSavedViewsCatalogValueV1Schema } from '../actions/savedViewsProtocol.js';
+import { TriageCreateTaskActionResultV1Schema } from '../actions/tasksProtocol.js';
+import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
 const scope = { serverId: 'home', accountId: 'account' };
 // Rechecked against ../0.2 HEAD 2bf968563bf2015455c0cd54bcc74e91f67891b9:
@@ -624,6 +627,7 @@ describe('registered internal Happier task source', () => {
     }, { status: 'ok', scope, todos: [{ ...predecessor, title, notes, state: 'unstarted' }], undoneOrder: [predecessor.id], completedOrder: [] });
   });
   it.each([undefined, 'started'] as const)('defaults to Happier with no configured sources and creates, edits, completes and reopens the same Account task (initial status: %s)', async initialStatusId => {
+    const originReview = { reviewId: 'review-selected', findingIds: ['finding-1', 'finding-2'] };
     let inventoryReads = 0, inventoryBodiesOpened = 0;
     const writeCosts: { operation: string; inventoryReads: number; inventoryBodiesOpened: number }[] = [];
     const measureWrite = async <T>(operation: string, run: () => Promise<T>): Promise<T> => {
@@ -660,6 +664,17 @@ describe('registered internal Happier task source', () => {
       },
     };
     const actions = { execute: async (id: string, input: unknown) => {
+      if (id === 'reviews.comments.list') {
+        expect(input).toMatchObject({ reviewId: originReview.reviewId, commentIds: originReview.findingIds });
+        return { cursor: null, items: originReview.findingIds.map(findingId => ReviewCommentV1Schema.parse({
+          v: 1, id: findingId, reviewId: originReview.reviewId, accountId: scope.accountId,
+          anchor: { kind: 'file', filePath: 'src/a.ts' },
+          snapshot: { kind: 'too_large', filePath: 'src/a.ts', sizeBytes: 10, capBytes: 1, capturedAt: 1 },
+          body: 'Private finding text', bodyVersion: 1, edits: [], author: { kind: 'user', userId: 'reviewer' },
+          state: 'open', flags: {}, dispositions: {}, threadId: findingId,
+          transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1,
+        })) };
+      }
       if (id === 'tasks.internal.reorder') return executeInternalTaskReorder({ input, scope, port, requireCurrent: () => {} });
       if (id === 'tasks.internal.list' || id === 'tasks.internal.read' || id === 'tasks.internal.create' || id === 'tasks.internal.edit' || id === 'tasks.internal.transition') {
         return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent: () => {}, createId: () => 'new-task' });
@@ -686,7 +701,7 @@ describe('registered internal Happier task source', () => {
     const open = () => createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN,
       services: { actions, storage }, resolveCurrentPluginMaterializationRef: () => null });
     let kit = await open();
-    const invocation = () => ({ surface: 'agent' as const, services: {
+    const invocation = () => ({ surface: 'agent' as const, accountScope: scope, services: {
       targetedContributions: { observeForSelf: () => ({ readCurrent: async () => {
         const snapshot = kit.readTargetedContributionFixture(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1);
         return { ...snapshot, contributions: snapshot.contributions.map(entry => ({ ...entry,
@@ -735,11 +750,15 @@ describe('registered internal Happier task source', () => {
       const defaults = capabilities.initialStatuses!.filter(status => status.isDefault === true);
       expect(defaults).toEqual([expect.objectContaining({ id: 'unstarted' })]);
       expect(capabilities.transitions?.some(status => 'isDefault' in status)).toBe(false);
-      const created = TriageTaskWriteResultV1Schema.parse(await measureWrite('create', () => kit.invokeAction('tasks/create-v1', {
+      const createResult = TriageCreateTaskActionResultV1Schema.parse(await measureWrite('create', () => kit.invokeAction('tasks/create-v1', {
         v: 1, source, sourceInstanceId: instance.instance.sourceInstanceId, kindId: 'task',
         ...(initialStatusId === undefined ? {} : { initialStatusId }),
+        originReview,
         fields: { title: 'New work', body: 'Keep the whole\nmultiline note', parent: { source, ...localRef }, labelIds: ['personal'], blockedBy: externalBlockers },
       }, invocation())));
+      expect(createResult).toMatchObject({ kind: 'createdAndLinkAttempted', reviewLink: 'linked' });
+      if (createResult.kind !== 'createdAndLinkAttempted') throw new Error('Expected the Review link to be attempted');
+      const created = createResult.creation;
       expect(created).toMatchObject({ kind: 'applied', observation: { localRef: { entryId: 'new-task' },
         snapshot: { state: initialStatusId === undefined ? defaults[0]!.state : { presentation: 'active', stage: 'started' } } } });
       expect(rows.get('todo.new-task')?.value).toMatchObject({ state: initialStatusId ?? defaults[0]!.id, done: false });
@@ -764,6 +783,12 @@ describe('registered internal Happier task source', () => {
       expect(rows.get('todo.index')?.value).toEqual({ undoneOrder: ['new-task', 'old-task'], completedOrder: [] });
       await kit.dispose();
       kit = await open();
+      const readOrigin = (taskRef: typeof localRef) => kit.invokeAction('tasks/read-origin-review-v1', {
+        v: 1, entryRef: { source, ...taskRef },
+      }, invocation());
+      expect(await readOrigin(address.localRef)).toEqual({ v: 1, originReview });
+      expect(await readOrigin(internalTaskLocalRefV1(address.localRef.entryId, scope.accountId))).toEqual({ v: 1, originReview });
+      expect(await readOrigin(internalTaskLocalRefV1(address.localRef.entryId, 'another-account'))).toEqual({ v: 1, originReview: null });
       expect(await actions.execute('tasks.internal.list', {})).toMatchObject({ undoneOrder: ['new-task', 'old-task'] });
       const oldest = TriageListEntriesResultV1Schema.parse(await kit.invokeAction('tasks/list-v1', {
         v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'oldest',
