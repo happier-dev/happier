@@ -76,7 +76,7 @@ export function MachineTabSubHead(props: Readonly<{
             {props.title === null ? null : (
                 <View style={[styles.titleLine, back ? null : styles.titleLineAlone]}>
                     {props.mark ? <View style={styles.mark}>{props.mark}</View> : null}
-                    <Text accessibilityRole="header" aria-level={props.placement === 'page' ? 1 : 2} style={styles.title}>{props.title}</Text>
+                    <Text accessibilityRole="header" aria-level={props.placement === 'page' ? 1 : 2} numberOfLines={2} style={styles.title}>{props.title}</Text>
                     {props.aside ? <Text style={styles.aside}>{props.aside}</Text> : null}
                     {props.actions ? (
                         <View testID={props.testID ? `${props.testID}-actions` : undefined} style={styles.actions}>{props.actions}</View>
@@ -160,7 +160,10 @@ const styles = StyleSheet.create((theme) => ({
         marginTop: theme.space.s4,
         paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
     },
+    // A name can be a whole command (a process with no better one): it wraps inside the page and ends after two lines.
     title: {
+        flexShrink: 1,
+        minWidth: 0,
         ...Typography.default('semiBold'),
         ...happierPageTextMetrics('pageTitle'),
         color: theme.colors.text.primary,
