@@ -69,7 +69,8 @@ const { encodeBase64 } = await import('@/encryption/base64');
 /**
  * A cold reload of a Session tab the person had open. The Account's cached chrome prepaints the workspace while the
  * Home is verified; the Home's first answer is a failure (`refusal`), or nothing at all, and the restore's verdict
- * draws its card over the prepainted tab. The launch curtain must leave so the person can act on that card.
+ * replaces the prepainted tab with its card: the tab takes no input until the Home admits the Account, so the card is
+ * the whole window. The launch curtain must leave so the person can act on that card.
  */
 export async function expectPrepaintedSessionLaunchShowsHomeCard(
     refusal?: Readonly<{ name: string; respond: () => Response }>,
@@ -150,12 +151,10 @@ export async function expectPrepaintedSessionLaunchShowsHomeCard(
         await vi.waitFor(() => expect(screen!.findHostByTestId('home-unreachable')).not.toBeNull(), { timeout: 5000 });
         // Only a Home that does not answer offers Retry; a refusal's card names its own cause.
         expect(Boolean(screen.findHostByTestId('home-unreachable-retry'))).toBe(!refusal);
+        // Every one of them leads to another Home, so a Home that can't open never locks the person in.
+        expect(screen.findHostByTestId('home-unreachable-use-another')).not.toBeNull();
         await paint();
-        if (refusal) {
-            expect(screen.root.findByType('WorkspaceProbe').props.inputPending).toBe(true);
-        } else {
-            expect(screen.root.findAllByType('WorkspaceProbe')).toHaveLength(0);
-        }
+        expect(screen.root.findAllByType('WorkspaceProbe')).toHaveLength(0);
         expect(curtain()).toBe('leaving');
     } finally {
         homeAnswers.resolve();

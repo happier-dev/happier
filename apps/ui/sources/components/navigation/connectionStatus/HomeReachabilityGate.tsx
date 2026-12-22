@@ -239,7 +239,6 @@ export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnav
             // Named inside the card's sentences ("Sign in again to use this Home").
             home: resolveHomeSentenceLabel(profile, serverId, serverId),
             unreachableHome: resolveHomeNameOrHost(profile),
-            prepaint: stage === 'prepaint', children,
         });
     }
     // Admission may already have succeeded while the first Sync loads its Account.
@@ -252,8 +251,9 @@ export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnav
     return <>{null}{children}</>;
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
     restoringWindow: { flex: 1, justifyContent: 'center' },
+    recoveryWindow: { flex: 1, justifyContent: 'center', backgroundColor: theme.colors.background.canvas },
 }));
 
 function retryHome(): void {
@@ -267,15 +267,15 @@ function renderHomeAdmissionRecovery(props: Readonly<{
     returnTo: string;
     home: string;
     unreachableHome: string;
-    prepaint: boolean;
-    children: React.ReactNode;
 }>) {
     const { target, verdict } = props.admission;
     if (!('retryable' in verdict)) return null;
     const { updateGuide, ...copy } = resolveHomeAdmissionFailureCopy(verdict, { home: props.home, place: props.unreachableHome });
-    const presentInStartup = (card: React.ReactNode) => props.prepaint
-        ? <>{card}{props.children}</>
-        : <View style={styles.restoringWindow}>{card}</View>;
+    // The card is the whole window, as the unreachable Home's page is: cached chrome painted before admission takes no
+    // input, and beside a page-sized card it kept only the lower part of a phone (its sheets opened there, clipped).
+    const presentInStartup = (card: React.ReactNode) => <View style={styles.recoveryWindow}>{card}</View>;
+    const useAnother = { testID: 'home-unreachable-use-another',
+        label: t('sidebarFooter.homeUnreachableUseAnother'), onPress: () => { presentHomesChooserSheet(); } };
     switch (verdict.kind) {
         case 'auth_failed': {
             return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
@@ -309,11 +309,11 @@ function renderHomeAdmissionRecovery(props: Readonly<{
         case 'failed':
             return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy}
                 action={{ label: t('common.retry'), testID: 'home-unreachable-retry', onPress: retryHome }}
-                secondaryAction={{ testID: 'home-unreachable-use-another',
-                    label: t('sidebarFooter.homeUnreachableUseAnother'), onPress: () => { presentHomesChooserSheet(); } }} />);
+                secondaryAction={useAnother} />);
         case 'fail_closed':
         case 'refused':
-            return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} />);
+            // Asking this Home again can't help; another Home can.
+            return presentInStartup(<SurfaceStateCard kind="unavailable" size="page" testID="home-unreachable" {...copy} action={useAnother} />);
     }
 }
 
