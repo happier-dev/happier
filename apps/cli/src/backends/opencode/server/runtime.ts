@@ -4821,6 +4821,12 @@ export function createOpenCodeServerRuntime(params: {
           if (!replyAcknowledged && !handled.has(req.id) && req.sessionID === sessionId) {
             unconfirmed.add(req.id);
             if (unconfirmed === unconfirmedQuestionBlockerIds) {
+              if (!wasAlreadyUnconfirmed) {
+                logger.warnFile('[OpenCodeServer] Parent question reply failed; scheduling recovery retry', {
+                  sessionId: req.sessionID,
+                  requestId: req.id,
+                });
+              }
               if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
                 scheduleAuthoritativeRequestInventoryRefresh?.();
               } else {
@@ -4915,6 +4921,12 @@ export function createOpenCodeServerRuntime(params: {
           if (!replyAcknowledged && !handled.has(req.id) && req.sessionID === sessionId) {
             unconfirmed.add(req.id);
             if (unconfirmed === unconfirmedPermissionBlockerIds) {
+              if (!wasAlreadyUnconfirmed) {
+                logger.warnFile('[OpenCodeServer] Parent permission reply failed; scheduling recovery retry', {
+                  sessionId: req.sessionID,
+                  requestId: req.id,
+                });
+              }
               if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
                 scheduleAuthoritativeRequestInventoryRefresh?.();
               } else {

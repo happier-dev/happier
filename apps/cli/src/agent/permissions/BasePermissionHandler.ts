@@ -225,7 +225,7 @@ export abstract class BasePermissionHandler {
             }
             seedAllowlistFromCompletedRequests(this.allowedToolIdentifiers, filtered);
         } catch (error) {
-            logger.debug(`${this.getLogPrefix()} Failed to seed allowlist from agentState`, error);
+            logger.warnFile(`${this.getLogPrefix()} Failed to seed allowlist from agentState`, error);
         }
     }
 
@@ -555,7 +555,7 @@ export abstract class BasePermissionHandler {
                     this.revokedAllowlistRequestTokens.delete(toolCallId);
                 }
             } catch (error) {
-                logger.debug(`${this.getLogPrefix()} Failed to inspect agentState after denial write`, error);
+                logger.warnFile(`${this.getLogPrefix()} Failed to inspect agentState after denial write`, error);
             }
         });
     }
