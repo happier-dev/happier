@@ -300,6 +300,96 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         } finally { await app.close(); }
     }, 120_000);
 
+    it('reopens the same granted Collection row after replacing the reader binding', async () => {
+        const owner = await createAccount('e2ee');
+        if (!owner.rotated) throw new Error('Expected the encrypted Collection owner');
+        const ownerRoot = owner.rotated.rotatedRoot;
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
+            contribution: manifest.contributes!.accountCollections![0]! });
+        const writerContext = { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
+        const target = { ownerAccountId: owner.id, pluginId: contract.pluginId,
+            collectionId: contract.collectionId, rowId: randomUUID() };
+        const team = await db.team.create({ data: { name: 'Retained Collection access' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.id, input: { manifest } });
+        const privatePayload = { privateNote: 'Collection content survives reader replacement' };
+        const dataKey = randomBytes(32);
+        const content = { t: 'encrypted' as const, k: 'collection' as const,
+            c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, payload: privatePayload, randomBytes }) };
+        const ref = { pluginId: contract.pluginId, collectionId: contract.collectionId, ...writerContext };
+        const get = { ...target, readerContext: ref };
+        const projection = { title: 'Retained row' };
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        pluginDataRoutes(app);
+        await app.ready();
+        try {
+            const post = (headers: typeof owner.headers, url: string, payload: unknown) =>
+                injectJson(app, { method: 'POST', url, headers, payload });
+            const headersFor = async (accountId: string) => ({
+                ...owner.headers, authorization: `Bearer ${await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' })}`,
+            });
+            const created = await post(owner.headers, '/v1/plugins/data/mutate', {
+                pluginId: contract.pluginId, collectionId: contract.collectionId, writerContext,
+                operations: [{ kind: 'put', rowId: target.rowId, expectedRevision: 'absent', expectedAbsenceEpoch: 0, projection,
+                    content: { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                        material: { type: 'contentRoot', contentRoot: ownerRoot }, payload: privatePayload, randomBytes,
+                    }) } }],
+            });
+            expect(created.statusCode).toBe(200);
+            let outgoingEnvelope: string | undefined;
+            const reader = await createRotatedE2eeAccount({ beforeRotation: async (accountId) => {
+                await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'member' } });
+                const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id, accountId]));
+                const kem = await loadXWingDraft11();
+                const wrap = (id: string) => {
+                    const current = recipients.get(id);
+                    if (!current) throw new Error('Expected the verified current recipient');
+                    return prepareVerifiedOtherResourceRecipientEnvelopeV1({ purpose: 'collection', recipient: current.recipient,
+                        dataKey, kem, randomBytes });
+                };
+                const readerKeyEnvelope = wrap(accountId);
+                const granted = await post(owner.headers, paths.setGrant, {
+                    ...target, principal: { kind: 'team', teamId: team.id }, accessLevel: 'edit', expectedRevision: 1,
+                    promotion: { expectedRevision: 1, content, ownerKeyEnvelope: wrap(owner.id),
+                        recipientKeyEnvelopes: [readerKeyEnvelope] },
+                });
+                expect(granted.statusCode).toBe(200);
+                const opened = await post(await headersFor(accountId), paths.get, get);
+                expect(opened.statusCode).toBe(200);
+                outgoingEnvelope = readerKeyEnvelope.encryptedDataKey;
+                expect(opened.json().encryptedDataKey === outgoingEnvelope).toBe(true);
+            } });
+            const headers = await headersFor(reader.accountId);
+            const outsider = await createAccount('e2ee');
+            const outside = await post(outsider.headers, paths.get, get);
+            expect(outside.statusCode).toBe(404);
+            expect(outside.json()).toEqual({ error: 'collection_unavailable' });
+            const edit = await post(headers, paths.put, { ...target, writerContext: ref, projection, content, expectedRevision: 2 });
+            expect(edit.json()).toEqual({ error: 'collection_content_unavailable' });
+            const opened = await post(headers, paths.get, get);
+            expect.soft(opened.statusCode).toBe(200);
+            if (opened.statusCode === 200) {
+                expect(opened.json()).toMatchObject({ access: 'edit', row: { revision: 2, projection } });
+                expect(opened.json().encryptedDataKey === outgoingEnvelope).toBe(true);
+            }
+            const listed = await post(headers, paths.sharedWithMe, {
+                pluginId: contract.pluginId, collectionId: contract.collectionId, readerContext: ref,
+            });
+            expect.soft(listed.statusCode).toBe(200);
+            if (listed.statusCode === 200) {
+                const page = PluginCollectionSharingListResponseV1Schema.parse(listed.json());
+                expect(page.recipientKeyCensuses ?? []).toEqual([]);
+                const resource = page.resources[0];
+                expect(resource?.rowId).toBe(target.rowId);
+                expect(resource?.encryptedDataKey === outgoingEnvelope).toBe(true);
+            }
+        } finally {
+            dataKey.fill(0);
+            await app.close();
+        }
+    });
+
     for (const mode of ['plain', 'e2ee'] as const) {
         it.each([
             { role: 'guest', audience: 'team', allowed: false },

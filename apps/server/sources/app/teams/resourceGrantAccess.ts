@@ -553,12 +553,21 @@ function admittedOtherRecipient(account: ResourceRecipientReadAccount, current: 
     return account.encryptionMode === 'e2ee' && recipient?.recipientAccountId === account.id ? recipient : undefined;
 }
 
-/** Project a stored key after the domain adapter has admitted the reader. Predecessor wraps remain readable. */
+export type ResourceRecipientEnvelopeUse = 'ordinary_read' | 'current_only';
+
+/** Carry the stored recipient bytes after the resource owner has admitted the caller. */
 export function projectResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
     readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account),
-    currentRecipient?: CurrentAccountResourceRecipient): Uint8Array<ArrayBuffer> | null {
+    currentRecipient?: CurrentAccountResourceRecipient,
+    use: ResourceRecipientEnvelopeUse = 'current_only'): Uint8Array<ArrayBuffer> | null {
     const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
-    const fingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? admittedOtherRecipient(account, currentRecipient)?.bindingFingerprint
+    const recipient = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? admittedOtherRecipient(account, currentRecipient) : undefined;
+    if (recipient && use === 'ordinary_read' && currentRecipient?.signedXWingRecipient.binding.v === 2) {
+        // The adapter selected this stored envelope by the admitted Account. The
+        // client matches historical custody through its authenticated recovery history.
+        return new Uint8Array(envelope.encryptedDataKey);
+    }
+    const fingerprint = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? recipient?.bindingFingerprint
         : tag === ENCRYPTED_DATA_KEY_LEGACY_TAG && readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint
         : undefined;
     return fingerprint === envelope.recipientContentPublicKeyFingerprint ? new Uint8Array(envelope.encryptedDataKey) : null;
