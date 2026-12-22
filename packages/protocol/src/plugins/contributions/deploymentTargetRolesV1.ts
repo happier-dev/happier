@@ -281,6 +281,7 @@ const logsInput = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1S
 }));
 const runtimeLogsInput = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     cursor: z.optional(ManagedServiceNativeLogCursorV1Schema), service: z.optional(MachineDeploymentServiceIdentityV1Schema),
+    follow: z.optional(z.boolean()),
 }));
 export const DeploymentTargetLogsResultV1ProtocolSchema = projectZodProtocolSchema(ManagedServiceNativeLogResultV1Schema);
 export const DeploymentTargetPriorDeploymentRefV1Schema = lazyZodSchema(() => z.strictObject({

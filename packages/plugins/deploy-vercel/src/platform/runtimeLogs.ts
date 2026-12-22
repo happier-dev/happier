@@ -57,7 +57,7 @@ async function openRuntimePages(raw: JsonValue, context: PluginAccountActionCont
           || !['debug', 'error', 'fatal', 'info', 'trace', 'warning'].includes(row.level)
           || typeof row.message !== 'string' || typeof row.messageTruncated !== 'boolean'
           || typeof row.domain !== 'string' || typeof row.source !== 'string'
-          || !['delimiter', 'edge-function', 'edge-middleware', 'request', 'serverless'].includes(row.source)
+          || !['delimiter', 'edge-function', 'edge-middleware', 'function', 'request', 'serverless'].includes(row.source)
           || typeof row.requestMethod !== 'string' || typeof row.requestPath !== 'string'
           || typeof row.responseStatusCode !== 'number' || !Number.isFinite(row.responseStatusCode)) return fail('provider_response_invalid');
         return { timestampInMs: row.timestampInMs, rowId: row.rowId, level: row.level, message: row.message,
@@ -100,10 +100,13 @@ export const runtimeLogsAction: PluginActionDefinition<Extract<PluginActionDecla
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   dangerLevel: 'safe', readOnly: true, returnsContent: 'files', inputSchema: vercelRoleSchema(inputs['logs.runtime'].jsonSchema), resultSchema: output.jsonSchema,
-  // Vercel keeps no runtime-log history: this endpoint is a live tail only. A one-shot read answers at once
-  // and names Follow (observeRead) instead of holding the request open for Vercel's 5-minute window.
-  async run(): Promise<ReturnType<typeof output.parse>> {
-    return { kind: 'unavailable', reason: 'follow_only' };
+  async run(raw, context): Promise<ReturnType<typeof output.parse>> {
+    const input = raw as unknown as ReturnType<typeof inputs['logs.runtime']['parse']>;
+    if (!input.follow) return { kind: 'unavailable', reason: 'follow_only' };
+    const pages = await openRuntimePages(raw, context);
+    // A finite caller expressly requested the next live page. Returning closes the admitted stream.
+    for await (const page of pages) return page;
+    throw new PluginError({ code: 'service_unavailable' });
   },
   observeRead: (async (raw, observation, context) => {
     if (!observation.emit) throw new PluginError({ code: 'plugin_action_read_observation_unavailable' });

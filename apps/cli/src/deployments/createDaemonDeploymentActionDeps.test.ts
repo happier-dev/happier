@@ -1934,6 +1934,8 @@ describe('installed deployment storage and target composition', () => {
                     return { kind: 'page', page: { sourceRevision: input.providerDeploymentId, text: 'Build complete\\n', nextCursor: null, truncated: false } };` : ''}
                     ${role === 'logs.runtime' ? `if (input.providerDeploymentId !== 'existing-provider-deployment' || input.service) throw new Error('Wrong retained platform receipt');
                     observationCount++;
+                    if (input.follow === true) return { kind: 'page', page: {
+                        sourceRevision: input.providerDeploymentId, text: 'Next live line\\n', nextCursor: null, truncated: true } };
                     return ${followOnly ? `{ kind: 'unavailable', reason: 'follow_only' }` : `{ kind: 'page', page: {
                         sourceRevision: input.providerDeploymentId, text: 'Runtime ready\\n', truncated: true, nextCursor: null } }`};` : ''}
                     ${backgroundObservation && role === 'observe' ? `if (++observationCount === 1) return {
@@ -3396,6 +3398,13 @@ describe('installed deployment storage and target composition', () => {
                     deploymentId: receipt.id, kind: 'runtime' },
                 context);
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, kind: 'runtime', logs: finiteLogs } });
+                if (followOnly) {
+                    await expect(executor.execute('deployments.logs.read', { serverId: 'home', environmentId: receipt.environmentId,
+                        deploymentId: receipt.id, kind: 'runtime', follow: true }, context))
+                        .resolves.toMatchObject({ ok: true, result: { ok: true, kind: 'runtime', logs: {
+                            kind: 'page', page: { sourceRevision: 'existing-provider-deployment', text: 'Next live line\n', truncated: true },
+                        } } });
+                }
                 receipt.acceptedExecution = acceptedExecution;
                 const hostRead = createDaemonHostResourceRead({ readAccountId: () => 'owner', resolveActionExecutor: async () => executor });
                 const reference = { hostRead: 'deployments.logs' as const, sourceRevision: 'existing-provider-deployment', input: {
@@ -3421,7 +3430,7 @@ describe('installed deployment storage and target composition', () => {
                     const module = runtime.modulesByPluginId.get(pluginId);
                     if (typeof module?.readObservationCount !== 'function' || typeof module?.readRuntimeWatchCounts !== 'function')
                         throw new Error('Expected authored runtime counters');
-                    expect(module.readObservationCount()).toBe(2); // Direct Action + finite Resource read, none per followed page.
+                    expect(module.readObservationCount()).toBe(followOnly ? 3 : 2);
                     expect(module.readRuntimeWatchCounts()).toEqual({ opened: 1, disposed: 1 });
                 } finally { watches.retire(); }
                 // RECEIPT-SETTLE-1115: a compact platform log Resource names no Machine; the answering Machine serves it,

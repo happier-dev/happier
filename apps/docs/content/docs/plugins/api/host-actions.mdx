@@ -7356,7 +7356,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `deployments.logs.read`
 
-**Read deployment logs** — Read a finite deployment log page. For live-only runtime logs such as Vercel, the result is unavailable with reason follow_only. Open Runtime logs and choose Follow to stream new entries. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs.
+**Read deployment logs** — Read a finite deployment log page. For Vercel runtime logs, use kind: "runtime" and follow: true to read the first available entry from the live feed. A finite read without this option returns follow_only. For a continuous stream, choose Follow in Runtime logs. Platform targets need serverId, environmentId, deploymentId and kind; the receipt supplies routing. Native Machine logs also need targetLinkId, machineId and installationId, plus service for runtime logs.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -7375,6 +7375,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `service` (json): Stable service identity
 - `kind` (text, required): Build or runtime logs
 - `ref` (text): Receipt step log reference
+- `follow` (boolean): Wait for the next live Vercel runtime log
 - `tail` (boolean): Latest masked log window
 - `cursor` (json): Native log cursor
 

@@ -949,7 +949,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                         ? { providerDeploymentId: receipt.content.platform.observation.providerDeploymentId } : {}),
                     ...(address.cursor ? { cursor: address.cursor } : {}),
                     ...(address.kind === 'build' ? { ...(address.ref ? { ref: address.ref } : {}),
-                        ...(address.tail ? { tail: address.tail } : {}) } : address.service ? { service: address.service } : {}) });
+                        ...(address.tail ? { tail: address.tail } : {}) } : {
+                        ...(address.service ? { service: address.service } : {}),
+                        ...(address.follow ? { follow: address.follow } : {}),
+                    }) });
                 await scope.admit(input, 'execution', receipt);
                 return { children: [{ action: scope.action, role, input: normalizeStrictJsonValue(input) }],
                     executeAdmittedAction: async ({ context }) => {
