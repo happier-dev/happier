@@ -1842,7 +1842,7 @@ describe('PluginSettingsHomeScreen', () => {
             headerTitle: 'Installed Plugin',
         }));
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.header')).toBeTruthy();
-        expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.id')).toBeTruthy();
+        expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.technicalDetails.header')).toBeTruthy();
         expect(screen.getTextContent()).toContain('trusted');
         // Actions and resources rest behind one disclosure and open in place.
         expect(screen.findRow('settings.plugins.detail.com.acme.installed-plugin.contribution.action.com.acme.installed-plugin.refresh')).toBeFalsy();
@@ -2694,7 +2694,7 @@ describe('PluginSettingsHomeScreen', () => {
                 machineCapabilityDetectRpc.mockReturnValue(pending.promise);
             });
             expect(screen.findRow('settings.plugins.detail.installed-plugin.header')).toBeTruthy();
-            expect(screen.findRow('settings.plugins.detail.installed-plugin.id')).toBeTruthy();
+            expect(screen.findRow('settings.plugins.detail.installed-plugin.technicalDetails.header')).toBeTruthy();
         } finally {
             await act(async () => { pending.resolve(createCapabilitiesResponse([installedPlugin])); });
         }
@@ -2752,7 +2752,7 @@ describe('PluginSettingsHomeScreen', () => {
             await flushAsync();
         });
 
-        expect(screen.findRow('settings.plugins.detail.installed-plugin.id')).toBeTruthy();
+        expect(screen.findRow('settings.plugins.detail.installed-plugin.technicalDetails.header')).toBeTruthy();
         expect(projectionDescribeRpc).toHaveBeenCalledTimes(1);
     });
 

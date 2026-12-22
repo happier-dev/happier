@@ -63,8 +63,7 @@ function resolveSourceKindLabel(sourceKind: string | null | undefined): string {
 }
 
 /**
- * The facts that distinguish one installed plugin, in reading order: its id (what support, erase
- * and diagnostics ask for), the running version, where it came from, and the trust it was granted.
+ * The installed plugin's running version, where it came from, and the trust it was granted.
  * The installed trust grant outranks the source's future-admission policy; a runtime status the
  * plugin reports joins them. The host's internal generation is never a user fact.
  */
@@ -86,7 +85,6 @@ export function resolvePluginDetailFacts(
         ? `${statusLabel}: ${statusDetail}`
         : statusLabel ?? statusDetail;
     return [
-        { key: 'id', text: installed.pluginId, testID: `settings.plugins.detail.${installed.pluginId}.id` },
         ...(version ? [{ key: 'version', text: version }] : []),
         { key: 'source', text: provenance?.sourceLabel ?? resolveSourceKindLabel(sourceKind) },
         ...(installed.source.resolvedCommit ? [{ key: 'commit', text: installed.source.resolvedCommit }] : []),
@@ -154,7 +152,7 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
     const description = props.projection?.description ?? props.installed?.description ?? undefined;
     const meta = props.installed
         ? resolvePluginDetailFacts(props.installed, props.projection)
-        : [{ key: 'id', text: props.pluginId }, ...(props.projection?.version ? [{ key: 'version', text: props.projection.version }] : [])];
+        : props.projection?.version ? [{ key: 'version', text: props.projection.version }] : undefined;
     const { enabled } = props;
     const hasMenu = (props.menuActions?.length ?? 0) > 0;
     return (
@@ -212,7 +210,6 @@ export function PluginDetailRecoveryHeader(props: Readonly<{
             alwaysShowTitle
             title={title}
             description={unavailable ? t('common.unavailable') : undefined}
-            meta={title === props.pluginId ? undefined : [{ key: 'id', text: props.pluginId }]}
             markSpan={unavailable ? undefined : 'title'}
             leading={unavailable
                 ? <PageHeaderMarkIcon name="cloud-slash" />

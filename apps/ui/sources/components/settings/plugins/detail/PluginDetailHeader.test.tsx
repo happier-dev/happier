@@ -85,14 +85,15 @@ async function renderHeader(props: Readonly<{
 }
 
 describe('PluginDetailHeader', () => {
-    it('exposes the plugin identity as one navigable heading with its id among the facts', async () => {
+    it('exposes the friendly plugin identity as one navigable heading without the internal id', async () => {
         const screen = await renderHeader({
             installed: installed({ kind: 'localPath', locator: '/plugins/acme.tools', trustPolicy: 'trusted' }, { description: 'Example plugin' }),
         });
 
         expect(screen.findAll((node) => (node.type as unknown) === 'Text' && node.props.accessibilityRole === 'header'))
             .toHaveLength(1);
-        expect(screen.getTextContent()).toContain('acme.tools');
+        expect(screen.getTextContent()).toContain('Acme tools');
+        expect(screen.getTextContent()).not.toContain('acme.tools');
         expect(screen.getTextContent()).toContain('Example plugin');
     });
 

@@ -30,7 +30,7 @@ function unselectedState(need: Readonly<{ kind: 'choose' | 'noMachine' }>): Plug
 }
 
 describe('plugin detail with no Machine chosen', () => {
-    it('leaves out the Machine chip when the Home has no Machine to choose', async () => {
+    it('keeps the plugin id under Technical details when the Home has no Machine to choose', async () => {
         const screen = await renderScreen(
             <ListPresentationProvider value="page" pageNoticeActive={false}>
                 <PluginDetailView pluginId="happier.channels" state={unselectedState({ kind: 'noMachine' })} presentation="page" />
@@ -39,6 +39,10 @@ describe('plugin detail with no Machine chosen', () => {
         expect(screen.findByTestId('settings.plugins.detail.happier.channels.recoveryHeader')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.detail.readOnlySnapshot')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.detail.administration.target.chip')).toBeNull();
+        expect(screen.getTextContent()).toContain('Channels');
+        expect(screen.getTextContent()).not.toContain('happier.channels');
+        await screen.pressByTestIdAsync('settings.plugins.detail.happier.channels.technicalDetails.header');
+        expect(screen.getTextContent()).toContain('happier.channels');
     });
 
     it('keeps the plugin named and the Machine choice on the page that asks for it', async () => {

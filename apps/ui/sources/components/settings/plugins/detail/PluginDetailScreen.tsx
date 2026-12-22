@@ -25,7 +25,7 @@ import { t } from '@/text';
 
 import { PluginDetailContributionsSection } from './PluginDetailContributionsSection';
 import { PluginDetailConnectedServiceDiagnosticsSection } from './PluginDetailConnectedServiceDiagnosticsSection';
-import { PluginDetailDiagnosticsSection } from './PluginDetailDiagnosticsSection';
+import { PluginDetailDiagnosticsSection, PluginDetailTechnicalDetails } from './PluginDetailDiagnosticsSection';
 import { PluginDetailGenericSettingsSection, type PluginSettingReveal } from './PluginDetailGenericSettingsSection';
 import { useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PluginDetailHeader, PluginDetailRecoveryHeader } from './PluginDetailHeader';
@@ -386,6 +386,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
                     onRetry={state.refreshPluginTruth}
                 />}
+                <PluginDetailTechnicalDetails pluginId={props.pluginId} />
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
@@ -435,6 +436,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     pluginId={props.pluginId}
                     testIDPrefix="settings.plugins.detail.machineMatrix"
                 />
+                <PluginDetailTechnicalDetails pluginId={props.pluginId} />
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
@@ -510,6 +512,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRelease`}
             />
             <PluginDetailInvocationLogsUnavailableSection pluginId={recoveryPluginId} />
+            <PluginDetailTechnicalDetails pluginId={recoveryPluginId} />
             <PluginDetailConnectedServiceDiagnosticsSection pluginId={recoveryPluginId} />
             <PluginDetailLeaveActions pluginId={recoveryPluginId} />
         </ItemList>
