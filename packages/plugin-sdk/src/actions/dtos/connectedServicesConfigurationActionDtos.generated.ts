@@ -46,6 +46,7 @@ export type ConnectedServicesConfigurationActionInputById = {
         selectedSecrets?: ActionDtoShape_6ffd83e8e0ade904;
     };
     readonly "connectedServices.authentication.completeOAuth": {
+        attemptId: string;
         completion: {
             code: string;
             callbackUrl: string;
@@ -61,7 +62,6 @@ export type ConnectedServicesConfigurationActionInputById = {
             state: string;
             iss?: string | undefined;
         };
-        attemptId: string;
     };
     readonly "connectedServices.authentication.pollDevice": {
         attemptId: string;
