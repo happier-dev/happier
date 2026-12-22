@@ -1,10 +1,12 @@
 import { applyManagedMachineEnrollmentPolicies, ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
+import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { decodeBase64 } from '@/encryption/base64';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedControllerContextOutputV1Schema,
     type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveManagedMachineEnrollmentAdminAccessV1, resolveManagedMachineEnrollmentAgentIsolationV1, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiManagedAccountHomeRequest, normalizeUiManagedAccountMachine, type UiManagedAccountMachineNormalizer } from './managedMachineAccountHome';
@@ -47,6 +49,18 @@ export async function completeUiManagedAccountGuest(params: Readonly<{
         const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
         if (!authentication) throw new ManagedMachineControllerError('admission_unavailable');
         const accountMode = await account.resolveAccountMode(params.signal);
+        const reviewedParent = readHostReviewedParentV1(params.context);
+        const requester = reviewedParent ? ExternalActionRequesterInvocationV1Schema.safeParse({
+            caller: params.context.actionCaller ?? { kind: 'host' },
+            surface: params.context.surface,
+            authority: params.context.authority,
+            callerPermissionMode: params.context.callerPermissionMode,
+            callerInputConstraints: params.context.callerInputConstraints,
+            workspaceWrites: params.context.workspaceWrites,
+            ...(params.context.defaultSessionId != null ? { defaultSessionId: params.context.defaultSessionId } : {}),
+            reviewedParent,
+        }) : null;
+        if (requester && !requester.success) throw new ManagedMachineControllerError('admission_unavailable');
         await applyManagedMachineEnrollmentPolicies({ machine, resumeCreation: params.resumeCreation, dispatch: request =>
             executeOriginalAccountActionTransport({ account, accountMode, input: request.input, authority: params.context.authority,
                 binding: { serverIdentityId: machine.homeId, accountId: account.accountId, authentication,
@@ -54,6 +68,7 @@ export async function completeUiManagedAccountGuest(params: Readonly<{
                 machineCustody: { accountMode, installationId: installation.installationId,
                     installationPublicKey: decodeBase64(installation.installationPublicKey, 'base64url'),
                     custodian: { accountId: account.accountId } },
+                ...(requester?.success ? { invocation: requester.data } : {}),
                 managedContinuation: invocationServices.managedContinuation, signal }),
         });
     }
