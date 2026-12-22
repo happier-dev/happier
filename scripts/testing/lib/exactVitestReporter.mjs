@@ -2,13 +2,24 @@ import { realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { writeJsonAtomic } from '../../../apps/stack/scripts/utils/fs/json.mjs';
+import { exactMonotonicMs } from './exactTreeTelemetry.mjs';
 import { exactTestFailureKey } from './exactTreeVerdict.mjs';
 
 // Vitest's JSON reporter omits errors outside test cases, including globalSetup.
 // Retain the execution facts the exact runner needs. Vitest's human reporter
 // already prints the underlying diagnostics.
 export default class ExactVitestReporter {
+  runnerStartedTick;
+
   async onInit(context) {
+    if (process.env.HAPPIER_EXACT_VITEST_OBSERVE_START === '1') {
+      delete process.env.HAPPIER_EXACT_VITEST_OBSERVE_START;
+      this.runnerStartedTick = exactMonotonicMs();
+      await writeJsonAtomic(process.env.HAPPIER_EXACT_VITEST_REPORT, {
+        runnerStartedTick: this.runnerStartedTick,
+      }).catch(() => {});
+    }
     const projects = context.projects.filter(project => !project.config.runner && !project.config.browser.enabled);
     if (!projects.length) return;
     const require = createRequire(await realpath(process.argv[1]));
@@ -71,6 +82,7 @@ export default class ExactVitestReporter {
     });
     const executed = testResults.some(file => file.passed || file.failed);
     await writeFile(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
+      runnerStartedTick: this.runnerStartedTick,
       testResults,
       setupFailure: suiteFailure || (!executed && unhandledErrors.length > 0),
       otherFailure: executed && unhandledErrors.length > 0,

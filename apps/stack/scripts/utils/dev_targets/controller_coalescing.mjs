@@ -13,7 +13,7 @@ const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\
 // producers drain their jobs; new requests reach only this lifetime owner.
 // Older exact residents settle an empty placement instead of waiting for rejoin.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v11' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v12' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -335,6 +335,7 @@ async function createExactPendingQueue(onIdle) {
             for (const candidate of call.workers.keys()) wake(candidate);
           },
           preparePayload: ({ signal } = {}) => requestPayload(call, attempt, signal),
+          onTestStart: call.testStart === true ? evidence => publish({ state: 'test-start', ...evidence }) : undefined,
           onOutput: event => forwardOutput(call, attempt, event),
         });
       }
@@ -742,7 +743,8 @@ export function exactPlacementVersion(path) {
   return file && `${file.ino}:${file.ctimeNs}`;
 }
 
-export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload, onPending, onGrant, onOutput, onCleanupError }) {
+export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload,
+  onPending, onGrant, onTestStart, onOutput, onCleanupError }) {
   const address = controllerAddress(repo, { exact: true });
   let announced = false;
   for (;;) {
@@ -762,7 +764,7 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
       signal?.throwIfAborted();
       // Older resident services recognize status and return their old shape.
       // A caller can report upgrade needed without replaying or opening SSH.
-      send(socket, { exact: request, status: true });
+      send(socket, { exact: onTestStart ? { ...request, testStart: true } : request, status: true });
       // Worker credit bounds output to one frame per stream until delivery.
       // Keep reading this socket so EOF can interrupt a blocked destination.
       for await (const line of lines) {
@@ -823,6 +825,10 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
           attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt, ...(paired === true && { paired: true }) };
           onGrant?.({ ...attempt.grant, ...(event.ioPreferredOver && { ioPreferredOver: event.ioPreferredOver }),
             ...(event.ioDecision && { ioDecision: event.ioDecision }) });
+          continue;
+        }
+        if (event.state === 'test-start') {
+          if (attempt.grant) onTestStart?.({ workerElapsedMs: event.workerElapsedMs });
           continue;
         }
         if (event.state !== 'transfer' || !attempt.grant || attempt.transferRequested) {

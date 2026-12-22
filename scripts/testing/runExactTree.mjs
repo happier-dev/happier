@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { constants, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, existsSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
+import { readJsonIfExists } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { exactPayloadWrites, isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig, resolveExactTreeRunnerPlacement } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { handOffPreparedVitestWriter, setCommitAdmissionDiskIdle } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
@@ -19,7 +20,7 @@ import {
   readExactTreeCommand, takeStaleArrival,
 } from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
-import { exactRouteFields, reportExactPreflight, reportFocusedWorktreeCapture } from './lib/exactTreeTelemetry.mjs';
+import { exactMonotonicMs, exactRouteFields, reportExactPreflight, reportFocusedWorktreeCapture } from './lib/exactTreeTelemetry.mjs';
 import { exactTestFailureKey, executedCount, judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict, writeExactPhaseResult } from './lib/exactTreeVerdict.mjs';
 import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
@@ -56,7 +57,25 @@ function vitestCommands(component, tests, command, explicitCliUnitConfig, litera
   });
 }
 
-async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures, expectedRedErrors }) {
+function observeVitestStart(directory, name, onInit) {
+  if (!onInit) return;
+  let observed = false;
+  const record = result => {
+    if (observed || !Number.isSafeInteger(result?.runnerStartedTick)) return;
+    observed = true;
+    onInit(result.runnerStartedTick);
+  };
+  let watcher;
+  try {
+    watcher = watch(directory, { persistent: false }, (_event, file) => {
+      if (file === name && !observed) void readJsonIfExists(join(directory, name)).then(record);
+    });
+    watcher.on('error', () => watcher.close());
+  } catch { /* The final reporter result still carries the initialized timestamp. */ }
+  return { record, close: () => watcher?.close() };
+}
+
+async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, onInit, deferRedFailures, expectedRedErrors }) {
   const reporter = fileURLToPath(new URL('./lib/exactVitestReporter.mjs', import.meta.url));
   const directory = await mkdtemp(join(scratch ?? tmpdir(), 'exact-vitest-'));
   let status = 0;
@@ -68,6 +87,7 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
   const compare = (deferRedFailures || baselineProbe) && !expectedRedErrors.length;
   const matchedDeclarations = [];
   const expectedErrors = expectedRedErrors.length ? JSON.stringify({ phase, cwd, errors: expectedRedErrors }) : undefined;
+  const init = observeVitestStart(directory, groups[0]?.integration ? 'integration.json' : 'run.json', onInit);
   try {
     for (const group of groups) {
       const { integration, files, args } = group;
@@ -75,7 +95,9 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
       const { argv, environment } = readExactTreeCommand(args);
       const reporters = argv.some(arg => arg === '--reporter' || arg.startsWith('--reporter=')) ? [] : ['--reporter=default'];
       const exit = await run(argv[0], [...argv.slice(1), ...reporters, '--reporter=' + reporter], {
-        cwd, env: { ...env, ...environment, HAPPIER_EXACT_VITEST_REPORT: output,
+        cwd,
+        env: { ...env, ...environment, HAPPIER_EXACT_VITEST_REPORT: output,
+          HAPPIER_EXACT_VITEST_OBSERVE_START: init && group === groups[0] ? '1' : undefined,
           HAPPIER_EXACT_VITEST_IDENTIFY_FAILURES: compare ? '1' : undefined,
           HAPPIER_EXACT_VITEST_EXPECTED_ERRORS: expectedErrors,
           // An integration group can still have its own heavy global setup.
@@ -83,10 +105,12 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
       }).catch(cause => {
         throw Object.assign(testVerdictError(phase, 'not-run', cause.message), { cause });
       });
-      const result = await readFile(output, 'utf8').then(JSON.parse).catch(error => {
+      const report = await readFile(output, 'utf8').then(JSON.parse).catch(error => {
         if (error.code === 'ENOENT') return undefined;
         throw Object.assign(testVerdictError(phase, 'unrelated-failure', 'could not read the Vitest result'), { cause: error });
       });
+      if (group === groups[0]) init?.record(report);
+      const result = report?.testResults ? report : undefined;
       for (const file of result?.testResults ?? []) count += file.executed;
       onCount(count);
       if (result?.setupFailure) throw testVerdictError(phase, 'setup-failure', 'Vitest failed during setup or collection');
@@ -138,12 +162,14 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
     }
     return { status };
   } finally {
+    init?.close();
     removeOwnedDirectorySync(directory);
   }
 }
 
 export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal, literalTests,
-  groups = vitestCommands(component, tests, command, false, literalTests), onCount = () => {}, deferRedFailures = false, expectedRedErrors = [] }) {
+  groups = vitestCommands(component, tests, command, false, literalTests), onCount = () => {}, onInit,
+  deferRedFailures = false, expectedRedErrors = [] }) {
   const started = performance.now();
   let status;
   let failures;
@@ -152,7 +178,8 @@ export async function runTest({ phase, expected, cwd, scratch, tests, command, c
     const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
     if (!vitest) onCount(null);
     if (vitest) {
-      ({ status, failures } = await runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures, expectedRedErrors }));
+      ({ status, failures } = await runVitest({ phase, cwd, scratch, groups, env, signal, onCount, onInit,
+        deferRedFailures, expectedRedErrors }));
     } else {
       status = await run(command[0], command.slice(1), { cwd, env, signal });
     }
@@ -232,7 +259,7 @@ function countFile(phase) {
   return `${process.env.HAPPIER_GIT_WORKER_REQUEST}.${phase}-count`;
 }
 
-async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
+async function runAdmittedPhase(args, signal, isolatedPhaseRequest, reportTestStart) {
   if (waitingPhase) await unlink(waitingPhase);
   delete process.env.HAPPIER_EXACT_WAIT;
   const scoped = isolatedPhaseRequest !== undefined;
@@ -243,7 +270,8 @@ async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
   let validated = false;
   let failures;
   try {
-    failures = await executeAdmittedPhase([name, ...args.slice(1)], signal, request, { scoped, onCount: executed => { count = executed; } });
+    failures = await executeAdmittedPhase([name, ...args.slice(1)], signal, request, { scoped, reportTestStart,
+      onCount: executed => { count = executed; } });
     validated = true;
   } catch (error) {
     const code = String(error.code);
@@ -280,7 +308,8 @@ export async function resolveExactCheckoutPolicy({ source, cwd, argv, env, envir
     () => resolvePackageCommandPolicy(argv, { repoRoot: source, cwd, env: { ...env, ...environment } }));
 }
 
-async function executeAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, request, { scoped, onCount }) {
+async function executeAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, request,
+  { scoped, onCount, reportTestStart }) {
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
     prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations, workspaceCustody } = request;
   const admittedPreparationScope = cliTestPreparations?.[tree]?.scope;
@@ -292,6 +321,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   if (requestedAt !== undefined) console.log(`[exact-tree] ${name} wait=${seconds(Date.now() - Number(requestedAt))}s`);
   await assertWorkerDisk(scratch);
   const started = performance.now();
+  const workerStartedTick = reportTestStart && exactMonotonicMs();
   let checkout;
   try {
     checkout = await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal,
@@ -360,6 +390,9 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         }
         const runPayload = payloadEnv => runTest({ phase: name, expected: Number(expected), cwd, scratch,
           tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount,
+          onInit: reportTestStart && (runnerTick => {
+            if (runnerTick >= workerStartedTick) reportTestStart(runnerTick - workerStartedTick);
+          }),
           expectedRedErrors: request.expectedRedErrors,
           deferRedFailures: name === 'RED' && !pairedRed && request.base !== undefined && request.red !== request.base });
         if (workspaceCustody) {
@@ -400,7 +433,11 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
 
 async function runWorker(request, options, signal) {
   if (request.focusedWorktree && options.phase === 'GREEN') {
-    try { return await executeWorker(request, options, signal, {}); }
+    // Older scopes do not carry a test-start descriptor.
+    const reportTestStart = process.env.HAPPIER_EXACT_TEST_START_FD === '1'
+      ? (await import('../../apps/stack/scripts/utils/dev_targets/exact_test_start.mjs')).takeExactTestStart(process.env)
+      : undefined;
+    try { return await executeWorker(request, options, signal, {}, reportTestStart); }
     catch (error) {
       const { focusedWorkerFailureStatus } = await import('./lib/exactTreeTelemetry.mjs');
       console.error(`[exact-tree] ${error.message}`);
@@ -423,7 +460,7 @@ async function runWorker(request, options, signal) {
   }
 }
 
-async function executeWorker(request, { ref, phase, repository, scratch }, signal, counts) {
+async function executeWorker(request, { ref, phase, repository, scratch }, signal, counts, reportTestStart) {
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
@@ -489,7 +526,7 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
     if (phase !== undefined) {
       if (paired && name === 'RED') flags.push('--paired-red');
       if (reuseUiAssets) flags.push('--paired-ui-assets');
-      await runAdmittedPhase([name, tree, commits.get(tree), expected, undefined, ...flags], signal, request);
+      await runAdmittedPhase([name, tree, commits.get(tree), expected, undefined, ...flags], signal, request, reportTestStart);
       continue;
     }
     if (waitingPhase) {

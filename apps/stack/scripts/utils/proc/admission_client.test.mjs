@@ -1706,8 +1706,8 @@ test('an exact grant carries two judgments only for the published dependency bas
   assert.match(warm.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:fixture:\d+:pair$/mu);
 });
 
-test('a scoped carrier forwards a warm pair grant and cancels before Git transfer', {
-  skip: process.platform !== 'linux', timeout: 30_000,
+test('a scoped carrier preserves pair grants and forwards test starts from the admitted control pipe', {
+  skip: process.platform !== 'linux', timeout: 90_000,
 }, async t => {
   const fixture = await restartFixture(t);
   const checkout = dirname(fixture.native.memoryOverridePath);
@@ -1776,6 +1776,18 @@ test('a scoped carrier forwards a warm pair grant and cancels before Git transfe
     assert.deepEqual(await next(), { kind: 'transfer', attemptId });
     send(child.stdin, { kind: 'cancel', attemptId });
     assert.deepEqual(await next(), { kind: 'settled', attemptId, status: 130 });
+  }
+  for (const testStarts of [false, true]) {
+    const attemptId = testStarts ? 'actual-start' : 'setup-only';
+    send(child.stdin, { kind: 'offer', attemptId, capacityWatchId, arrivedAt: Date.now(), testStart: true, admission });
+    assert.deepEqual(await next(), { kind: 'grant', attemptId, slotId, admittedAt });
+    assert.deepEqual(await next(), { kind: 'transfer', attemptId });
+    // Both payloads try ordinary stdout. Only the owner's descriptor can send a start.
+    const launch = `printf '%s\\n' '{"kind":"test-start","attemptId":"${attemptId}","workerElapsedMs":1}'\n`
+      + (testStarts ? `node -e 'require("node:fs").writeSync(10, "150\\n")'` : 'exit 80');
+    send(child.stdin, { kind: 'payload', attemptId, launch });
+    if (testStarts) assert.deepEqual(await next(), { kind: 'test-start', attemptId, workerElapsedMs: 150 });
+    assert.deepEqual(await next(), { kind: 'settled', attemptId, status: testStarts ? 0 : 80 });
   }
   child.stdin.end();
   assert.deepEqual(await closed, [0, null], stderr);

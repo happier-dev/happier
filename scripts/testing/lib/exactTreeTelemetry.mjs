@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 
 const focusedRoute = 'routed-focused';
 const auditStackDir = env => env.HAPPIER_EXEC_CONFIG_PATH ? dirname(env.HAPPIER_EXEC_CONFIG_PATH) : undefined;
-const exactMonotonicMs = () => Number(process.hrtime.bigint() / 1_000_000n);
+export const exactMonotonicMs = () => Number(process.hrtime.bigint() / 1_000_000n);
 
 // The scoped worker's native exit status rides the existing broker settlement.
 // Generic nonzero exits from older runners carry no assertion classification.
@@ -27,14 +27,16 @@ export function exactRouteFields({ route, arrivedAt }) {
   return route ? ` route=${route} arrivedAt=${arrivedAt}` : '';
 }
 
-export async function recordFocusedExactEvent(context, phase, fields) {
+export async function recordFocusedExactEvent(context, phase, fields, after) {
   if (!context.auditStackDir) return;
   const { auditStackDir, arrivedAt, submittedAt, submittedTick } = context;
   // Use elapsed time to join cohort rows even when the audit's receipt clock jumps.
   const elapsedMs = Math.max(0, submittedAt - arrivedAt) + exactMonotonicMs() - submittedTick;
+  const timestamp = Date.now();
   try {
+    if (after) await after;
     const { appendExecutionProvenance } = await import('../../../apps/stack/scripts/utils/dev_targets/execution_provenance.mjs');
-    await appendExecutionProvenance(auditStackDir, { ...fields, route: context.route, phase, timestamp: Date.now(), elapsedMs,
+    await appendExecutionProvenance(auditStackDir, { ...fields, route: context.route, phase, timestamp, elapsedMs,
       executionId: context.id, arrivedAt, className: context.request?.resourceClass ?? context.resourceClass });
   } catch (error) {
     const code = /^[a-z0-9_-]+$/iu.test(error?.code ?? '') ? error.code : 'append-failed';

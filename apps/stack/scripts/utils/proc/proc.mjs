@@ -468,7 +468,7 @@ function runForegroundCustody(invocation) {
   for (const [signal, handler] of handlers) process.on(signal, handler);
   const child = spawn(invocation.command, invocation.args, {
     ...invocation.spawnOptions,
-    stdio: 'inherit',
+    stdio: invocation.custodyStdio ?? 'inherit',
     detached: false,
   });
   child.once('error', (error) => {
@@ -501,9 +501,13 @@ export function spawnForegroundCommand(cmd, args, options = {}) {
   const detached = process.platform !== 'win32' && (ownedProcessGroup || spawnOptions.detached === true);
   const ownsTree = detached || ownedProcessGroup;
   const stdio = spawnOptions.stdio ?? 'pipe';
+  // Only an explicitly inherited extra descriptor can cross foreground custody.
+  const custodyStdio = detached && Array.isArray(stdio) && stdio.indexOf('inherit', 3) !== -1
+    ? ['inherit', 'inherit', 'inherit', ...stdio.slice(3).map((stream, index) => stream === 'inherit' ? index + 3 : 'ignore')]
+    : undefined;
   const spawnDirect = followLauncher ? spawnChildWithLauncherLifeline : spawn;
   const child = detached
-    ? fork(fileURLToPath(import.meta.url), [FOREGROUND_CUSTODY_ARG, JSON.stringify(invocation)], {
+    ? fork(fileURLToPath(import.meta.url), [FOREGROUND_CUSTODY_ARG, JSON.stringify({ ...invocation, custodyStdio })], {
         ...spawnOptions,
         shell: false,
         detached: true,

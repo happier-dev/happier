@@ -13,6 +13,7 @@ import { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxHostAvailab
 import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT } from './admission_socket.mjs';
 import { resolveReleasedUserService } from './released_spawn.mjs';
+import { exactTestStartStdio, inheritExactTestStart } from '../dev_targets/exact_test_start.mjs';
 import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, VITEST_HEARTBEAT_RUNNER, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -353,10 +354,11 @@ export async function receiveExactLaunch(attemptId, env, signal) {
   } finally { input.close(); }
 }
 
-async function runPayload({ command, args, env, signal, onProgress, ignoreStdin = false }) {
+async function runPayload({ command, args, env, signal, onProgress, ignoreStdin = false, testStart }) {
   const { getForegroundCommandResult, spawnForegroundCommand } = await import('./proc.mjs');
   return await new Promise((resolveResult, reject) => {
-    const stdio = [ignoreStdin ? 'ignore' : 'inherit', ...(onProgress ? ['pipe', 'pipe'] : ['inherit', 'inherit'])];
+    const stdio = exactTestStartStdio([ignoreStdin ? 'ignore' : 'inherit', ...(onProgress ? ['pipe', 'pipe'] : ['inherit', 'inherit'])],
+      testStart && 'inherit');
     const child = spawnForegroundCommand(command, args, { env, signal, stdio, ownedProcessGroup: true });
     if (onProgress) {
       for (const [source, destination] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
@@ -1367,7 +1369,8 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       phase = 'payload';
       beginStallSettlement?.();
       const boundedArgs = applyWorkerLimitToArgs(payloadCommand, payloadArgs, env);
-      const payloadOptions = { env, signal, onProgress, ignoreStdin: waitsForExactLaunch };
+      const startEnv = waitsForExactLaunch && inheritExactTestStart(env);
+      const payloadOptions = { env: startEnv || env, signal, onProgress, ignoreStdin: waitsForExactLaunch, testStart: Boolean(startEnv) };
       // The launcher would only exec this known binary in the inherited jobs slice.
       if (nativeReentry && (waitsForExactLaunch || boundedArgs[2] === process.execPath) && isInAdmissionJobsSlice(process.pid)) {
         return runPayload({ ...payloadOptions, command: boundedArgs[2], args: boundedArgs.slice(3) });

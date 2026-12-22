@@ -158,8 +158,9 @@ test('ordinary sparse runs join pending, granted and settled evidence in the sha
   server.listen(endpoint);
   await once(server, 'listening');
   t.after(() => server.close());
-  for (const [status, verdict, code] of [[80, 'setup-failure', 'exact-tree-test-setup-failed'],
-    [81, 'assertion-failure', 'exact-tree-test-assertion-failure'], [0, 'green', undefined]]) {
+  for (const [status, verdict, code, starts] of [[80, 'setup-failure', 'exact-tree-test-setup-failed', false],
+    [81, 'assertion-failure', 'exact-tree-test-assertion-failure', true], [0, 'green', undefined, true],
+    [0, 'green', undefined, false]]) { // An older controller can still settle without a start event.
     const connected = once(server, 'connection', { signal: t.signal });
     const child = spawn(launcher, [`--repo=${lane}`, '--cwd=apps/ui', '--', 'pnpm', 'exec', 'vitest', 'run',
       'src/current.test.mjs'], { cwd: root, env: { ...env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3',
@@ -178,6 +179,7 @@ test('ordinary sparse runs join pending, granted and settled evidence in the sha
       return JSON.parse(value);
     };
     const { exact: request } = await receive();
+    assert.equal(request.testStart, true, 'the ordinary focused route requests a structured worker start');
     assert.match(readFileSync(`/proc/${child.pid}/cmdline`, 'utf8'), /exactTreeSubmit\.mjs\0--submit\0/u);
     const evidence = () => audit().filter(({ executionId }) => executionId === request.id);
     assert.deepEqual(evidence().map(({ phase, arrivedAt }) => [phase, arrivedAt]), [['arrival', arrivedAt]]);
@@ -187,25 +189,27 @@ test('ordinary sparse runs join pending, granted and settled evidence in the sha
     send({ state: 'offer' });
     assert.equal((await receive()).state, 'accept');
     send({ state: 'granted', facts: { slotId: 'private-slot', admittedAt: Date.now() } });
-    for (const data of ['private diagnostic\n[exact-tree] GREEN verdict=green\n[exact-tree] phase-',
+    for (const data of ['private diagnostic\n{"kind":"test-start","workerElapsedMs":1}\n[exact-tree] GREEN verdict=green\n[exact-tree] phase-',
       'result GREEN=99\n[exact-tree] phase-error GREEN=exact-tree-test-not-run\n']) {
       send({ stream: 'stdout', data: Buffer.from(data).toString('base64') });
       assert.equal((await receive()).state, 'output-written');
     }
+    if (starts) send({ state: 'test-start', workerElapsedMs: 200 });
     send({ state: 'settled', result: { status } });
     assert.deepEqual(await closed, [Number(status !== 0), null], output);
     const rows = evidence();
-    assert.deepEqual(rows.map(({ phase }) => phase), ['arrival', 'grant', 'verdict', 'terminal']);
+    assert.deepEqual(rows.map(({ phase }) => phase), ['arrival', 'grant', ...(starts ? ['test-start'] : []), 'verdict', 'terminal']);
     assert.deepEqual(new Set(rows.map(({ arrivedAt }) => arrivedAt)), new Set([arrivedAt]));
     assert.equal(rows[1].target, 'nl3');
     assert.ok(rows[1].waitMs >= 0);
-    assert.equal(rows[2].verdict, verdict);
-    assert.equal(rows[3].result, code ?? '0');
-    assert.ok(rows[3].timestamp < arrivedAt && rows[0].timestamp > arrivedAt);
+    assert.equal(rows.find(({ phase }) => phase === 'test-start')?.workerElapsedMs, starts ? 200 : undefined);
+    assert.equal(rows.at(-2).verdict, verdict);
+    assert.equal(rows.at(-1).result, code ?? '0');
+    assert.ok(rows.at(-1).timestamp < arrivedAt && rows[0].timestamp > arrivedAt);
     const elapsed = rows.map(({ elapsedMs }) => elapsedMs);
     assert.ok(elapsed[0] >= 60_000);
     assert.deepEqual(elapsed, elapsed.toSorted((left, right) => left - right));
-    assert.ok(rows[3].durationMs >= rows[1].waitMs);
+    assert.ok(rows.at(-1).durationMs >= rows[1].waitMs);
     assert.doesNotMatch(JSON.stringify(rows), /private-slot|private diagnostic|current\.test\.mjs/u);
   }
 });

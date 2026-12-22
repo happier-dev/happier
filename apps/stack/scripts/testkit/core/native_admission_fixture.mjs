@@ -186,6 +186,7 @@ esac
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/released_spawn.mjs'), join(proc, 'released_spawn.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs'), join(targets, 'controller_coalescing.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/execution_provenance.mjs'), join(targets, 'execution_provenance.mjs')),
+    copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/exact_test_start.mjs'), join(targets, 'exact_test_start.mjs')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_dispatch_recovery.sh'), join(targets, 'native_dispatch_recovery.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/native_sync_readiness.sh'), join(targets, 'native_sync_readiness.sh')),
     copyFile(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh'), join(targets, 'remote_execution_custody.sh')),

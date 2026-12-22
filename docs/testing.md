@@ -1365,6 +1365,10 @@ across segments use `node apps/stack/scripts/utils/dev_targets/execution_provena
 Ordinary sparse focused tests write `routed-focused` arrival, grant and terminal
 records to this same audit. For fixed arrival windows, count the original
 arrivals and use controller monotonic elapsed time for grants and outcomes.
+Compatible Linux workers also report `test-start` when the exact Vitest reporter
+initializes, before test collection. The row carries controller elapsed time to
+receipt and worker elapsed time from checkout start to reporter initialization.
+Older carriers can settle without an observed start.
 Count a typed worker verdict as test evidence. A failed setup, pending request,
 legacy opaque exit or grant alone provides no assertion verdict.
 The existing load sentinel watches one broker stream per configured POSIX target
@@ -2791,7 +2795,7 @@ compiler, while its checkout space, memory and CPU reservations remain active
 until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
-New scoped exact requests use the v10 controller on the coordinating checkout.
+New scoped exact requests use the v12 controller on the coordinating checkout.
 If routing withdraws the last eligible worker from a queued phase, the controller
 keeps its arrival and waits for a compatible worker to return. Explicit pins
 still apply. A new submission with no eligible worker still fails immediately.

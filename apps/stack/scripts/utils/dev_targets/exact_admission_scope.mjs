@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { readLinuxFullPressureAvg10 } from '../proc/admission_memory.mjs';
 import { receiveExactLaunch, resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
+import { exactTestStartPipe, exactTestStartStdio, inheritExactTestStart } from './exact_test_start.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const custody = './apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh';
@@ -85,14 +86,15 @@ async function forwardAttemptOutput(readable, observe, isPayload, forward) {
 }
 
 function startAttempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
-  hostDiskFloorBytes }, cliHomeDir, worker) {
+  hostDiskFloorBytes, testStart }, cliHomeDir, worker) {
   const execution = randomUUID();
   // The launcher's Go-only check resolves the executable with command -v.
   // Other requirements may hand scratch to external readiness probes.
   const canReserveEmptyScratch = !admission.requiredTools || admission.requiredTools === 'go';
   const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1',
     HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1',
-    HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: canReserveEmptyScratch ? '1' : '0' };
+    HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: canReserveEmptyScratch ? '1' : '0',
+    HAPPIER_EXACT_TEST_START_PIPE: testStart === true && process.platform === 'linux' ? '1' : undefined };
   if (hostDiskFloorBytes !== undefined) env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = String(hostDiskFloorBytes);
   if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;
   delete env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
@@ -107,7 +109,7 @@ function startAttempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, 
     `--exact-admission=${JSON.stringify(exactAdmission)}`, `--capacity-watch-id=${capacityWatchId}`,
     ...(capacityHeadId ? [`--capacity-head-id=${capacityHeadId}`] : []),
     '--', process.execPath, entry, '--admitted', attemptId,
-  ], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  ], { env, stdio: exactTestStartStdio(['pipe', 'pipe', 'pipe'], env.HAPPIER_EXACT_TEST_START_PIPE && 'pipe') });
   const grant = `HSTACK_ADMISSION_GRANT:${attemptId}:`;
   const refusal = `HSTACK_ADMISSION_PRE_GRANT:${attemptId}:`;
   const nativeFailure = `HSTACK_ADMISSION_FAILURE:${attemptId}:`;
@@ -121,6 +123,18 @@ function startAttempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, 
   let cancelled = false;
   let failure;
   const outputs = new Map();
+  const start = exactTestStartPipe(child);
+  if (start) {
+    const records = createInterface({ input: start });
+    records.once('line', line => {
+      records.close();
+      const workerElapsedMs = Number(line);
+      if (launchSent && !cancelled && /^\d+$/u.test(line) && Number.isSafeInteger(workerElapsedMs)) {
+        send({ kind: 'test-start', attemptId, workerElapsedMs });
+      }
+    });
+    start.on('error', () => records.close());
+  }
   const forward = stream => async chunk => {
     if (cancelled) return;
     // Let each child pipe read one batch ahead. A full destination blocks
@@ -266,7 +280,9 @@ async function runScope(cliHomeDir, worker) {
 async function runAdmittedContinuation(attemptId) {
   const path = await receiveExactLaunch(attemptId, process.env);
   if (!path) return 130;
-  const child = spawn('bash', [path], { stdio: ['ignore', 'inherit', 'inherit'] });
+  const startEnv = inheritExactTestStart(process.env);
+  const child = spawn('bash', [path], { env: startEnv ?? process.env,
+    stdio: exactTestStartStdio(['ignore', 'inherit', 'inherit'], startEnv && 'inherit') });
   return await new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('close', status => resolve(status ?? 1));

@@ -246,9 +246,9 @@ function finiteNumber(value, fallback = null) {
 function normalizeRecord(record) {
   if (record.route === 'routed-focused') {
     const { phase, executionId, timestamp, className, arrivedAt, elapsedMs, target, waitMs,
-      verdict, result, stage, durationMs } = record;
+      verdict, result, stage, durationMs, workerElapsedMs } = record;
     return { schemaVersion: EXECUTION_PROVENANCE_SCHEMA_VERSION, route: record.route, phase, executionId,
-      timestamp, className, arrivedAt, elapsedMs, target, waitMs, verdict,
+      timestamp, className, arrivedAt, elapsedMs, target, waitMs, workerElapsedMs, verdict,
       result: result === undefined || /^[a-z0-9_-]+$/iu.test(result) ? result : 'failed', stage, durationMs };
   }
   const normalized = {

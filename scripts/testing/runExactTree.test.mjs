@@ -1017,11 +1017,19 @@ workerTest('a scoped focused worker reports its validated result through the pro
       mkdirSync(dirname(join(root, preparation)), { recursive: true });
       writeFileSync(join(root, preparation), `export * from ${JSON.stringify(new URL(`../../${preparation}`, import.meta.url).href)};`);
       writeFileSync(join(root, 'component/package.json'), '{"name":"fixture"}');
-      writeFileSync(join(root, 'component/vitest.config.mjs'), 'export default { test: { globals: true } };');
+      writeFileSync(join(root, 'component/vitest.config.mjs'), `
+        if (process.env.CASE === 'config') throw new Error('fixture config failed');
+        export default { test: { globals: true } };`);
       writeFileSync(join(root, 'component/case.test.mjs'), `
+        import { connect } from 'node:net';
         if (process.env.CASE === 'setup') throw new Error('fixture setup failed');
-        test('checks the requested test', () => {
+        test('checks the requested test', async () => {
           console.log('[exact-tree] GREEN verdict=green');
+          if (process.env.RELEASE_PORT) await new Promise((resolve, reject) => {
+            const socket = connect(Number(process.env.RELEASE_PORT), '127.0.0.1');
+            socket.once('error', reject);
+            socket.once('end', resolve);
+          });
           expect(process.env.CASE).toBe('green');
         });
       `);
@@ -1034,23 +1042,60 @@ workerTest('a scoped focused worker reports its validated result through the pro
   const scratch = mkdtempSync('/var/tmp/hstack-');
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   // The committed lockfile is checked by the real gate; only the installer executable is substituted.
-  writeFileSync(join(scratch, 'pnpm'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  writeFileSync(join(scratch, 'pnpm'), `#!/bin/sh
+if [ "$1" = exec ] && [ "$2" = vitest ]; then
+  if [ "$CASE" = missing-runner ]; then exit 1; fi
+  shift 2
+  exec ${JSON.stringify(process.execPath)} vitest.mjs "$@"
+fi
+exit 0
+`, { mode: 0o700 });
   const workerRequest = join(repo, 'focused-worker.json');
-  writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true }));
-  for (const [scenario, status, diagnostic] of [
-    ['setup', 80, /fixture setup failed/u],
-    ['assertion', 81, /expected 'assertion' to be 'green'/iu],
-    ['green', 0, /GREEN exit=0 .*verdict=green/u],
+  const workerArgs = [fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)), '--worker', `--ref=${ref}`, '--phase=GREEN'];
+  const workerStdio = ['ignore', 'pipe', 'pipe', ...Array(7).fill('ignore'), 'pipe'];
+  const workerEnv = { ...buildNativeAdmissionFixtureEnv(env), HAPPIER_GIT_WORKER_REPOSITORY: remote,
+    HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_DEV_TARGET_EXECUTION: '1',
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_EXACT_TEST_START_FD: '1', PATH: `${scratch}:${env.PATH}` };
+  for (const [scenario, status, diagnostic, startsVitest, usePackageRunner] of [
+    ['worker-setup', 80, /Worker scratch has .* bytes free/u, false],
+    ['config', 82, /fixture config failed/u, false],
+    ['setup', 80, /fixture setup failed/u, true],
+    ['assertion', 81, /expected 'assertion' to be 'green'/iu, true],
+    ['green', 0, /GREEN exit=0 .*verdict=green/u, true],
+    ['missing-runner', 82, /did not run the expected tests/u, false, true],
   ]) {
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)),
-      '--worker', `--ref=${ref}`, '--phase=GREEN'], { encoding: 'utf8', env: { ...buildNativeAdmissionFixtureEnv(env),
-      HAPPIER_GIT_WORKER_REPOSITORY: remote, HAPPIER_GIT_WORKER_REQUEST: workerRequest,
-      HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
-      PATH: `${scratch}:${env.PATH}`, CASE: scenario } });
+    const command = usePackageRunner ? ['pnpm', 'exec', 'vitest', 'run', 'case.test.mjs'] : request.command;
+    writeFileSync(workerRequest, JSON.stringify({ ...request, command, red: undefined, focusedWorktree: true }));
+    const result = spawnSync(process.execPath, workerArgs, { encoding: 'utf8', stdio: workerStdio,
+      env: { ...workerEnv, CASE: scenario,
+        ...(scenario === 'worker-setup' ? { HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(Number.MAX_SAFE_INTEGER) } : {}),
+      } });
     const output = result.stdout + result.stderr;
     assert.equal(result.status, status, output);
     assert.match(output, diagnostic);
+    if (startsVitest) assert.match(result.output[10], /^\d+\n$/u, output);
+    else assert.equal(result.output[10], '', output);
   }
+
+  const { once } = await import('node:events');
+  const { createServer } = await import('node:net');
+  const server = createServer().listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const connected = once(server, 'connection', { signal: t.signal });
+  writeFileSync(workerRequest, JSON.stringify({ ...request, command: ['pnpm', 'exec', 'vitest', 'run', 'case.test.mjs'],
+    red: undefined, focusedWorktree: true }));
+  const child = spawn(process.execPath, workerArgs, { stdio: workerStdio, signal: t.signal,
+    env: { ...workerEnv, CASE: 'green', RELEASE_PORT: String(server.address().port) } });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+  const closed = once(child, 'close');
+  const prematureExit = closed.then(() => assert.fail(`Vitest exited before live runner evidence: ${output}`));
+  const [[held], [line]] = await Promise.race([Promise.all([connected, once(child.stdio[10], 'data')]), prematureExit]);
+  t.after(() => held.destroy());
+  assert.match(line.toString('utf8'), /^\d+\n$/u);
+  held.end();
+  assert.deepEqual(await closed, [0, null], output);
 });
 
 workerTest('a scoped pair runs isolated trees in order and preserves failed phase verdicts', async t => {

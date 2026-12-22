@@ -273,6 +273,9 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
         attempt.preparationError = error?.code ?? 'worker-exact-transfer-failed';
         send({ kind: 'cancel', attemptId: attempt.id });
       });
+    } else if (frame.kind === 'test-start' && attempt.preparation && !attempt.transfer.signal.aborted) {
+      const { workerElapsedMs } = frame;
+      if (Number.isSafeInteger(workerElapsedMs) && workerElapsedMs >= 0) attempt.onTestStart?.({ workerElapsedMs });
     } else if (frame.kind === 'stream' && (frame.stream === 'stdout' || frame.stream === 'stderr')) {
       if (attempt.transfer.signal.aborted) return;
       // The per-attempt consumer can wait for its own pipe without pausing
@@ -336,7 +339,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       }
     },
     async attempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, capacityHeadId, capacityOfferId, signal: attemptSignal,
-      floors = { hostDiskFloorBytes }, onGrant, preparePayload, onOutput }) {
+      floors = { hostDiskFloorBytes }, onGrant, preparePayload, onTestStart, onOutput }) {
       const offeredWatchId = capacityWatchId;
       const cancelled = Promise.withResolvers();
       const cancel = () => cancelled.resolve(false);
@@ -352,7 +355,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
         return { worker: name, status: 75, code: 'worker-admission-broker-disconnected' };
       }
       const attempt = { id: attemptId, capacityHeadId, done: Promise.withResolvers(), transfer: new AbortController(),
-        onGrant, preparePayload, onOutput };
+        onGrant, preparePayload, onTestStart, onOutput };
       attempt.cancel = () => {
         if (attempt.transfer.signal.aborted) return;
         attempt.transfer.abort();
@@ -362,6 +365,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       try {
         send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
           ...(pairGrant && { pairGrant: true }),
+          ...(onTestStart && { testStart: true }),
           hostDiskFloorBytes: floors.hostDiskFloorBytes });
         attemptSignal?.addEventListener('abort', attempt.cancel, { once: true });
         if (attemptSignal?.aborted) attempt.cancel();

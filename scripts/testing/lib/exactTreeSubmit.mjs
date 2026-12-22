@@ -77,6 +77,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
     const phaseRequestedTick = performance.now();
     const focusedPhase = request.focusedWorktree && phase === 'GREEN';
     let grantAudit;
+    let startAudit;
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
     const result = await runScheduledExactPhase({ repo: selection.repo, signal,
       refreshWorkers: selection.placement && (async () => {
@@ -114,6 +115,9 @@ export async function runExactSubmission(submission, { signal, counts }) {
         if (focusedPhase && !grantAudit) grantAudit = recordFocusedExactEvent(submission, 'grant',
           { target: worker, waitMs: phaseWaitMs });
       },
+      onTestStart: focusedPhase ? ({ workerElapsedMs }) => {
+        if (!startAudit) startAudit = recordFocusedExactEvent(submission, 'test-start', { workerElapsedMs }, grantAudit);
+      } : undefined,
       onOutput: observePhaseResult(canPair ? 'PAIR' : phase, counts && (({ count, failures }, name) => {
         if (name !== phase && !paired) return;
         counts[name] = count;
@@ -126,7 +130,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
       preparePayload: ({ worker, signal: lifetime }) => runActiveStage(phaseSubmission, {
         phase: paired ? 'PAIR' : offeredPhase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
       }),
-    }).finally(() => grantAudit);
+    }).finally(() => startAudit ?? grantAudit);
     if (grantAudit && !result.code && !result.refusal?.code) {
       const observed = readFocusedWorkerResult(result.status);
       if (observed) {
