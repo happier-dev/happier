@@ -63,7 +63,8 @@ import { ResourceProposalBody } from './resourceProposal/ResourceProposalBody';
 import { resolveResourceProposalLabels } from './resourceProposal/resourceProposalLabels';
 import { useResourceProposalCheck } from './resourceProposal/useResourceProposalCheck';
 import { ConfidentialSecretApproval, type ConfidentialSecretTrayPresentation } from './ConfidentialSecretApproval';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SECRET_REQUEST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isResetCreditNotUsed } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryOperationFailureAlert';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from './confidentialSecretApprovalModel';
 import { useActionApprovalReview, readApprovalCannotRunReason } from './actionApprovalReview';
 import { useComputerApprovalChoice } from './useComputerApprovalChoice';
@@ -665,6 +666,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const failureStatement = fillNotEntered
     ? fillOutcome ? joinHappierFacts(fillOutcome.title, fillOutcome.detail) : undefined
     : readApprovalAutomaticChecksCarryRefusal(automaticChecks) ? undefined : failureSummary;
+  // Executed alone would read as "a credit was spent" when the provider spent none.
+  const settledStatement = parsed.kind === 'built_in' && parsed.request.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
+    && parsed.request.execution?.ok === true && isResetCreditNotUsed(parsed.request.execution.result)
+    ? t('session.usageLimitRecovery.resetCreditNotUsed') : undefined;
   // One Technical details disclosure per page: the failure's code joins the arguments' own lines when
   // the Details card is shown, and otherwise sits with the failure.
   const failureCodeInDetails = Boolean((executionFailure?.code || deliveryFailure) && shownActionFields && shownActionFields.rows.length > 0
@@ -685,7 +690,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     && parsed.request.status === 'open';
   const open = parsed.request.status === 'open' && !answeredWhileOpen;
   const settingsRestoreConflict = parsed.kind === 'built_in' ? readAccountSettingsHistoryRestoreApprovalConflict(parsed.request) : undefined;
-  const requestNotice = Boolean(fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
+  const requestNotice = Boolean(settledStatement || fillOutcome || deliveryFailure || executionFailure || settingsRestoreConflict
     || (cannotRun && parsed.request.status === 'open') || approvalRouteUnavailable);
   const previewShown = parsed.kind === 'built_in' && Boolean(previewSummary) && !deploymentDecision && !computerAction;
   // A request with nothing else to say reads its status as one header fact, not a section of one row, while it waits and
@@ -727,7 +732,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         // One failure statement: why it failed (or, for an unknown outcome, what to do) is the Status row's own line,
         // before where its result went. A before check's refusal says its reason in the checks block, once
         // (lab wait-v-arefused); the page title already names what failed, so no "Couldn't finish" row repeats it.
-        subtitle={failureStatement ?? settingsRestoreConflict}
+        subtitle={failureStatement ?? settingsRestoreConflict ?? settledStatement}
         subtitleLines={0}
         // A failed request reads in the failure role; every other status stays quiet.
         detailStyle={displayStatus === 'failed' ? { color: theme.colors.state.danger.textForeground } : undefined}

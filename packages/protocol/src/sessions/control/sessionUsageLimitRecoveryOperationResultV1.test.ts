@@ -70,6 +70,13 @@ describe('SessionUsageLimitRecoveryOperationResultV1', () => {
     });
   });
 
+  it('keeps the fact a native control reported beside its settled status', () => {
+    const native = { status: 'waiting', retryAfterMs: 5, diagnostic: { code: 'codex_reset_credit_not_used', severity: 'info' } };
+    expect(normalize({ ...native, diagnostics: { diagnosticCode: 'codex_reset_credit_not_used' } }, { sessionId: 'sess_1' })).toEqual({
+      ok: true, status: 'waiting', sessionId: 'sess_1', retryAfterMs: 5, diagnostics: { diagnosticCode: 'codex_reset_credit_not_used' },
+    });
+  });
+
   it('normalizes scheduled, not-ready, stale-machine, rate-limited, and auth-action errors', () => {
     expect(normalize({
       ok: true,

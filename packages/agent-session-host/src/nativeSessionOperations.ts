@@ -209,7 +209,8 @@ export function createNativeAgentSessionControlContext(params: Readonly<{
 
 export function projectNativeUsageLimitRecoveryResult(result: AgentSessionUsageLimitRecoveryResult) {
   if (result.status !== 'unsupported' && result.status !== 'unavailable' && result.status !== 'rejected') {
-    return result;
+    // A settled result can carry a fact beside its status, such as a reset that spent nothing.
+    return result.diagnostic ? { ...result, diagnostics: { diagnosticCode: result.diagnostic.code } } : result;
   }
   return Object.freeze({
     ok: false as const,

@@ -173,6 +173,7 @@ function buildOkResult(
   }
   const uxDiagnostic = readUxDiagnostic(raw, extra?.uxDiagnosticSource ?? null);
   const pool = MultiProviderPoolRecoveryV1Schema.safeParse(raw?.multiProviderPoolRecoveryV1);
+  const diagnostics = OperationResultDiagnosticsV1Schema.safeParse(raw?.diagnostics);
 
   return SessionUsageLimitRecoveryOperationResultV1Schema.parse({
     ok: true,
@@ -183,6 +184,7 @@ function buildOkResult(
     ...(resumePromptMode ? { resumePromptMode } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}),
+    ...(diagnostics.success ? { diagnostics: diagnostics.data } : {}),
   });
 }
 

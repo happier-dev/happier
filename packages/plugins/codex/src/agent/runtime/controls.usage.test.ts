@@ -79,11 +79,13 @@ function resetCreditFixture(activity: 'active' | 'inactive', options: Readonly<{
 describe('Codex native Session reset credits', () => {
   it.each(['active', 'inactive'] as const)('spends once for two %s Sessions in one window and an approval replay', async activity => {
     const fixture = resetCreditFixture(activity);
-    await expect(fixture.control.execute(fixture.reset, fixture.context)).resolves.toMatchObject({ status: 'ready' });
+    const spent = await fixture.control.execute(fixture.reset, fixture.context);
+    expect(spent).toMatchObject({ status: 'ready' });
+    expect(spent).not.toHaveProperty('diagnostic');
     await expect(fixture.control.execute(fixture.reset, fixture.context)).resolves.toMatchObject({ status: 'ready' });
     const anotherSession = { ...fixture.context, session: { ...fixture.context.session, id: 'another-session' } };
     await expect(fixture.control.execute({ ...fixture.reset, issueFingerprint: 'another-turn' }, anotherSession))
-      .resolves.toMatchObject({ status: 'ready' });
+      .resolves.toMatchObject({ status: 'ready', diagnostic: { code: 'codex_reset_credit_not_used' } });
     expect(fixture.debitCount()).toBe(1);
     expect(fixture.attempts).toHaveLength(1);
   });
@@ -203,6 +205,8 @@ describe('Codex native Session reset credits', () => {
     expect(fixture.debitCount()).toBe(1);
     expect(fixture.attempts).toHaveLength(2);
     expect(fixture.attempts[1]).toEqual(fixture.attempts[0]);
+    // The provider answered already_redeemed: this request must not read as one that spent a credit.
+    expect(result).toMatchObject({ diagnostic: { code: 'codex_reset_credit_not_used' } });
   });
 
   it.each([

@@ -215,6 +215,11 @@ export function createCodexUsageLimitRecoveryControl(
   function signInRefusal(): AgentSessionUsageLimitRecoveryResult {
     return { status: 'rejected', retryable: false, diagnostic: diagnostic('codex_reset_credit_sign_in_required') };
   }
+  /** The limit can settle without this request spending: it had already reset, or the provider knew its key. */
+  function withoutSpend(result: AgentSessionUsageLimitRecoveryResult): AgentSessionUsageLimitRecoveryResult {
+    return { ...result, diagnostic: { code: 'codex_reset_credit_not_used', severity: 'info',
+      message: "This request didn't use a reset credit." } };
+  }
   function probeUnavailable(): AgentSessionUsageLimitRecoveryResult {
     return { status: 'unavailable', retryable: true, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
   }
@@ -222,6 +227,7 @@ export function createCodexUsageLimitRecoveryControl(
   return {
     async execute(request, context) {
       const consuming = request.kind === 'consumeResetCredit';
+      let spent = true;
       if (consuming) {
         if (context.session.connectedAccounts.length > 0 || usesConnectedAccount()) return connectedAccountRefusal();
         const { session, services, signal } = context;
@@ -240,7 +246,7 @@ export function createCodexUsageLimitRecoveryControl(
           return probeUnavailable();
         }
         if (!limit || limit.exhaustedWindowsExpired) return probeUnavailable();
-        if (limit.result.status === 'ready') return limit.result;
+        if (limit.result.status === 'ready') return withoutSpend(limit.result);
         if (limit.resetAtMs === null) {
           return { status: 'unavailable', retryable: true,
             diagnostic: diagnostic('codex_reset_credit_window_unavailable', "Codex did not report when this limit resets. This attempt didn't use a reset credit.") };
@@ -279,6 +285,7 @@ export function createCodexUsageLimitRecoveryControl(
           if (outcome.code === 'no_credit') {
             return { status: 'rejected', retryable: false, diagnostic: diagnostic('codex_reset_credit_no_available_credit') };
           }
+          spent = outcome.code === 'reset';
         } catch (error) {
           const { httpStatus } = readUnexpectedActionErrorDiagnosticV1(error);
           if (httpStatus === 401 || httpStatus === 403) return signInRefusal();
@@ -291,12 +298,16 @@ export function createCodexUsageLimitRecoveryControl(
       try {
         const snapshot = await readSnapshot(context);
         if (consuming) {
-          return readCodexUsageLimitRecoveryEvidence(snapshot, Date.now())?.result
-            ?? { status: 'waiting', diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+          const settled = readCodexUsageLimitRecoveryEvidence(snapshot, Date.now())?.result
+            ?? { status: 'waiting' as const, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+          return spent ? settled : withoutSpend(settled);
         }
         return readCodexUsageLimitRecoveryResult(snapshot, Date.now());
       } catch {
-        if (consuming) return { status: 'waiting', diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+        if (consuming) {
+          const unread = { status: 'waiting' as const, diagnostic: diagnostic('codex_usage_limit_probe_failed') };
+          return spent ? unread : withoutSpend(unread);
+        }
         return probeUnavailable();
       }
     },

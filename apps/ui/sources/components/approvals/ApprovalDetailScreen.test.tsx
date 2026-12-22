@@ -1513,6 +1513,24 @@ describe('ApprovalDetailScreen', () => {
     expect(dismissToSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { spent: false, diagnostics: { diagnosticCode: 'codex_reset_credit_not_used' } },
+    { spent: true, diagnostics: undefined },
+  ])('says an executed reset-credit approval spent nothing only when the provider said so (spent: $spent)', async ({ spent, diagnostics }) => {
+    currentArtifact = await createBuiltInApprovalArtifact({
+      actionId: 'session.usageLimit.consumeResetCredit',
+      actionArgs: { sessionId: 'session-1', issueFingerprint: 'usage-limit:codex:turn-1' },
+      sourceSessionId: 'session-1',
+      summary: 'Apply reset credit',
+      executedResult: { ok: true, status: 'waiting', sessionId: 'session-1', ...(diagnostics ? { diagnostics } : {}) },
+    });
+    const { ApprovalDetailScreen } = approvalDetailScreenModule;
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" completionHref="/" />);
+    const statement = t('session.usageLimitRecovery.resetCreditNotUsed');
+    if (spent) expect(readRenderedText(screen)).not.toContain(statement);
+    else expect(approvalItem(screen, 'approvals.status')?.props.subtitle).toBe(statement);
+  });
+
   it('shows the bound Browser open operation beside an executed receipt that only accepted it', async () => {
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
     const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');

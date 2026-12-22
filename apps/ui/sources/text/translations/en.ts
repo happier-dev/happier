@@ -10495,6 +10495,8 @@ const enSession = {
   usageLimitRecovery: {
     resetCreditWindowUnavailable: "Codex did not report when this limit resets. This attempt didn't use a reset credit.",
     resetCreditFollowUpFailed: "The reset credit was applied, but Happier couldn't finish recovering this session. Resume it to continue.",
+    resetCreditNotUsed: "This request didn't use a reset credit. The limit had already reset, or a credit was already applied to it.",
+    resetCreditNotUsedFollowUpFailed: "This request didn't use a reset credit, and Happier couldn't finish recovering this session. Resume it to continue.",
     operationErrors: {
       inactive: 'Usage-limit recovery is no longer active for this session. Check the session and try again.',
       exhausted: 'No eligible account is available for recovery. Check the account pool or wait for a limit to reset.',

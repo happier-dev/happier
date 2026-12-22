@@ -4554,8 +4554,12 @@ describe('SessionView (direct sessions)', () => {
       currentIssue: true, legacyNative: true, stopped: true },
     { scenario: 'custodian whose settled reset could not resume the stopped Session', supportsConsume: true, guest: false,
       currentIssue: true, stopped: true, lifecycleErrorCode: 'session_usage_limit_recovery_resume_failed' },
+    { scenario: 'custodian whose approved reset spent no credit', supportsConsume: true, guest: false,
+      currentIssue: true, stopped: true, notUsed: true },
+    { scenario: 'custodian whose unspent reset could not resume the stopped Session', supportsConsume: true, guest: false,
+      currentIssue: true, stopped: true, notUsed: true, lifecycleErrorCode: 'session_usage_limit_recovery_resume_failed' },
   ])('offers native reset-credit consumption only to a supported custodian with a current issue ($scenario)', async ({
-    supportsConsume, guest, editor, stopped, currentIssue, connectedIssue, legacyNative, unsupportedMode, lifecycleErrorCode, published = 'supported',
+    supportsConsume, guest, editor, stopped, currentIssue, connectedIssue, legacyNative, unsupportedMode, notUsed, lifecycleErrorCode, published = 'supported',
   }) => {
     installCodexAgentProjection({ capabilities: { sessions: {
       open: ['resume'], delivery: ['newTurn'], cancel: true,
@@ -4646,10 +4650,11 @@ describe('SessionView (direct sessions)', () => {
         },
       } : null,
     };
-    sessionUsageLimitConsumeResetCreditSpy.mockResolvedValue(lifecycleErrorCode
-      // The Machine settled the reset, then could not continue the Session; it reports that beside the result.
-      ? { ok: true, status: 'ready', sessionId: 's1', diagnostics: { recoveryLifecycleErrorCode: lifecycleErrorCode } }
-      : { ok: true, status: 'ready' });
+    // The Machine settled the request; what it spent and what failed afterwards travel beside the result.
+    const diagnostics = { ...(notUsed ? { diagnosticCode: 'codex_reset_credit_not_used' } : {}),
+      ...(lifecycleErrorCode ? { recoveryLifecycleErrorCode: lifecycleErrorCode } : {}) };
+    sessionUsageLimitConsumeResetCreditSpy.mockResolvedValue({ ok: true, status: 'ready', sessionId: 's1',
+      ...(Object.keys(diagnostics).length ? { diagnostics } : {}) });
 
     const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
     if (!legacyNative) {
@@ -4683,10 +4688,13 @@ describe('SessionView (direct sessions)', () => {
     );
     const { t } = await import('@/text');
     const alertBodies = modalAlertSpy.mock.calls.map(call => call[1]);
-    if (lifecycleErrorCode) {
-      expect(alertBodies).toEqual([t('session.usageLimitRecovery.resetCreditFollowUpFailed')]);
-    } else {
+    const said = lifecycleErrorCode
+      ? notUsed ? 'session.usageLimitRecovery.resetCreditNotUsedFollowUpFailed' as const : 'session.usageLimitRecovery.resetCreditFollowUpFailed' as const
+      : notUsed ? 'session.usageLimitRecovery.resetCreditNotUsed' as const : null;
+    if (said) expect(alertBodies).toEqual([t(said)]);
+    else {
       expect(alertBodies).not.toContain(t('session.usageLimitRecovery.resetCreditFollowUpFailed'));
+      expect(alertBodies).not.toContain(t('session.usageLimitRecovery.resetCreditNotUsed'));
     }
   });
 
