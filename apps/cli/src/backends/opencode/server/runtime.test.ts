@@ -16871,14 +16871,20 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
 
         // 3b. If the user tightens the session to `read-only` while an earlier explicit `approved_for_session`
         //     approval has not yet reached OpenCode, recovery honors the stricter current mode, sends `reject`,
-        //     records `denied` in completed history, and revokes the in-memory session allowlist & cached decision.
+        //     records `denied` in completed history, and revokes the in-memory session allowlist & cached decision —
+        //     even if OpenCode accepts the rejection while its HTTP ACK is lost and the next inventory is empty.
         let releaseExplicitTightenList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        let releaseLostAckInventoryList: ((rows: Array<Record<string, unknown>>) => void) | null = null;
         client.permissionReply
           .mockResolvedValueOnce(false)
-          .mockResolvedValueOnce(true);
-        client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
-          releaseExplicitTightenList = resolve;
-        }));
+          .mockResolvedValueOnce(false);
+        client.permissionList
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releaseExplicitTightenList = resolve;
+          }))
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releaseLostAckInventoryList = resolve;
+          }));
         await client.__emit({
           directory: '/tmp',
           payload: {
@@ -16899,10 +16905,14 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
           { id: 'perm_explicit_tighten', sessionID: 'ses_1', permission: 'edit', patterns: ['/tmp/a2.txt'], always: [], metadata: {} },
         ]);
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(7);
+        await expect.poll(() => typeof releaseLostAckInventoryList, { timeout: 3000 }).toBe('function');
         expect(client.permissionReply).toHaveBeenNthCalledWith(7, { requestId: 'perm_explicit_tighten', reply: 'reject' });
         expect(handleToolCallSpy.mock.calls.length).toBe(handleToolCallCountBeforeTightenRetry);
+        // Even though the `reject` HTTP ACK was lost (`false`), the locked denial override already
+        // recorded `denied` and revoked the `approved_for_session` allowlist grant.
         await expect.poll(() => agentState.completedRequests?.['perm_explicit_tighten']?.status).toBe('denied');
         expect(agentState.completedRequests?.['perm_explicit_tighten']?.decision).toBe('denied');
+        releaseLostAckInventoryList!([]);
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
         // 4. Switching back to `default` must NOT auto-approve a subsequent `edit` request via the revoked
@@ -16945,6 +16955,86 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await respondToPermission({ id: 'perm_mode_switch_reval', approved: false, decision: 'denied' });
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(9);
         expect(client.permissionReply).toHaveBeenNthCalledWith(9, { requestId: 'perm_mode_switch_reval', reply: 'reject' });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // 5. A stale in-flight permissionList() started BEFORE an approved_for_session request lost its
+        //    HTTP ACK (or a duplicate SSE permission.asked while unconfirmed) MUST NOT prematurely revoke
+        //    the grant or send `reject` after switching to `read-only` when the post-failure list is empty.
+        currentPermissionMode = 'default';
+        permissionHandler.setPermissionMode('default');
+        let releaseStaleRefresh: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        let releasePostFailureRefresh: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        client.permissionReply
+          .mockResolvedValueOnce(false) // perm_trigger_refresh starts Refresh #1
+          .mockResolvedValueOnce(false) // perm_stale_grant loses HTTP ACK while Refresh #1 is in flight
+          .mockResolvedValueOnce(true); // perm_surviving_grant later auto-approved in default mode
+        client.permissionList
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releaseStaleRefresh = resolve;
+          }))
+          .mockImplementationOnce(() => new Promise((resolve) => {
+            releasePostFailureRefresh = resolve;
+          }));
+
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_trigger_refresh', sessionID: 'ses_1', permission: 'write', patterns: ['/tmp/t0.txt'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_trigger_refresh');
+        await respondToPermission({ id: 'perm_trigger_refresh', approved: false, decision: 'denied' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(10);
+        await expect.poll(() => typeof releaseStaleRefresh).toBe('function');
+
+        // While Refresh #1 is in flight, perm_stale_grant is explicitly approved_for_session and loses its ACK.
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_stale_grant', sessionID: 'ses_1', permission: 'write', patterns: ['/tmp/keep.txt'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('perm_stale_grant');
+        await respondToPermission({ id: 'perm_stale_grant', approved: true, decision: 'approved_for_session' });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(11);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(11, { requestId: 'perm_stale_grant', reply: 'once' });
+
+        // User switches to read-only. Neither a duplicate SSE permission.asked nor Refresh #1's stale
+        // pre-failure snapshot containing perm_stale_grant may downgrade or revoke the grant.
+        currentPermissionMode = 'read-only';
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_stale_grant', sessionID: 'ses_1', permission: 'write', patterns: ['/tmp/keep.txt'], always: [], metadata: {} },
+          },
+        });
+        releaseStaleRefresh!([
+          { id: 'perm_stale_grant', sessionID: 'ses_1', permission: 'write', patterns: ['/tmp/keep.txt'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => typeof releasePostFailureRefresh).toBe('function');
+        expect(client.permissionReply.mock.calls.length).toBe(11);
+        expect(agentState.completedRequests?.['perm_stale_grant']?.status).toBe('approved');
+
+        // Post-failure Refresh #2 returns empty (confirming OpenCode already accepted `once`):
+        // steering reopens and the approved_for_session grant survives once mode returns to default.
+        releasePostFailureRefresh!([]);
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+        expect(agentState.completedRequests?.['perm_stale_grant']?.status).toBe('approved');
+
+        currentPermissionMode = 'default';
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_surviving_grant', sessionID: 'ses_1', permission: 'write', patterns: ['/tmp/keep.txt'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(12);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(12, { requestId: 'perm_surviving_grant', reply: 'once' });
+        expect(Object.keys(agentState.requests ?? {})).not.toContain('perm_surviving_grant');
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
       } finally {
         await runtime.cancel().catch(() => {});

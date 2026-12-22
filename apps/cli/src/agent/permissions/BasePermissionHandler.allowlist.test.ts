@@ -793,4 +793,59 @@ describe('BasePermissionHandler allowlist', () => {
     expect(handler.isAllowed('Edit', inputA)).toBe(false);
     expect(handler.isAllowed('Read', inputC)).toBe(true);
   });
+
+  it('does not evict unsettled revocations past 256 pending denials and does not cache mode-derived denials', async () => {
+    const session = new FakeSession();
+    const handler = new TestPermissionHandler(session as any);
+    const rpc = session.rpcHandlerManager.handlers.get('permission');
+    expect(rpc).toBeDefined();
+
+    // Seed perm-0 with an acknowledged session grant.
+    const firstInput = { path: '/tmp/first-0.txt' };
+    const p0 = handler.request('perm-0', 'Edit', firstInput);
+    await rpc!({ id: 'perm-0', approved: true, decision: 'approved_for_session' });
+    await p0;
+    expect(handler.isAllowed('Edit', firstInput)).toBe(true);
+
+    // Hold all 257 denial writes pending so none have settled yet.
+    const deferredWrites: Array<() => void> = [];
+    const originalUpdateAgentState = session.updateAgentState.bind(session);
+    const updateSpy = vi.spyOn(session, 'updateAgentState').mockImplementation((updater: (state: any) => any) => {
+      return new Promise<void>((resolve) => {
+        deferredWrites.push(() => {
+          originalUpdateAgentState(updater);
+          resolve();
+        });
+      }) as unknown as void;
+    });
+
+    handler.recordCompletedDenial('perm-0', 'Edit', firstInput, 'mode tightened');
+    for (let i = 1; i <= 256; i += 1) {
+      handler.recordCompletedDenial(`perm-${i}`, 'Write', { path: `/tmp/file-${i}.txt` }, 'mode tightened');
+    }
+
+    // Even after 257 pending denials, perm-0 MUST NOT be evicted from the revoked set.
+    expect(handler.isAllowed('Edit', firstInput)).toBe(false);
+
+    for (const flushWrite of deferredWrites) flushWrite();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    updateSpy.mockRestore();
+
+    // Verify mode-derived denials resolved via resolvePendingPermissionRequest are NOT cached:
+    // retrying the same requestId after policy relaxes must re-publish a live pending request.
+    const modeDeniedInput = { path: '/tmp/mode-deny.txt' };
+    const firstAttempt = handler.request('perm-mode-deny', 'Write', modeDeniedInput);
+    (handler as unknown as {
+      resolvePendingPermissionRequest: (id: string, result: { decision: 'denied' }) => void;
+    }).resolvePendingPermissionRequest('perm-mode-deny', { decision: 'denied' });
+    await expect(firstAttempt).resolves.toEqual({ decision: 'denied' });
+    expect(session.agentState.requests['perm-mode-deny']).toBeUndefined();
+
+    const secondAttempt = handler.request('perm-mode-deny', 'Write', modeDeniedInput);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(await settledState(secondAttempt)).toBe('pending');
+    expect(session.agentState.requests['perm-mode-deny']).toBeDefined();
+    await rpc!({ id: 'perm-mode-deny', approved: true, decision: 'approved' });
+    await expect(secondAttempt).resolves.toEqual({ decision: 'approved' });
+  });
 });

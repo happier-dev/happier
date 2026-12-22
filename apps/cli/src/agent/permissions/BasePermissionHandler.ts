@@ -519,10 +519,6 @@ export abstract class BasePermissionHandler {
 
     private recordRevokedAllowlistRequest(requestId: string): { settled: boolean } {
         this.revokedAllowlistRequestTokens.delete(requestId);
-        if (this.revokedAllowlistRequestTokens.size >= 256) {
-            const oldest = this.revokedAllowlistRequestTokens.keys().next().value;
-            if (oldest !== undefined) this.revokedAllowlistRequestTokens.delete(oldest);
-        }
         const token = { settled: false };
         this.revokedAllowlistRequestTokens.set(requestId, token);
         return token;
@@ -551,7 +547,8 @@ export abstract class BasePermissionHandler {
             if (this.revokedAllowlistRequestTokens.get(toolCallId) !== revocationToken) return;
             revocationToken.settled = true;
             try {
-                if (this.session.getAgentStateSnapshot?.()?.completedRequests?.[toolCallId]?.status === 'denied') {
+                const completed = this.session.getAgentStateSnapshot?.()?.completedRequests;
+                if (!completed || completed[toolCallId]?.status === 'denied') {
                     this.revokedAllowlistRequestTokens.delete(toolCallId);
                 }
             } catch (error) {
@@ -666,7 +663,7 @@ export abstract class BasePermissionHandler {
                 decision: result.decision,
             },
             undefined,
-            result.decision === 'denied' || result.decision === 'abort',
+            false,
         );
     }
 

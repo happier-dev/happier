@@ -4573,15 +4573,13 @@ export function createOpenCodeServerRuntime(params: {
       clientToUse: OpenCodeServerRuntimeClient,
       entry: PendingPermissionReply,
     ): Promise<void> => {
-      setPendingPermissionReply(entry);
-      assertProviderRequestReplyAcknowledged(
-        await clientToUse.permissionReply({ requestId: req.id, reply: entry.reply }),
-        'permissionReply',
-        req.id,
+      const hasDenialOverride = Boolean(
+        entry.reply === 'reject' && entry.approvedRequestMeta && entry.denialOverrideReason,
       );
-      clearPendingPermissionReply();
-      clearApprovedPermissionRequestMeta();
-      if (entry.reply === 'reject' && entry.approvedRequestMeta && entry.denialOverrideReason) {
+      const persistedEntry: PendingPermissionReply = hasDenialOverride ? { reply: 'reject' } : entry;
+      setPendingPermissionReply(persistedEntry);
+      if (hasDenialOverride && entry.approvedRequestMeta && entry.denialOverrideReason) {
+        clearApprovedPermissionRequestMeta();
         params.permissionHandler.recordCompletedDenial?.(
           entry.approvedRequestMeta.requestId,
           entry.approvedRequestMeta.toolName,
@@ -4589,6 +4587,13 @@ export function createOpenCodeServerRuntime(params: {
           entry.denialOverrideReason,
         );
       }
+      assertProviderRequestReplyAcknowledged(
+        await clientToUse.permissionReply({ requestId: req.id, reply: persistedEntry.reply }),
+        'permissionReply',
+        req.id,
+      );
+      clearPendingPermissionReply();
+      clearApprovedPermissionRequestMeta();
     };
     const isParentRequest = req.sessionID === sessionId;
     const requestParentEpoch = parentRequestEpoch;
@@ -4795,7 +4800,7 @@ export function createOpenCodeServerRuntime(params: {
       const handled = ensureHandledQuestionIds();
       const inFlight = ensureInFlightQuestionIds();
       const unconfirmed = ensureUnconfirmedQuestionBlockerIds();
-      if (handled.has(req.id) || inFlight.has(req.id)) return;
+      if (handled.has(req.id) || inFlight.has(req.id) || (!opts?.fromInventoryRefresh && unconfirmed.has(req.id))) return;
       const wasAlreadyUnconfirmed = unconfirmed.has(req.id);
       if (turnPromptActive && idleSignalSeen) {
         clearIdleSignalState();
@@ -4839,7 +4844,11 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
-    if (handledChildQuestionReplyKeys.has(requestKey) || inFlightChildQuestionReplyKeys.has(requestKey)) return;
+    if (
+      handledChildQuestionReplyKeys.has(requestKey)
+      || inFlightChildQuestionReplyKeys.has(requestKey)
+      || (!opts?.fromInventoryRefresh && unconfirmedChildQuestionReplyKeys.has(requestKey))
+    ) return;
     const wasAlreadyUnconfirmed = unconfirmedChildQuestionReplyKeys.has(requestKey);
     const attemptToken = {};
     inFlightChildQuestionReplyKeys.set(requestKey, attemptToken);
@@ -4895,7 +4904,7 @@ export function createOpenCodeServerRuntime(params: {
       const handled = ensureHandledPermissionIds();
       const inFlight = ensureInFlightPermissionIds();
       const unconfirmed = ensureUnconfirmedPermissionBlockerIds();
-      if (handled.has(req.id) || inFlight.has(req.id)) return;
+      if (handled.has(req.id) || inFlight.has(req.id) || (!opts?.fromInventoryRefresh && unconfirmed.has(req.id))) return;
       const wasAlreadyUnconfirmed = unconfirmed.has(req.id);
       if (turnPromptActive && idleSignalSeen) {
         clearIdleSignalState();
@@ -4939,7 +4948,11 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
-    if (handledChildPermissionReplyKeys.has(requestKey) || inFlightChildPermissionReplyKeys.has(requestKey)) return;
+    if (
+      handledChildPermissionReplyKeys.has(requestKey)
+      || inFlightChildPermissionReplyKeys.has(requestKey)
+      || (!opts?.fromInventoryRefresh && unconfirmedChildPermissionReplyKeys.has(requestKey))
+    ) return;
     const wasAlreadyUnconfirmed = unconfirmedChildPermissionReplyKeys.has(requestKey);
     const attemptToken = {};
     inFlightChildPermissionReplyKeys.set(requestKey, attemptToken);
@@ -5022,10 +5035,19 @@ export function createOpenCodeServerRuntime(params: {
           if (request.sessionID === sessionId) {
             activeParentPermissionIds.add(request.id);
             if (isSameParentTurn) {
+              if (unconfirmedPermissionBlockerIds?.has(request.id) && !unconfirmedPermIdsBeforeRead.has(request.id)) {
+                authoritativeRequestInventoryRefreshRerunRequested = true;
+                continue;
+              }
               handlePermissionAskedBestEffort(request, { fromInventoryRefresh: true });
             }
           } else if (sidechainIdByRemoteSessionId.has(request.sessionID)) {
-            activeChildPermissionKeys.add(`${request.sessionID}\u0000${request.id}`);
+            const childKey = `${request.sessionID}\u0000${request.id}`;
+            activeChildPermissionKeys.add(childKey);
+            if (unconfirmedChildPermissionReplyKeys.has(childKey) && !unconfirmedChildPermKeysBeforeRead.has(childKey)) {
+              authoritativeRequestInventoryRefreshRerunRequested = true;
+              continue;
+            }
             handlePermissionAskedBestEffort(request, { fromInventoryRefresh: true });
           }
         }
@@ -5070,10 +5092,19 @@ export function createOpenCodeServerRuntime(params: {
           if (request.sessionID === sessionId) {
             activeParentQuestionIds.add(request.id);
             if (isSameParentTurn) {
+              if (unconfirmedQuestionBlockerIds?.has(request.id) && !unconfirmedQuestionIdsBeforeRead.has(request.id)) {
+                authoritativeRequestInventoryRefreshRerunRequested = true;
+                continue;
+              }
               handleQuestionAskedBestEffort(request, { fromInventoryRefresh: true });
             }
           } else if (sidechainIdByRemoteSessionId.has(request.sessionID)) {
-            activeChildQuestionKeys.add(`${request.sessionID}\u0000${request.id}`);
+            const childKey = `${request.sessionID}\u0000${request.id}`;
+            activeChildQuestionKeys.add(childKey);
+            if (unconfirmedChildQuestionReplyKeys.has(childKey) && !unconfirmedChildQuestionKeysBeforeRead.has(childKey)) {
+              authoritativeRequestInventoryRefreshRerunRequested = true;
+              continue;
+            }
             handleQuestionAskedBestEffort(request, { fromInventoryRefresh: true });
           }
         }
