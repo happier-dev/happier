@@ -6,7 +6,7 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
-import { attachment } from '../postRecords.js';
+import { attachment, type ScheduledCalendarRange } from '../postRecords.js';
 import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
