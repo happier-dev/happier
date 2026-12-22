@@ -254,11 +254,14 @@ export function resolveEffectiveAccountLoginMethodsForDecisions(
     return resolveAccountAuthenticationRoutesForDecisions(decisions, facts, "login");
 }
 
-function matchesAccountEncryptionMode(
+function matchesAccountLoginActionMode(
     action: EffectiveAuthMethodDecision["actions"][number],
-    mode: AccountLoginViabilityFacts["encryptionMode"],
+    methodId: string,
+    encryptionMode: AccountLoginViabilityFacts["encryptionMode"],
 ): boolean {
-    return action.mode === "either" || action.mode === (mode === "e2ee" ? "keyed" : "keyless");
+    // Key Challenge requests keyed login for existing Accounts in either storage mode.
+    const loginMode = methodId === "key_challenge" || encryptionMode === "e2ee" ? "keyed" : "keyless";
+    return action.mode === "either" || action.mode === loginMode;
 }
 
 function resolveAccountAuthenticationRoutesForDecisions(
@@ -272,7 +275,7 @@ function resolveAccountAuthenticationRoutesForDecisions(
         decision.id === methodId.trim().toLowerCase()
         && decision.actions.some((action) => action.enabled
             && (action.id === "login" || intent === "team_proof" && action.id === "connect")
-            && matchesAccountEncryptionMode(action, facts.encryptionMode)));
+            && matchesAccountLoginActionMode(action, decision.id, facts.encryptionMode)));
 
     if (!facts.accountActive) {
         return Object.freeze({
@@ -290,10 +293,8 @@ function resolveAccountAuthenticationRoutesForDecisions(
         routes.push({ kind: "email_password" });
     }
 
-    if (
-        facts.hasKeyChallengeCapableCredential
-        && methodAvailable("key_challenge")
-    ) {
+    const hasKeyChallengeLogin = facts.hasKeyChallengeCapableCredential && methodAvailable("key_challenge");
+    if (hasKeyChallengeLogin) {
         routes.push({ kind: "key_challenge" });
     }
 
@@ -313,9 +314,7 @@ function resolveAccountAuthenticationRoutesForDecisions(
         }
     }
 
-    if (facts.encryptionMode === "e2ee"
-        && facts.hasKeyChallengeCapableCredential
-        && methodAvailable("key_challenge")) {
+    if (facts.encryptionMode === "e2ee" && hasKeyChallengeLogin) {
         routes.push({ kind: "recovery_key" });
     }
 
@@ -365,7 +364,7 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
     const candidates = (["plain", "e2ee"] as const).flatMap(mode => {
         const loginMethods = (decisions: readonly EffectiveAuthMethodDecision[]) => decisions
             .filter(decision => decision.actions.some(action => action.id === "login"
-                && action.enabled && matchesAccountEncryptionMode(action, mode)))
+                && action.enabled && matchesAccountLoginActionMode(action, decision.id, mode)))
             .map(decision => decision.id);
         const prospective = new Set(loginMethods(input.prospectiveDecisions));
         const removed = loginMethods(input.currentDecisions).filter(methodId => !prospective.has(methodId));

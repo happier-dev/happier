@@ -698,7 +698,7 @@ describe("Home governance policy singleton", () => {
         await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
     });
 
-    it("reports when disabling certificate login would take away a person's last sign-in route", async () => {
+    it.each(["password", "recovery key"] as const)("keeps certificate login until the Account has a usable %s", async (fallback) => {
         const owner = await createAccount("owner");
         const member = await db.account.create({
             data: {
@@ -732,17 +732,24 @@ describe("Home governance policy singleton", () => {
 
         expect(await setHomeGovernancePolicy(policy)).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
         await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
-        await db.accountIdentity.create({ data: {
-            accountId: member.id, provider: "email", providerUserId: "certificate-only@example.test",
-        } });
-        await db.accountPasswordCredential.create({ data: {
-            accountId: member.id,
-            credential: {
-                v: 1,
-                kind: "plain_password_hash",
-                hash: await hashPasswordMaterial(new TextEncoder().encode("member backup password")),
-            },
-        } });
+        if (fallback === "password") {
+            await db.accountIdentity.create({ data: {
+                accountId: member.id, provider: "email", providerUserId: "certificate-only@example.test",
+            } });
+            await db.accountPasswordCredential.create({ data: {
+                accountId: member.id,
+                credential: {
+                    v: 1,
+                    kind: "plain_password_hash",
+                    hash: await hashPasswordMaterial(new TextEncoder().encode("member backup password")),
+                },
+            } });
+        } else {
+            await db.account.update({
+                where: { id: member.id },
+                data: { publicKey: "member-restored-with-recovery-key" },
+            });
+        }
         expect(await setHomeGovernancePolicy(policy)).toMatchObject({ status: "applied" });
     });
 

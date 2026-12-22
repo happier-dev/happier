@@ -42,6 +42,31 @@ describe("effective Account recovery viability", () => {
             .toEqual({ ok: true });
     });
 
+    it("retains a plain Account's proven key-challenge login after certificate removal", () => {
+        const facts = buildAccountLoginViabilityFactsAfterProviderRemoval({
+            status: "active",
+            publicKey: "existing-key-challenge-public-key",
+            encryptionMode: "plain",
+            hasPasswordCredential: false,
+            identities: [{ provider: "mtls", eligibilityStatus: "eligible" }],
+        }, { env: {}, excludedProviderId: "mtls", identityEligibility: "current" });
+        const keyChallengeLogin = { id: "login", enabled: true, mode: "keyed" } as const;
+        const decision = {
+            id: "key_challenge",
+            actions: [keyChallengeLogin],
+            allowedProvisionModes: [],
+            recommendedProvisionMode: null,
+        };
+
+        expect(checkAccountRetainsLoginRouteForDecisions([decision], facts)).toEqual({ ok: true });
+        expect(resolveAvailableAccountAuthenticationMethodIdsForDecisions([decision], facts)).toEqual(["key_challenge"]);
+        expect(checkAccountRetainsLoginRouteForDecisions([decision], { ...facts, hasKeyChallengeCapableCredential: false }))
+            .toEqual({ ok: false, reason: "account_would_lose_all_login_routes" });
+        expect(checkAccountRetainsLoginRouteForDecisions([{
+            ...decision, actions: [{ ...keyChallengeLogin, enabled: false }],
+        }], facts)).toEqual({ ok: false, reason: "account_would_lose_all_login_routes" });
+    });
+
     it("uses the caller's complete Home decisions for managed provider identities", () => {
         const facts = {
             encryptionMode: "plain" as const,
