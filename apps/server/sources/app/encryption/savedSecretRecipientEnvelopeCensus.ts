@@ -295,9 +295,23 @@ export function isPrivateLabelEnvelopeRecipient(account: ResourceRecipientAccoun
     return account?.encryptionMode !== "plain";
 }
 
-export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input: SavedSecretAudience) {
+function requiresTeamResourceRecipientEnvelope(
+    account: ResourceRecipientAccountRow | undefined,
+    required: boolean,
+): boolean {
+    return required || account?.sealRecipientRefusal?.reason !== 'encryption_setup_required';
+}
+
+export async function readPrivateLabelRecipientEnvelopeCensusInTx(
+    tx: Tx,
+    input: SavedSecretAudience & Readonly<{ forTeamSeal?: true }>,
+) {
     const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input);
-    return recipients.filter(recipient => isPrivateLabelEnvelopeRecipient(accountsById.get(recipient.account.accountId)));
+    return recipients.filter(({ account: { accountId } }) => {
+        const account = accountsById.get(accountId);
+        return isPrivateLabelEnvelopeRecipient(account)
+            && (!input.forTeamSeal || requiresTeamResourceRecipientEnvelope(account, accountId === input.ownerAccountId));
+    });
 }
 
 export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientAccountRow) {
@@ -401,7 +415,7 @@ export function validateTeamResourceRecipientEnvelopeCoverageV1(
     const expectedRecipientAccountIds: string[] = [];
     const skippedRecipientAccountIds: string[] = [];
     for (const accountId of input.expectedRecipientAccountIds) {
-        if (required.has(accountId) || input.recipientsById.get(accountId)?.sealRecipientRefusal?.reason !== 'encryption_setup_required') {
+        if (requiresTeamResourceRecipientEnvelope(input.recipientsById.get(accountId), required.has(accountId))) {
             expectedRecipientAccountIds.push(accountId);
         } else {
             skippedRecipientAccountIds.push(accountId);
