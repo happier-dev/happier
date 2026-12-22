@@ -3429,6 +3429,7 @@ const actionFamilyTranslations = { ca: translated({
             machine_reachability: "Connectivitat de les màquines",
             media_annotation: "Anotacions multimèdia",
             copied_stock_media: "Contingut multimèdia de bancs",
+            unsplash_media: "Fotos d’Unsplash",
             usage: "Ús",
             project_sources: "Fonts del projecte",
             project_execution: "Scripts del projecte",

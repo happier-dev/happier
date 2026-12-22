@@ -69,6 +69,7 @@ export const english = {
         machine_reachability: "Machine reachability",
         media_annotation: "Media annotations",
         copied_stock_media: "Stock media",
+        unsplash_media: "Unsplash photos",
         plugin_execution_origin: "Plugin execution",
         usage: "Usage",
         project_sources: "Project sources",

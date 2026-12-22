@@ -3440,6 +3440,7 @@ const actionFamilyTranslations = { ru: translated({
             machine_reachability: "Доступность машин",
             media_annotation: "Медиааннотации",
             copied_stock_media: "Стоковые медиа",
+            unsplash_media: "Фотографии Unsplash",
             usage: "Использование",
             project_sources: "Источники проекта",
             project_execution: "Скрипты проекта",

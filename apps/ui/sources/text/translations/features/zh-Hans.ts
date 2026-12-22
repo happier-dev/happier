@@ -3332,6 +3332,7 @@ const actionFamilyTranslations = { 'zh-Hans': translated({
             machine_reachability: "机器可达性",
             media_annotation: "媒体批注",
             copied_stock_media: "图库素材",
+            unsplash_media: "Unsplash 照片",
             usage: "用量",
             project_sources: "项目来源",
             project_execution: "项目脚本",

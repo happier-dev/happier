@@ -3324,6 +3324,7 @@ const actionFamilyTranslations = { es: translated({
             machine_reachability: "Conectividad de las máquinas",
             media_annotation: "Anotaciones multimedia",
             copied_stock_media: "Contenido multimedia de bancos",
+            unsplash_media: "Fotos de Unsplash",
             usage: "Uso",
             project_sources: "Fuentes del proyecto",
             project_execution: "Scripts del proyecto",

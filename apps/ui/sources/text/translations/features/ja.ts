@@ -3387,6 +3387,7 @@ const actionFamilyTranslations = { ja: translated({
             machine_reachability: "マシンへの接続性",
             media_annotation: "メディアの注釈",
             copied_stock_media: "ストック素材",
+            unsplash_media: "Unsplash の写真",
             usage: "使用状況",
             project_sources: "プロジェクトのソース",
             project_execution: "プロジェクトのスクリプト",

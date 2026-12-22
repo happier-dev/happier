@@ -3353,6 +3353,7 @@ const actionFamilyTranslations = { 'zh-Hant': translated({
             machine_reachability: "機器可達性",
             media_annotation: "媒體註解",
             copied_stock_media: "圖庫素材",
+            unsplash_media: "Unsplash 相片",
             usage: "用量",
             project_sources: "專案來源",
             project_execution: "專案指令碼",
