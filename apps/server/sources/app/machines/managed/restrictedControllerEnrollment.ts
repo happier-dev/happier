@@ -26,8 +26,10 @@ export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManaged
     if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true };
     const account = await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId }, select: { cloudMachineDefaultAccess: true } });
     const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
-    // The admitted preset is opaque to Home; absence of its declaration is not a present-user requirement.
-    return { accessClass, controllerPairingAllowed: isStoredOpaquePresetMachine(row) && accessClass === 'full' };
+    // Full custody pairs through the admitted controller for known local provisioning and for an
+    // opaque preset, whose declaration Home cannot read. Cloud and unknown billing keep the present user.
+    return { accessClass, controllerPairingAllowed: accessClass === 'full'
+        && (declaration?.billing.location === 'local' || isStoredOpaquePresetMachine(row)) };
 }
 
 /** This private lookup follows the already authenticated and validated controller enrollment origin. */

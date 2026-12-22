@@ -506,6 +506,16 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         await f.pending(guest);
     });
 
+    it('pairs a local guest process through the Full controller under the Full Account default', async () => {
+        const f = await fixture(false, 'terminal', true);
+        const context = await f.signed(path, { ...f.correlation, restrictedEnrollment: { kind: 'prepare' } });
+        expect(context.statusCode, context.body).toBe(200);
+        expect(context.json()).toEqual({ kind: 'full' });
+        const guest = await f.guest();
+        await accept(f, guest);
+        await enroll(f, guest);
+    });
+
     it('allows known local billing under the Restricted cloud default', async () => {
         const f = await fixture();
         await db.account.update({ where: { id: f.account.id }, data: { cloudMachineDefaultAccess: 'restricted' } });
