@@ -305,7 +305,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             testID="approval-prompt-card"
             chrome={props.chrome ?? 'card'}
             title={props.approval.summary}
-            subtitle={props.approval.qualifiedActionId}
+            subtitle={props.approval.detail}
             subtitleNumberOfLines={2}
             footer={props.approval.status === 'open' && !decisionRecorded ? (requesterDecision.withheld ? (
                 <Text testID="approval-prompt-requester-waiting" style={styles.previewText}>

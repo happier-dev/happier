@@ -985,7 +985,7 @@ describe('ApprovalPromptCard', () => {
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
                 caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
                 serverId: homeId, sessionId: 'session-1', actionId: 'action.invoke', requestId: 'request-1' },
-            summary: 'Update this lead’s stage?',
+            summary: 'Update this lead’s stage?', detail: 'The lead moves in your pipeline.',
             ...(scenario === 'detached UI' ? {
                 requestedSurface: 'ui',
                 replayPlacement: { serverId: homeId, machineId: 'machine-1' },
@@ -1004,6 +1004,9 @@ describe('ApprovalPromptCard', () => {
         />, createApprovalTestSource());
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();
         expect(screen.getTextContent()).toContain('Update this lead’s stage?');
+        // The card says what the press does, in the author's words, never the Action's id.
+        expect(screen.getTextContent()).toContain('The lead moves in your pipeline.');
+        expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
         if (scenario === 'detached UI') {
             expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
             expect(screen.getTextContent()).toContain('approvals.cannotRun');
