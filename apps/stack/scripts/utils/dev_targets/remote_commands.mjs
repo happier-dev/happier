@@ -1421,8 +1421,8 @@ async function resolveComposedCommandPolicy(commandArgs, options) {
   if (policy.kind === 'typecheck' && policy.compilerLeaf === '1' && policy.heavyClass === 'compilation-ui') {
     // The compiler owner selects tsrs/Microsoft, including inherited config and
     // overrides. Both outer command admission and the leaf consume its result.
-    const { resolveTypeScriptCliInvocation } = await import('../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs');
-    policy.heavyClass = resolveTypeScriptCliInvocation({ args: facts.entryArguments,
+    const { selectTypeScriptCompiler } = await import('../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs');
+    policy.heavyClass = selectTypeScriptCompiler({ args: facts.entryArguments,
       workspaceDir: resolve(options.repoRoot ?? COMMAND_REPO_ROOT, options.packageDir ?? options.cwd ?? '.'),
       repoRoot: options.repoRoot ?? COMMAND_REPO_ROOT, env: options.env, admissionClass: policy.heavyClass,
     }).admissionClass;

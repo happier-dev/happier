@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, watch, writeFileSync } from 'node:fs';
 import { access, chmod, cp, link, mkdir, readFile, readdir, stat, symlink, utimes, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -2542,6 +2542,27 @@ test('publisher policy uses effective compiler argv and the selected prepared sc
   assert.deepEqual(await resolvePublisher(['yarn', 'build'], { repoRoot, cwd, env: {} }), { selfPublisher: '1', heavyClass: 'package-dist', requiredTools: '' });
   assert.deepEqual(await resolvePublisher(['node', 'scripts/bundleWorkspaceDeps.mjs', '--declarations', '--run-script=check:prepare:api-governance:prepared'], { repoRoot, cwd: sdkDir, env: {} }), { selfPublisher: '1', heavyClass: 'package-dist', requiredTools: '' });
   assert.deepEqual(await resolvePublisher(['yarn', 'prepack'], { repoRoot, cwd: join(repoRoot, 'apps/cli'), env: { HAPPIER_WORKSPACE_BUILD_MODE: 'source-dev' } }), { selfPublisher: '1', heavyClass: 'compilation', requiredTools: '' });
+});
+
+test('UI typecheck placement survives a retired controller compiler generation', async t => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const fixture = await createTempFixture(t, { prefix: 'retired-compiler-' });
+  // Node can keep resolving a symlink to its previous generation after pruning.
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'tsrs/package.json' || specifier === '@typescript/native/package.json') {
+        return { shortCircuit: true, url: pathToFileURL(fixture.path(specifier)).href };
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  for (const [compiler, expected] of [['tsrs', 'compilation-ui-tsrs'], ['microsoft', 'compilation-ui']]) {
+    const policy = await commandPolicy.resolvePackageCommandPolicy(['pnpm', 'run', 'typecheck'], {
+      repoRoot, cwd: join(repoRoot, 'apps/ui'), env: { HAPPIER_TYPESCRIPT_COMPILER: compiler },
+    });
+    assert.equal(policy.placementHeavyClass || policy.heavyClass, expected);
+  }
 });
 
 test('sequential shell placement derives the largest known phase without interpreting arbitrary shell state', async () => {
