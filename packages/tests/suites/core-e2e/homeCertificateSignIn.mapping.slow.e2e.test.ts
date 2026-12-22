@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 import { HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance/settings';
+import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -13,13 +14,43 @@ import { createStrictHomeGatewayFixture } from '../../src/testkit/tls/strictHome
 import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGatewayClient';
 
 const testDir = createRunDirs({ runLabel: 'core' }).testDir('home-certificate-sign-in-mapping');
-const identitySource = 'HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE';
+const { forwardedFormat, identitySource } = HOME_CERTIFICATE_SETTING_KEYS;
+const nginxForwardedFormat = 'nginx_escaped_pem';
+
+type GatewayRequester = Awaited<ReturnType<typeof connectToStrictHomeGateway>>;
 
 let gateway: Awaited<ReturnType<typeof createStrictHomeGatewayFixture>> | undefined;
 let home: StartedServer | undefined;
 let control: StartedServer | undefined;
 let protectedHome: string;
 let ownerToken: string;
+let a: GatewayRequester;
+
+const post = (body: object, bearer?: string) => ({
+  method: 'POST',
+  headers: {
+    'content-type': 'application/json',
+    ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+  },
+  body: JSON.stringify(body),
+});
+
+async function readSettings() {
+  const response = await a.requestJson(`${protectedHome}/v1/home/settings/get`, post({}, ownerToken));
+  expect(response.status, 'the owner can read settings through the nginx fixture').toBe(200);
+  return HomeSettingsProjectionV1Schema.parse(response.data);
+}
+
+async function signIn(client: GatewayRequester) {
+  const response = await client.requestJson<{ success?: boolean; token?: string }>(
+    `${protectedHome}/v1/auth/mtls`, post({}),
+  );
+  expect(response.status, 'certificate sign-in reaches Account resolution').toBe(200);
+  expect(response.data?.success).toBe(true);
+  const id = response.data?.token && readAccountIdFromToken(response.data.token);
+  if (!id) throw new Error('Certificate sign-in did not return an Account credential');
+  return id;
+}
 
 beforeAll(async () => {
   const [protectedPort, homePort, controlPort] = await Promise.all([
@@ -31,6 +62,7 @@ beforeAll(async () => {
       protectedPort,
       homeUrl: `http://127.0.0.1:${homePort}`,
       ordinaryHomeUrl: `http://127.0.0.1:${controlPort}`,
+      nginxForwardedFormat,
       includeMappingCollisionIdentity: true,
     }).then(started => { gateway = started; }),
     startServerLight({
@@ -40,7 +72,6 @@ beforeAll(async () => {
         HAPPIER_CANONICAL_SERVER_URL: protectedHome,
         HAPPIER_SERVER_TRUST_PROXY: '127.0.0.1',
         HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: 'nginx_escaped_pem',
         HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
         HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
         HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
@@ -57,12 +88,12 @@ beforeAll(async () => {
   if (failures.length) throw new AggregateError(failures, 'Mapping journey fixtures failed to start');
   if (!gateway || !home) throw new Error('Mapping journey lost its fixture');
 
-  const requester = await connectToStrictHomeGateway(gateway, 'protected', 'A');
+  a = await connectToStrictHomeGateway(gateway, 'protected', 'A');
   const ordinary = await connectToStrictHomeGateway(gateway, 'ordinary');
-  expect((await requester.send(`${protectedHome}/health`)).status).toBe(200);
+  expect((await a.send(`${protectedHome}/health`)).status).toBe(200);
   expect((await ordinary.send(`${gateway.origins.ordinary}/health`)).status).toBe(200);
   const owner = await createTestAccountRecoveryAuth(
-    protectedHome, await createTestAuth(home.baseUrl), 'ed25519', requester.requestJson,
+    protectedHome, await createTestAuth(home.baseUrl), 'ed25519', a.requestJson,
   );
   const accountId = readAccountIdFromToken(owner.token);
   if (!accountId) throw new Error('The ordinary owner credential has no Account identity');
@@ -75,35 +106,9 @@ afterAll(async () => {
   await Promise.all([gateway?.stop(), home?.stop(), control?.stop()]);
 });
 
-// Whole-certificate decoding and the confirmed mapping write are owned by MTLS-SERVER-ADMIN U1c and MTLS-ACCOUNT.
-test.fails('Plan 2 F2 applies a safe certificate mapping, then refuses a missing claim and a collision', async () => {
+test('Plan 2 F2 applies a safe certificate mapping, then refuses a missing claim and a collision', async () => {
   if (!gateway) throw new Error('The strict gateway fixture is unavailable');
-  const a = await connectToStrictHomeGateway(gateway, 'protected', 'A');
   const b = await connectToStrictHomeGateway(gateway, 'protected', 'B');
-  const post = (body: object, bearer?: string) => ({
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-  const settings = async () => {
-    const response = await a.requestJson(`${protectedHome}/v1/home/settings/get`, post({}, ownerToken));
-    expect(response.status).toBe(200);
-    return HomeSettingsProjectionV1Schema.parse(response.data);
-  };
-  const signIn = async (client: typeof a) => {
-    const response = await client.requestJson<{ success?: boolean; token?: string }>(
-      `${protectedHome}/v1/auth/mtls`, post({}),
-    );
-    if (response.status !== 200) console.info(`[mtls-qa mapping] The protected certificate sign-in returned HTTP ${response.status}`);
-    expect(response.status, 'certificate sign-in reaches Account resolution').toBe(200);
-    expect(response.data?.success).toBe(true);
-    const id = response.data?.token && readAccountIdFromToken(response.data.token);
-    if (!id) throw new Error('Certificate sign-in did not return an Account credential');
-    return id;
-  };
   const write = (expectedRevision: number, source: string, confirmation?: string) =>
     a.requestJson<{ error?: string; confirmation?: string | null; impact?: unknown }>(
       `${protectedHome}/v1/home/settings/set`, post({
@@ -112,9 +117,19 @@ test.fails('Plan 2 F2 applies a safe certificate mapping, then refuses a missing
       }, ownerToken),
     );
 
-  const before = await settings();
-  expect(before.entries.find(entry => entry.key === identitySource)).toMatchObject({ value: 'san_email', fixed: false });
-  console.info('[mtls-qa mapping] The operator read the editable SAN email mapping through nginx');
+  const initial = await readSettings();
+  const saved = await a.requestJson(`${protectedHome}/v1/home/settings/set`, post({
+    expectedRevision: initial.revision,
+    values: { [identitySource]: 'san_email', [forwardedFormat]: nginxForwardedFormat },
+  }, ownerToken));
+  expect(saved.status, 'the owner saves the initial whole-certificate mapping before anyone links').toBe(200);
+  const before = await readSettings();
+  expect(before.revision).toBe(initial.revision + 1);
+  expect(before.entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ key: identitySource, source: 'home', fixed: false, value: 'san_email' }),
+    expect.objectContaining({ key: forwardedFormat, source: 'home', fixed: false, value: nginxForwardedFormat }),
+  ]));
+
   const accountA = await signIn(a);
   const accountB = await signIn(b);
   expect(accountA).not.toBe(accountB);
@@ -133,13 +148,13 @@ test.fails('Plan 2 F2 applies a safe certificate mapping, then refuses a missing
   });
   const confirmation = review.data?.confirmation;
   if (!confirmation) throw new Error('The eligible review did not return a confirmation');
-  expect((await settings()).revision).toBe(before.revision);
+  expect((await readSettings()).revision).toBe(before.revision);
   expect(await signIn(a)).toBe(accountA);
   expect(await signIn(b)).toBe(accountB);
 
   const applied = await write(before.revision, 'subject_cn', confirmation);
   expect(applied.status).toBe(200);
-  const current = await settings();
+  const current = await readSettings();
   expect(current.revision).toBe(before.revision + 1);
   expect(current.entries.find(entry => entry.key === identitySource)).toMatchObject({ value: 'subject_cn' });
   expect(await signIn(a)).toBe(accountA);
@@ -160,7 +175,7 @@ test.fails('Plan 2 F2 applies a safe certificate mapping, then refuses a missing
       },
     },
   });
-  expect((await settings()).revision).toBe(current.revision);
+  expect((await readSettings()).revision).toBe(current.revision);
   expect(await signIn(a)).toBe(accountA);
   expect(await signIn(b)).toBe(accountB);
 
@@ -182,7 +197,7 @@ test.fails('Plan 2 F2 applies a safe certificate mapping, then refuses a missing
       },
     },
   });
-  expect((await settings()).revision).toBe(current.revision);
+  expect((await readSettings()).revision).toBe(current.revision);
   expect(await signIn(a)).toBe(accountA);
   expect(await signIn(b)).toBe(accountB);
   expect(await signIn(collision)).toBe(accountCollision);
