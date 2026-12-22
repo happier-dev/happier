@@ -89,7 +89,7 @@ import type { TransientQuestionAnswerState } from '@/components/appShell/plugins
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
-import type { NewAppProjectCheckoutContext, NewAppSuggestionContext } from './newAppPresentation';
+import type { NewAppProjectCheckoutContext, NewAppStarterReceipt, NewAppSuggestionContext } from './newAppPresentation';
 import { forgePublishTargetKey, useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -149,6 +149,7 @@ export type NewAppScreenProps = Partial<
 > &
   Readonly<{
     starter?: StarterReference | null;
+    starterReceipt?: NewAppStarterReceipt | null;
     /** The ways to bring code you already have; offered when the entry that opened New app has them. */
     onClone?: (() => void) | null;
     /** Deploy an app here (a Machine's Services): that Machine stays chosen through every source that places work. */
@@ -202,7 +203,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const cardScrollSource = usePopoverScrollSourceRef();
   const reducedMotion = useReducedMotionPreference();
   const activeScope = useActiveServerAccountScope();
-  const explicitServerId = props.prepareRailpack?.scope.serverId
+  const starterReceipt = props.starterReceipt;
+  const requiredScope = starterReceipt?.scope ?? props.prepareRailpack?.scope;
+  const explicitServerId = requiredScope?.serverId
     ?? props.projectSourceServerId
     ?? props.projectCheckout?.serverId
     ?? props.serverId
@@ -210,9 +213,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ?? null;
   const targetServerId = explicitServerId ?? activeScope?.serverId ?? null;
   const scopeBindingState = useServerCredentialAccountScopeBinding(targetServerId);
-  const railpackScope = props.prepareRailpack?.scope;
   const lifetime: ServerAccountScopeLifetime | null =
-    scopeBindingState.binding && (!railpackScope || areServerAccountScopesEqual(railpackScope, scopeBindingState.binding.scope))
+    scopeBindingState.binding && (!requiredScope || areServerAccountScopesEqual(requiredScope, scopeBindingState.binding.scope))
       ? scopeBindingState.binding
       : null;
   const scope = lifetime?.scope ?? null;
@@ -231,7 +233,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     [knownMachines, presenceNowMs, reachabilityRevision, scope],
   );
   const thisComputerMachineId = useThisComputerMachineId();
-  const draftScopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
+  const draftScopeKey = !starterReceipt && scope ? `${scope.serverId}:${scope.accountId}` : null;
   const scopedCheckout = props.projectCheckout
     && !props.projectSourceId
     && (!scope || areServerProfileIdentifiersEquivalent(props.projectCheckout.serverId, scope.serverId))
@@ -275,7 +277,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
   }, [registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
-  const [step, setStep] = React.useState<Step>(startsWithRailpack ? 'deploy'
+  const [step, setStep] = React.useState<Step>(starterReceipt ? 'create' : startsWithRailpack ? 'deploy'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
   const [pickedStarter, setPickedStarter] = React.useState<StarterReference | RegistryCatalogItemSummary | null>(
@@ -459,7 +461,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const [machineHomeMismatch, setMachineHomeMismatch] = React.useState(false);
   const [machineCreationDraft, setMachineCreationDraft] = React.useState<MachineCreationContinuationDraft | null>(null);
   const [detailsOpen, setDetailsOpen] = React.useState(false);
-  const [create, setCreate] = React.useState<CreateState | null>(null);
+  const [creation, setCreate] = React.useState<CreateState | null>(() => {
+    const outcome = starterReceipt?.outcome;
+    return outcome?.kind === 'created' ? { kind: 'projectReady', created: outcome } : outcome ?? null;
+  });
+  const receiptUnavailable = starterReceipt != null && !lifetime?.isCurrent();
+  const create = receiptUnavailable ? null : creation;
   // One create intent per reviewed draft: a retry of the same review reuses it, so nothing is created twice.
   const [intentKeyFor] = React.useState(() => createStarterIntentKeys(randomUUID));
   const submittedInput = React.useRef<StarterCreateInput | null>(null);
@@ -780,7 +787,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   applySuggestionRef.current = applyChosenSuggestion;
 
   const back = React.useCallback(() => {
-    if (addingMachine) returnFromMachineSetup();
+    if (starterReceipt) close();
+    else if (addingMachine) returnFromMachineSetup();
     else if (step === 'deploy') {
       if (deployFrame) deployFrame.back();
       else leaveDeploy();
@@ -797,7 +805,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     )
       setStep('describe');
     else close();
-  }, [addingMachine, auto.stop, close, create?.kind, deployFrame, leaveDeploy, returnFromMachineSetup, step, suggestion]);
+  }, [addingMachine, auto.stop, close, create?.kind, deployFrame, leaveDeploy, returnFromMachineSetup, starterReceipt, step, suggestion]);
   const pageBack = usePageBackControl('newApp.back', back);
 
   const deployStep = step === 'deploy' ? deployFrame?.step ?? 'where' : null;
@@ -820,7 +828,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const autoKind = auto.view.kind;
   const adjustingNow = adjusting && autoKind === 'recommendations' && auto.chosen !== null;
   // Making (DESIGN-ACCEPT-4 M1): the create Action, then the first message opening (a created outcome while startSession runs).
-  const making = step === 'create' && (create === null || create.kind === 'running' || create.kind === 'created');
+  const making = step === 'create' && !receiptUnavailable && (create === null || create.kind === 'running' || create.kind === 'created');
   const madeAndOpening = create?.kind === 'created';
   const primary = addingMachine ? null :
     step === 'deploy'
@@ -893,7 +901,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               },
               testID: 'newApp.startBuilding',
             }
-        : create?.kind === 'failed' || create?.kind === 'outcomeUnknown'
+        : create?.kind === 'failed'
           ? {
               title: t('newApp.retry'),
               disabled: !submittedInput.current && !input,
@@ -939,7 +947,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const footerStatus = phone && !addingMachine && deployStep === 'configure' ? deployFrame?.status ?? null : null;
   // A selected managed creation owns Cancel, including its disabled state while acquisition is pending.
   const machineOwnsExit = addingMachine && machineCreationDraft !== null;
-  const showBack = !machineOwnsExit && (
+  const showBack = !starterReceipt && !machineOwnsExit && (
     addingMachine ||
     (step === 'auto' && (autoKind === 'describe' || autoKind === 'nothing' || autoKind === 'failed')) ||
     (step === 'deploy' && deployStep !== 'deploying') ||
@@ -1346,11 +1354,18 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     );
   } else {
     const appName = name.trim() || repositoryName;
-    body = (
+    body = receiptUnavailable ? (
+      <>
+        {header(t('newApp.title'), '')}
+        {scopeBindingState.resolution.kind === 'resolving'
+          ? <SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />
+          : <SurfaceStateCard kind="unavailable" layout="inline" title={t('inbox.actionOperations.unavailableDescription')} />}
+      </>
+    ) : (
       <>
         {create?.kind === 'projectReady'
           ? header(t('newApp.readyTitle'), t(create.draftOpened ? 'newApp.readyDraftDescription' : 'newApp.readyDescription'))
-          : header(
+          : starterReceipt ? header(t('newApp.title'), '') : header(
               t('newApp.creatingTitle', { name: appName }),
               // After a stop, the purpose line says what is already done; the card says what stopped.
               create?.kind === 'failed'
@@ -1377,7 +1392,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                 ? {
                     label: t('newApp.checkRepository'),
                     onPress: () => {
-                      void openExternalUrl(create.repositoryUrl!);
+                      if (!starterReceipt || lifetime?.isCurrent()) void openExternalUrl(create.repositoryUrl!);
                     },
                   }
                 : null

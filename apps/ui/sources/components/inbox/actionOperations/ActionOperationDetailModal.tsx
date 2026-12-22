@@ -18,6 +18,9 @@ import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureIt
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { readStarterCreateOutcome } from '@/components/projects/starters/newAppDraft';
+import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { ProjectSetupConsentReviewCard } from '@/components/projects/projectSetup/ProjectSetupSessionReview';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActionOperation, useFailedActionOperationAttempts } from '@/sync/domains/actionOperations/useActionOperations';
@@ -174,6 +177,7 @@ export const ActionOperationDetailModal = React.memo(
   function ActionOperationDetailModal(props: ActionOperationDetailModalProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
+    const openNewApp = useOpenNewApp();
     useServerProfilesGeneration();
     const operation = useActionOperation(
       actionOperationAddress(props.serverId, props.operationId),
@@ -186,11 +190,17 @@ export const ActionOperationDetailModal = React.memo(
     const isolationCheck = useAgentIsolationRecovery(operation);
     const sessionId = operation?.snapshot.scope.sessionId ?? null;
     const exactServerId = operation?.serverId ?? null;
-    const { binding: setupReviewBinding } = useServerCredentialAccountScopeBinding(
-      operation?.snapshot.setupReview ? exactServerId : null,
+    const starterResult = operation?.snapshotComplete && operation.snapshot.actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1
+      ? operation.snapshot.result : undefined;
+    const { binding: operationBinding } = useServerCredentialAccountScopeBinding(
+      operation?.snapshot.setupReview || starterResult !== undefined ? exactServerId : null,
     );
-    const setupReviewScope = setupReviewBinding?.isCurrent()
-      && setupReviewBinding.accountId === operation?.snapshot.scope.accountId ? setupReviewBinding.scope : null;
+    const operationScope = operationBinding?.isCurrent()
+      && operationBinding.accountId === operation?.snapshot.scope.accountId ? operationBinding.scope : null;
+    const setupReviewScope = operation?.snapshot.setupReview ? operationScope : null;
+    const starterOutcome = operationScope && starterResult !== undefined ? readStarterCreateOutcome(starterResult) : null;
+    const starterReceipt = operationScope && (starterOutcome?.kind === 'created' || starterOutcome?.kind === 'outcomeUnknown')
+      ? { scope: operationScope, outcome: starterOutcome } : null;
     // An open setup review is the one decision this operation waits on: it leads, named after its project, and
     // nothing above it restates the status or the Machine its question already names.
     const reviewLeads = Boolean(operation?.snapshot.setupReview && setupReviewScope);
@@ -712,6 +722,17 @@ export const ActionOperationDetailModal = React.memo(
           onClose={props.onClose}
           leading={
             <>
+              {starterReceipt ? (
+                <RoundButton
+                  title={t('common.continue')}
+                  testID="action-operation-continue-starter"
+                  onPress={() => {
+                    if (!operationBinding?.isCurrent()) return;
+                    openNewApp(null, { serverId: starterReceipt.scope.serverId, machineId: snapshot.scope.machineId }, { starterReceipt });
+                    props.onClose();
+                  }}
+                />
+              ) : null}
               {recoveryAction && failedAddress ? (
                 <ActionOperationRecoveryButton recovery={recoveryAction} serverId={failedAddress.serverId} onOpened={props.onClose} />
               ) : null}
