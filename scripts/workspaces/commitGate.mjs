@@ -24,6 +24,11 @@ export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 export const supportsPublishFirstGeneratedOutputs = true;
 
+export function validateRollingGeneratedProof({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs, closureBase }) {
+  return publishFrozenCommit({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs,
+    rollingGeneratedOutputs: true, proofOnly: { closureBase } });
+}
+
 const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy === true;
 
 const pass = { verdict: 'pass', check: null, findings: [], notes: [] };
@@ -122,7 +127,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
   cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, generatedModuleTables, namesRemaining,
-  registeredOutput, rollingOwnsProtocolExports = false, git = gitIn(repo) }) {
+  registeredOutput, rollingOwnsProtocolExports = false, closureBase = base, checkUncommitted = true, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -158,12 +163,12 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
   const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
-  if (!intervening && sources.length) {
+  if (!intervening && (sources.length || closureBase !== base)) {
     const prior = failedImports ?? replay?.passed;
     const sourcePaths = new Set(sources.map(({ path }) => path));
     const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
     const sameSyntax = sameSourceSlice && !treeChanges.some(({ path }) => sourcePaths.has(path));
-    if (!sameSyntax && syntaxBase !== tree) {
+    if (sources.length && !sameSyntax && syntaxBase !== tree) {
       const started = performance.now();
       const syntax = await commitSourceSyntax({ repo, base: syntaxBase, tree });
       onCheck?.('syntax', Math.round(performance.now() - started));
@@ -182,14 +187,16 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
       observe = replay && { files: sourcePaths, missingDirectories: new Set(),
         reverseTerms: new Set(), workingSources: new Map(), memberProbes: prior?.observe.memberProbes ?? new Map() };
       const started = performance.now();
-      ({ findings, generatedImports } = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables, registeredOutput }));
+      ({ findings, generatedImports } = commitLocalImportClosure({
+        repo, base: closureBase, tree, observe, generatedModuleTables, registeredOutput, checkUncommitted,
+      }));
       onCheck?.('local import closure', Math.round(performance.now() - started));
     }
     if (findings.length) {
       if (replay) replay.failedImports = { base, tree, sources, observe, importFindings: findings, generatedImports };
       return refusal('local import closure', findings);
     }
-    if (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path))) {
+    if (sources.length && (!sameSyntax || parentChanges.some(({ path }) => sourcePaths.has(path)))) {
       const started = performance.now();
       const missingNames = await commitMissingNames({ repo, base, tree,
         paths: namesRemaining ? sources.filter(({ path }) => namesRemaining(path)) : sources });
@@ -439,7 +446,7 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
 
 async function publishFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication, queueFirst,
+  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication, queueFirst, proofOnly,
 }, beforePublish, withPublicationLock = withCommitLock) {
   const runGit = gitIn(repo);
   let replayDeadline;
@@ -530,10 +537,17 @@ async function publishFrozenCommit({
     && (!isWebsiteSliceOutput(path) || status === 'M');
   const rollingOutput = change => isRollingGeneratedOutput(change.path)
     || (rollingGeneratedInputs?.length > 0 && (change.path === protocolManifest ? onlyProtocolExports : copiedOutput(change)));
-  if (rollingGeneratedOutputs && (mergeParents.length || !changed.length || !changed.every(rollingOutput))) {
+  if (rollingGeneratedOutputs && (mergeParents.length || (!proofOnly && !changed.length) || !changed.every(rollingOutput))) {
     return { gate: refusal('rolling generated outputs', ['The rolling writer may publish only registered outputs from its renderer.',
       ...changed.filter(change => !rollingOutput(change)).map(({ path }) => `${path}: requires the source publication gate`),
     ]) };
+  }
+  if (proofOnly) {
+    const changedTooling = currentTooling('generated-proof');
+    if (changedTooling) return changedTooling;
+    const gate = await runCommitGate({ repo, base, tree: originalTree, git, rollingOwnsProtocolExports: usesRollingWriter,
+      closureBase: proofOnly.closureBase, checkUncommitted: false });
+    return currentTooling('generated-proof') ?? { gate };
   }
   const excludedOutputs = sourcePublisher ? changed.filter(copiedOutput).map(({ path }) => path) : [];
   const sourcePaths = sourcePublisher ? changed.filter(change => !copiedOutput(change)).map(({ path }) => path) : changedPaths;

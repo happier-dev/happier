@@ -1043,6 +1043,20 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, gen
     for (const [key, finding] of after.findings(roots, { reverse: { ...reverse, before, warn } }))
       faults.keys.set(key, finding);
   }
+  const packageRoots = new Set(paths.filter(({ path, status }) => status !== 'A' && posix.basename(path) === 'package.json')
+    .map(({ path }) => posix.dirname(path)));
+  if (packageRoots.size) {
+    const before = readView(base);
+    const after = readView(tree);
+    const terms = changedWorkspaceExportTerms(packageRoots, before, after);
+    const roots = reverseImportCandidates({ repo, after, terms, observe });
+    if (roots.length) {
+      const options = { localOnly: true };
+      const findings = after.findings(roots, options);
+      removeInheritedFindings(findings, before, options);
+      for (const [key, finding] of findings) faults.keys.set(key, finding);
+    }
+  }
   return { findings: [...faults.keys.values()].sort(), generatedImports };
 }
 
@@ -1158,6 +1172,28 @@ function removedImportTargets({ sources, before, after, warn, observe }) {
     }
   }
   return { terms, names, deleted };
+}
+
+// Resolution can change while the target module and every importer stay byte-identical.
+function changedWorkspaceExportTerms(packageRoots, before, after) {
+  const terms = new Set();
+  for (const [name, root] of before.workspaces) {
+    if (!packageRoots.has(root)) continue;
+    const previous = before.sourceExports.get(name);
+    const current = after.sourceExports.get(name);
+    const keys = new Set(['.', ...Object.keys(previous ?? {}), ...Object.keys(current ?? {})]);
+    for (const key of keys) {
+      if (!key.startsWith('.')) continue;
+      const star = key.indexOf('*');
+      const oldTarget = star < 0 ? matchPackageExport(previous, key) : previous?.[key];
+      const newTarget = star < 0 ? matchPackageExport(current, key) : current?.[key];
+      if (JSON.stringify(oldTarget) === JSON.stringify(newTarget)) continue;
+      const specifier = name + (star < 0 ? key.slice(1) : key.slice(1, star));
+      if (star >= 0) terms.add(specifier);
+      else for (const quote of ['"', "'"]) terms.add(specifier + quote);
+    }
+  }
+  return terms;
 }
 
 function reverseImportCandidates({ repo, after, terms, observe }) {

@@ -4082,6 +4082,7 @@ async function withRollingLane(state, lane, run) {
 }
 
 const ROLLING_GENERATED_COMMIT = 'chore(generated): refresh Action and plugin outputs\n\nLane: P03-COMMIT-CHECKS';
+const GENERATED_PROOF_TRAILER = 'Generated-Proof: v1';
 const GENERATED_CURRENT_REF = 'refs/p03/generated-current';
 
 function treeWithGeneratedOutputs(git, tree, outputs, publishFirst) {
@@ -4106,15 +4107,40 @@ function treeWithGeneratedOutputs(git, tree, outputs, publishFirst) {
   }
 }
 
-function generatedFollowupCommit(git, head, tree) {
+function generatedFollowupCommit(git, head, tree, proof = false) {
   const identityEnv = gitEnv();
   for (const name of Object.keys(identityEnv)) {
     if (/^GIT_(?:AUTHOR|COMMITTER)_/u.test(name)) delete identityEnv[name];
   }
-  return git(['commit-tree', tree, '-p', head, '-m', ROLLING_GENERATED_COMMIT], { env: identityEnv }).trim();
+  const message = proof ? `${ROLLING_GENERATED_COMMIT}\n${GENERATED_PROOF_TRAILER}` : ROLLING_GENERATED_COMMIT;
+  return git(['commit-tree', tree, '-p', head, '-m', message], { env: identityEnv }).trim();
+}
+
+function readGeneratedProof(git, proof) {
+  if (!proof) return;
+  const version = git(['show', '-s', '--format=%(trailers:key=Generated-Proof,valueonly,unfold)', proof]).trim();
+  if (!version) return { source: proof, versioned: false };
+  if (version !== 'v1') throw new Error(`Unknown generated-output proof format at ${proof}`);
+  const [, parent, ...otherParents] = git(['rev-list', '--parents', '-1', proof]).trim().split(' ');
+  if (!parent || otherParents.length) throw new Error(`Generated-output proof ${proof} must have one captured parent`);
+  return { source: parent, versioned: true };
+}
+
+function isPublishedGeneratedRefresh(git, revision, proof, source) {
+  const [parents, tree, message] = git(['show', '-s', '--format=%P%x00%T%x00%B', revision]).split('\0');
+  return parents === source && message.trim() === ROLLING_GENERATED_COMMIT
+    && tree === git(['rev-parse', `${proof}^{tree}`]).trim();
 }
 
 function publishGeneratedCurrent(git, { branch, checked, recorded, isAncestor }) {
+  const checkedProof = readGeneratedProof(git, checked);
+  const captured = checkedProof.source;
+  const priorLocalCapture = readGeneratedProof(git, recorded)?.source;
+  const verifyLocalProgress = source => {
+    if (priorLocalCapture && !isAncestor(priorLocalCapture, source)) {
+      throw new Error('Generated-output proof would move the local ref backwards');
+    }
+  };
   let published = checked;
   if (git(['remote']).split('\n').includes('origin')) {
     const originRefs = () => new Map(git(['ls-remote', '--refs', 'origin', branch, GENERATED_CURRENT_REF])
@@ -4129,35 +4155,43 @@ function publishGeneratedCurrent(git, { branch, checked, recorded, isAncestor })
         git(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', '--refmap=', 'origin', revision]);
       }
     };
-    let refs = originRefs();
-    const source = refs.get(branch);
-    if (!source) throw new Error(`Origin does not publish ${branch}`);
-    if (source !== checked) fetchIfUnknown(source);
-    if (!isAncestor(checked, source)) throw new Error(`Generated-output proof ${checked} is outside origin ${branch}`);
-    const originProof = () => {
-      const current = refs.get(GENERATED_CURRENT_REF);
+    const originProof = refs => {
       const source = refs.get(branch);
-      if (!current || !source) return;
-      if (current !== checked) fetchIfUnknown(current);
-      if (current !== source) fetchIfUnknown(source);
-      if (isAncestor(checked, current) && isAncestor(current, source)) return current;
+      if (!source) throw new Error(`Origin does not publish ${branch}`);
+      fetchIfUnknown(source);
+      if (!isAncestor(captured, source)) throw new Error(`Generated-output proof capture ${captured} is outside origin ${branch}`);
+      const current = refs.get(GENERATED_CURRENT_REF);
+      if (!current) return;
+      fetchIfUnknown(current);
+      const previousProof = readGeneratedProof(git, current);
+      const previousCapture = previousProof.source;
+      if (!isAncestor(previousCapture, source)) throw new Error(`Previous generated-output proof capture ${previousCapture} is outside origin ${branch}`);
+      if (captured === previousCapture && checkedProof.versioned && !previousProof.versioned) return;
+      if (isAncestor(captured, previousCapture)) return current;
+      if (!isAncestor(previousCapture, captured)) throw new Error('Generated-output proof would move the origin ref backwards');
     };
-    published = originProof();
+    const refs = originRefs();
+    published = originProof(refs);
     if (!published) {
+      verifyLocalProgress(captured);
+      const previous = refs.get(GENERATED_CURRENT_REF);
+      const lease = previous && !isAncestor(previous, checked) ? [`--force-with-lease=${GENERATED_CURRENT_REF}:${previous}`] : [];
       try {
-        git(['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', `${checked}:${GENERATED_CURRENT_REF}`]);
+        git(['push', '--no-follow-tags', '--recurse-submodules=no', ...lease, 'origin', `${checked}:${GENERATED_CURRENT_REF}`]);
         published = checked;
       } catch (error) {
-        // A newer fast-forward or a lost transport acknowledgement can win the push.
-        refs = originRefs();
-        published = originProof();
+        // A newer capture or a lost transport acknowledgement can win the push.
+        published = originProof(originRefs());
         if (!published) throw error;
       }
     }
+  } else if (!isAncestor(captured, git(['rev-parse', branch]).trim())) {
+    throw new Error(`Generated-output proof capture ${captured} is outside ${branch}`);
   }
-  if (recorded && !isAncestor(recorded, published)) throw new Error('Generated-output proof would move the local ref backwards');
+  verifyLocalProgress(readGeneratedProof(git, published).source);
   if (recorded !== published) git(['update-ref', '-m', 'rolling generated-output proof', GENERATED_CURRENT_REF,
     published, recorded || '0'.repeat(published.length)]);
+  return published;
 }
 
 export async function rollingGenerated(repo, { env = process.env, post, log = console.error } = {}) {
@@ -4184,9 +4218,16 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   const run = async () => {
     for (;;) {
       const revision = attempted = head();
-      const publishFirst = await withCommittedCommitGate({ repo, ref }, gate => gate.supportsPublishFirstGeneratedOutputs === true);
+      const { publishFirst, detachedProof } = await withCommittedCommitGate({ repo, ref }, gate => ({
+        publishFirst: gate.supportsPublishFirstGeneratedOutputs === true,
+        detachedProof: typeof gate.validateRollingGeneratedProof === 'function',
+      }));
       const recorded = recordedHead(publishFirst);
-      if (recorded && isAncestor(revision, recorded)) return 0;
+      const recordedProof = publishFirst ? readGeneratedProof(git, recorded) : undefined;
+      const recordedSource = recordedProof?.source ?? recorded;
+      if (recordedSource && (revision !== recordedSource && isAncestor(revision, recordedSource)
+        || (!detachedProof || recordedProof?.versioned) && revision === recordedSource
+        || recordedProof?.versioned && isPublishedGeneratedRefresh(git, revision, recorded, recordedSource))) return 0;
       let unresolvedImportsFrom = / importsFrom=([a-f0-9]+) /u.exec(lastGeneratedVerdict() ?? '')?.[1];
       let hasBaseline;
       const refusedInputs = new Set();
@@ -4203,7 +4244,9 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         if (!delivered) {
           try {
             const window = hasBaseline && refusedInputs.size && !unresolvedImportsFrom
-              ? commitLanesSince(git, recorded, revision, refusedInputs) : [];
+              ? commitLanesSince(git, recordedSource, revision, refusedInputs).filter(({ commit, lane }) =>
+                lane !== 'P03-COMMIT-CHECKS' || !recordedProof?.versioned
+                || !isPublishedGeneratedRefresh(git, commit, recorded, recordedSource)) : [];
             const lanes = new Set(window.map(({ lane }) => lane));
             const commits = window.map(({ commit, lane }) => `- ${commit.slice(0, 12)} ${lane ?? 'no unique lane'}`);
             await postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED',
@@ -4221,7 +4264,9 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
       };
       const onWriterRefusal = error => firstNotice ??= reportRefusal(error);
       try {
-        hasBaseline = recorded && isAncestor(recorded, revision);
+        hasBaseline = recordedSource && isAncestor(recordedSource, revision);
+        // Compare with the last proven output bytes as well as authored inputs.
+        // A prior proof may still have outputs to repair on v0.3.
         const base = hasBaseline ? recorded : EMPTY_TREE;
         const paths = pathsBetween(base, revision);
         const sourceTree = git(['rev-parse', `${revision}^{tree}`]).trim();
@@ -4246,7 +4291,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         const sdk = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: false, tree, paths: producerPaths });
         tree = applyOutputs(tree, sdk);
         let parent = revision;
-        if (tree !== sourceTree && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length) {
+        if (!detachedProof && tree !== sourceTree && sdk?.some(([path]) => path === SDK_API_CENSUS) && !failures.length) {
           const current = head();
           if (current !== revision && pathsBetween(sourceTree, tree).every(path => path === SDK_API_CENSUS)
             && !rollingApiInputsChanged(repo, sourceTree, pathsBetween(revision, current))) {
@@ -4261,53 +4306,87 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         const catalog = await renderRollingGeneratedOutputs({ ...renderOptions, catalogOnly: true, tree, paths: catalogPaths });
         const renderedTree = applyOutputs(tree, catalog);
         const parentTree = parent === revision ? sourceTree : git(['rev-parse', `${parent}^{tree}`]).trim();
+        const outputChanged = renderedTree !== parentTree;
+        let proven;
         let landed;
         let checked = revision;
-        if (renderedTree !== parentTree) {
+        const checkPriorImports = async tree => {
+          if (!unresolvedImportsFrom) return;
+          const { commitLocalImportClosure } = await import('./commitProducerClosure.mjs');
+          generatedImportFindings.push(...commitLocalImportClosure({ repo, base: unresolvedImportsFrom, tree, checkUncommitted: false }).findings);
+        };
+        const complete = detachedProof && !failures.length;
+        const refusalError = (gate, result) => {
+          if (result.gate?.check === 'local import closure') {
+            for (const path of inputs) refusedInputs.add(path);
+          }
+          return new Error(result.gate?.verdict === 'incomplete'
+            ? gate.formatCommitGateIncomplete(result.gate) : gate.formatCommitGateRefusal(result.gate));
+        };
+        let proofCandidate;
+        if (complete) {
+          proofCandidate = generatedFollowupCommit(git, revision, renderedTree, true);
+          let gate;
+          const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling) => {
+            gate = loaded;
+            return loaded.validateRollingGeneratedProof?.({ repo, candidate: proofCandidate, ref, verifyTooling, rollingGeneratedInputs: [...inputs],
+              closureBase: hasBaseline && recordedProof?.versioned ? recorded : EMPTY_TREE });
+          });
+          if (!result) return 0;
+          if (result.gate?.verdict !== 'pass') {
+            if (result.gate?.check === 'local import closure' && hasBaseline) {
+              for (const path of pathsBetween(recordedSource, revision)) refusedInputs.add(path);
+            }
+            throw refusalError(gate, result);
+          }
+          proven = publishGeneratedCurrent(git, { branch: ref, checked: proofCandidate, recorded, isAncestor });
+        }
+        if (outputChanged && (!proven || proven === proofCandidate)) {
           const candidate = generatedFollowupCommit(git, parent, renderedTree);
           let gate;
-          const result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling, publication) => {
-            gate = loaded;
-            if (!loaded.supportsRollingGeneratedOutputs || (publishFirst && !loaded.supportsPublishFirstGeneratedOutputs)) return;
-            return loaded.finalizeFrozenCommit({
-              repo, candidate, ref, verifyTooling, publication, rollingGeneratedOutputs: true, rollingGeneratedInputs: [...inputs],
-              label: 'rolling-generated',
+          let result;
+          try {
+            result = await withCommittedCommitGate({ repo, ref }, (loaded, verifyTooling, publication) => {
+              gate = loaded;
+              if (!loaded.supportsRollingGeneratedOutputs || (publishFirst && !loaded.supportsPublishFirstGeneratedOutputs)) return;
+              return loaded.finalizeFrozenCommit({
+                repo, candidate, ref, verifyTooling, publication, rollingGeneratedOutputs: true, rollingGeneratedInputs: [...inputs],
+                label: 'rolling-generated',
+              });
             });
-          });
-          if (!result) return 0; // A pre-cutover gate does not recognize this writer.
-          if (!result.commit) {
-            if (head() !== revision && result.gate?.check === 'stale_base') continue;
-            if (result.gate?.check === 'local import closure') {
-              for (const path of inputs) refusedInputs.add(path);
-            }
-            throw new Error(result.gate?.verdict === 'incomplete'
-              ? gate.formatCommitGateIncomplete(result.gate) : gate.formatCommitGateRefusal(result.gate));
+          } catch (error) {
+            if (!proven) throw error;
+            log(`[rolling-generated] v0.3 refresh after proof ${proven}: ${redactFailureDiagnostic(error.message, env)}`);
           }
-          landed = result.commit;
+          if (!proven && !result) return 0; // A pre-cutover gate does not recognize this writer.
+          if (result && !result.commit) {
+            if (!proven && head() !== revision && result.gate?.check === 'stale_base') continue;
+            if (!proven) throw refusalError(gate, result);
+            log(`[rolling-generated] v0.3 refresh after proof ${proven}: ${redactFailureDiagnostic(refusalError(gate, result).message, env)}`);
+          }
+          landed = result?.commit;
+          if (result?.head === revision) attempted = landed;
+          generatedImportFindings.push(...(result?.importFindings ?? []));
+        }
+        if (landed) {
           // A partial publication of our own outputs is not a new source revision.
-          if (result.head === revision) attempted = landed;
           if (parent !== revision) {
             publishedApi = landed;
             checked = publishFirst ? undefined : revision;
           } else checked = landed;
-          generatedImportFindings.push(...(result.importFindings ?? []));
           try {
             await reconcileExactTreeCheckout({ repo, commit: landed, rollingGeneratedOutputs: true });
           } catch (error) {
             log('WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ' + landed + ': ' + error.message);
           }
         }
-        if (unresolvedImportsFrom) {
-          const { commitLocalImportClosure } = await import('./commitProducerClosure.mjs');
-          const checked = landed ?? revision;
-          generatedImportFindings.push(...commitLocalImportClosure({ repo, base: unresolvedImportsFrom, tree: checked, checkUncommitted: false }).findings);
-        }
+        if (!detachedProof) await checkPriorImports(landed ?? revision);
         unresolvedImportsFrom = generatedImportFindings.length ? unresolvedImportsFrom ?? revision : undefined;
         if (failures.length || generatedImportFindings.length) {
           if (landed) appendFileSync(ledger, `${new Date().toISOString()} ROLLING-GENERATED-PARTIAL head=${revision} commit=${landed}\n`);
           throw new Error([...new Set([...generatedImportFindings, ...failures])].join('\n'));
         }
-        if (checked) {
+        if (checked && !detachedProof) {
           if (publishFirst) publishGeneratedCurrent(git, { branch: ref, checked, recorded, isAncestor });
           else {
             writeFileSync(`${checkpoint}.tmp`, checked);

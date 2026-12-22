@@ -133,6 +133,7 @@ test('source-first publication renders a newly authored Protocol package alias n
       import { readFileSync, writeFileSync } from 'node:fs';
       const manifest = JSON.parse(readFileSync(${JSON.stringify(manifest)}));
       const aliases = JSON.parse(readFileSync(${JSON.stringify(aliases)}));
+      manifest.exports = { './*': { 'happier-source': './src/*.ts' } };
       for (const [exportName, path] of Object.entries(aliases)) manifest.exports[exportName] = { 'happier-source': path };
       writeFileSync(${JSON.stringify(manifest)}, JSON.stringify(manifest));
     `,
@@ -153,6 +154,25 @@ test('source-first publication renders a newly authored Protocol package alias n
   assert.ok(result.commit, JSON.stringify(result));
   assert.deepEqual(JSON.parse(git('show', `${ref}:${manifest}`)).exports['./new-alias'], { 'happier-source': './src/existing.ts' });
   assert.equal(git('diff', '--name-only', base, ref), [consumer, aliases, manifest].join('\n'));
+
+  git('symbolic-ref', 'HEAD', ref);
+  const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+  assert.equal(await rollingGenerated(repo), 0);
+  const proofRef = 'refs/p03/generated-current';
+  const firstProof = git('rev-parse', proofRef);
+  assert.equal(git('rev-parse', `${firstProof}^`), result.commit);
+  git('read-tree', result.commit);
+  commit(aliases, '{}');
+  const removal = git('commit-tree', git('write-tree'), '-p', result.commit,
+    '-m', 'fix: remove the Protocol alias\n\nLane: FIXTURE');
+  const source = await finalizeFrozenCommit({ repo, candidate: removal, ref });
+  assert.ok(source.commit, JSON.stringify(source));
+  assert.equal(git('diff', '--name-only', result.commit, source.commit), aliases);
+  const notices = [];
+  assert.equal(await rollingGenerated(repo, { post: entry => notices.push(entry) }), 75);
+  assert.equal(git('rev-parse', proofRef), firstProof);
+  assert.equal(git('rev-parse', 'HEAD'), source.commit);
+  assert.ok(notices.some(entry => entry.includes(consumer) && entry.includes('@happier-dev/protocol/new-alias')), notices.join('\n'));
 });
 
 test('source-first publication assigns only Protocol package exports to the rolling owner', async t => {
@@ -310,7 +330,9 @@ test('SDK projections follow source publication without a publication worker', a
   assert.equal(git('show', `HEAD:${projection}`), 'export default "independent";');
   assert.equal(git('show', `HEAD:${manifestAsset}`), manifestBytes('updated').trim());
   assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], refreshed);
-  assert.equal(git('ls-remote', 'origin', 'refs/p03/generated-current').split('\t')[0], refreshed);
+  const proof = git('ls-remote', 'origin', 'refs/p03/generated-current').split('\t')[0];
+  assert.equal(git('rev-parse', `${proof}^`), nextSource.commit);
+  assert.equal(git('rev-parse', `${proof}^{tree}`), git('rev-parse', `${refreshed}^{tree}`));
 });
 
 test('the private-index writer publishes Action source and leaves generated copies to rolling', async t => {
@@ -348,12 +370,13 @@ test('the private-index writer publishes Action source and leaves generated copi
   assert.equal(readFileSync(join(repo, output), 'utf8'), draft);
 });
 
-test('publish-first rolling refresh retries an actual runtime input that arrives during its render', async t => {
+test('publish-first rolling certifies each capture despite recurrent runtime input changes', async t => {
   allowFixtureCapture(t);
   const control = mkdtempSync(join(tmpdir(), 'happier-rolling-runtime-fixture-'));
   t.after(() => rmSync(control, { recursive: true, force: true }));
   const move = join(control, 'move.json');
   const calls = join(control, 'calls');
+  const proofs = join(control, 'proofs');
   const source = 'packages/protocol/src/actions/actionSpecs.ts';
   const result = value => `export const actionId = ${JSON.stringify(value)};\n`;
   const approval = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
@@ -395,9 +418,12 @@ test('publish-first rolling refresh retries an actual runtime input that arrives
         appendFileSync(${JSON.stringify(calls)}, text);
         const move = ${JSON.stringify(move)};
         if (existsSync(move)) {
-          const { repo, from, to } = JSON.parse(readFileSync(move, 'utf8'));
+          const { repo, advances } = JSON.parse(readFileSync(move, 'utf8'));
           const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-          if (git('rev-parse', 'HEAD') === from) {
+          const from = git('rev-parse', 'HEAD');
+          const to = advances[from];
+          appendFileSync(${JSON.stringify(proofs)}, JSON.stringify({ from, proof: git('ls-remote', '--refs', 'origin', 'refs/p03/generated-current').split('\t')[0] }) + '\\n');
+          if (to) {
             git('update-ref', 'HEAD', to, from);
             git('push', '-q', 'origin', 'HEAD');
           }
@@ -419,16 +445,129 @@ test('publish-first rolling refresh retries an actual runtime input that arrives
   git('read-tree', published.commit);
   commit(source, result('winner'));
   const winner = git('commit-tree', git('write-tree'), '-p', published.commit, '-m', 'fix: concurrent Action input\n\nLane: FIXTURE');
-  writeFileSync(move, JSON.stringify({ repo, from: published.commit, to: winner }));
+  commit(source, result('latest'));
+  const latest = git('commit-tree', git('write-tree'), '-p', winner, '-m', 'fix: another Action input\n\nLane: FIXTURE');
+  commit('readme.md', 'independent authored packet');
+  const unrelated = git('commit-tree', git('write-tree'), '-p', latest, '-m', 'docs: independent packet\n\nLane: FIXTURE');
+  writeFileSync(move, JSON.stringify({ repo, advances: { [published.commit]: winner, [winner]: latest, [latest]: unrelated } }));
+  writeFileSync(join(origin, 'hooks', 'update'), `#!/bin/sh
+if [ "$1" = refs/heads/v0.3 ] && git log -1 --format=%s "$3" | grep -q '^chore(generated):'; then exit 1; fi
+`, { mode: 0o755 });
   const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
   const posts = [];
   assert.equal(await rollingGenerated(repo, { post: entry => posts.push(entry) }), 0, posts.join('\n'));
-  assert.equal(git('rev-parse', 'HEAD^'), winner);
-  assert.deepEqual(git('diff', '--name-only', 'HEAD^', 'HEAD').split('\n'), outputs);
-  for (const path of outputs) assert.equal(git('show', `HEAD:${path}`), result('winner').trim());
-  assert.equal(readFileSync(calls, 'utf8'), result('queued') + result('winner'));
-  assert.equal(git('ls-remote', '--refs', 'origin', 'refs/p03/generated-current').split('\t')[0], git('rev-parse', 'HEAD'));
+  assert.equal(git('rev-parse', 'HEAD'), unrelated);
+  for (const path of outputs) assert.equal(git('show', `HEAD:${path}`), result('before').trim());
+  assert.equal(readFileSync(calls, 'utf8'), result('queued') + result('winner') + result('latest') + result('latest'));
+  const observed = readFileSync(proofs, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(observed.map(({ from }) => from), [published.commit, winner, latest, unrelated]);
+  for (const [index, expectedBytes] of [[1, 'queued'], [2, 'winner'], [3, 'latest']]) {
+    const proof = observed[index].proof;
+    assert.ok(proof, `capture ${expectedBytes} must be proven before the next render`);
+    const captured = observed[index - 1].from;
+    assert.equal(git('rev-parse', `${proof}^`), captured);
+    assert.deepEqual(git('diff', '--name-only', captured, proof).split('\n'), outputs);
+    for (const path of outputs) assert.equal(git('show', `${proof}:${path}`), result(expectedBytes).trim());
+  }
+  const latestProof = git('ls-remote', '--refs', 'origin', 'refs/p03/generated-current').split('\t')[0];
+  assert.equal(git('rev-parse', `${latestProof}^`), unrelated);
+  assert.deepEqual(git('diff', '--name-only', unrelated, latestProof).split('\n'), outputs);
+  assert.equal(git('show', `${latestProof}:readme.md`), 'independent authored packet');
+  for (const path of outputs) assert.equal(git('show', `${latestProof}:${path}`), result('latest').trim());
   assert.deepEqual(posts, []);
+});
+
+test('publish-first rolling checks authored closure before advancing a no-output proof', async t => {
+  allowFixtureCapture(t);
+  const producer = 'scripts/fixture/producer.mjs';
+  const importer = 'scripts/fixture/importer.mjs';
+  const { repo, git, base, commit } = fixture(t, {
+    [producer]: 'export const required = true;\n',
+    [importer]: 'export { required } from "./producer.mjs";\n',
+  });
+  git('branch', '-m', 'v0.3');
+  const origin = join(repo, 'fixture-origin.git');
+  git('init', '--bare', '-qb', 'v0.3', origin);
+  git('remote', 'add', 'origin', origin);
+  const proofRef = 'refs/p03/generated-current';
+  git('push', '-q', 'origin', 'HEAD', `${base}:${proofRef}`);
+  git('update-ref', proofRef, base);
+  const proof = () => git('ls-remote', '--refs', 'origin', proofRef).split('\t')[0];
+  const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+  assert.equal(await rollingGenerated(repo), 0);
+  const initialProof = proof();
+  assert.equal(git('rev-parse', `${initialProof}^`), base);
+  assert.equal(git('diff', '--name-only', base, initialProof), '');
+
+  const broken = commit(producer, 'export const replacement = true;\n');
+  git('update-ref', 'HEAD', broken, base);
+  git('push', '-q', 'origin', 'HEAD');
+  const notices = [];
+  const log = [];
+  const result = () => rollingGenerated(repo, { post: entry => notices.push(entry), log: entry => log.push(entry) });
+  assert.equal(await result(), 75, log.join('\n'));
+  assert.equal(proof(), initialProof);
+  assert.equal(notices.length, 1);
+  assert.ok(notices[0].includes(importer) && notices[0].includes('required'), notices[0]);
+
+  commit(producer, 'export const required = false;\n');
+  const repaired = git('commit-tree', git('write-tree'), '-p', broken, '-m', 'fix: repair authored closure\n\nLane: FIXTURE');
+  git('update-ref', 'HEAD', repaired, broken);
+  git('push', '-q', 'origin', 'HEAD');
+  assert.equal(await result(), 0, log.join('\n'));
+  assert.equal(git('rev-parse', `${proof()}^`), repaired);
+  assert.equal(git('diff', '--name-only', repaired, proof()), '');
+});
+
+test('publish-first rolling loses the older sibling proof lease to a newer capture', async t => {
+  allowFixtureCapture(t);
+  const { repo, git, base, commit } = fixture(t);
+  git('branch', '-m', 'v0.3');
+  const origin = join(repo, 'fixture-origin.git');
+  git('init', '--bare', '-qb', 'v0.3', origin);
+  git('remote', 'add', 'origin', origin);
+  git('push', '-q', 'origin', 'HEAD');
+  const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
+  assert.equal(await rollingGenerated(repo), 0);
+  const proofRef = 'refs/p03/generated-current';
+  const prior = git('rev-parse', proofRef);
+  const candidate = commit('readme.md', 'older capture');
+  commit('readme.md', 'newer capture');
+  const latest = git('commit-tree', git('write-tree'), '-p', candidate, '-m', 'docs: newer capture\n\nLane: FIXTURE');
+  git('update-ref', 'HEAD', latest, base);
+  git('push', '-q', 'origin', 'HEAD');
+
+  const peer = join(repo, 'peer');
+  git('clone', '-q', origin, peer);
+  git('-C', peer, 'fetch', '-q', 'origin', `${proofRef}:${proofRef}`);
+  git('-C', peer, 'remote', 'remove', 'origin');
+  assert.equal(await rollingGenerated(peer), 0);
+  const winner = git('-C', peer, 'rev-parse', proofRef);
+  assert.equal(git('-C', peer, 'rev-parse', `${winner}^`), latest);
+  git('--git-dir', origin, 'fetch', '-q', '--no-write-fetch-head', peer, proofRef);
+  git('update-ref', 'HEAD', candidate, latest);
+
+  let raced = false;
+  const nativeExec = childProcess.execFileSync;
+  const concurrentPublish = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    if (!raced && command === 'git' && options?.cwd === repo && args[0] === 'push'
+      && args.some(arg => arg.endsWith(`:${proofRef}`))) {
+      raced = true;
+      nativeExec('git', ['--git-dir', origin, 'update-ref', proofRef, winner, prior]);
+    }
+    return nativeExec(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await rollingGenerated(repo), 0);
+  } finally {
+    concurrentPublish.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(raced, true);
+  assert.equal(git('ls-remote', '--refs', 'origin', proofRef).split('\t')[0], winner);
+  assert.equal(git('rev-parse', proofRef), winner);
+  assert.equal(git('rev-parse', 'HEAD'), candidate);
 });
 
 test('publish-first bootstraps the proof only after refreshing tracked website slices', async t => {
@@ -465,7 +604,9 @@ test('publish-first bootstraps the proof only after refreshing tracked website s
   assert.equal(git('show', `HEAD:${slice}`), localized);
   const proof = () => git('ls-remote', '--refs', 'origin', 'refs/p03/generated-current').split('\t')[0];
   const refreshed = git('rev-parse', 'HEAD');
-  assert.equal(proof(), refreshed);
+  const lastGoodProof = proof();
+  assert.equal(git('rev-parse', `${lastGoodProof}^`), base);
+  assert.equal(git('rev-parse', `${lastGoodProof}^{tree}`), git('rev-parse', `${refreshed}^{tree}`));
   assert.deepEqual(posts, []);
 
   commit(overlay, '{}');
@@ -477,7 +618,7 @@ test('publish-first bootstraps the proof only after refreshing tracked website s
   git('update-ref', 'HEAD', next, refreshed);
   git('push', '-q', 'origin', 'HEAD');
   assert.equal(await rollingGenerated(repo, { post: entry => posts.push(entry) }), 75);
-  assert.equal(proof(), refreshed);
+  assert.equal(proof(), lastGoodProof);
   assert.equal(git('rev-parse', 'HEAD'), next);
   assert.equal(posts.length, 1);
   assert.match(posts[0], /→ WEBSITE-AUTHOR — URGENT — Rolling generated outputs RED/u);
@@ -775,6 +916,7 @@ test('website Action catalog follows source publication without a publication wo
         const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
         if (git('rev-parse', 'HEAD') !== parent) process.exit(0);
         git('update-ref', 'HEAD', next, parent);
+        git('push', '-q', 'origin', 'HEAD');
       }
       if (fail) throw new Error('fixture catalog generator failed');
     `,
@@ -828,9 +970,10 @@ test('website Action catalog follows source publication without a publication wo
   git('push', '-q', 'origin', 'HEAD');
   assert.equal(await rollingGenerated(repo, { env: { ...process.env, ROLLING_FIXTURE_LOG: renderLog } }), 0);
   assert.equal(readFileSync(renderLog, 'utf8'), 'render\nrender\n');
-  assert.equal(git('rev-parse', proofRef), unchanged);
+  assert.equal(git('rev-parse', `${proofRef}^`), unchanged);
   assert.equal(git('rev-parse', 'HEAD'), unchanged);
-  assert.equal(proof(), unchanged);
+  assert.equal(git('rev-parse', `${proof()}^`), unchanged);
+  assert.equal(git('diff', '--name-only', unchanged, proof()), '');
 
   const nextInput = (value, lane = 'FIXTURE') => {
     const parent = git('rev-parse', 'HEAD');
@@ -850,18 +993,21 @@ test('website Action catalog follows source publication without a publication wo
   assert.equal(git('show', `HEAD:${catalog}`), 'export default "after race";');
   const beforeDiskRefusal = git('rev-parse', 'HEAD');
   assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], beforeDiskRefusal);
-  assert.equal(proof(), beforeDiskRefusal);
-  assert.equal(readFileSync(proofLog, 'utf8'), `${beforeRace}\n${beforeDiskRefusal}\n`);
+  const afterRaceProof = proof();
+  assert.equal(git('rev-parse', `${afterRaceProof}^`), winner);
+  const raceProofs = readFileSync(proofLog, 'utf8').trim().split('\n');
+  assert.deepEqual(raceProofs.map(proof => git('rev-parse', `${proof}^`)), [beforeRace, winner]);
 
   const staleRepo = join(repo, 'stale-controller');
   git('clone', '-q', '--branch', 'v0.3', origin, staleRepo);
   git('-C', staleRepo, 'update-ref', 'HEAD', unchanged, beforeDiskRefusal);
   assert.equal(await rollingGenerated(staleRepo), 0);
-  assert.equal(proof(), beforeDiskRefusal);
-  assert.equal(readFileSync(proofLog, 'utf8'), `${beforeRace}\n${beforeDiskRefusal}\n`);
+  assert.equal(proof(), afterRaceProof);
+  assert.equal(readFileSync(proofLog, 'utf8'), raceProofs.join('\n') + '\n');
 
   const blocked = nextInput('low disk');
   git('update-ref', 'HEAD', blocked, beforeDiskRefusal);
+  git('push', '-q', 'origin', 'HEAD');
   const newest = nextInput('disk recovered');
   const state = join(repo, 'fixture-disk-state');
   const diskPosts = [];
@@ -880,6 +1026,7 @@ test('website Action catalog follows source publication without a publication wo
         queueMicrotask(() => {
           diskAvailable = true;
           git('update-ref', 'HEAD', newest, blocked);
+          git('push', '-q', 'origin', 'HEAD');
           t.mock.timers.tick(60_000);
         });
       },
@@ -889,6 +1036,8 @@ test('website Action catalog follows source publication without a publication wo
   }
   assert.deepEqual(diskPosts, []);
   const lastGood = git('rev-parse', 'HEAD');
+  const lastGoodProof = proof();
+  assert.equal(git('rev-parse', `${lastGoodProof}^`), newest);
   assert.equal(git('rev-parse', 'HEAD^'), newest);
   assert.equal(git('show', `HEAD:${catalog}`), 'export default "disk recovered";');
   assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-GENERATED-NOT-RUN head=${blocked}.*COMMIT_GATE_DISK_LOW`, 'u'));
@@ -899,6 +1048,7 @@ test('website Action catalog follows source publication without a publication wo
   git('update-ref', 'HEAD', earlierInput, lastGood);
   const failedInput = nextInput('generator failure');
   git('update-ref', 'HEAD', failedInput, earlierInput);
+  git('push', '-q', 'origin', 'HEAD');
   const posts = [];
   const failureEnv = { ...process.env, ROLLING_FIXTURE_FAIL: '1' };
   const post = entry => posts.push(entry);
@@ -910,13 +1060,14 @@ test('website Action catalog follows source publication without a publication wo
     assert.equal(await rollingGenerated(repo, { env: failureEnv, post }), 75);
   } finally { clock.mock.restore(); }
   assert.equal(git('rev-parse', 'HEAD'), failedInput);
-  assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], lastGood);
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], failedInput);
   assert.equal(posts.length, 1);
-  assert.equal(proof(), lastGood);
+  assert.equal(proof(), lastGoodProof);
   assert.match(posts[0], /→ P03 ORCH — URGENT — Rolling generated outputs RED/u);
   assert.match(posts[0], /fixture catalog generator failed/u);
   const nextFailedInput = nextInput('still failing');
   git('update-ref', 'HEAD', nextFailedInput, failedInput);
+  git('push', '-q', 'origin', 'HEAD');
   assert.equal(await rollingGenerated(repo, { env: failureEnv, post }), 75);
   assert.equal(posts.length, 1, 'a continuous failure should only post once');
   for (const [lane, commit] of [['EARLIER', earlierInput], ['FIXTURE', failedInput]]) {
@@ -931,6 +1082,7 @@ test('website Action catalog follows source publication without a publication wo
   commit('shared.txt', 'unrelated publication');
   const unrelated = git('commit-tree', git('write-tree'), '-p', failedAgain, '-m', 'docs: unrelated\n\nLane: OTHER');
   git('update-ref', 'HEAD', unrelated, failedAgain);
+  git('push', '-q', 'origin', 'HEAD');
   const corrected = nextInput('fixed during the failed render');
   // The first refusal itself can also arrive late, as in the multi-hour DTO outage.
   const oldHead = Number(git('show', '-s', '--format=%ct', unrelated)) * 1000;
