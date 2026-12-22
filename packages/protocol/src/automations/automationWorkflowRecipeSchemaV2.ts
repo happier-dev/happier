@@ -121,17 +121,11 @@ export const WorkflowTriggerActorConsentV1Schema = lazyZodSchema(() => z.strictO
 }));
 defineStoredReadProjection(WorkflowTriggerActorConsentV1Schema, () => WorkflowTriggerActorConsentV1Schema);
 
-export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
+/** Authored run context shared by Session triggers and stored Workflow recipes. */
+export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.strictObject({
   /** Present for every new definition; omitted only by retained 0.2 storage. */
   display: z.optional(AutomationDefinitionDisplayV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
-  /** Explicit choice on the trigger set, including Account settings. Older values may be inherited. */
-  approvalProfileChosen: z.optional(z.literal(true)),
-  workspace: z.optional(z.strictObject({
-    directory: z.string().check(z.minLength(1)),
-    workspaceRefId: zMini.optional(preservedBoundedNfcString(191, 'Workspace reference ids')),
-    sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
-  })),
   privateProvisionArm: z.optional(PrivateProvisionBrokerArmReferenceV1Schema),
   privateGscSchedule: z.optional(z.strictObject({ ...PrivateGscOAuthTriggerScopeSchema.shape,
     enrollment: PrivateGscOAuthEnrollmentSchema })),
@@ -139,10 +133,24 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   inputs: zMini.optional(WorkflowResolvedInputsV1Schema),
   visibleTeamId: visibleTeamIdSchema,
   roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),
-  inlineDefinition: zMini.optional(WorkflowDefinitionV1Schema),
-  deploymentTriggers: z.optional(z.array(AutomationDeploymentTriggerV1Schema)),
   /** Preview lifecycle source; the claimant reads current saved template intent. */
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
+  /** Q11: opt-in summary posting to an authorized connected source (default off). */
+  postSummaryToSource: z.optional(z.boolean()),
+  onComplete: z.optional(z.strictObject({ kind: z.literal('originating_session') })),
+}));
+
+export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
+  ...AutomationWorkflowTriggerContextV1Schema.shape,
+  /** Explicit choice on the trigger set, including Account settings. Older values may be inherited. */
+  approvalProfileChosen: z.optional(z.literal(true)),
+  workspace: z.optional(z.strictObject({
+    directory: z.string().check(z.minLength(1)),
+    workspaceRefId: zMini.optional(preservedBoundedNfcString(191, 'Workspace reference ids')),
+    sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
+  })),
+  inlineDefinition: zMini.optional(WorkflowDefinitionV1Schema),
+  deploymentTriggers: z.optional(z.array(AutomationDeploymentTriggerV1Schema)),
   /** Host-produced person consent; never an authored trigger operand. */
   actionApprovals: z.optional(z.array(z.strictObject({
     triggerId: AutomationTriggerIdSchema,
@@ -150,9 +158,6 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   }))),
   /** Actor-reviewed shared trigger facts; private content never enters summaries. */
   actorConsent: z.optional(WorkflowTriggerActorConsentV1Schema),
-  /** Q11: opt-in summary posting to an authorized connected source (default off). */
-  postSummaryToSource: z.optional(z.boolean()),
-  onComplete: z.optional(z.strictObject({ kind: z.literal('originating_session') })),
 }));
 export type AutomationStoredWorkflowDefinitionV2 = z.infer<typeof AutomationStoredWorkflowDefinitionV2Schema>;
 export type WorkflowTriggerContextV1 = AutomationStoredWorkflowDefinitionV2;

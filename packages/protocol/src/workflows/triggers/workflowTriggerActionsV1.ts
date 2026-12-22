@@ -34,7 +34,7 @@ import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchem
   AutomationCheckpointedPullObservationSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
+import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetV1.js';
@@ -238,7 +238,7 @@ export function summarizeWorkflowTriggerRowsV1(rows: readonly Parameters<typeof 
   }
   return result;
 }
-const ContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, onComplete: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true, approvalProfileChosen: true }));
+const ContextFields = lazyZodSchema(() => zMini.omit(AutomationWorkflowTriggerContextV1Schema, { onComplete: true }));
 // Older editors may echo this stored field. The trigger owner ignores it.
 const echoedApprovalProfileChoice = () => z.optional(z.unknown());
 /** A policy-independent capture identity; Environment edits do not rewrite a saved Workflow's target. */
@@ -724,7 +724,7 @@ export function isWorkflowTriggerSourceGoneV1(set: Pick<WorkflowTriggerSetV1, 'h
 }
 
 const SessionId = asProtocolZod(SessionIdSchema);
-const SessionContextFields = lazyZodSchema(() => zMini.omit(AutomationStoredWorkflowDefinitionV2Schema, { workspace: true, inlineDefinition: true, deploymentTriggers: true, actionApprovals: true, actorConsent: true, approvalProfileChosen: true }));
+const SessionContextFields = lazyZodSchema(() => zMini.partial(AutomationWorkflowTriggerContextV1Schema));
 const SessionPullRequestTriggerSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(AutomationAuthoredPullRequestTriggerSchema, {
   pullRequest: zMini.optional(AutomationPullRequestTriggerSchema.shape.pullRequest),
 })));
@@ -753,7 +753,7 @@ export const SessionInitialTriggerDefinitionV1Schema = lazyZodSchema(() => z.uni
 export type SessionInitialTriggerDefinitionV1 = z.infer<typeof SessionInitialTriggerDefinitionV1Schema>;
 export const SessionInitialTriggerV1Schema = lazyZodSchema(() => z.strictObject({
   target: TriggerTargetV1Schema,
-  ...zMini.partial(SessionContextFields).shape,
+  ...SessionContextFields.shape,
   trigger: SessionInitialTriggerDefinitionV1Schema,
 }).check(z.superRefine((value, ctx) => {
   if (value.target.kind === 'inline' && value.visibleTeamId !== undefined) {
@@ -767,7 +767,7 @@ export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObje
   sessionId: SessionId, target: TriggerTargetV1Schema,
   /** Ordinary triggers may repeat the authorized Session project; managed scope-end rules use their controller. */
   project: zMini.optional(WorkflowProjectTargetV1Schema),
-  ...zMini.partial(SessionContextFields).shape, trigger: SessionTriggerDefinitionInputV1Schema,
+  ...SessionContextFields.shape, trigger: SessionTriggerDefinitionInputV1Schema,
 }).check(z.superRefine((value, ctx) => {
   if (value.target.kind === 'inline' && value.visibleTeamId !== undefined) {
     ctx.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Inline triggers are private' });
@@ -775,7 +775,7 @@ export const SessionTriggerAddRequestV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export const SessionTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionId, triggerId: AutomationTriggerIdSchema, expectedRevision: Revision,
-  patch: z.strictObject({ ...zMini.partial(SessionContextFields).shape, approvalProfileChosen: echoedApprovalProfileChoice(), target: zMini.optional(TriggerTargetV1Schema),
+  patch: z.strictObject({ ...SessionContextFields.shape, approvalProfileChosen: echoedApprovalProfileChoice(), target: zMini.optional(TriggerTargetV1Schema),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
     enabled: z.optional(z.boolean()), trigger: z.optional(SessionTriggerDefinitionV1Schema) }).check(z.refine((patch) => Object.keys(patch).length > 0, 'A trigger update needs a change')),
 }));
