@@ -196,7 +196,7 @@ test('the first corrected packet keeps its refused queue rank across an empty wa
   }
 });
 
-test('two blocked renders leave two preparation seats for packets without a render', async t => {
+test('two blocked renders leave sixteen preparation seats for packets without a render', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-preparation-classes-test-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q', repo]);
@@ -216,10 +216,14 @@ test('two blocked renders leave two preparation seats for packets without a rend
     await Promise.all(renders.map(slot => slot.entered));
     pending.push(launch(true));
     assert.equal(await pending[0].initial, 'queued');
-    pending.push(launch(false), launch(false));
-    await Promise.all(pending.slice(1).map(slot => slot.entered));
-    pending.push(launch(false));
-    assert.equal(await pending[3].initial, 'queued');
+    for (let index = 0; index < 16; index++) {
+      const slot = launch(false);
+      pending.push(slot);
+      assert.equal(await slot.initial, 'entered', `quick packet ${index + 1}`);
+    }
+    const seventeenth = launch(false);
+    pending.push(seventeenth);
+    assert.equal(await seventeenth.initial, 'queued');
   } finally {
     release.resolve();
     await Promise.all([...renders, ...pending].map(slot => slot.run));
@@ -243,7 +247,7 @@ test('a scoped packet borrows when the full FIFO owns the opening between render
   assert.equal(borrowed, true);
 });
 
-test('a bundled replay drains scoped borrowers without occupying either quick seat', async t => {
+test('a bundled replay drains scoped borrowers without occupying quick seats', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q', repo]);
@@ -291,13 +295,13 @@ test('one scoped render can progress behind two full renders without blocking a 
     assert.equal(await first.first, 'entered');
     const next = launch(true, true);
     assert.equal(await next.first, 'queued');
-    const quick = launch(false);
-    assert.equal(await quick.first, 'entered');
+    const quick = Array.from({ length: 15 }, () => launch(false));
+    await Promise.all(quick.map(job => job.entered));
     const earlier = launch(false);
     assert.equal(await earlier.first, 'queued');
     first.release.resolve();
     await earlier.entered;
-    // Keep both quick seats occupied until the scoped borrower is waiting
+    // Keep every quick seat occupied until the scoped borrower is waiting
     // inside quick admission as well as having waited on the scoped lock.
     const dir = commitGateLockPath(repo) + '.prepare';
     const waiters = join(dir, 'quick-admission.lock.waiters');
@@ -316,7 +320,7 @@ test('one scoped render can progress behind two full renders without blocking a 
         syncBuiltinESMExports();
       }
     }
-    quick.release.resolve();
+    quick[0].release.resolve();
     await next.entered;
     assert.equal(next.notices(), 1, 'a scoped packet reports the same wait once across both admission locks');
   } finally {

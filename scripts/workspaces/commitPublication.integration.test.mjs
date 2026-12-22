@@ -1301,64 +1301,84 @@ function committedToolingFixture(t, files = {}) {
   return { repo, git, base, commit: freeze, freeze, origin, attachOrigin, wrapperPath };
 }
 
-test('a queued old render publishes authored files through the same handle after the source-first cut', async t => {
-  allowFixtureCapture(t);
-  const current = readFileSync(new URL('./commitGate.mjs', import.meta.url), 'utf8');
-  // Load the prior admission decision in the fixture's committed revision.
-  // Both attempts still execute the actual lock, committed loader and gate.
-  const previous = current.replace("  let scope = 'none';\n  let render = false;",
-    "  let scope = 'full';\n  let render = true;");
-  assert.notEqual(previous, current);
-  const source = 'apps/ui/sources/text/translations/en.ts';
-  const output = 'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts';
-  const { repo, git, base, freeze } = committedToolingFixture(t, {
-    [gatePath]: previous,
-    [source]: 'export const copy = "before";',
-    [output]: 'export const copy = "old projection";',
-    'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts': 'throw new Error("old renderer ran");',
-    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
-  });
-  symlinkSync(new URL('../../node_modules', import.meta.url), join(repo, 'node_modules'), 'junction');
-  const authored = 'export const copy = "authored";';
-  const candidate = freeze(source, authored);
-  const successor = freeze(gatePath, current);
-  const held = [await acquireCommitPreparation({ repo, render: true }), await acquireCommitPreparation({ repo, render: true })];
-  const queued = Promise.withResolvers();
-  let published;
-  const attempts = [];
-  t.mock.method(console, 'error', line => {
-    if (typeof line !== 'string' || !line.startsWith('HAPPIER_COMMIT_PUBLICATION_SEGMENT\t')) return;
-    const event = JSON.parse(line.slice(line.indexOf('\t') + 1));
-    if (event.candidate === candidate && event.segment === 'preparation-queued') queued.resolve(event);
-  });
-  const result = withCommittedCommitGate({ repo, toolingRepo: repo }, (gate, verifyTooling, publication) => {
-    attempts.push(publication);
-    return gate.finalizeFrozenCommit({ repo, ref, candidate, verifyTooling, publication });
-  }).then(value => {
-    published = value;
-    return value;
-  });
+for (const render of [true, false]) {
+  const cut = render ? 'source-first cut' : 'quick capacity increase';
+  test(`a queued packet publishes through the same handle after the ${cut}`, async t => {
+    allowFixtureCapture(t);
+    const toolingPath = render ? gatePath : 'scripts/workspaces/commitWriterLock.mjs';
+    const current = readFileSync(new URL('../../' + toolingPath, import.meta.url), 'utf8');
+    const previous = render
+      ? current.replace("  let scope = 'none';\n  let render = false;", "  let scope = 'full';\n  let render = true;")
+      : current.replace(/^const QUICK_PREPARATIONS = \d+;$/mu, 'const QUICK_PREPARATIONS = 2;');
+    assert.notEqual(previous, current);
+    const source = 'apps/ui/sources/text/translations/en.ts';
+    const output = 'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts';
+    const { repo, git, base, freeze } = committedToolingFixture(t, {
+      [toolingPath]: previous,
+      [source]: 'export const copy = "before";',
+      [output]: 'export const copy = "old projection";',
+      'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts': 'throw new Error("old renderer ran");',
+      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    });
+    symlinkSync(new URL('../../node_modules', import.meta.url), join(repo, 'node_modules'), 'junction');
+    const authored = 'export const copy = "authored";';
+    const candidate = freeze(source, authored);
+    const successor = freeze(toolingPath, current);
+    const held = [await acquireCommitPreparation({ repo, render }), await acquireCommitPreparation({ repo, render })];
+    const queued = Promise.withResolvers();
+    let published;
+    const attempts = [];
+    const checks = [];
+    t.mock.method(console, 'error', line => {
+      if (typeof line !== 'string' || !line.startsWith('HAPPIER_COMMIT_PUBLICATION_SEGMENT\t')) return;
+      const event = JSON.parse(line.slice(line.indexOf('\t') + 1));
+      if (event.candidate !== candidate) return;
+      if (event.segment === 'preparation-queued') queued.resolve(event);
+      if (event.segment === 'replay-check') checks.push(event.check);
+    });
+    const result = withCommittedCommitGate({ repo, toolingRepo: repo }, async (gate, verifyTooling, publication) => {
+      const attempt = { publication, seatAtStart: publication.releasePreparation };
+      attempts.push(attempt);
+      const result = await gate.finalizeFrozenCommit({ repo, ref, candidate, verifyTooling, publication }, () => {
+        attempt.seatAtPublish = publication.releasePreparation;
+      });
+      attempt.seatAtEnd = publication.releasePreparation;
+      attempt.failure = result.gate?.reason?.code;
+      return result;
+    }).then(value => {
+      published = value;
+      return value;
+    });
 
-  try {
-    const first = await Promise.race([queued.promise, result]);
-    assert.equal(first.render, true, JSON.stringify(first));
-    git('update-ref', ref, successor, base);
-    assert.equal(attempts.length, 1);
-    assert.equal(published, undefined);
-    held.shift()();
-    const settled = await result;
-    assert.ok(settled.commit, JSON.stringify(settled));
-    assert.equal(attempts.length, 2);
-    assert.equal(attempts[1], attempts[0], 'the committed loader must retain the original publication object');
-    assert.equal(git('rev-parse', ref + '^'), successor);
-    assert.equal(git('show', ref + ':' + source), authored);
-    assert.equal(git('show', ref + ':' + output), 'export const copy = "old projection";');
-  } finally {
-    held.forEach(release => release());
-    await result;
-  }
-});
+    try {
+      const first = await Promise.race([queued.promise, result]);
+      assert.equal(first.render, render, JSON.stringify(first));
+      git('update-ref', ref, successor, base);
+      assert.equal(attempts.length, 1);
+      assert.equal(published, undefined);
+      held.shift()();
+      const settled = await result;
+      assert.ok(settled.commit, JSON.stringify(settled));
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[1].publication, attempts[0].publication);
+      if (!render) {
+        assert.equal(attempts[0].failure, 'stale_publication_tooling');
+        assert.equal(typeof attempts[0].seatAtEnd, 'function');
+        assert.equal(attempts[1].seatAtStart, attempts[0].seatAtEnd);
+        assert.equal(attempts[1].seatAtPublish, attempts[0].seatAtEnd);
+        assert.equal(attempts[1].seatAtEnd, undefined);
+        assert.deepEqual(checks.filter(check => check === 'syntax'), ['syntax']);
+      }
+      assert.equal(git('rev-parse', ref + '^'), successor);
+      assert.equal(git('show', ref + ':' + source), authored);
+      assert.equal(git('show', ref + ':' + output), 'export const copy = "old projection";');
+    } finally {
+      held.forEach(release => release());
+      await result;
+    }
+  });
+}
 
 test('committed bundled renderer custody cannot execute an unpublished process launcher', {
   skip: process.platform === 'win32',
@@ -1811,10 +1831,8 @@ test('the frozen commit gate carries a patch conflict rank into the corrected ca
 
   // The quick pool is full. A newer packet reaches its head before the
   // author resubmits, and must observe that correction's publication first.
-  const holders = await Promise.all([
-    acquireCommitPreparation({ repo, render: false }),
-    acquireCommitPreparation({ repo, render: false }),
-  ]);
+  const holders = await Promise.all(Array.from({ length: 16 }, () =>
+    acquireCommitPreparation({ repo, render: false })));
   const waiting = Promise.withResolvers();
   const newer = withCommitPreparation({ repo, render: false, onWait: waiting.resolve }, async () => {
     return git('rev-parse', ref);

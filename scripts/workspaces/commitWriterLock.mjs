@@ -15,8 +15,9 @@ import { gitIn } from './commitProducerClosure.mjs';
 
 export const PUBLICATION_LOCK_WAIT_NOTICE_MS = 3000;
 
-const MAX_COMMIT_PREPARATIONS = 4;
-const PREPARATIONS_PER_CLASS = MAX_COMMIT_PREPARATIONS / 2;
+const LEGACY_PREPARATIONS = 4;
+const RENDER_PREPARATIONS = 2;
+const QUICK_PREPARATIONS = 16;
 
 // The two ordinary seats may overlap one scoped borrower and the rolling writer.
 // These observations size parallel work only. They never hold up a publication.
@@ -24,7 +25,7 @@ export function projectionInspectionConcurrency({
   cpus = availableParallelism(), availableBytes = process.availableMemory(),
   readMemory = process.platform === 'linux' ? readLinuxAdmissionMemory : undefined,
 } = {}) {
-  const renders = PREPARATIONS_PER_CLASS + 1 + 1;
+  const renders = RENDER_PREPARATIONS + 1 + 1;
   const cores = Math.max(1, Math.floor(cpus / renders));
   const fallback = Math.min(cores, 2);
   if (!readMemory || !Number.isFinite(availableBytes)) return fallback;
@@ -118,10 +119,11 @@ export async function acquireCommitPreparation({
       isReadinessChange: name => preparationOwner.test(name),
       canGrant() {
         const holders = preparationHolders(dir);
-        // Old render holders may still fill their former seats during a
-        // reload. Count them against renders, leaving both quick seats usable.
-        if (render === undefined) return holders.length < MAX_COMMIT_PREPARATIONS;
-        return holders.filter(name => isQuickPreparation(name) === (render === false)).length < PREPARATIONS_PER_CLASS;
+        // Old render holders still count against render preparations after a reload.
+        if (render === undefined) return holders.length < LEGACY_PREPARATIONS;
+        const quick = render === false;
+        const limit = quick ? QUICK_PREPARATIONS : RENDER_PREPARATIONS;
+        return holders.filter(name => isQuickPreparation(name) === quick).length < limit;
       },
     });
   } catch (error) {
