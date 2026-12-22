@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
+import { PluginManifestV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
 import {
     projectAutomationSessionLifecycleStructuralTrigger,
     type AutomationSessionLifecycleTrigger,
@@ -20,6 +20,7 @@ import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import { reportManagedIntent } from '@/app/machines/managed/managedMutations';
+import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { readSessionPlacementLifecycleReason } from '@/app/session/messages/sessionInputAdmission';
@@ -390,6 +391,27 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         await db.userRelationship.deleteMany();
         await db.machine.deleteMany();
         await db.account.deleteMany();
+    });
+
+    it('drops the plugin declarations of a cloud computer only once its deletion is confirmed', async () => {
+        const accountId = await seedPlainAccount('owner');
+        const guest = await seedInstalledMachine(accountId, 'managed-guest');
+        const surviving = await seedInstalledMachine(accountId, 'surviving-machine');
+        const operations = createPluginAvailabilityOperations();
+        for (const [machine, version] of [[surviving, '2.0.0'], [guest, '1.0.0']] as const) {
+            await operations.claimCollectionWriters({ accountId, publisher: machine, input: { manifest: PluginManifestV2Schema.parse({
+                schemaVersion: 2, id: 'com.example.cloud', version, displayName: 'Cloud', engines: { happier: '^1.0.0' }, contributes: {} }) } });
+        }
+        const read = async () => ({
+            machines: (await operations.readIntent({ accountId, input: { pluginId: 'com.example.cloud' } })).machineDeclarations?.map(entry => entry.machineId).sort(),
+            bodies: await db.accountPluginDeclarationBody.count({ where: { accountId } }),
+        });
+        const { report } = await seedManagedMachineWithSubmittedIntent({ custodianAccountId: accountId,
+            enrolledMachineId: guest.machineId, intent: 'delete' });
+        await reportManagedIntent({ ...report, result: { kind: 'unknown' }, observation: { observedAt: 100, availability: 'present', power: 'stopped' } });
+        expect(await read()).toEqual({ machines: [guest.machineId, surviving.machineId].sort(), bodies: 2 });
+        await reportManagedIntent({ ...report, result: { kind: 'confirmed' }, observation: { observedAt: 200, availability: 'absent' } });
+        expect(await read()).toEqual({ machines: [surviving.machineId], bodies: 1 });
     });
 
     it('drops in-tx Session.findMany scans from 3 to 2 on reportManagedIntent(delete, absent) without poolTransport while closing multi-account publishers, advancing cursors, and isolating non-deleted machines', async () => {

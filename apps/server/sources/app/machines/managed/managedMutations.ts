@@ -1,4 +1,5 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { removeMachinePluginDeclarationsInTx } from '@/app/plugins/availability/machineDeclarationRemoval';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
@@ -678,6 +679,9 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 ? fencedPublishers.publishers : undefined;
             await closeInstalledMachinePublishersInTx(tx, { ...scope, requestId: canonical.requestId,
                 presetPoolSelectionsBySession, ...(publishers !== undefined ? { publishers } : {}) });
+            if (scope.deleted) {
+                await removeMachinePluginDeclarationsInTx(tx, { accountId: readManagedEnrollmentAccountId(row), machineId: scope.machineId });
+            }
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };
