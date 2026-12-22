@@ -80,6 +80,25 @@ describe('machine agent inventory recovery', () => {
         }
     });
 
+    it('says an installed agent is being checked, not "Installed", while its first inventory read is loading (J25)', async () => {
+        const { t } = await import('@/text');
+        // The Machine published Codex as installed; this device has not read its sign-in yet.
+        const codex = projectMachineAgent({ agentId: 'codex', title: 'Codex', installed: true, facts: null,
+            checking: false, stale: false, connectedServices: [], job: null });
+        const view = (status: 'loading' | 'ready') => <MachineAgentsSectionView testID="machine-agents"
+            agents={[codex]} status={status} lastCheckedAt={null} machineName="Workstation"
+            renderMark={() => null} sessionFor={() => null} renderForm={() => null}
+            expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} />;
+        const loading = await renderSettingsView(view('loading'));
+        const statusId = `machine-agents.${buildMachineAgentInventoryKey(codex)}.status`;
+        expect(loading.findByTestId(statusId)).not.toBeNull();
+        expect(loading.getTextContent()).not.toContain(t('machineAgents.signInUnknown'));
+        expect(loading.getTextContent()).toContain(t('machineAgents.checking'));
+        // A settled read that still cannot tell its sign-in keeps the one known fact.
+        const settled = await renderSettingsView(view('ready'));
+        expect(settled.getTextContent()).toContain(t('machineAgents.signInUnknown'));
+    });
+
     it('says once that the machine is offline: its agent rows keep only what they last reported', async () => {
         const { t } = await import('@/text');
         const offline = ['signedIn', 'signedOut', 'unknown'].map((status, index) => projectMachineAgent({

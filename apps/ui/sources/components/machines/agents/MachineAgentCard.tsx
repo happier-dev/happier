@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import type { MachineAgent, MachineAgentSignInSession } from '@/agents/machineAgents/machineAgentTypes';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CardGrid } from '@/components/ui/cardGrid/CardGrid';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
@@ -32,10 +33,12 @@ export const MachineAgentCard = React.memo(function MachineAgentCard(props: Read
     onAction: (action: MachineAgentRowAction) => void;
     onOpen?: () => void;
     canManage?: boolean;
+    /** The Machine's inventory read: an unanswered card is being checked while it loads, not "Installed". */
+    inventoryStatus?: MachineAgentsSnapshot['status'];
     testID: string;
 }>) {
     const { agent, session } = props;
-    const status = resolveMachineAgentStatus(agent, session);
+    const status = resolveMachineAgentStatus(agent, session, props.inventoryStatus);
     const resolvedAction = resolveMachineAgentRowAction(agent, session);
     const action = resolvedAction && canPerformMachineAgentAction(agent, resolvedAction.kind, props.canManage !== false) ? resolvedAction : null;
     return (

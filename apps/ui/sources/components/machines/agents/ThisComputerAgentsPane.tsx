@@ -69,6 +69,7 @@ export const ThisComputerAgentsPane = React.memo(function ThisComputerAgentsPane
                             agent={agent}
                             session={signIns.get(buildMachineAgentInventoryKey(agent)) ?? null}
                             canManage={canManage}
+                            inventoryStatus={inventory.status}
                             mark={<MachineAgentMark agentId={agent.agentId} machineId={props.machineId} serverId={props.serverId} size={22} />}
                             onAction={(action) => onAction(agent, action)}
                         />

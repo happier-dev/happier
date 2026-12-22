@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import type { MachineAgent, MachineAgentSignInSession } from '@/agents/machineAgents/machineAgentTypes';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -34,6 +35,8 @@ export type MachineAgentRowProps = Readonly<{
     canManage?: boolean;
     /** The section already says the machine is offline; the row keeps only what it last reported. */
     machineOfflineSaid?: boolean;
+    /** The Machine's inventory read: an unanswered row is being checked while it loads, not "Installed". */
+    inventoryStatus?: MachineAgentsSnapshot['status'];
     testID: string;
 }>;
 
@@ -44,7 +47,7 @@ export type MachineAgentRowProps = Readonly<{
  */
 export const MachineAgentRow = React.memo(function MachineAgentRow(props: MachineAgentRowProps) {
     const { agent, session, onAction } = props;
-    const status = resolveMachineAgentStatus(agent, session);
+    const status = resolveMachineAgentStatus(agent, session, props.inventoryStatus);
     const resolvedAction = resolveMachineAgentRowAction(agent, session);
     const open = props.expanded === true && props.form != null && props.onExpandedChange !== undefined;
     const action = resolvedAction && (canPerformMachineAgentAction(agent, resolvedAction.kind, props.canManage !== false))

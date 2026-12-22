@@ -80,6 +80,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
             canManage={props.canManage}
             // The section's one offline line says it; rows keep what they last reported.
             machineOfflineSaid={props.status === 'offline'}
+            inventoryStatus={props.status}
         />
     );
     // "No agent here" is a claim about a finished check. Descriptor-only rows (still checking, or the machine could not
