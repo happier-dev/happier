@@ -10,7 +10,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { INSTALL_MARKER, basisTreesRoot, estimateBasisInstallDisk, revisionInstallDir } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, processCensusEnv } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { writeFakeBin } from '../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
 import { resolveRemoteStackStorageDir } from '../../apps/stack/scripts/utils/dev_targets/stack_paths.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
@@ -326,6 +327,19 @@ test('one checkout seed requests focused custody for the exact CLI tree', t => {
   const seed = input([parser], { patch, launcherOptions });
   assert.equal(seed.focusedWorktree, true);
   assert.equal(seed.seedFocusedCheckout, true);
+});
+
+test('an explicit checkout seed batch carries the number of cold sources to one exact admission', async t => {
+  const { parser, input, patch } = cliSourceOnlyFixture(t);
+  const seed = input([parser], { patch, launcherOptions: ['--seed-focused-checkouts=3'] });
+  assert.equal(seed.focusedWorktree, true);
+  assert.equal(seed.seedFocusedCheckout, true);
+  assert.equal(seed.seedFocusedCheckoutCount, 3);
+  assert.equal((await projectExactAdmission({ repoDir: seed.repo, request: seed, phase: 'GREEN' })).seedFocusedCheckoutCount, 3);
+  for (const count of ['0', '-1', '1.5', String(Number.MAX_SAFE_INTEGER)]) {
+    assert.throws(() => input([parser], { patch, launcherOptions: [`--seed-focused-checkouts=${count}`] }),
+      { code: 'exact-tree-invalid-seed-count' });
+  }
 });
 
 test('ordinary literal CLI selection omits native tools only with a submitted source declaration', async t => {
@@ -1199,6 +1213,115 @@ workerTest('a seed refuses missing custody or a borrowed checkout before materia
     assert.match(output, /seed requires exclusive focused custody/u);
     assert.doesNotMatch(output, /checkout=/u);
   }
+});
+
+workerTest('one seed scope validates once and publishes every cold checkout for independent reuse', {
+  skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, async t => {
+  const { once } = await import('node:events');
+  const { claimFocusedWorktree, focusedIdleDirectories, focusedSourceDirectory } = await import(
+    '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs');
+  const { CLI_IN_MEMORY_VITEST_CONFIG, CLI_SOURCE_ONLY_PREPARATION } = await import('../../apps/cli/scripts/vitestPreparation.mjs');
+  const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url);
+  const dependencyOwner = '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+  const { request, remote, ref, repo, env, git, install } = await workerFixture(t, {
+    component: 'apps/cli', changeLayout: false,
+    inputCommand: ['--', 'node', 'vitest.mjs', 'run', 'case.test.mjs', '--config', CLI_IN_MEMORY_VITEST_CONFIG],
+    setupSource(root) {
+      const owner = 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs';
+      mkdirSync(dirname(join(root, owner)), { recursive: true });
+      writeFileSync(join(root, owner), `export * from ${JSON.stringify(new URL('../../' + owner, import.meta.url).href)};`);
+      writeFileSync(join(root, 'apps/cli/package.json'), '{"name":"fixture","type":"module"}');
+      writeFileSync(join(root, 'apps/cli', CLI_IN_MEMORY_VITEST_CONFIG), 'export default { test: { globals: true } };');
+      writeFileSync(join(root, 'apps/cli/vitest.mjs'), `
+        process.argv[1] = ${JSON.stringify(fileURLToPath(vitest))};
+        await import(${JSON.stringify(vitest.href)});
+      `);
+      writeFileSync(join(root, 'apps/cli/case.test.mjs'), `
+        // @happier-test-preparation source
+        import { readFileSync } from 'node:fs';
+        test('validates the authored bytes only once', () => {
+          expect([...readFileSync('value')]).toEqual([0, 255, 16, 13, 10]);
+          console.log('SEED VALIDATED');
+        });
+      `);
+    },
+  });
+  const sandbox = join(repo, 'scratch');
+  mkdirSync(sandbox, { mode: 0o700 });
+  const preload = join(repo, 'private-scratch.mjs');
+  // Only the OS scratch location changes. The worker, Git, dependency lease,
+  // suite and custody census run with their usual owners.
+  writeFileSync(preload, `
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      const result = next(url, context);
+      if (url !== ${JSON.stringify(new URL(dependencyOwner, import.meta.url).href)}) return result;
+      return { ...result, source: String(result.source).replace("dirname(path) === '/var/tmp'",
+        ${JSON.stringify('dirname(path) === ' + JSON.stringify(sandbox))}) };
+    } });
+  `);
+  const fixtureEnv = processCensusEnv(repo, [process.pid], buildNativeAdmissionFixtureEnv(env));
+  const installer = join(repo, 'installed');
+  writeFakeBin({ root: repo, name: 'pnpm', content: `#!/bin/sh
+case " $* " in *" --lockfile-only "*) exit 0 ;; esac
+touch "${installer}"
+exit 1
+` });
+  writeFakeBin({ root: repo, name: 'mktemp', content: `#!/bin/bash
+if [[ "$*" == '-d /var/tmp/hstack-XXXXXX' ]]; then
+  mkdir -m 700 -- "$SEED_SCRATCH" || exit
+  printf '%s\\n' "$SEED_SCRATCH"
+else
+  exec /usr/bin/mktemp "$@"
+fi
+` });
+  const workerRequest = join(repo, 'seed-worker.json');
+  writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true, seedFocusedCheckout: true,
+    seedFocusedCheckoutCount: 3, literalTests: ['case.test.mjs'],
+    cliTestPreparations: { [request.green]: { scope: CLI_SOURCE_ONLY_PREPARATION } } }));
+  const custody = new URL('../../apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh', import.meta.url).pathname;
+  const worker = new URL('./runExactTree.mjs', import.meta.url).pathname;
+  const run = async (label, grant) => {
+    const scratch = join(sandbox, 'hstack-' + label);
+    const child = spawn('systemd-run', ['--user', '--scope', '--quiet', '--slice=happier-critical.slice', 'env',
+      'HAPPIER_REMOTE_EXEC_LIFELINE=1', 'HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1', '/bin/bash',
+      custody, 'run', join(repo, 'remote-exec', label + '.pid'), label,
+      process.execPath, '--import', preload, worker, '--worker', `--ref=${ref}`, '--phase=GREEN'], {
+      env: { ...fixtureEnv, TMPDIR: sandbox, SEED_SCRATCH: scratch, HAPPIER_EXACT_FOCUSED_SEED_COUNT: grant,
+        HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_GIT_WORKER_REPOSITORY: remote, HAPPIER_GIT_WORKER_REQUEST: workerRequest },
+    });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
+    const exited = once(child, 'close');
+    t.after(async () => { child.stdin.end(); await exited; });
+    const [exit] = await exited;
+    assert.equal(existsSync(scratch), false, output);
+    return { exit, output };
+  };
+  const insufficient = await run('seed01', '2');
+  assert.equal(insufficient.exit, 80, insufficient.output);
+  assert.match(insufficient.output, /requires a matching disk reservation/u);
+  assert.doesNotMatch(insufficient.output, /checkout=/u);
+  assert.deepEqual(focusedIdleDirectories(sandbox), []);
+  const batch = await run('seed02', '3');
+  assert.equal(batch.exit, 0, batch.output);
+  assert.equal((batch.output.match(/SEED VALIDATED/gu) ?? []).length, 1, batch.output);
+  assert.match(batch.output, /focused checkout seed retained=3\/3/u);
+  assert.equal(existsSync(installer), false);
+  assert.equal(existsSync(join(install, '.happier-revision-tree.json')), true);
+  const claimed = [];
+  for (let slot = 0; slot < 3; slot++) {
+    const scratch = join(sandbox, `hstack-claim-${slot}`);
+    mkdirSync(scratch, { mode: 0o700 });
+    assert.equal(claimFocusedWorktree(scratch, remote), true, batch.output);
+    const source = focusedSourceDirectory(scratch);
+    assert.equal(git('-C', source, 'rev-parse', 'HEAD^{tree}'), request.green);
+    assert.deepEqual([...readFileSync(join(source, 'apps/cli/value'))], [0, 255, 16, 13, 10]);
+    claimed.push(statSync(source).ino);
+  }
+  assert.equal(new Set(claimed).size, 3);
+  assert.deepEqual(focusedIdleDirectories(sandbox), []);
 });
 
 workerTest('a scoped focused worker reports its validated result through the process exit', async t => {

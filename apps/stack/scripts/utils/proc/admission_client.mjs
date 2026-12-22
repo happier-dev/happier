@@ -14,7 +14,7 @@ import { expandHome, getCanonicalHomeDirFromEnv } from '../paths/canonical_home.
 import { brokerAddress, HOST_ADMISSION_ROOT } from './admission_socket.mjs';
 import { resolveReleasedUserService } from './released_spawn.mjs';
 import { exactTestStartStdio, inheritExactTestStart } from '../dev_targets/exact_test_start.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, VITEST_HEARTBEAT_RUNNER, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, VITEST_HEARTBEAT_RUNNER, focusedCheckoutSeedDiskBytes, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const localBrokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
@@ -440,6 +440,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   // travels in the environment under the packet's historical name.
   const runArrivedAt = admissionArrival(env);
   env = { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(runArrivedAt) };
+  delete env.HAPPIER_EXACT_FOCUSED_SEED_COUNT;
   // Acquire the selected host-global coherence slot jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
   const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
@@ -600,6 +601,16 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const exactCheckout = exactAdmission || legacyRevisionInstall;
     const diskScratch = !scratchRoot && commandScratch && (exactCheckout || effectiveScratch === commandScratch)
       ? commandScratch : undefined;
+    const seedCount = exactAdmission?.seedFocusedCheckoutCount;
+    const seedBytes = seedCount === undefined ? undefined : focusedCheckoutSeedDiskBytes(seedCount);
+    let seedDevice;
+    if (seedCount !== undefined) {
+      if (!seedBytes || !diskScratch || !cacheBaseDir) {
+        throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'checkout seed batch requires measurable command scratch');
+      }
+      seedDevice = String((await stat(diskScratch)).dev);
+      requiredAdditionalBytes = Math.max(requiredAdditionalBytes ?? 0, seedBytes);
+    }
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
@@ -609,7 +620,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ? 'validation' : resolveAdmissionDiskClass(className);
     let revisionInstall;
     let paired = false;
-    if (exactCheckout && diskScratch && cacheBaseDir) {
+    if (exactCheckout && diskScratch && cacheBaseDir && seedCount === undefined) {
       const { basisInstallDiskDemand, estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
       // Keep the ABI-selected identity through READY. Only the broker observes
       // whether this installation is still published alongside the checkout.
@@ -719,6 +730,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             if (requiredAdditionalBytes > 0 && !response.diskReservations?.length) {
               throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker did not reserve the requested disk');
             }
+            if (seedBytes && !response.diskReservations.some(reservation => reservation.device === seedDevice
+              && Number.isSafeInteger(reservation.bytes) && reservation.bytes >= seedBytes)) {
+              throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker did not reserve enough checkout seed space');
+            }
             if (response.backfill) {
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
@@ -766,7 +781,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (response.diskReservations) socket.write(JSON.stringify({
                 kind: 'slot-disk-reservations', reservations: response.diskReservations,
                 ...(diskScratch || scratchRoot || outputRoot ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch, outputRoot,
-                  minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot, revisionInstall } } : {}),
+                  minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot, revisionInstall,
+                  ...(seedBytes ? { requiredAdditionalBytes } : {}) } } : {}),
               }) + '\n');
               if (settleStalledPayload || releaseAddress) {
                 const lines = createInterface({ input: socket });
@@ -865,6 +881,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
             delete acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
             if (response.focusedSourceClaimed === true) acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED = revisionInstall.identity;
+            if (seedBytes) acquiredEnv.HAPPIER_EXACT_FOCUSED_SEED_COUNT = String(seedCount);
             if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
             const workers = selectedWorkers ?? selectedCpuCores;
             if (workers !== undefined && (response.diskParentSlot === undefined || (!modernInherited && selectedWorkers > 0))) {
@@ -1231,6 +1248,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
   const preparationScope = request.cliTestPreparations?.[tree]?.scope;
   return { ...identity, className, projects, judgment, requiredTools,
     ...(request.focusedWorktree === true ? { focusedWorktree: true } : {}),
+    ...(request.seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount: request.seedFocusedCheckoutCount } : {}),
     ...(request.focusedTestTrees?.includes(tree) ? { focusedPair: true } : {}),
     ...(request.revisionInstalls?.[tree] ? { revisionInstall: request.revisionInstalls[tree] } : {}),
     exactPreparationScope: preparationScope === 'host-native' ? preparationScope : undefined,
@@ -1252,6 +1270,7 @@ function exactMemoryOffer(frame, placement, basisInstallDiskDemand) {
   const { className: resourceClass } = admission;
   if (!basisInstallDiskDemand || !process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP
     || capacityOfferId !== attemptId || frame.queueFirst || admission.requiredTools || admission.measureCompilerMemory
+    || admission.seedFocusedCheckoutCount !== undefined
     || !FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) return;
   const floorKiB = resolveHeavyweightMemoryFloorKiB(resourceClass);
   if (!(placement?.unreservedMemoryKiB < floorKiB)) return;
@@ -1274,13 +1293,15 @@ function exactMemoryOffer(frame, placement, basisInstallDiskDemand) {
 
 function readExactAdmission(facts, { className, requiredTools, failureId, capacityWatchId }) {
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
-    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree, focusedSourceRepo } = facts ?? {};
+    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree, focusedSourceRepo, seedFocusedCheckoutCount } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
     || (exactPreparationScope !== undefined && exactPreparationScope !== 'host-native')
     || (capacityOfferId !== undefined && (!capacityWatchId || capacityOfferId !== failureId))
     || (focusedWorktree !== undefined && focusedWorktree !== true)
+    || (seedFocusedCheckoutCount !== undefined && (!focusedCheckoutSeedDiskBytes(seedFocusedCheckoutCount)
+      || focusedWorktree !== true || focusedSourceRepo !== undefined || pairedJudgmentTreeId !== undefined))
     || (focusedSourceRepo !== undefined && (typeof focusedSourceRepo !== 'string' || !focusedSourceRepo
       || isAbsolute(focusedSourceRepo) || focusedSourceRepo.split('/').includes('..')))
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
@@ -1295,6 +1316,7 @@ function readExactAdmission(facts, { className, requiredTools, failureId, capaci
     ...(facts.revisionInstall ? { revisionInstall: facts.revisionInstall } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
     ...(focusedWorktree === true ? { focusedWorktree } : {}),
+    ...(seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount } : {}),
     ...(focusedSourceRepo ? { focusedSourceRepo } : {}),
     pairedJudgmentTreeId,
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };

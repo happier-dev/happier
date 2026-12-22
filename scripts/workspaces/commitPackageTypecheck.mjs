@@ -2776,7 +2776,8 @@ export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(i
     if (!sourceOnly) return { code: 'exact-tree-test-not-run' };
     // A seed must never be downgraded to ordinary reuse by an older runner.
     toolingTree = gitAt(toolingRoot)(['rev-parse', 'HEAD^{tree}']).trim();
-    if (!readBlobs(toolingRoot, [`${toolingTree}:scripts/testing/runExactTree.mjs`])[0]?.includes('request.seedFocusedCheckout')) {
+    const seedSupport = request.seedFocusedCheckoutCount === undefined ? 'request.seedFocusedCheckout' : 'request.seedFocusedCheckoutCount';
+    if (!readBlobs(toolingRoot, [`${toolingTree}:scripts/testing/runExactTree.mjs`])[0]?.includes(seedSupport)) {
       return { code: 'stale-launcher' };
     }
   }

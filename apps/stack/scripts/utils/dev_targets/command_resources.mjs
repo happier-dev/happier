@@ -267,6 +267,12 @@ export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes 
   return requiredAdditionalBytes;
 }
 
+export function focusedCheckoutSeedDiskBytes(count) {
+  if (!Number.isSafeInteger(count) || count < 1) return;
+  const bytes = count * workerDiskAdditionalBytes('validation');
+  if (Number.isSafeInteger(bytes)) return bytes;
+}
+
 export function requiresAdmissionDiskWrite(commandClass, requiredAdditionalBytes, resourceClass) {
   const diskClass = resolveAdmissionDiskClass(commandClass);
   return diskClass === 'dependency-install' || diskClass === 'source-replica'

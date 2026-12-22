@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
+import { focusedCheckoutSeedDiskBytes } from './command_resources.mjs';
 
 const sourceName = 'focused-source';
 const scopeName = `${sourceName}.scope`;
@@ -14,6 +15,7 @@ const missingOrOccupied = error => ['ENOENT', 'EEXIST', 'ENOTEMPTY', 'EXDEV'].in
 export const focusedSourceDirectory = scratch => join(scratch, sourceName);
 export const focusedSourceScopeFile = scratch => join(scratch, scopeName);
 export const focusedSourceIndexFile = scratch => join(scratch, indexName);
+export const focusedSourceSeedSlot = (scratch, slot) => slot === 0 ? scratch : join(scratch, `focused-seed-${slot}`);
 // The previous historical sweeper recognizes broad happier-/hstack- names
 // as whole-job directories. Keep the shared container outside those prefixes.
 export const focusedIdlePoolDirectory = (parent, uid = process.getuid?.()) => linux ? join(parent, `focused-checkouts-${uid}`) : null;
@@ -78,11 +80,11 @@ export function claimFocusedWorktree(scratch, repo) {
   return false;
 }
 
-function returnFocusedWorktree(scratch) {
+function returnFocusedWorktree(scratch, parent = dirname(scratch)) {
   const source = focusedSourceDirectory(scratch);
   if (!isOwnedDirectory(source) || !isOwnedDirectory(join(source, '.git'))) return false;
   try {
-    const pool = focusedIdlePoolDirectory(dirname(scratch));
+    const pool = focusedIdlePoolDirectory(parent);
     try { mkdirSync(pool, { mode: 0o700 }); }
     catch (error) { if (error.code !== 'EEXIST') throw error; }
     if (!isOwnedDirectory(pool, true)) return false;
@@ -99,14 +101,32 @@ function returnFocusedWorktree(scratch) {
 export function publishFocusedWorktree(scratch, scope) {
   if (!linux || !/^happier-jobs-\d+-\d+\.scope$/u.test(scope ?? '')) return false;
   const scopeFile = focusedSourceScopeFile(scratch);
+  if (!isOwnedFile(scopeFile)) return false;
+  const [recordedScope, seedCount, ...extra] = readFileSync(scopeFile, 'utf8').trim().split('\n');
+  if (recordedScope !== scope || extra.length) return false;
+  if (seedCount === undefined) return publishFocusedSlot(scratch, dirname(scratch));
+  const count = Number(seedCount);
+  if (!/^\d+$/u.test(seedCount) || !focusedCheckoutSeedDiskBytes(count)) return false;
+  let retained = 0;
+  for (let slot = 0; slot < count; slot++) {
+    try {
+      if (publishFocusedSlot(focusedSourceSeedSlot(scratch, slot), dirname(scratch))) retained++;
+    } catch (error) {
+      console.error(`[preferred-execution] focused checkout publication unavailable (${error.code ?? error.name})`);
+    }
+  }
+  console.error(`[exact-tree] focused checkout seed retained=${retained}/${count}`);
+  return retained > 0;
+}
+
+function publishFocusedSlot(scratch, parent) {
   const indexFile = focusedSourceIndexFile(scratch);
   const source = focusedSourceDirectory(scratch);
   const gitDir = join(source, '.git');
   try {
-    if (!isOwnedFile(scopeFile) || !isOwnedFile(indexFile) || !isOwnedDirectory(source) || !isOwnedDirectory(gitDir)) return false;
-    if (readFileSync(scopeFile, 'utf8').trim() !== scope) return false;
+    if (!isOwnedDirectory(scratch, true) || !isOwnedFile(indexFile) || !isOwnedDirectory(source) || !isOwnedDirectory(gitDir)) return false;
     renameSync(indexFile, join(gitDir, 'index'));
-    return returnFocusedWorktree(scratch);
+    return returnFocusedWorktree(scratch, parent);
   } catch (error) {
     if (!missingOrOccupied(error)) throw error;
     return false;

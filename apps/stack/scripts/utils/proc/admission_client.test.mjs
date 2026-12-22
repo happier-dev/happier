@@ -1737,6 +1737,48 @@ test('an exact grant carries two judgments only for the published dependency bas
   assert.match(warm.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:fixture:\d+:pair$/mu);
 });
 
+test('a checkout seed batch starts only when its scratch filesystem receives the full reservation', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { focusedCheckoutSeedDiskBytes } = await import('../dev_targets/command_resources.mjs');
+  const { stat } = await import('node:fs/promises');
+  const fixture = await restartFixture(t);
+  const scratch = fixture.path('seed-scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const device = String((await stat(scratch)).dev);
+  const bytes = focusedCheckoutSeedDiskBytes(3);
+  const acquired = [];
+  const retainedBroker = createServer(socket => {
+    createInterface({ input: socket }).on('line', line => {
+      const request = JSON.parse(line);
+      if (request.kind === 'acquire') {
+        acquired.push(request);
+        const diskReservations = [{ device, bytes: acquired.length === 1 ? bytes - 1 : bytes }];
+        socket.write(JSON.stringify({ kind: 'reserved', floorKiB: request.floorKiB,
+          slotAddress: fixture.path('seed-slot'), diskReservations }) + '\n');
+      } else if (request.kind === 'ready') {
+        socket.write(JSON.stringify({ kind: 'admitted', slotId: 'seed-slot', admittedAt: Date.now() }) + '\n');
+      }
+    });
+  });
+  retainedBroker.listen(brokerAddress(fixture.native.admissionRoot));
+  await once(retainedBroker, 'listening');
+  t.after(() => new Promise(resolve => retainedBroker.close(resolve)));
+  const request = { green: 'b'.repeat(40), command: ['pnpm', 'exec', 'vitest', 'run', 'one.test.ts'],
+    tests: ['one.test.ts'], component: 'apps/cli', resourceClass: 'focused-validation-cli', focusedWorktree: true };
+  const projected = await admissionClient.projectExactAdmission({ repoDir: fixture.root, request, phase: 'GREEN' });
+  const launch = () => fixture.start("process.exit(process.env.HAPPIER_EXACT_FOCUSED_SEED_COUNT === '3' ? 42 : 43)", [
+    '--no-wait', `--exact-admission=${JSON.stringify({ ...projected, seedFocusedCheckoutCount: 3 })}`,
+  ], { className: request.resourceClass, env: { HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
+    HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.root } });
+  const underfunded = launch();
+  assert.notDeepEqual(await underfunded.closed, [42, null], underfunded.stderr());
+  assert.match(underfunded.stderr(), /HSTACK_DISK_UNAVAILABLE/u);
+  const fullyFunded = launch();
+  assert.deepEqual(await fullyFunded.closed, [42, null], fullyFunded.stderr());
+  assert.deepEqual(acquired.map(row => row.requiredAdditionalBytes), [bytes, bytes]);
+});
+
 test('a scoped carrier preserves pair grants and forwards test starts from the admitted control pipe', {
   skip: process.platform !== 'linux', timeout: 90_000,
 }, async t => {

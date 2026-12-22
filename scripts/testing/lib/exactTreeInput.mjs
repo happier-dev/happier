@@ -5,7 +5,7 @@ import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { admissionArrival } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
-import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { FOCUSED_TEST_ADMISSION_CLASSES, focusedCheckoutSeedDiskBytes } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { selectsDefaultCompilerTest, sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { CLI_IN_MEMORY_VITEST_CONFIG, CLI_SOURCE_ONLY_PREPARATION, CLI_SOURCE_ONLY_TESTS_ENV, isCliSourceOnlyTestPath } from '../../../apps/cli/scripts/vitestPreparation.mjs';
 import { authoredTestPreparation, nativeTestRequiredToolsDeclaration } from '../../../apps/stack/scripts/utils/fs/nativeTestInputs.mjs';
@@ -84,6 +84,7 @@ const options = {
   'required-tools': { type: 'string', multiple: true, default: [] },
   'queue-first': { type: 'boolean' },
   'seed-focused-checkout': { type: 'boolean' },
+  'seed-focused-checkouts': { type: 'string' },
   'server-source': { type: 'boolean' },
   'measure-cli-compiler-memory': { type: 'boolean' },
   patch: { type: 'string', multiple: true, default: [] },
@@ -269,6 +270,13 @@ function exactGitAt(folder, env = exactGitEnv()) {
 export function prepareExactTreeInput(cwd, argv) {
   const separator = argv.indexOf('--');
   const { values, tokens } = parseArgs({ options, tokens: true, args: separator < 0 ? argv : argv.slice(0, separator) });
+  const seedCount = values['seed-focused-checkouts'];
+  const seedFocusedCheckoutCount = seedCount === undefined ? undefined : Number(seedCount);
+  if (seedCount !== undefined && (!/^\d+$/u.test(seedCount) || !focusedCheckoutSeedDiskBytes(seedFocusedCheckoutCount)
+    || values['seed-focused-checkout'])) {
+    throw Object.assign(new Error('Provide one seed option with a positive checkout count that can be reserved'),
+      { code: 'exact-tree-invalid-seed-count' });
+  }
   const command = separator < 0 ? [] : argv.slice(separator + 1);
   const declaredTools = values['required-tools'].flatMap(parseRequiredToolsDeclaration);
   const named = values.test;
@@ -439,7 +447,8 @@ export function prepareExactTreeInput(cwd, argv) {
     ...(placement.preparationScope ? { preparationScope: placement.preparationScope } : {}),
     ...(values['server-source'] ? { serverSource: true } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),
-    ...(values['seed-focused-checkout'] ? { focusedWorktree: true, seedFocusedCheckout: true } : {}),
+    ...(seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount } : {}),
+    ...(values['seed-focused-checkout'] || seedFocusedCheckoutCount !== undefined ? { focusedWorktree: true, seedFocusedCheckout: true } : {}),
     ...(measureCliCompilerMemory ? { measureCliCompilerMemory: true } : {}),
     ...(expectedRedErrors.length ? { expectedRedErrors } : {}),
     ...(baseline ? { baseline } : {}),

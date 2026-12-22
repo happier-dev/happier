@@ -2866,6 +2866,14 @@ for `reused=false`, a passing test and a distinct retained checkout after
 scope cleanup. Measure its allocated space before adding another. Normal
 disk reclamation can retire idle checkouts under pressure.
 
+Use `--seed-focused-checkouts=<count>` in place of `--seed-focused-checkout`
+when one worker needs several source checkouts. The worker takes one writer
+grant for the measured validation checkout allowance multiplied by the count,
+subject to its current disk floor and reservations. The selected CLI test runs
+once using a compatible published install. Completed scope cleanup reports how
+many distinct checkouts it returned to the shared UI and CLI pool. Later jobs
+prepare their own UI assets or other test prerequisites under normal admission.
+
 New scoped exact requests use the v16 controller on the coordinating checkout.
 It uses the worker broker's offer order when the worker publishes one. For an
 ordinary CLI request eligible for source-only preparation with a published

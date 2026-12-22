@@ -1,14 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, existsSync, rmSync, watch, writeFileSync } from 'node:fs';
-import { copyFile, mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { readJsonIfExists } from '../../apps/stack/scripts/utils/fs/json.mjs';
-import { focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
+import { focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, focusedSourceSeedSlot } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
 import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPreparation.mjs';
 import { readOwnJobScopeMemoryMax } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
@@ -323,8 +323,16 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   const expectedInstallIdentity = process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
   const focusedSourceClaimed = Boolean(expectedInstallIdentity);
   delete process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
+  const seedCount = request.seedFocusedCheckoutCount;
+  const seedGrant = process.env.HAPPIER_EXACT_FOCUSED_SEED_COUNT;
+  delete process.env.HAPPIER_EXACT_FOCUSED_SEED_COUNT;
+  const sourceOnly = admittedPreparationScope === CLI_SOURCE_ONLY_PREPARATION;
   if (request.seedFocusedCheckout && (!focusedScope || focusedSourceClaimed)) {
     throw Object.assign(new Error('A checkout seed requires exclusive focused custody with its own writer'),
+      { code: 'HSTACK_DISK_UNAVAILABLE' });
+  }
+  if (seedCount !== undefined && (!request.seedFocusedCheckout || !sourceOnly || seedGrant !== String(seedCount))) {
+    throw Object.assign(new Error('A checkout seed batch requires a matching disk reservation for source-only preparation'),
       { code: 'HSTACK_DISK_UNAVAILABLE' });
   }
   if (focusedSourceClaimed && !focusedScope) throw Object.assign(new Error('Claimed checkout requires focused job custody'),
@@ -351,14 +359,16 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         // can stage changes or update its index with locally converted bytes.
         await copyFile(join(source, '.git', 'index'), focusedSourceIndexFile(scratch), constants.COPYFILE_EXCL);
         canRetainSource = true;
-      } catch (error) { console.error(`[exact-tree] could not save focused checkout index (${error.code ?? error.name})`); }
+      } catch (error) {
+        if (seedCount !== undefined) throw error;
+        console.error(`[exact-tree] could not save focused checkout index (${error.code ?? error.name})`);
+      }
     }
-    const sourceOnly = admittedPreparationScope === CLI_SOURCE_ONLY_PREPARATION;
     const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native', request.literalTests);
     const unitFiles = sourceOnly ? request.literalTests
       : flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration ? tests : undefined;
     const failures = await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      prepared: focusedSourceClaimed, expectedInstallIdentity,
+      prepared: focusedSourceClaimed || seedCount !== undefined, expectedInstallIdentity,
       serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, reuseWorkerClients: scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
@@ -406,7 +416,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         // A paired grant still needs its writer and setup allowance for GREEN.
         if (pairedRed) {
           delete env.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
-        } else if (env.HAPPIER_ADMISSION_DISK_SLOT) {
+        } else if (seedCount === undefined && env.HAPPIER_ADMISSION_DISK_SLOT) {
           const { argv } = readExactTreeCommand(command);
           if (isDirectVitestCommand(argv, cwd)) {
             await handOffPreparedVitestWriter(env, argv, { repoDir: source, componentRelativeDir: component });
@@ -445,16 +455,29 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         throw error;
       }
     });
+    if (seedCount !== undefined) {
+      for (let slot = 1; slot < seedCount; slot++) {
+        signal.throwIfAborted();
+        await assertWorkerDisk(scratch);
+        const slotScratch = focusedSourceSeedSlot(scratch, slot);
+        await mkdir(slotScratch, { mode: 0o700 });
+        const state = focusedSourceDirectory(slotScratch);
+        await prepareExactGateWorktree({ repo: repository, state, ref: revision, tree, signal });
+        await copyFile(join(state, '.git', 'index'), focusedSourceIndexFile(slotScratch), constants.COPYFILE_EXCL);
+      }
+      signal.throwIfAborted();
+      await writeFile(focusedSourceScopeFile(scratch), `${focusedScope}\n${seedCount}\n`, { flag: 'wx', mode: 0o600 });
+    }
     completedTest = true;
     return failures;
   } catch (error) {
-    completedTest = error.code === 'exact-tree-test-assertion-failure';
+    completedTest = seedCount === undefined && error.code === 'exact-tree-test-assertion-failure';
     throw error;
   } finally {
     const cleanupStarted = performance.now();
     try {
       if (canRetainSource && completedTest && !signal.aborted) {
-        await writeFile(focusedSourceScopeFile(scratch), `${focusedScope}\n`, { flag: 'wx', mode: 0o600 });
+        if (seedCount === undefined) await writeFile(focusedSourceScopeFile(scratch), `${focusedScope}\n`, { flag: 'wx', mode: 0o600 });
       } else {
         removeOwnedDirectorySync(source);
       }
@@ -711,7 +734,8 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
     const launcherArgs = separator === -1 ? argv : argv.slice(0, separator);
     if (!['--worker', '--admitted'].includes(argv[0]) && launcherArgs.includes('--help')) {
       console.log('Usage: node scripts/testing/runExactTree.mjs [--repo <checkout>] --base <revision> --component <path> '
-        + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] [--expect-red-error <json>] [--seed-focused-checkout] '
+        + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] [--expect-red-error <json>] '
+        + '[--seed-focused-checkout | --seed-focused-checkouts <count>] '
         + '(--test <file>... | -- <command> [args...])');
       console.log('       node scripts/testing/runExactTree.mjs [--repo <checkout>] --base <revision> --component apps/cli '
         + '--windows-target <name> [--patch <patch>] -- <command> [args...]');
