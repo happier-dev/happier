@@ -1806,9 +1806,10 @@ class AuthModule {
         });
     }
 
-    async createRefreshAccessTokenInTx(tx: Tx, userId: string, signInId: string, context: RefreshCredentialMintContext): Promise<string> {
+    async createRefreshAccessTokenInTx(tx: Tx, userId: string, signInId: string, context: RefreshCredentialMintContext,
+        rotatedSignIn?: Readonly<{ id: string; accountId: string; kind: string }>): Promise<string> {
         return (await this.createTokenInternalInTx(tx, userId, context.extras, {
-            signIn: { existing: signInId }, kind: context.provenance.kind, authority: context.provenance.authority,
+            signIn: { existing: signInId, record: rotatedSignIn }, kind: context.provenance.kind, authority: context.provenance.authority,
             ...(context.provenance.v === 2 ? { authenticationEvidence: context.provenance.evidence } : {}),
         }, 24 * 60 * 60)).token;
     }

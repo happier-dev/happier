@@ -88,7 +88,7 @@ export function registerRefreshCredentialRoute(app: Fastify): void {
         const result = await inTx(async tx => {
             const renewal = await renewRefreshCredentialInTx(tx, request.body.refreshCredential, new Date());
             if (renewal.status !== 'rotated' && renewal.status !== 'grace') return renewal;
-            const token = await auth.createRefreshAccessTokenInTx(tx, renewal.accountId, renewal.signInId, renewal.context);
+            const token = await auth.createRefreshAccessTokenInTx(tx, renewal.accountId, renewal.signInId, renewal.context, renewal.rotatedSignIn);
             return { status: 'renewed' as const, token, refreshCredential: renewal.credential };
         });
         if (result.status === 'revoked') eventRouter.disconnectSignInSockets(result.accountId, result.signInId);

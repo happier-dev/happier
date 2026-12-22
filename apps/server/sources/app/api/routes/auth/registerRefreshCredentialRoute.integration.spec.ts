@@ -5,6 +5,7 @@ import { decodeJwt } from 'jose';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -98,9 +99,21 @@ describe('refresh credential route', () => {
         app.setSerializerCompiler(serializerCompiler);
         registerRefreshCredentialRoute(app);
         try {
-            const response = await app.inject({ method: 'POST', url: ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
+            const signInId = parseRefreshCredential(issued.refreshCredential)!.signInId;
+            await db.accountSignIn.update({ where: { id: signInId }, data: {
+                refreshCredentialSwappedAt: new Date(Date.now() - 61_000),
+            } });
+            const requests: string[] = [];
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.model === 'AccountSignIn') requests.push(request.action);
+            } });
+            const renew = () => app.inject({ method: 'POST', url: ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
                 payload: { refreshCredential: issued.refreshCredential } });
+            let response: Awaited<ReturnType<typeof renew>>;
+            try { response = await renew(); }
+            finally { stop(); }
             expect(response.statusCode, response.body).toBe(200);
+            expect(requests).toEqual(['findUnique', 'updateMany']);
             expect(await auth.verifyToken(response.json().token)).toMatchObject({ userId: account.id, authTokenKind: 'account' });
         } finally {
             await app.close();
