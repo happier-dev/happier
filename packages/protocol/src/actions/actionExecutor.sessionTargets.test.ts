@@ -387,24 +387,28 @@ describe('SessionTarget at the Actions front door', () => {
     expect(inventoryReads).toBe(0);
   });
 
-  it.each(['agent', 'mcp', 'plugin'] as const)('admits a %s selector Goal write to one proved led child without widening exact writes or the subtree', async surface => {
+  it.each(['agent', 'mcp', 'plugin'] as const)('admits a %s selector Goal write to one proved led child and preserves the caller\'s scope', async surface => {
     const h = harness();
     h.setWorkers(['a']);
     const effects: string[] = [];
+    const requesterAccountId = 'goal-requester';
+    const foreignSessionId = 'another-account-session';
+    // The Goal transport is the authenticated Home boundary for an exact write.
+    const mutateGoal: NonNullable<ActionExecutorDeps['sessionGoalSet']> = async ({ sessionId, context }) => {
+      expect(context?.runtimeAccountId).toBe(requesterAccountId);
+      if (sessionId === foreignSessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      effects.push(sessionId);
+      return { workState: null, metadata: {} };
+    };
     const executor = createActionExecutor({ ...h.deps,
       workflowAction: createEmptyWorkflowActionHost({ sessionRead: h.deps.sessionRead }),
-      sessionGoalSet: async ({ sessionId }: { sessionId: string }) => {
-        effects.push(sessionId);
-        return { workState: null, metadata: {} };
-      },
-      sessionGoalClear: async ({ sessionId }: { sessionId: string }) => {
-        effects.push(sessionId);
-        return { workState: null, metadata: {} };
-      },
-    } as unknown as ActionExecutorDeps);
+      sessionGoalSet: mutateGoal,
+      sessionGoalClear: mutateGoal,
+    });
     const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
     const restricted: ActionExecutorContext = { ...context, surface, authority: 'account_automation',
-      callerPermissionMode: 'default', sessionListAccess: 'led_subtree', actionCaller: caller,
+      callerPermissionMode: 'default', actionCaller: caller, runtimeAccountId: requesterAccountId,
+      ...(surface === 'agent' ? {} : { sessionListAccess: 'led_subtree' }),
       sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
       agentStartContext: { caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
         ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
@@ -425,13 +429,22 @@ describe('SessionTarget at the Actions front door', () => {
       const result = await executor.execute(actionId, { sessionId: { selector: 'self', of: 'a' }, ...mutation }, restricted);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     }
+    const exactGoalResult = surface === 'agent'
+      ? { ok: true }
+      : { ok: false, details: { cause: 'action_scope_restricted' } };
     expect(await executor.execute('session.goal.set', { sessionId: 'a', objective: 'Exact child' }, restricted))
-      .toMatchObject({ ok: false, details: { cause: 'action_scope_restricted' } });
+      .toMatchObject(exactGoalResult);
+    if (surface === 'agent') {
+      expect(await executor.execute('session.goal.set', {
+        sessionId: foreignSessionId, objective: 'Foreign Goal', resumeInactiveWithInitialGoal: false,
+      }, restricted)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    }
     expect(await executor.execute('session.goal.set', {
       sessionId: { selector: 'self', of: 'unrelated' }, objective: 'Outside subtree',
     }, restricted)).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
-    expect(await executor.execute('session.goal.clear', { sessionId: 'a' }, restricted))
-      .toMatchObject({ ok: false, details: { cause: 'action_scope_restricted' } });
+    const exactClearContext = surface === 'agent' ? { ...restricted, bypassApprovals: true } : restricted;
+    expect(await executor.execute('session.goal.clear', { sessionId: 'a' }, exactClearContext))
+      .toMatchObject(exactGoalResult);
     expect(await executor.execute('session.goal.clear', {
       sessionId: { selector: 'self', of: 'unrelated' },
     }, restricted)).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
@@ -450,7 +463,7 @@ describe('SessionTarget at the Actions front door', () => {
     if (prepared.kind !== 'ready') throw new Error('Expected prepared selector Goal');
     h.setWorkers([]);
     expect(await prepared.invocation.run()).toMatchObject({ ok: false, errorCode: 'subtree_denied' });
-    expect(effects).toEqual(['a', 'a', 'a', 'a']);
+    expect(effects).toEqual(surface === 'agent' ? ['a', 'a', 'a', 'a', 'a', 'a'] : ['a', 'a', 'a', 'a']);
   });
 
   it('binds restricted selector roots to the proved caller before enumerating workers', async () => {

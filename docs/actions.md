@@ -6477,8 +6477,9 @@ while custody stays with that Account.
 An Agent can answer permission prompts, set the permission mode, and change the
 approval reviewer only for its current Session.
 Workflow Review retains its admitted Review corpus. External MCP and plugin
-surfaces retain their host-declared corpus. In 0.3 development, a restricted
-`current_session` host can also
+surfaces retain their host-declared corpus when the host also identifies a Session
+caller. The credentialed Agent host uses Home access without declaring a local
+Session corpus. In 0.3 development, a restricted `current_session` host can also
 read its own managed subtree when the Home proves current runtime authority and
 filters membership through ordinary access. SessionTarget previews and read
 admission consume that same paged Under-self proof; an unavailable proof never

@@ -1022,7 +1022,10 @@ function createHappierMcpToolRuntime(
   const actionToolBridge = createActionToolExecutorBridge({
     prepareContributedToolInputAtExecution: true,
     executor,
-    resolveSessionListAccess: () => credentials ? 'led_subtree' : 'current_session',
+    resolveSessionListAccess: () => {
+      if (!credentials) return 'current_session';
+      return toolSurface === 'voice' ? 'led_subtree' : undefined;
+    },
     isActionEnabled,
     surface: toolSurface,
     actionsSettings: readActionsSettings(),

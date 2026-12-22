@@ -1977,7 +1977,7 @@ describe('createActionExecutor (session control)', () => {
     const caller = AgentStartSessionCallerV1Schema.parse({ kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 });
     const context: ActionExecutorContext = {
       surface: 'agent', defaultSessionId: 'parent', serverId: 'home-a',
-      authority: 'account_automation', actionCaller: caller, sessionListAccess: 'led_subtree',
+      authority: 'account_automation', actionCaller: caller,
       agentStartContext: { caller, baseline: { machineId: 'machine', directory: '/repo' }, roles: {},
         ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
     };
