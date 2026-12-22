@@ -171,8 +171,11 @@ than becoming an announcing notice.
 Permission requests in Session chat and Triage share
 [`HappierApprovalPromptChrome`](../packages/plugin-ui/src/presentation/interaction/ApprovalPromptChrome.tsx).
 The host adapter and public `ApprovalPrompt` bind their themes; callers retain
-preview facts, answer controls, admission and decision lifecycle. Presentation
-does not acquire permission authority.
+preview facts, answer controls, admission and decision lifecycle. A bounded card
+keeps its first measured fact visible. Custom facts without a reported first row
+keep a scroll window up to the platform's interactive target height, capped by
+the facts' actual content height. Presentation does not acquire permission
+authority.
 
 Status labels share `HappierBadge`: core's `StatusPill` and public Plugin UI `Badge` read the theme's `state.<status>.textForeground` role for words and counts, including plain and outlined labels. Inline status words and Work status words use the same text roles. Markers and icons retain `state.<status>.foreground` and its 3:1 non-text contrast guidance; text roles retain 4.5:1 guidance. The active state also has an independent text role for selected labels and counts. The public theme snapshot projects text roles as optional `statusText`, so older snapshots and explicit single-hue Work themes keep their existing colour. Default light/dark text is AA on the tinted status surfaces. Appearance profiles remain unclamped: an existing foreground override also supplies the text ink unless the profile explicitly overrides the text role, and explicit component foregrounds remain exact. These roles describe unreleased 0.3 source.
 

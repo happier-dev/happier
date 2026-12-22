@@ -126,6 +126,29 @@ describe('HappierApprovalPromptChrome', () => {
     } finally { mounted.unmount(); }
   });
 
+  it('reserves a usable scroll window for a bounded card with custom input facts', () => {
+    const heights: Array<Readonly<{ natural: number; minimum: number }>> = [];
+    const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" maxHeight={136}
+      onMeasure={(value) => heights.push(value)} renderFactsEdgeFade={() => null} footer={<View testID="decision" />}>
+      <View testID="custom-input-facts" />
+    </HappierApprovalPromptChrome>);
+    try {
+      type LayoutNode = HTMLElement & { __reactLayoutHandler?: (event: unknown) => void };
+      const report = (node: LayoutNode, height: number) => {
+        act(() => node.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }));
+      };
+      const node = (id: string) => view.container.querySelector<LayoutNode>(`[data-testid="${id}"]`)!;
+      report(node('card-head'), 72);
+      report(node('card-decision'), 52);
+      const facts = node('card-facts').firstElementChild as LayoutNode;
+      report(facts, 230);
+      expect(heights.at(-1)?.minimum).toBeGreaterThan(136);
+      expect(heights.at(-1)?.minimum).toBeLessThan(heights.at(-1)!.natural);
+      report(facts, 12);
+      expect(heights.at(-1)?.minimum).toBe(heights.at(-1)?.natural);
+    } finally { view.unmount(); }
+  });
+
   it('fades bounded facts at the edge that hides more, and only when real facts are hidden', () => {
     const at = (offset: number) => resolveHappierApprovalFactsEdges({ viewport: 120, content: 300, offset, threshold: 8 });
     expect(at(0)).toEqual({ top: false, bottom: true });

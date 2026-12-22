@@ -2,6 +2,7 @@ import { Children, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { ScrollView, View } from 'react-native';
 
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchTargetSize } from '../../environment/interactiveTarget.js';
 import type { HappierUiTypography } from '../../environment/types.js';
 import { resolveHappierTextStepStyle } from '../layout/pageText.js';
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
@@ -161,8 +162,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   const factsClipped = pinned && factsContent - factsViewport > step;
   // With a fade the hidden facts say so themselves; the hairline marks the cut only when there is none.
   const factsRuled = factsClipped && !renderFade;
-  // A bounded card never gets shorter than its head and its decision: when the bound is tighter (several
-  // requests share a tray), the card keeps both whole and its host scrolls between cards instead.
+  // When the tray has less than a card's minimum, its host scrolls between cards.
   const [headHeight, setHeadHeight] = useState(0);
   // The decision's own content is what gets measured: a host reports a layout only when an element's content
   // changes, so measuring the padded, hairlined wrapper would miss the pad and rule the clipped state adds
@@ -173,8 +173,12 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // card takes keeps it in view between its head and its decision. Further facts scroll beneath it.
   const [firstFactBottom, setFirstFactBottom] = useState(0);
   const reportFirstFact = useCallback((bottomPx: number) => setFirstFactBottom((current) => current === bottomPx ? current : bottomPx), []);
-  const firstFactHeight = firstFactBottom > 0 && factsContent > 0 ? Math.min(firstFactBottom, factsContent) : firstFactBottom;
-  const boundedMinHeight = headHeight + firstFactHeight + decisionHeight;
+  // Custom facts have no reported first row. Keep a window that can scroll to one usable control.
+  const targetHeight = useHappierTouchTargetSize() ?? HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
+  const minimumFactsHeight = factsContent > 0
+    ? Math.min(factsContent, firstFactBottom || targetHeight)
+    : firstFactBottom;
+  const boundedMinHeight = headHeight + minimumFactsHeight + decisionHeight;
   const onMeasure = props.onMeasure;
   const naturalHeight = bounded && headHeight > 0 ? headHeight + decisionHeight + factsContent : 0;
   useEffect(() => {
