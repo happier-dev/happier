@@ -79,7 +79,7 @@ describe('mounted caller admission through the real contributed Action RPC', () 
         } finally { await fixture.dispose(); }
     });
 
-    it('keeps a reviewed mounted reschedule and its Workflow trigger on the same slot', async () => {
+    it('keeps a reviewed Account-mounted reschedule and its Workflow trigger on the same slot', async () => {
         const pluginId = 'acme.schedule';
         const machineId = 'schedule-machine';
         const localId = 'update';
@@ -165,16 +165,23 @@ describe('mounted caller admission through the real contributed Action RPC', () 
             });
             const execute = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
             if (!execute) throw new Error('Expected mounted Action RPC');
-            const invoke = (callerAuthority: 'present_user' | 'account_automation', confirmed: boolean) => execute({
-                machineId, qualifiedActionId: `${pluginId}/${localId}`, expectedContributorOccurrenceId: occurrenceId,
+            const invoke = (callerAuthority: 'present_user' | 'account_automation', confirmed: boolean,
+                { targetOccurrence = occurrenceId, mountedContribution = 'queue' } = {}) => execute({
+                machineId, qualifiedActionId: `${pluginId}/${localId}`, expectedContributorOccurrenceId: targetOccurrence,
                 executionSurface: 'ui', input: proposedSlot, ...(confirmed ? { presentUserIntent: 'confirmed' } : {}),
                 invocation: { kind: 'mountedPluginSurface', mountedBinding: {
-                    pluginId, contributionLocalId: 'queue', occurrenceId, sourceCustody,
+                    pluginId, contributionLocalId: mountedContribution, occurrenceId: 'account-mounted-schedule', sourceCustody,
                 } },
             }, { signal: new AbortController().signal, callerAuthority,
                 localActionContext: { serverId: 'schedule-home', runtimeAccountId: 'schedule-owner' } });
             expect(await invoke('present_user', false)).toMatchObject({ ok: false });
             expect(await invoke('account_automation', true)).toMatchObject({ ok: false });
+            expect(await invoke('present_user', true, { targetOccurrence: 'retired-machine-target' })).toMatchObject({
+                ok: false, code: 'plugin_action_generation_retired',
+            });
+            expect(await invoke('present_user', true, { mountedContribution: 'undeclared-mounted-page' })).toMatchObject({
+                ok: false, code: 'plugin_mounted_caller_unavailable',
+            });
             expect({ postSlot, triggerSlot, revision }).toEqual({ postSlot: originalSlot, triggerSlot: originalSlot, revision: 1 });
             expect(await invoke('present_user', true)).toEqual({
                 ok: true, result: { postSlot: proposedSlot, triggerSlot: proposedSlot, revision: 2 },

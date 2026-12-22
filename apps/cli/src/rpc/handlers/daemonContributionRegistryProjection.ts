@@ -3617,11 +3617,10 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 && (isPresentUserHostInvocation(reviewedContext)
                     || isHomeAdmittedPresentUserHostInvocation(reviewedContext, 'action.invoke'))
                 ? resolvedAction : null;
-            // Keep the admitted UI press on its own mounted Action through the Machine RPC.
+            // The mount identifies the UI caller. The Action executor admits the Machine target occurrence separately.
             const admittedApprovalContext = nativeReview && invocationSurface === 'ui'
                 && invocation.kind === 'mountedPluginSurface' && mountedCaller.status === 'available'
                 && mountedCaller.caller.pluginId === nativeReview.pluginId
-                && mountedCaller.caller.occurrenceId === request.data.expectedContributorOccurrenceId
                 ? reviewedContext : approvalContext;
             const attempt = await traceStage('contributed.execute', () => executeContributedAction({
                 daemonHoldsApprovalWaiter: true,
