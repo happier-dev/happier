@@ -6,7 +6,7 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
@@ -20,10 +20,15 @@ export type DesignProjectSystemFlow =
 
 export type DesignHomeSystemFlow = Extract<DesignProjectSystemFlow, 'create' | 'registry'>;
 
+export type PublishedDesignSystemScope = Readonly<{
+  projectSourceId: string;
+  revision: Pick<ArtifactRevisionV1, 'bodyVersion'>;
+}>;
+
 export type DesignStudioRoute =
   | Readonly<{ kind: 'work'; artifactId: string }>
   | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
-  | Readonly<{ kind: 'system'; artifactId: string }>
+  | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope }>
   | Readonly<{ kind: 'import' }>
   | Readonly<{ kind: 'systems'; flow: DesignHomeSystemFlow }>
   | Readonly<{ kind: 'project'; flow: DesignProjectSystemFlow }>;
@@ -48,8 +53,10 @@ export const designStudioWorkPath = (artifactId: string) =>
   `work/${encodeURIComponent(artifactId)}`;
 export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: DesignRepoRef) =>
   `repo-work/${[workspaceId, machineId, path].map(encodeURIComponent).join('/')}`;
-export const designStudioSystemPath = (artifactId: string) =>
-  `system/${encodeURIComponent(artifactId)}`;
+export function designStudioSystemPath(artifactId: string, scope?: PublishedDesignSystemScope) {
+  const path = `system/${encodeURIComponent(artifactId)}`;
+  return scope ? `${path}/${encodeURIComponent(scope.projectSourceId)}/${scope.revision.bodyVersion}` : path;
+}
 export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string): string | null {
   if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId);
   if (kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) return designStudioSystemPath(artifactId);
@@ -76,11 +83,25 @@ export function readDesignStudioRoute(
       return null;
     }
   }
+  if (head === 'system' && value) {
+    try {
+      const artifactId = decodeURIComponent(value);
+      if (!rest.length) return { kind: 'system', artifactId };
+      const [encodedSourceId, encodedBodyVersion] = rest;
+      if (rest.length !== 2 || !encodedSourceId || !encodedBodyVersion || !/^\d+$/u.test(encodedBodyVersion)) return null;
+      const bodyVersion = ArtifactRevisionV1Schema.shape.bodyVersion.safeParse(Number(encodedBodyVersion));
+      if (!bodyVersion.success) return null;
+      return {
+        kind: 'system', artifactId,
+        scope: { projectSourceId: decodeURIComponent(encodedSourceId), revision: { bodyVersion: bodyVersion.data } },
+      };
+    } catch {
+      return null;
+    }
+  }
   if (rest.length) return null;
   if (head === 'work' && value)
     return { kind: 'work', artifactId: decodeURIComponent(value) };
-  if (head === 'system' && value)
-    return { kind: 'system', artifactId: decodeURIComponent(value) };
   if (head === DESIGN_STUDIO_IMPORT_PATH && value === undefined)
     return { kind: 'import' };
   if (head === 'systems' && (value === 'create' || value === 'registry'))

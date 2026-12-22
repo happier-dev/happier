@@ -50,6 +50,7 @@ import {
   designStudioProjectPath,
   designStudioRepoWorkPath,
   designStudioSystemPath,
+  type PublishedDesignSystemScope,
   designStudioWorkPath,
   openDesignStudio,
   type DesignProjectSystemFlow,
@@ -96,6 +97,7 @@ type Preferences = Readonly<{
 }>;
 type SystemCard = Readonly<{
   artifactId: string;
+  scope: PublishedDesignSystemScope;
   title: string;
   provenance: string;
   face: DesignSystemFace;
@@ -195,7 +197,7 @@ function SystemSection({
   hasRepo: boolean;
   refresh: RefreshState;
   onFlow(flow: DesignProjectSystemFlow): void;
-  onPreview(artifactId: string): void;
+  onPreview(card: SystemCard): void;
   onRefresh(card: SystemCard): void;
   onRetry(): void;
 }>) {
@@ -291,7 +293,7 @@ function SystemSection({
                 title="Open preview"
                 variant="secondary"
                 size="small"
-                onPress={() => onPreview(card.artifactId)}
+                onPress={() => onPreview(card)}
                 testID="design.project.preview"
               />
               {refreshable ? (
@@ -664,6 +666,10 @@ export function ProjectDesignPage({
       const request = new AbortController();
       systemRead.current = request;
       setSystem({ state: 'loading' });
+      const scope = {
+        projectSourceId: current.id,
+        revision: { bodyVersion: attachment.revision.bodyVersion },
+      };
       try {
         const { title, system: parsed } = await readDesignSystemDocument(
           execute,
@@ -678,6 +684,7 @@ export function ProjectDesignPage({
           state: 'ready',
           card: {
             artifactId: attachment.ref.artifactId,
+            scope,
             title,
             provenance: provenanceOf(parsed, project.name),
             face: designSystemFace(parsed),
@@ -880,7 +887,7 @@ export function ProjectDesignPage({
           hasRepo={project.checkout !== undefined}
           refresh={refresh}
           onFlow={(flow) => go(designStudioProjectPath(flow))}
-          onPreview={(id) => go(designStudioSystemPath(id))}
+          onPreview={(card) => go(designStudioSystemPath(card.artifactId, card.scope))}
           onRefresh={(card) => void refreshFromRepo(card)}
           onRetry={() => void loadSystem(source)}
         />

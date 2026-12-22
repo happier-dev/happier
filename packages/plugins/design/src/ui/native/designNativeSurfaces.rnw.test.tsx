@@ -26,6 +26,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { createDesignSnapshotArtifact } from '../../actions/designActions.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../../artifacts/designPackageV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
+import { mountDesignPageFixture } from '../../testkit/mountDesignPageFixture.js';
 import { createPricingWork } from '../../testkit/pricingWork.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import { readDesignStudioRoute } from '../designStudioRoutes.js';
@@ -1569,13 +1570,48 @@ describe('Project Design tab (native)', () => {
     await view.press('Re-extract');
     await view.pressStarting('Hero');
     expect(view.opened).toEqual([
-      studio('system/northstar', LAUNCH),
+      studio('system/northstar/landing-source/2', LAUNCH),
       studio('project/registry', LAUNCH),
       studio('project/create-repo', LAUNCH),
       studio('work/hero', LAUNCH),
     ]);
     // An attached system's card owns its source actions; the band does not repeat them.
     expect(await view.page.queryByRole('button', { name: 'Add from registry' })).toBeUndefined();
+  });
+
+  it('opens the published guidance in Studio after the Project System head advances', async () => {
+    const published = { ...system, designMarkdown: '# Northstar\n\n## Published guidance\n\nUse the approved spacing.' };
+    const head = { ...system, designMarkdown: '# Northstar\n\n## Draft guidance\n\nUse draft spacing.\n\n## Updated library' };
+    const readSystem = (input: Record<string, unknown>) => {
+      const revision = input.revision as { bodyVersion?: number } | undefined;
+      const isPublished = input.projectSourceId === source.id && revision?.bodyVersion === 2;
+      const { artifact } = artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', isPublished ? published : head);
+      return { artifact: { ...artifact, access: 'view', revision: { headerVersion: 3, bodyVersion: isPublished ? 2 : 3 } } };
+    };
+    const view = await mount(renderProject, respond({ 'artifact.get': readSystem }), { target });
+    expect(view.text()).toContain('DESIGN.md · 3 sections');
+    await view.press('Open preview');
+    const opened = view.opened.at(-1);
+    expect(opened?.view).toBe(DESIGN_STUDIO_ID);
+
+    const lifetime = new AbortController();
+    const studioRoot = document.createElement('main');
+    studioRoot.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+    document.body.append(studioRoot);
+    onTestFinished(async () => {
+      await act(async () => lifetime.abort());
+      studioRoot.remove();
+    });
+    await act(async () => mountDesignPageFixture({
+      surface: { mount: { kind: 'page' }, target: { kind: 'app' },
+        accountScope: { serverId: 'home', accountId: 'person' } },
+      launchInput: opened?.input,
+      subPath: opened?.subPath,
+      signal: lifetime.signal,
+      hostApi: { executeAction: async (id: string, input: Record<string, unknown>) => respond({ 'artifact.get': readSystem })(id, input) },
+    }));
+    await vi.waitFor(() => expect(studioRoot.textContent).toContain('Use the approved spacing.'));
+    expect(studioRoot.textContent).not.toContain('Use draft spacing.');
   });
 
   it('keeps an unavailable Project attachment intact with Retry and Change', async () => {
@@ -2007,7 +2043,7 @@ describe('Project Design tab (native)', () => {
       expect(view.text()).not.toContain('Northstar');
     }
     await view.press('Open preview');
-    expect(view.opened).toEqual([studio('system/southstar', LAUNCH)]);
+    expect(view.opened).toEqual([studio('system/southstar/landing-source/3', LAUNCH)]);
   });
 
   it('holds width changes during a breakpoint write and presents the typed Project Source refusal', async () => {

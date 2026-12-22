@@ -35,6 +35,7 @@ import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from '../Design
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
+  PublishedDesignSystemScope,
 } from '../designStudioRoutes.js';
 import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
@@ -98,6 +99,7 @@ function SavedSystem({
   appearance,
   binary,
   artifactId,
+  scope,
   systemTab,
   onBack,
   onShare,
@@ -110,6 +112,7 @@ function SavedSystem({
   Readonly<{
     binary?: DesignArtifactBinary;
     artifactId: string;
+    scope?: PublishedDesignSystemScope;
     systemTab?: 'components';
   }> & SavedSystemActions) {
   const { phone, mode, theme } = useDesignAppearance(appearance);
@@ -126,7 +129,7 @@ function SavedSystem({
       executeAction,
       binary,
       artifactId,
-      { includeAssets: true },
+      { includeAssets: true, ...scope },
       { signal },
     )
       .then(document => {
@@ -138,7 +141,7 @@ function SavedSystem({
         const text = await failureText(reason, 'The design system could not be opened.', presentFailure, signal);
         if (!signal.aborted) setError(text);
       });
-  }, [artifactId, binary, executeAction, presentFailure, signal]);
+  }, [artifactId, binary, executeAction, presentFailure, scope, signal]);
   if (!opened) return <Waiting phone={phone} label="Loading design system…" onBack={onBack} {...(error ? { error } : {})} />;
   const copy = opened.document.storeCopy;
   const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (
@@ -448,6 +451,7 @@ export type DesignStudioView =
   | Readonly<{
       kind: 'system';
       artifactId: string;
+      scope?: PublishedDesignSystemScope;
       systemTab?: 'components';
       binary?: DesignArtifactBinary;
       onBack(): void;
