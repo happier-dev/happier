@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { recordStackRuntimeServerActivation, writeStackRuntimeStateFile } from '../../../../../apps/stack/scripts/utils/stack/runtime_state.mjs';
-import { attestDatabaseWorkbenchRuntime, createDatabaseWorkbenchAccountFixture, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { attestDatabaseWorkbenchRuntime, createDatabaseWorkbenchAccountFixture, databaseWorkbenchConfiguration, readDatabaseWorkbenchDaemonCapture, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 
 const stackName = 'dbw-replay-attestation';
 const expected = 'a'.repeat(40);
@@ -189,6 +189,57 @@ test('replay rejects a healthy same-route Home replacement before enrolling an A
     assert.equal(await readFile(enrollmentLog, 'utf8'), '');
 });
 
+
+test('attests separately observed DBW sources without accepting a mismatched App, Home or daemon', async t => {
+    const daemon = await mkdtemp(join(tmpdir(), 'dbw-replay-mixed-daemon-'));
+    t.after(() => rm(daemon, { recursive: true, force: true }));
+    const appRevision = 'c'.repeat(40);
+    const daemonCapture = await writeCapture(daemon, 'daemon', replacement, 'export {};');
+    let enrollments = 0;
+    async function listen(handler) {
+        const server = createServer(handler);
+        t.after(() => new Promise(resolve => server.close(resolve)));
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        return 'http://127.0.0.1:' + server.address().port;
+    }
+    const app = await listen((request, response) => {
+        if (request.url === '/') response.end(`<script src="${asset}"></script>`);
+        else if (request.url === asset) response.end(appSource);
+        else response.writeHead(404).end();
+    });
+    const home = await listen((request, response) => {
+        if (request.url === '/health') response.end();
+        else if (request.url === '/v1/features') response.end(JSON.stringify({ capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+        else {
+            if (request.method === 'POST') enrollments += 1;
+            response.writeHead(409).end('{}');
+        }
+    });
+    const observation = { operation: 'paired-home-loaded', label: 'dbw-mixed', app, home, homeId,
+        source: expected, homeBundle: 'a'.repeat(16), ownedListenerPid: process.pid };
+    const args = [
+        `--bed-url=${app.replace('http:', 'https:')}`,
+        `--home-url=${home.replace('http:', 'https:')}`,
+        `--home-id=${homeId}`, '--home-stack=app-seat-dbw-mixed', `--daemon-stack=${daemon}`,
+        `--app-asset=${asset}`, `--app-asset-sri=${sri}`, `--loaded-sha=${appRevision}`,
+        `--home-observation=${JSON.stringify(observation)}`,
+    ];
+    const { values } = databaseWorkbenchConfiguration({}, [...args, `--home-loaded-sha=${expected}`, `--daemon-loaded-sha=${replacement}`]);
+    const mixed = { app, home, values };
+    const legacy = { app, home, values: databaseWorkbenchConfiguration({}, args).values };
+    assert.equal(await attestDatabaseWorkbenchRuntime(mixed), homeId);
+    assert.equal((await readDatabaseWorkbenchDaemonCapture(values)).entrypoint, daemonCapture.entrypoint);
+    await assert.rejects(attestDatabaseWorkbenchRuntime(legacy), /Observed Home source mismatch/);
+    await assert.rejects(withDatabaseWorkbenchAccount(legacy, () => assert.fail('Unexpected replay')), /Daemon selected source mismatch/);
+    await assert.rejects(attestDatabaseWorkbenchRuntime({
+        ...mixed, values: { ...values, 'app-asset-sri': 'sha256-' + 'A'.repeat(43) + '=' },
+    }), /App entry script content mismatch/);
+    await assert.rejects(withDatabaseWorkbenchAccount({
+        ...mixed, values: { ...values, 'home-observation': JSON.stringify({ ...observation, app: home }) },
+    }, () => assert.fail('Unexpected replay')), /Observed App route mismatch/);
+    assert.equal(enrollments, 0);
+});
 
 test('failed signed retirement retains the fixture signer after worker scratch cleanup', async t => {
     const root = await mkdtemp(join(tmpdir(), 'dbw-retirement-'));

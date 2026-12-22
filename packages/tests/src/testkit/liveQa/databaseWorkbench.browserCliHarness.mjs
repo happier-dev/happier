@@ -27,8 +27,8 @@ import { installAuthBootstrapStorageSnapshot } from '../uiE2e/readLegacyAuthSecr
 import { gotoCommittedWithRetries, openOwnedAppRoute } from '../uiE2e/pageNavigation.ts';
 import { requestToFixtureHome, retireLiveUsageAccount, writeLiveAccountRecoveryCustody } from './usageLiveAccount.mjs';
 
-export function databaseWorkbenchConfiguration(options = {}) {
-    const { values } = parseArgs({ options: {
+export function databaseWorkbenchConfiguration(options = {}, args = process.argv.slice(2)) {
+    const { values } = parseArgs({ args, options: {
         'bed-url': { type: 'string' },
         'home-url': { type: 'string' },
         'home-id': { type: 'string' },
@@ -37,6 +37,8 @@ export function databaseWorkbenchConfiguration(options = {}) {
         'app-asset': { type: 'string' },
         'app-asset-sri': { type: 'string' },
         'loaded-sha': { type: 'string' },
+        'home-loaded-sha': { type: 'string' },
+        'daemon-loaded-sha': { type: 'string' },
         'daemon-stack': { type: 'string' },
         'storage-scope': { type: 'string', default: '' },
         'check-config': { type: 'boolean' },
@@ -48,7 +50,11 @@ export function databaseWorkbenchConfiguration(options = {}) {
         assert.equal(url.href, url.origin + '/');
         return url.origin;
     };
-    assert.match(values['loaded-sha'] ?? '', /^[a-f0-9]{40}$/u, 'Pass the observed App and daemon source SHA');
+    assert.match(values['loaded-sha'] ?? '', /^[a-f0-9]{40}$/u, 'Pass the observed App source SHA');
+    for (const component of ['home', 'daemon']) {
+        const key = `${component}-loaded-sha`;
+        if (values[key] !== undefined) assert.match(values[key], /^[a-f0-9]{40}$/u, `Pass the observed ${component} source SHA`);
+    }
     assert.ok(isAbsolute(values['daemon-stack'] ?? ''), 'Pass the local prepared daemon stack path');
     values['home-stack'] = assertCanonicalManagedStackName(values['home-stack'], 'worker Home');
     assert.ok(values['app-asset'], 'Pass the served App entry script path');
@@ -57,6 +63,7 @@ export function databaseWorkbenchConfiguration(options = {}) {
 
 export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     const stackName = assertCanonicalManagedStackName(values['home-stack'], 'worker Home');
+    const homeRevision = values['home-loaded-sha'] ?? values['loaded-sha'];
     const asset = new URL(values['app-asset'], app);
     assert.equal(asset.origin, app, 'App entry script must be same-origin');
     const integrity = values['app-asset-sri'];
@@ -92,7 +99,7 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
         assert.equal(observation.home, home, 'Observed Home route mismatch');
         assert.equal(observation.app, app, 'Observed App route mismatch');
         assert.equal(observation.homeId, homeId, 'Observed Home identity mismatch');
-        assert.equal(observation.source, values['loaded-sha'], 'Observed Home source mismatch');
+        assert.equal(observation.source, homeRevision, 'Observed Home source mismatch');
         assert.ok(Number.isInteger(observation.ownedListenerPid) && observation.ownedListenerPid > 0);
         assert.match(observation.homeBundle, /^[a-f0-9]{16}$/u, 'Expected the observed Home bundle identity');
         return homeId;
@@ -109,7 +116,7 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     const server = runtime.components.server;
     assert.equal(server.ownershipStatus, 'owned', 'Home Stack does not own the active listener');
     const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: baseDir, component: 'server', required: false });
-    assert.ok(capture?.sourceCapture?.revision === values['loaded-sha'] && !capture.sourceCapture.overlayDigest, 'Home loaded source mismatch');
+    assert.ok(capture?.sourceCapture?.revision === homeRevision && !capture.sourceCapture.overlayDigest, 'Home loaded source mismatch');
     if (runtime.script === 'dev.mjs') {
         // Paired worker seats start through dev --no-watch. Bind the selected bundle to
         // the actual owned listener because ordinary dev startup has no reload verdict.
@@ -177,11 +184,16 @@ export async function createDatabaseWorkbenchAccountFixture() {
     return { testDir, cliHome, cleanupFailures, recordEnvironmentRetirementFailure, finish };
 }
 
+export async function readDatabaseWorkbenchDaemonCapture(values) {
+    const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: values['daemon-stack'], component: 'daemon' });
+    assert.equal(capture.sourceCapture.revision, values['daemon-loaded-sha'] ?? values['loaded-sha'], 'Daemon selected source mismatch');
+    assert.ok(!capture.sourceCapture.overlayDigest, 'Use an origin-backed daemon capture');
+    return capture;
+}
+
 export async function withDatabaseWorkbenchAccount({ app, home, values }, run, { accountMode = 'e2ee', machineSignIn = 'seeded', prepareDaemonEnv } = {}) {
     assert.ok(accountMode === 'e2ee' || accountMode === 'plain');
-    const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: values['daemon-stack'], component: 'daemon' });
-    assert.equal(capture.sourceCapture.revision, values['loaded-sha']);
-    assert.ok(!capture.sourceCapture.overlayDigest, 'Use an origin-backed daemon capture');
+    const capture = await readDatabaseWorkbenchDaemonCapture(values);
     const spec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: {
         entrypoint: capture.entrypoint, cliDir: capture.cliDir, env: capture.env ?? {},
     } });
