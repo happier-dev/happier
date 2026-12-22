@@ -139,6 +139,6 @@ describe('Account deletion questions', () => {
     // The finished card stays for the person to close; a stopped deletion leaves none.
     expect(cards).toBe(answer ? 1 : 0);
     if (answer) expect(outcome).toMatchObject({ ok: true, result: { status: 'deleted' } });
-    else expect(outcome).toMatchObject({ name: 'AbortError' });
+    else expect(outcome).toMatchObject({ ok: true, result: { status: 'cancelled' } });
   });
 });

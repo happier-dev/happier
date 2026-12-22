@@ -169,11 +169,13 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
         };
         let progress: ReturnType<typeof openAccountDeletionProgress> | undefined;
         // A question stands alone: the progress card closes for it and returns once the person goes on.
+        let stoppedByPerson = false;
         const askPerson = async <T>(question: () => Promise<T | null>): Promise<T | null> => {
             progress?.close();
             progress = undefined;
             const answer = await question();
             if (answer !== null) progress = openAccountDeletionProgress();
+            else stoppedByPerson = !context.signal?.aborted;
             return answer;
         };
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval, askPerson,
@@ -282,6 +284,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             } catch (error) {
                 if (!(error instanceof AccountDeletedLocalCleanupError)) {
                     progress?.close();
+                    if (stoppedByPerson) return { ok: true, result: { status: 'cancelled' } };
                     throw error;
                 }
                 deletion.manualRevokeRequired ||= error.manualRevokeRequired;
