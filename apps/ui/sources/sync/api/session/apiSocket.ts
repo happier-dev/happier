@@ -1444,6 +1444,21 @@ class ApiSocket {
         });
     }
 
+    /** An explicit Account reader can share the installed transport when both captures match. */
+    createReadTransportForCapturedAccount(target: PreparedSocketRequestTarget & Readonly<{
+        credentials: AuthCredentials;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    }>): CapturedServerReadTransport | undefined {
+        const config = this.config;
+        if (!config?.credentials || !this.isPreparedRequestTargetCurrent(target)
+            || (config.runtimeOrigin ?? config.endpoint) !== (target.runtimeOrigin ?? target.endpoint)
+            || config.certificateEndpoint !== target.certificateEndpoint
+            || resolveAuthCredentialsScopeKey({ ...config.credentials, token: config.token }) !== resolveAuthCredentialsScopeKey(target.credentials)) {
+            return undefined;
+        }
+        return this.createReadTransportForPreparedTarget(target);
+    }
+
     /** Pending reads borrow this actual configuration, never a later matching profile. */
     createReadTransportForPreparedTarget(target: PreparedSocketRequestTarget): CapturedServerReadTransport | undefined {
         const config = this.config;

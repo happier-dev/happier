@@ -5,6 +5,7 @@ import { useActiveServerAccountScope, useIsDataReady, useSetting } from '@/sync/
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
+import { apiSocket } from '@/sync/api/session/apiSocket';
 import { createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS, scheduleDebouncedPendingSettingsFlush } from '@/sync/engine/pending/pendingSettings';
@@ -117,7 +118,14 @@ export function useWorkspaceTabSync(input: Readonly<{
         const normalizeRecord = (record: SharedWorkspaceTabs) => normalizeWorkspaceSingletonTabs(record, latest.current.catalog,
             latest.current.local.getState().tabs);
         const controller = syncEnabled ? createWorkspaceTabsSync({
-            transport: createAccountKvJsonTransport({ credentials, request, key: 'workspace:tabs:v1', shouldContinue }),
+            transport: createAccountKvJsonTransport({
+                credentials, request, key: 'workspace:tabs:v1', shouldContinue,
+                readTransport: apiSocket.createReadTransportForCapturedAccount({
+                    endpoint: server.serverUrl, serverId: server.serverId, generation: server.generation,
+                    runtimeOrigin: server.runtimeOrigin, carrier: server.carrier, homeCarrier: carrier,
+                    certificateEndpoint: certificateEndpoint ?? undefined, credentials,
+                }),
+            }),
             shouldContinue, normalizeRecord,
             destinationIdentity: target => workspaceRestoredSessionKey(target, scope)
                 ?? workspaceDestinationAdmissionIdentity(target, latest.current.catalog),

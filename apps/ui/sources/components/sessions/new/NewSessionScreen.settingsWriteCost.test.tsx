@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
@@ -77,6 +77,95 @@ describe('NewSessionScreen settings-write cost', () => {
         await account.reset();
         boundary.pathname = '/';
         boundary.params = {};
+    });
+
+    it('shares the held Workspace currentness read with New Session Project demand', async () => {
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { encodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { sync } = await import('@/sync/sync');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { stubBrowserEventWindowForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const { createWorkspaceEmptyTab } = await import('@/components/appShell/workspace/workspaceState');
+        const { useWorkspaceState } = await import('@/components/appShell/workspace/useWorkspaceState');
+        const { useWorkspaceTabSync } = await import('@/components/appShell/workspace/useWorkspaceTabSync');
+        const { default: NewSessionRoute } = await import('@/app/(app)/new');
+        const currentnessPath = '/v1/account/encryption/currentness';
+        const projectListPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
+        const workspaceKey = 'workspace:tabs:v1';
+        const release = createDeferred<void>();
+        const row = { id: 'restored', target: { kind: 'settings', params: { pageId: 'profiles' } }, pinned: false };
+        const initialTab = createWorkspaceEmptyTab('placeholder');
+        let observedOrder: readonly string[] | undefined;
+        function Workspace() {
+            const local = useWorkspaceState({ initialTab, windowId: 'cold-new-session' });
+            const workspace = useWorkspaceTabSync({ local, enabled: true, catalog: [] });
+            observedOrder = workspace.sharedTabs?.order;
+            return null;
+        }
+        stubBrowserEventWindowForTests('http://localhost/');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        const { serverId } = await account.restore({
+            settings: { workspaceTabsSyncEnabled: true },
+            httpAnswers: {
+                [`POST ${projectListPath}`]: { body: ProjectAccountRowListResponseV1Schema.parse({
+                    status: 'listed', coverage: 'complete', rows: [],
+                }) },
+                'POST /v1/kv/bulk': { select: input => ({
+                    body: { values: typeof input === 'object' && input !== null && 'keys' in input
+                        && Array.isArray(input.keys) && input.keys.includes(workspaceKey)
+                        ? [{ key: workspaceKey, version: 1, value: encodeBase64StoredJsonContentEnvelope({
+                            t: 'plain', v: { v: 1, tabsById: { [row.id]: row }, order: [row.id], pairs: [] },
+                        }) }] : [] },
+                }) },
+            },
+        });
+        await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
+        const credentials = sync.getCredentials();
+        if (!credentials) throw new Error('Expected the restored Account');
+        apiSocket.disconnect({ visibilityPause: true, preserveHttpRequests: true });
+        expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).toBeNull();
+        invalidateAccountEncryptionModeCache({ serverId });
+        const count = (path: string) => account.home.requests.filter(request => request.path === path).length;
+        const before = count(currentnessPath);
+        expect(count(projectListPath)).toBe(0);
+        account.home.answer(serverId, currentnessPath, {
+            respondAfter: release.promise, body: createPlainAccountEncryptionCurrentnessFixture(),
+        });
+        const render = (showNewSession: boolean) => (
+            <InjectedAuthProvider credentials={credentials}>
+                <NavigationContext.Provider value={createNavigationPropMock()}>
+                    <HeaderHeightContext.Provider value={0}>
+                        <Workspace />
+                        {showNewSession && <NewSessionRoute />}
+                    </HeaderHeightContext.Provider>
+                </NavigationContext.Provider>
+            </InjectedAuthProvider>
+        );
+        const screen = await renderScreen(render(false));
+        try {
+            await vi.waitFor(() => expect(count(currentnessPath) - before).toBe(1));
+            boundary.pathname = '/new';
+            window.location.pathname = '/new';
+            await screen.update(render(true));
+            await vi.waitFor(() => expect(getStorage().getState().projectAccountRows?.status).toBe('loading'));
+            await act(async () => {});
+            const overlapReads = count(currentnessPath) - before;
+            await act(async () => { release.resolve(); });
+            await vi.waitFor(() => {
+                expect(observedOrder).toEqual(['restored']);
+                expect(count(projectListPath)).toBe(1);
+                expect(getStorage().getState().projectAccountRows?.status).toBe('ready');
+                expect(screen.tree.root.findAllByProps({ testID: 'new-session-composer-input' }).length).toBeGreaterThan(0);
+            });
+            expect(overlapReads).toBe(2);
+        } finally {
+            release.resolve();
+            await screen.unmount();
+        }
     });
 
     it('commits nothing for an unrelated Account settings write and once for a terminal key the screen reads', async () => {

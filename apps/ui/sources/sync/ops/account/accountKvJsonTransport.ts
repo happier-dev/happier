@@ -7,6 +7,7 @@ import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { isRawAccountStorageEncryption, resolveAccountStorageContext, type AccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { ServerFetch } from '@/sync/http/client';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { readServerUnreachableFetchCode, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
@@ -72,6 +73,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
     credentials: AuthCredentials;
     key: string;
     request: ServerFetch;
+    readTransport?: CapturedServerReadTransport;
     shouldContinue: () => boolean;
     encryption?: AccountStorageContext['encryption'];
     /** Share the containing read's identity; CAS always acquires fresh authority. */
@@ -92,7 +94,8 @@ export function createAccountKvJsonTransport(params: Readonly<{
     return {
         async read() {
             checkCurrent();
-            const context = await whileCurrent(() => resolveAccountStorageContext(params.credentials, { request: params.request, usage: 'identity',
+            const context = await whileCurrent(() => resolveAccountStorageContext(params.credentials, { request: params.request,
+                readTransport: params.readTransport, usage: 'identity',
                 acceptsRotatedContentRoot: true,
                 ...(params.readIdentity ? { readIdentity: params.readIdentity } : {}),
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
