@@ -45,7 +45,7 @@ import {
   serverAccountScopeKeySuffix,
   type ServerAccountScopeLifetime,
 } from '@/sync/domains/scope/serverAccountScope';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { alertActionFailure, formatActionFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 import type { LocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
@@ -112,7 +112,7 @@ export function LocalServiceCaptureView(
 ): React.ReactElement {
   const { lifetime, worktree, view, active, testID } = props;
   const styles = stylesheet;
-  const locale = getPreferredLanguage();
+  const locale = usePreferredLanguage();
   const { invoke: fixtureInvoke } = React.useContext(TelemetryCaptureTransportContext);
   const invoke = React.useMemo(() => fixtureInvoke ?? (lifetime ? createTelemetryCaptureTransport(
     createFrontDoorUiActionExecutor(undefined, { serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId }),
@@ -570,7 +570,7 @@ export function LocalServiceCaptureView(
         {view === 'logs' && bodyKind === 'list' && openedLogTrace === null ? <SelectionListFilterChips placement="inline"
           filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
       </View>
-      <CoreCollectionScope>
+      <CoreCollectionScope translationNamespace="plugins.telemetry">
         {openedLogTrace && reads ? (
           <TelemetryRequestDetail key={openedLogTrace.id} reads={reads} lifetime={lifetime} active={active} request={openedLogTrace}
             locale={locale} onBack={() => setLogTrace(null)} backLabel={t('deploymentTelemetry.tabs.logs')} />

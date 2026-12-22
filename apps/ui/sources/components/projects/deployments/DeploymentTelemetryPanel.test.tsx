@@ -24,6 +24,7 @@ import {
   act,
   createDeferred,
   createMachineFixture,
+  createMachineMetadataFixture,
   invokeTestInstanceHandler,
   renderScreen,
   standardCleanup,
@@ -38,7 +39,7 @@ import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { storage } from '@/sync/domains/state/storage';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -179,7 +180,7 @@ function panel(
   invoke: ReturnType<typeof collector>['invoke'],
   detail: ReturnType<typeof setUpDetail>,
   demand?: Partial<Pick<React.ComponentProps<typeof DeploymentTelemetryPanel>,
-    'telemetryApplied' | 'servingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>>,
+    'telemetryApplied' | 'servingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>> & { announcedOfflineMachineId?: string },
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
 ) {
   return (
@@ -505,6 +506,75 @@ describe('Environment Telemetry tabs', () => {
       expect(details).toContain(refusal.failureCause!.errorCode);
       expect(details).toContain('Effect attempted: false');
     } finally { await screen.unmount(); alert.mockRestore(); }
+  });
+  it('localizes the mounted Capture table headers and summaries with the App language', async () => {
+    const previousLanguage = getPreferredLanguage();
+    await preloadTranslationsForSettings('de');
+    setPreferredLanguageFromSettings('en');
+    const { invoke } = collector(answers);
+    const screen = await mount(invoke);
+    try {
+      await reportCollectionLayout(screen, 'telemetry.capture.endpoints');
+      expect(screen.getTextContent()).toContain('Error rate');
+      await act(async () => setPreferredLanguageFromSettings('de'));
+      await settle();
+      const text = screen.getTextContent();
+      expect(text).toContain('Fehlerrate');
+      expect(text).toContain('Anfragen');
+      expect(text).not.toContain('Error rate');
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      setPreferredLanguageFromSettings(previousLanguage);
+    }
+  });
+
+  it('keeps capture rows and recoveries without repeating the Environment outage or claiming live delivery', async () => {
+    const collectorMachine = createMachineFixture({
+      id: 'collector', active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+      metadata: createMachineMetadataFixture({ displayName: 'Capture Studio' }),
+    });
+    await publishMachineInventoryForTest(lifetime.scope, [collectorMachine]);
+    let unreachable = false;
+    const { invoke } = collector(call => {
+      if (call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1) {
+        return { ok: true, source, coverage: { lostObservations: 0, reason: null }, lastReceivedAt: request.at };
+      }
+      if (call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 && unreachable) {
+        return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
+      }
+      return answers(call);
+    });
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const detail = setUpDetail();
+    const props = { telemetryApplied: true, announcedOfflineMachineId: collectorMachine.id };
+    const screen = await renderScreen(panel(invoke, detail, props, transport));
+    const status = () => screen.findByTestId('project-deployments.telemetry.collector')?.props.children ?? '';
+    const notice = () => screen.findByTestId('project-deployments.telemetry.offline-text')?.props.accessibilityLabel;
+    try {
+      await settle();
+      expect(status()).toContain('Receiving');
+      unreachable = true;
+      await publishMachineInventoryForTest(lifetime.scope, [{ ...collectorMachine, active: false }]);
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(notice()).toContain('As of');
+      expect(notice()).not.toContain('Capture Studio');
+      expect(status()).not.toContain('Receiving');
+      expect(screen.findByTestId('project-deployments.telemetry.retry')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.failure-details')).not.toBeNull();
+
+      await screen.update(panel(invoke, detail, { ...props, announcedOfflineMachineId: 'other-machine' }, transport));
+      expect(notice()).toContain('Capture Studio');
+      await screen.update(panel(invoke, detail, props, transport));
+      unreachable = false;
+      await publishMachineInventoryForTest(lifetime.scope, [{ ...collectorMachine, activeAt: Date.now() }]);
+      await screen.pressByTestIdAsync('project-deployments.telemetry.retry');
+      await settle();
+      expect(notice()).toBeUndefined();
+      expect(status()).toContain('Receiving');
+    } finally { await screen.unmount(); }
   });
   it('keeps a clear refusal in the Environment technical details', async () => {
     const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');

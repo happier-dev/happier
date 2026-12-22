@@ -94,7 +94,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
     const action: SurfaceFreshnessAction | undefined = outage
         ? !outage.announced && outage.retry ? { label: t('common.retry'), onPress: outage.retry, testID: outage.retryTestID } : undefined
         : props.action;
-    const actions = !outage && props.actions ? props.actions : action ? [action] : [];
+    const actions = props.actions ?? (action ? [action] : []);
     // Phones recompose: one short recovery may stay beside the words; more than one moves beneath them (VISUAL-344 N2).
     const phone = useDeviceType() === 'phone';
     const parts = resolveHappierFreshnessText({

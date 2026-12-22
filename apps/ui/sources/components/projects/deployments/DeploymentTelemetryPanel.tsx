@@ -63,7 +63,7 @@ import { Typography } from '@/constants/Typography';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readDeploymentActionError } from './deploymentActionOutcome';
@@ -109,6 +109,8 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     active?: boolean;
     initialTelemetryTab?: TelemetryTab;
     openTelemetrySetup?: boolean;
+    /** The Machine whose outage the enclosing Environment banner already names. */
+    announcedOfflineMachineId?: string;
     /** Whether the serving native deployment delivered this collector's bindings, when observed. */
     telemetryApplied?: boolean;
     /** The Environment's serving release, when its runtime link is available. */
@@ -203,6 +205,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       detail={detail}
       lifetime={lifetime}
       collectorId={collectorId}
+      announcedOfflineMachineId={props.announcedOfflineMachineId}
       active={props.active ?? true}
       initialTelemetryTab={props.initialTelemetryTab}
       telemetryApplied={props.telemetryApplied}
@@ -255,7 +258,7 @@ function HostedProductAnalyticsPanel(
       () => setRefreshRevision(value => (value ?? 0) + 1));
   }, [active, lifetime, serverId, environmentId, observeChanges]);
   const [windowId, setWindowId] = React.useState<WindowId>('day');
-  const locale = getPreferredLanguage();
+  const locale = usePreferredLanguage();
   const windowTabs = React.useMemo(() => telemetryWindowTabs(true), [locale]);
   const reads = React.useMemo(
     () => createHostedAnalyticsReads(
@@ -296,7 +299,7 @@ function HostedProductAnalyticsPanel(
           />
           {props.onOpenSettings ? <TelemetryMenu onOpenSettings={props.onOpenSettings} onClear={null} /> : null}
         </View>
-        <CoreCollectionScope>
+        <CoreCollectionScope translationNamespace="plugins.telemetry">
           <ProductAnalyticsTab
             reads={reads}
             active={active}
@@ -498,6 +501,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   detail?: DeploymentEnvironmentDetailV1;
   lifetime: ServerAccountScopeLifetime | null;
   collectorId: string;
+  announcedOfflineMachineId?: string;
   active: boolean;
   initialTelemetryTab?: TelemetryTab;
   telemetryApplied?: boolean;
@@ -517,7 +521,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   const record = detail?.environment;
   const canManage = record?.capabilities.manage === true;
   const serverId = lifetime?.scope.serverId ?? null;
-  const locale = getPreferredLanguage();
+  const locale = usePreferredLanguage();
   const collectorLabel = useServerScopedMachineLabel(serverId, collectorId);
   const machine = collectorLabel ?? t('projects.deployments.aMachine');
   const { presenceOnline: collectorOnline } = useMachinePresenceSummary(serverId, collectorId, lifetime, sameCollectorPresence);
@@ -660,6 +664,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   }), [openQueryId, reads, active]);
   const data = captureTab ? state.data : null;
   const failed = captureTab !== null && state.failure !== null && !state.reading;
+  const retainedFailure = failed && data !== null;
   const readiness = status?.environmentReadiness;
   const keptOn = t('deploymentTelemetry.recording.keptOn', { machine });
   const firstDataLabel = () => {
@@ -776,15 +781,16 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
           diagnosticCode={statusFailure?.code} diagnosticDetail={statusFailure ? formatActionFailureDetails(statusFailure) : undefined}
           action={{ label: t('common.retry'), onPress: retry }} />
       ) : null}
-      {failed && data !== null ? (
+      {retainedFailure ? (
         <SurfaceFreshnessLine
           testID={offline ? 'project-deployments.telemetry.offline' : 'project-deployments.telemetry.stale'}
           tone="warning"
           glyph={offline ? 'wifi-slash' : undefined}
           asOf={state.readAt}
-          emphasis={offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')}
-          reason={`${offline ? t('deploymentTelemetry.offline.title', { machine }) : t('deploymentTelemetry.unavailable.title')} · ${
-            offline ? t('deploymentTelemetry.offline.reason') : t('deploymentTelemetry.unavailable.reason')}`}
+          machineUnreachable={offline ? { name: machine, announced: props.announcedOfflineMachineId === collectorId } : undefined}
+          emphasis={offline ? undefined : t('deploymentTelemetry.unavailable.title')}
+          reason={offline ? t('deploymentTelemetry.offline.reason')
+            : `${t('deploymentTelemetry.unavailable.title')} · ${t('deploymentTelemetry.unavailable.reason')}`}
           actions={[
             { label: t('common.retry'), onPress: retry, testID: 'project-deployments.telemetry.retry' },
             ...(state.failure ? [{ label: t('approvals.technicalDetails'),
@@ -812,7 +818,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
           />
         )}
         status={(
-          !detail ? null : tab === 'product' && offline ? (
+          !detail || retainedFailure ? null : tab === 'product' && offline ? (
             <SurfaceFreshnessLine
               testID="project-deployments.telemetry.collector-offline"
               presentation="chip"
@@ -860,7 +866,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       ) : null}
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
-      <CoreCollectionScope>{body}</CoreCollectionScope>
+      <CoreCollectionScope translationNamespace="plugins.telemetry">{body}</CoreCollectionScope>
       {setupLeads ? null : readinessSection}
       {addingCheck && checkSetup ? (
         <AddCheckSetup

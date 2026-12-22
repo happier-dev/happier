@@ -1991,6 +1991,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           ) : tab === 'telemetry' ? (
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.telemetry.loading" />}>
             <DeploymentEnvironmentTelemetry detail={detail} lifetime={props.lifetime ?? null} servingReceipt={activeReceipt}
+              announcedOfflineMachineId={attention?.kind === 'machineOffline' ? machineIds[0] : undefined}
               controller={props.controller} demand={props.demand}
               active={props.demand.mounted && props.demand.visible && props.demand.focused}
               environmentName={detail.content.name} onApproval={review.request} onChanged={onEnvironmentChanged} />
