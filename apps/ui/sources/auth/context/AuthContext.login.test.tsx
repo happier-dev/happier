@@ -7,6 +7,7 @@ import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsRevokeOutputSchema 
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -104,7 +105,11 @@ const network = {
     accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
 };
 
-function installHomesNetwork(options: Readonly<{ confirmSignOut?: boolean }> = {}) {
+function installHomesNetwork(options: Readonly<{
+    confirmSignOut?: boolean;
+    migrateAccountEncryptionMode?: (init?: RequestInit) => Response;
+    readAuthoringMemory?: () => Promise<Response>;
+}> = {}) {
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         network.requests.push(url.href);
@@ -124,13 +129,19 @@ function installHomesNetwork(options: Readonly<{ confirmSignOut?: boolean }> = {
         if (url.pathname === '/v1/account/encryption') {
             return Response.json({ mode: network.accountCurrentness.mode, updatedAt: 1 });
         }
+        if (method === 'POST' && url.pathname === '/v1/account/encryption/migrate' && options.migrateAccountEncryptionMode) {
+            return options.migrateAccountEncryptionMode(init);
+        }
         if (url.pathname === '/v1/account/encryption/currentness') {
+            const currentness = network.accountCurrentness;
             await network.beforeAccountMode?.();
-            return Response.json(network.accountCurrentness);
+            return Response.json(currentness);
         }
         if (url.pathname === '/v1/machines') return Response.json([]);
         if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-        if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
+        if (url.pathname === AUTHORING_MEMORY_ROUTE_V1) {
+            return options.readAuthoringMemory?.() ?? Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
+        }
         if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
         if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
             encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
@@ -192,6 +203,10 @@ function pushTokenDeletes(...homes: ReadonlyArray<Readonly<{ serverUrl: string }
 
 function pushTokenDeleteUrls(home: Readonly<{ serverUrl: string }>, tokens: readonly string[]): string[] {
     return tokens.map(token => `${home.serverUrl}/v1/push-tokens/${encodeURIComponent(token)}`);
+}
+
+function countCurrentnessReads(home: Readonly<{ serverUrl: string }>): number {
+    return network.requests.filter(url => url === `${home.serverUrl}/v1/account/encryption/currentness`).length;
 }
 
 async function mountAuth(initialCredentials: AuthCredentials | null) {
@@ -504,6 +519,143 @@ describe('AuthContext.login', () => {
             await act(async () => { await refresh?.catch(() => undefined); });
             await screen.unmount();
             storage.setState(previousState, true);
+        }
+    });
+
+    it('shares the sign-in Settings and Project rows read, then takes fresh storage authority after a mode change', async () => {
+        const { currentness: home } = await prepareHomes('currentness');
+        await focusHome(home);
+        const accountId = 'bootstrap-currentness';
+        const credentials = { token: buildTokenWithSub(accountId) };
+        const plain = createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 });
+        // The mode change installs Account encryption material. This sign-in only has a bearer.
+        const encrypted = {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials({ ...credentials, secret: LEGACY_SECRET }),
+            version: 2, updatedAt: 2, settingsVersion: 1,
+        };
+        const bootstrapStarted = createDeferred<void>();
+        const releaseBootstrap = createDeferred<void>();
+        network.accountCurrentness = plain;
+        network.beforeAccountMode = async () => {
+            if (network.accountCurrentness !== plain) return;
+            bootstrapStarted.resolve();
+            await releaseBootstrap.promise;
+        };
+        const { AccountEncryptionMigrateRequestSchema, migrateAccountEncryptionMode } = await import('@/sync/api/account/apiAccountEncryptionMigrate');
+        const empty = { action: 'assert_empty' } as const;
+        const migration = AccountEncryptionMigrateRequestSchema.parse({
+            toMode: 'e2ee', expectedAccountVersion: plain.version, expectedSettingsVersion: 0,
+            expectedSigningKeyFingerprint: null, expectedContentKeyFingerprint: null,
+            settingsContent: { t: 'encrypted', c: 'fixture-ciphertext' },
+            keyProof: { v: 1, publicKey: 'fixture-key', signature: 'fixture-signature',
+                contentPublicKey: 'fixture-content-key', contentPublicKeySig: 'fixture-content-signature' },
+            connectedServices: empty, automations: empty, machines: empty, todos: empty,
+            artifacts: empty, sessions: empty, reviewComments: empty, sessionOrganization: empty, pets: empty,
+        });
+        installHomesNetwork({ migrateAccountEncryptionMode: init => {
+            expect(JSON.parse(String(init?.body))).toEqual(migration);
+            network.accountCurrentness = encrypted;
+            return Response.json({ success: true, mode: 'e2ee', accountVersion: 2, settingsVersion: 1 });
+        } });
+        const screen = await mountAuth(null);
+        let projectRefresh: ReturnType<typeof sync.refreshProjectAccountRows> | undefined;
+        try {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials(credentials)).resolves.toEqual({ kind: 'completed' });
+                await bootstrapStarted.promise;
+            });
+            // Exercise the applied Home's real Project reader while Sync still
+            // awaits the Settings observation. Each uses the incumbent Account.
+            await act(async () => { projectRefresh = sync.refreshProjectAccountRows(); });
+            expect.soft(countCurrentnessReads(home)).toBe(1);
+
+            const { fetchAccountEncryptionIdentity } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            const { createUiProjectAccountRowsCodec } = await import('@/sync/api/account/apiProjectAccountRows');
+            const { createServerFetchForActiveServer } = await import('@/sync/http/client');
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            const { serverUrl: endpoint, serverId, generation } = profiles.getActiveServerSnapshot();
+            const readTransport = apiSocket.createReadTransportForActiveServer({ endpoint, serverId, generation });
+            expect(readTransport).toBeDefined();
+            const request = createServerFetchForActiveServer({ serverId, generation }, { credentials });
+            await expect(migrateAccountEncryptionMode(credentials, migration, { target: home, retry: 'none' }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+            const beforeFreshAuthority = countCurrentnessReads(home);
+            const codec = createUiProjectAccountRowsCodec(credentials, {
+                request, readTransport, serverId: home.serverId, assertCurrent: () => {},
+            });
+            // The committed E2EE mode cannot produce a write cipher for this
+            // keyless device, even though its earlier Plain read is still held.
+            await expect(codec.resolveWriteCipher()).rejects.toMatchObject({ reason: 'encryption-material-unavailable' });
+            expect(countCurrentnessReads(home) - beforeFreshAuthority).toBe(1);
+
+            const beforeNewIdentity = countCurrentnessReads(home);
+            await expect(fetchAccountEncryptionIdentity(credentials, { request, readTransport, usage: 'identity' }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+            expect(countCurrentnessReads(home) - beforeNewIdentity).toBe(1);
+
+            releaseBootstrap.resolve();
+            await expect(projectRefresh).resolves.toEqual({ status: 'ready' });
+        } finally {
+            releaseBootstrap.resolve();
+            await projectRefresh?.catch(() => undefined);
+            await screen.unmount();
+        }
+    });
+
+    it('shares one cold currentness read for Project rows and recent paths used by New Session', async () => {
+        // Home only launches Project rows on reader demand. The mounted paths
+        // reader asks for Authoring Memory independently of that demand.
+        stubBrowserEventWindowForTests('http://localhost/');
+        const { ['authoring-currentness']: home } = await prepareHomes('authoring-currentness');
+        await focusHome(home);
+        network.accountCurrentness = createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 0 });
+        const memoryListStarted = createDeferred<void>();
+        const releaseMemoryList = createDeferred<void>();
+        const projectCurrentnessStarted = createDeferred<void>();
+        const releaseCurrentness = createDeferred<void>();
+        const recentPaths = [{ machineId: 'machine-for-new-session', path: '/recent-repo' }];
+        installHomesNetwork({ readAuthoringMemory: async () => {
+            memoryListStarted.resolve();
+            await releaseMemoryList.promise;
+            return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [{
+                key: 'recentMachinePaths', revision: 1, content: { t: 'plain', v: recentPaths },
+            }] }));
+        } });
+        const { useAuthoringMemoryField } = await import('@/sync/domains/state/storage');
+        let visiblePaths: ReturnType<typeof useAuthoringMemoryField<'recentMachinePaths'>> = [];
+        function RecentPathsReader() {
+            visiblePaths = useAuthoringMemoryField('recentMachinePaths');
+            return null;
+        }
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><RecentPathsReader /></AuthProvider>);
+        let projectRefresh: ReturnType<typeof sync.refreshProjectAccountRows> | undefined;
+        try {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials({ token: buildTokenWithSub('authoring-currentness') }))
+                    .resolves.toEqual({ kind: 'completed' });
+            });
+            await memoryListStarted.promise;
+            const beforeOverlap = countCurrentnessReads(home);
+            network.beforeAccountMode = async () => {
+                projectCurrentnessStarted.resolve();
+                await releaseCurrentness.promise;
+            };
+            await act(async () => {
+                projectRefresh = sync.refreshProjectAccountRows();
+                await projectCurrentnessStarted.promise;
+            });
+            await act(async () => { releaseMemoryList.resolve(); });
+            await act(async () => {
+                releaseCurrentness.resolve();
+                await expect(projectRefresh).resolves.toEqual({ status: 'ready' });
+            });
+            await vi.waitFor(() => expect(visiblePaths).toEqual(recentPaths));
+            expect(countCurrentnessReads(home) - beforeOverlap).toBe(1);
+        } finally {
+            releaseMemoryList.resolve();
+            releaseCurrentness.resolve();
+            await projectRefresh?.catch(() => undefined);
+            await screen.unmount();
         }
     });
 

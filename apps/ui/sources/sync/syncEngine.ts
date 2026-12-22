@@ -11821,7 +11821,8 @@ class Sync {
                 transport: createApiAuthoringMemoryTransport({ request }),
                 resolveCipher: async usage => {
                     const storage = await resolveAccountScopedStorageContext(credentials, {
-                        encryption, request, serverId: scope.serverId, usage, allowPredecessorHome: true,
+                        encryption, request, readTransport: requestContext.readTransport,
+                        serverId: scope.serverId, usage, allowPredecessorHome: true,
                     });
                     if (!isCurrent()) throw new Error('Authoring memory Account/Home retired');
                     return createAuthoringMemoryCipher({ ...storage, randomBytes: getRandomBytes });
@@ -11936,7 +11937,7 @@ class Sync {
             };
             lendAccountEncryptionObservation(request, context.request);
             if (!isCurrent()) throw new StaleServerGenerationError();
-            const codec = createUiProjectAccountRowsCodec(credentials, { request, serverId: scope.serverId,
+            const codec = createUiProjectAccountRowsCodec(credentials, { request, readTransport: context.readTransport, serverId: scope.serverId,
                 encryption: this.encryption, assertCurrent: () => { if (!isCurrent()) throw new StaleServerGenerationError(); },
             });
             const cipher = await codec.resolveReader();
