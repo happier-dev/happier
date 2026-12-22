@@ -34,6 +34,24 @@ export type PreloadedSessionDeleteFacts = Readonly<{
     cursorLocksAcquired: boolean;
 }>;
 
+export async function readSessionDeleteFollowEdgesInTx(
+    tx: Tx,
+    sessionId: string,
+): Promise<Pick<PreloadedSessionDeleteFacts, 'followEdges' | 'managerEdges' | 'hasWorkflowFollowEdge'>> {
+    const allEdges = await tx.sessionFollowEdge.findMany({
+        where: { OR: [{ sourceSessionId: sessionId }, { destinationSessionId: sessionId }] },
+        select: { relation: true, sourceSessionId: true, destinationSessionId: true, sourceWorkflowRunId: true },
+    });
+    return {
+        followEdges: allEdges.filter((edge) => edge.sourceSessionId === sessionId),
+        managerEdges: allEdges.filter((edge) => edge.relation === 'manager'),
+        hasWorkflowFollowEdge: allEdges.some((edge) =>
+            edge.destinationSessionId === sessionId
+            && edge.relation === 'follower'
+            && edge.sourceWorkflowRunId !== null),
+    };
+}
+
 export async function deleteSessionTree(
     tx: Tx,
     params: {
@@ -50,19 +68,11 @@ export async function deleteSessionTree(
     deletedReports: number;
     deletedAccessKeys: number;
 }> {
-    const [grantedAccountIds, followEdges, managerEdges] = params.preloaded
-        ? [params.preloaded.grantedAccountIds, params.preloaded.followEdges, params.preloaded.managerEdges]
-        : await Promise.all([
-            resolveSessionGrantedAccountIdsInTx(tx, { sessionId: params.sessionId }),
-            tx.sessionFollowEdge.findMany({
-                where: { sourceSessionId: params.sessionId },
-                select: { destinationSessionId: true },
-            }),
-            tx.sessionFollowEdge.findMany({
-                where: { relation: 'manager', OR: [{ sourceSessionId: params.sessionId }, { destinationSessionId: params.sessionId }] },
-                select: { sourceSessionId: true, destinationSessionId: true },
-            }),
-        ]);
+    const grantedAccountIds = params.preloaded
+        ? params.preloaded.grantedAccountIds
+        : await resolveSessionGrantedAccountIdsInTx(tx, { sessionId: params.sessionId });
+    const { followEdges, managerEdges, hasWorkflowFollowEdge } = params.preloaded
+        ?? await readSessionDeleteFollowEdgesInTx(tx, params.sessionId);
     if (!params.preloaded?.cursorLocksAcquired) {
         await acquireSessionAccountCursorLocksInTx(tx, [
             params.sessionId,
@@ -126,13 +136,6 @@ export async function deleteSessionTree(
         by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
         where: { sessionId: params.sessionId, teamCredentialResourceId: { not: null } },
     });
-    const hasWorkflowFollowEdge = params.preloaded !== undefined
-        ? params.preloaded.hasWorkflowFollowEdge
-        : (await tx.sessionFollowEdge.findMany({
-            where: { destinationSessionId: params.sessionId, relation: 'follower', sourceWorkflowRunId: { not: null } },
-            select: { destinationSessionId: true },
-            take: 1,
-        })).length > 0;
     const deletedSession = await tx.session.deleteMany({
         where: sessionWhere,
     });

@@ -20,7 +20,12 @@ import {
     resolveSessionAccessForOperation,
     type EffectiveSessionAccess,
 } from "./sessionAccess";
-import { qualifySessionTeamAuthenticationInTx, type SessionAccessAuthentication } from "./sessionAccessAuthentication";
+import {
+    qualifySessionTeamAuthenticationInTx,
+    qualifySessionTeamAuthenticationsInTx,
+    type SessionAccessAuthentication,
+} from "./sessionAccessAuthentication";
+import type { TeamAuthenticationQualificationV1 } from "@/app/auth/entry/qualifyTeamAuthentication";
 import {
     resolveSubjectMemberAccountIdsInTx,
     resolveSubjectsMemberAccountIdsInTx,
@@ -245,15 +250,20 @@ async function resolveSessionGrantSubjectInTx(
     return resolution;
 }
 
+function projectSessionTeamQualificationError(
+    qualification: TeamAuthenticationQualificationV1 | undefined,
+): SessionAccessGrantErrorCode | null {
+    if (qualification?.status === "satisfied") return null;
+    return projectMutationAdmissionError(
+        qualification?.status === "authentication_required" ? "authentication_required" : "authentication_unavailable",
+    );
+}
+
 async function qualifySessionAttachmentTeamInTx(
     tx: Tx,
     input: Parameters<typeof qualifySessionTeamAuthenticationInTx>[1],
 ): Promise<SessionAccessGrantErrorCode | null> {
-    const qualification = await qualifySessionTeamAuthenticationInTx(tx, input);
-    if (qualification.status === "satisfied") return null;
-    return projectMutationAdmissionError(
-        qualification.status === "authentication_required" ? "authentication_required" : "authentication_unavailable",
-    );
+    return projectSessionTeamQualificationError(await qualifySessionTeamAuthenticationInTx(tx, input));
 }
 
 async function validateSessionContextTeamInTx(
@@ -394,6 +404,13 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
             });
             for (const row of rows) attachmentTeamsById.set(row.id, row);
         }
+        const attachmentTeamQualifications = attachmentTeamsById.size > 0
+            ? await qualifySessionTeamAuthenticationsInTx(tx, {
+                accountId: params.creatorAccountId,
+                teams: [...attachmentTeamsById.values()],
+                authentication: params.authentication,
+            })
+            : new Map<string, TeamAuthenticationQualificationV1>();
         const e2eeAccountIds = sessionEncryptionMode === "e2ee"
             ? batchSubjects.flatMap(({ eligibility }) => (
                 eligibility.ok && eligibility.subject.kind === "account" ? [eligibility.subject.accountId] : []
@@ -408,9 +425,7 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
             if (subject.kind === "team" && subject.teamId !== primaryTeam?.id) {
                 const team = attachmentTeamsById.get(subject.teamId);
                 if (!team) return { ok: false, error: "session_access_subject_not_found" };
-                const error = await qualifySessionAttachmentTeamInTx(tx, {
-                    accountId: params.creatorAccountId, team, authentication: params.authentication,
-                });
+                const error = projectSessionTeamQualificationError(attachmentTeamQualifications.get(team.id));
                 if (error) return { ok: false, error };
             }
             const value = normalizeGrantValue(grant);
@@ -728,11 +743,17 @@ export async function teamPolicyStillRequiresGrant(tx: Tx, teamId: string): Prom
 /** Evaluate the same required-Team floor once for a complete grant roster. */
 export async function teamsPolicyStillRequireGrants(tx: Tx, teamIds: readonly string[]): Promise<ReadonlySet<string>> {
     if (teamIds.length === 0) return new Set();
-    const teams = (await Promise.all(portableQueryChunks({ values: [...new Set(teamIds)], bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.team.findMany({
-        where: { id: { in: [...ids] } },
-        select: { id: true, sessionCreationPolicy: true, archivedAt: true },
-    })))).flat();
-    return new Set(teams.filter(teamPolicyRequiresGrant).map((team) => team.id));
+    const required = new Set<string>();
+    for (const ids of portableQueryChunks({ values: [...new Set(teamIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const teams = await tx.team.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, sessionCreationPolicy: true, archivedAt: true },
+        });
+        for (const team of teams) {
+            if (teamPolicyRequiresGrant(team)) required.add(team.id);
+        }
+    }
+    return required;
 }
 
 async function resolveAffectedAccountIdsForSubjectsInTx(

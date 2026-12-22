@@ -17,7 +17,12 @@ import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/provider
 import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 
-import { deleteRetiredAccountSessionTreesInTx, deleteSessionTree, SessionDeleteConditionLostError } from './deleteSessionTree';
+import {
+    deleteRetiredAccountSessionTreesInTx,
+    deleteSessionTree,
+    readSessionDeleteFollowEdgesInTx,
+    SessionDeleteConditionLostError,
+} from './deleteSessionTree';
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
 import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
@@ -96,24 +101,22 @@ export async function deleteRetiredAccountSessionsInTx(
     params: Readonly<{ accountId: string; sessionIds: readonly string[]; scopedLifecycleSessionIds: readonly string[] }>,
 ): Promise<void> {
     if (params.sessionIds.length === 0) return;
-    const [relatedSessions, consentBindings, draftBoundSessionIds] = await Promise.all([
-        tx.session.findMany({
-            where: { accountId: params.accountId, OR: [
-                { grants: { some: {} } },
-                { managedCreationId: { not: null } },
-                { followSourceEdges: { some: {} } },
-                { followDestinationEdges: { some: {} } },
-                { teamCredentialBindings: { some: {} } },
-                { usageEvents: { some: { teamCredentialResourceId: { not: null } } } },
-            ] },
-            select: { id: true },
-        }),
-        tx.artifact.findMany({
-            where: { accountId: params.accountId, approvalSessionId: { not: null } },
-            select: { approvalSessionId: true },
-        }),
-        readDraftBoundSessionIdsInTx(tx, params.accountId),
-    ]);
+    const relatedSessions = await tx.session.findMany({
+        where: { accountId: params.accountId, OR: [
+            { grants: { some: {} } },
+            { managedCreationId: { not: null } },
+            { followSourceEdges: { some: {} } },
+            { followDestinationEdges: { some: {} } },
+            { teamCredentialBindings: { some: {} } },
+            { usageEvents: { some: { teamCredentialResourceId: { not: null } } } },
+        ] },
+        select: { id: true },
+    });
+    const consentBindings = await tx.artifact.findMany({
+        where: { accountId: params.accountId, approvalSessionId: { not: null } },
+        select: { approvalSessionId: true },
+    });
+    const draftBoundSessionIds = await readDraftBoundSessionIdsInTx(tx, params.accountId);
     const lifecycleSessionIds = new Set([
         ...params.scopedLifecycleSessionIds,
         ...relatedSessions.map(session => session.id),
@@ -184,22 +187,11 @@ export async function deleteSessionWithRecipientsInTx(
     const recipientAccountIds = new Set<string>(grantedAccountIds);
     recipientAccountIds.add(session.accountId);
 
-    const [allEdges, runnerActivation] = await Promise.all([
-        tx.sessionFollowEdge.findMany({
-            where: { OR: [{ sourceSessionId: params.sessionId }, { destinationSessionId: params.sessionId }] },
-            select: { relation: true, sourceSessionId: true, destinationSessionId: true, sourceWorkflowRunId: true },
-        }),
-        tx.ephemeralRunnerActivation.findFirst({
-            where: { sessionId: params.sessionId, state: 'materialized' },
-            select: { id: true, creatorAccountId: true, machineId: true },
-        }),
-    ]);
-    const followEdges = allEdges.filter((edge) => edge.sourceSessionId === params.sessionId);
-    const managerEdges = allEdges.filter((edge) => edge.relation === 'manager');
-    const hasWorkflowFollowEdge = allEdges.some((edge) =>
-        edge.destinationSessionId === params.sessionId
-        && edge.relation === 'follower'
-        && edge.sourceWorkflowRunId !== null);
+    const { followEdges, managerEdges, hasWorkflowFollowEdge } = await readSessionDeleteFollowEdgesInTx(tx, params.sessionId);
+    const runnerActivation = await tx.ephemeralRunnerActivation.findFirst({
+        where: { sessionId: params.sessionId, state: 'materialized' },
+        select: { id: true, creatorAccountId: true, machineId: true },
+    });
     const relationSessionIds = [
         ...followEdges.map((edge) => edge.destinationSessionId),
         ...managerEdges.filter(hasSessionFollowSessionSource).flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]),

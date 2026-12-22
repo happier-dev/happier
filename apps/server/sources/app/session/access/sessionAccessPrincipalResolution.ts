@@ -1,6 +1,6 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { ResolveSessionAccessPrincipalsResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { projectAccountDisplayProfileV1, ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
+import { projectAccountDisplayProfileV1, ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 import { readShareEligibleAccountIdsInTx } from "@/app/teams/shareEligibility";
 import { AccountStatus } from "@/storage/prisma";
 import { resolveGrantableTeamsForActorInTx } from "@/app/teams/queries";
@@ -63,12 +63,14 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
     const eligibleAccountIds = await readShareEligibleAccountIdsInTx(input.tx, input.actorAccountId, {
         candidateAccountIds: accountIds,
     });
-    const accounts = eligibleAccountIds.length === 0
-        ? []
-        : (await Promise.all(portableQueryChunks({ values: eligibleAccountIds, bindingsPerValue: 1, fixedBindings: 2 }).map(ids => input.tx.account.findMany({
+    const accounts: AccountDisplayProfileRow[] = [];
+    for (const ids of portableQueryChunks({ values: eligibleAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await input.tx.account.findMany({
             where: { id: { in: [...ids] }, status: AccountStatus.active },
             select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-        })))).flat();
+        });
+        for (const account of rows) accounts.push(account);
+    }
     const accountsById = new Map(accounts.map((account) => [account.id, account]));
 
     const teamSubjects = subjects.filter((subject): subject is Extract<PrincipalRefV1, { kind: "team" }> => subject.kind === "team");
