@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { buildSessionApprovalConsentsHeaderV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
-import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from './artifactStoreBoundary';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from './artifactStoreBoundary';
 
 function encryptedKey(purpose: 'artifact' | 'artifact-provenance' = 'artifact'): string {
     return Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose,
@@ -13,6 +14,20 @@ function encryptedKey(purpose: 'artifact' | 'artifact-provenance' = 'artifact'):
 }
 
 describe('Artifact store HTTP boundary', () => {
+    it('serves saved consent in the matching Session inventory without an approval state', async () => {
+        const boundary = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        for (const id of ['wanted', 'other']) {
+            boundary.replaceStoredRow(createPlainArtifactHttpFixture({
+                id, title: null, isDecrypted: true, rawHeader: buildSessionApprovalConsentsHeaderV1(id),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            }, 'owner'));
+        }
+        const query = new URLSearchParams({ approvalSessionIds: JSON.stringify(['wanted']) });
+        const response = await boundary.handle(`/v1/artifacts?${query}`);
+        expect(response?.status).toBe(200);
+        expect((await response!.json()).items.map((artifact: { id: string }) => artifact.id)).toEqual(['wanted']);
+    });
+
     it('persists a semantic Team grant without manufacturing Account access or recipient keys', async () => {
         let caller = 'owner';
         const boundary = createArtifactStoreBoundary({ ownerAccountId: () => caller, encryptionMode: 'plain' });

@@ -217,9 +217,10 @@ export function createArtifactListHttpResponse(url: URL, inventory: readonly Sto
     const selected = scopedInventory.filter(row => unclassified === 'approval' ? approvalUnknown(row) : unclassified !== null ? unknownKind(row)
         : kinds !== undefined ? kinds.some(kind => typeof row.kindHint === 'string' && doesArtifactIndexedKindMatchV1(kind, row.kindHint))
             : browserListed !== null ? getArtifactKindPolicyV1(row.kindHint).browserListed : kind === null || row.kind === kind)
-        .filter(row => unclassified !== null || !approvalSelected || (!approvalKind(row) ? approvalSessionIds === undefined
-            : row.approvalState != null && (!approvalStates || approvalStates.includes(row.approvalState))
-                && (approvalSessionIds === undefined || row.approvalSessionId != null && approvalSessionIds.includes(row.approvalSessionId))))
+        .filter(row => unclassified !== null || (
+            (approvalSessionIds === undefined || row.approvalSessionId != null && approvalSessionIds.includes(row.approvalSessionId))
+            && (approvalStates === undefined || !approvalKind(row) || row.approvalState != null && approvalStates.includes(row.approvalState))
+        ))
         .filter(row => !cursor || row.updatedAt < cursor.updatedAt || (row.updatedAt === cursor.updatedAt && row.id < cursor.id))
         .sort((left, right) => right.updatedAt - left.updatedAt || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0));
     const items = selected.slice(0, limit).map(row => {
