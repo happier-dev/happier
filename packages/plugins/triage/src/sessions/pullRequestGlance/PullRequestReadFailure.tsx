@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ActionFailureDetails } from '../../ui/ActionFailureDetails.js';
-import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
-import { ErrorState, Stack, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { readPluginErrorRequestIdV1, type PluginError } from '@happier-dev/plugin-sdk';
+import { ErrorState, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 
 import type { TriageSessionPullRequestProjectionSnapshotV1 } from '../sessionPullRequestStatus.js';
 
@@ -40,12 +40,29 @@ export function PullRequestReadFailure(props: Readonly<{
   </Stack>;
 }
 
+export function PullRequestWatchFailure({ refusal, fallback }: Readonly<{
+  refusal?: PluginError;
+  fallback?: string;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  return <Stack gap="small">
+    <Text variant="meta" tone="danger" value={fallback ?? text('plugins.triage.prGlance.configureFailed',
+      'That didn’t go through. The pull request and its watch are unchanged.')} />
+    {refusal === undefined ? null : <PullRequestFailureDetails refusal={refusal} />}
+  </Stack>;
+}
+
 export function PullRequestFailureDetails(props: Readonly<{
   codes: readonly (string | undefined)[];
   requestId?: string;
   detail?: string;
   title?: string;
-}>): React.ReactElement | null {
+}> | Readonly<{ refusal: PluginError }>): React.ReactElement | null {
+  if ('refusal' in props) {
+    const { refusal } = props;
+    return <ActionFailureDetails code={refusal.code} message={refusal.message} details={refusal.details}
+      requestId={readPluginErrorRequestIdV1(refusal)} detail={refusal.message} showReason={false} />;
+  }
   const details = [...new Set(props.codes.filter(code => code !== undefined))].join('\n');
   return !details ? null : <ActionFailureDetails code={details} requestId={props.requestId} detail={props.detail}
     title={props.title} showReason={false} />;

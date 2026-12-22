@@ -74,6 +74,7 @@ afterEach(async () => {
 async function linkFromBranchHint(defaultMode: string, options: Readonly<{
   settingsReply?: JsonValue | Promise<JsonValue>;
   settingsRefusal?: PluginError;
+  watchRefusal?: PluginError;
   pendingApproval?: ReturnType<typeof createSurfaceContextFixture>['pendingApproval'];
   latestUpdate?: TriageSessionPullRequestBindingV1['latestUpdate'];
 }> = {}) {
@@ -151,8 +152,10 @@ async function linkFromBranchHint(defaultMode: string, options: Readonly<{
           linked = true;
           return { kind: 'attached', bindingId: 'binding-1' };
         }
-        if ((input as { kind?: string }).kind === 'configure')
+        if ((input as { kind?: string }).kind === 'configure') {
+          if (options.watchRefusal !== undefined) throw options.watchRefusal;
           return { kind: 'updated', bindingId: 'binding-1', revision: 2 };
+        }
         throw new Error('Unexpected Action');
       },
     },
@@ -365,6 +368,21 @@ describe('Git pane PR card', () => {
       input: { kind: 'configure', sessionId: SESSION_ID, bindingId: 'binding-1', expectedRevision: 1,
         policy: { mode: 'address', archiveAfterMerge: true } },
     });
+  });
+
+  it('shows the Machine-required Watch refusal while retaining the linked PR', async () => {
+    const { fixture } = await linkFromBranchHint('notify', {
+      watchRefusal: new PluginError({
+        code: 'plugin_action_machine_required',
+        message: 'This Action requires a selected online Machine',
+        retryable: false,
+      }),
+    });
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Watch · Notify' })); });
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Details' })); });
+    await expect(fixture.getByText('plugin_action_machine_required')).resolves.toBeDefined();
+    await expect(fixture.findByRole('button', { name: 'Open' })).resolves.toBeDefined();
+    await expect(fixture.findByRole('button', { name: 'Watch mode: Off' })).resolves.toBeDefined();
   });
 
   it('offers nothing when the Account default is Off', async () => {

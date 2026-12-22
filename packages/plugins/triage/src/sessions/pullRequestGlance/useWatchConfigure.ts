@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePluginHostApi } from '@happier-dev/plugin-ui';
-import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { isPluginError, type JsonValue, type PluginContributionRef, type PluginError } from '@happier-dev/plugin-sdk';
 import { ProtocolActionApprovalRequestCreatedResultSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
   SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
@@ -18,7 +18,7 @@ export type PullRequestWatchConfigureStateV1 =
   | Readonly<{ kind: 'idle' }>
   | Readonly<{ kind: 'pending'; bindingId: string }>
   | Readonly<{ kind: 'approval'; bindingId: string }>
-  | Readonly<{ kind: 'failed'; bindingId: string }>;
+  | Readonly<{ kind: 'failed'; bindingId: string; refusal?: PluginError }>;
 
 const IDLE: PullRequestWatchConfigureStateV1 = Object.freeze({ kind: 'idle' });
 const WATCH: PluginContributionRef = {
@@ -66,8 +66,8 @@ export function usePullRequestWatchConfigureV1(
         }
         await refresh();
         setState(IDLE);
-      } catch {
-        setState({ kind: 'failed', bindingId });
+      } catch (error) {
+        setState({ kind: 'failed', bindingId, ...(isPluginError(error) ? { refusal: error } : {}) });
       }
     },
     [host, refresh],
