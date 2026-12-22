@@ -10,7 +10,8 @@ import { serverFetch } from '@/sync/http/client';
 export type LocalServicePublicPreviewAdmission =
     | Readonly<{ kind: 'admitted'; admissionUrl: string }>
     | Readonly<{ kind: 'no_access' }>
-    | Readonly<{ kind: 'ended' }>
+    // `reason` is set only when the Home itself no longer shares previews publicly; an expired or revoked link has none.
+    | Readonly<{ kind: 'ended'; reason?: 'public_preview_disabled' }>
     | Readonly<{ kind: 'unavailable' }>;
 
 /**
@@ -33,7 +34,9 @@ export async function requestLocalServicePublicPreviewAdmission(exposureId: stri
     if (!refusal.success) {
         // A Home with public previews turned off refuses with the create vocabulary; no retry can open the link.
         const disabled = LocalServicePublicPreviewCreateFailureV1Schema.safeParse(payload);
-        return { kind: disabled.success && disabled.data.reasonCode === 'public_preview_disabled' ? 'ended' : 'unavailable' };
+        return disabled.success && disabled.data.reasonCode === 'public_preview_disabled'
+            ? { kind: 'ended', reason: 'public_preview_disabled' }
+            : { kind: 'unavailable' };
     }
     switch (refusal.data.reasonCode) {
         case 'not_in_audience':

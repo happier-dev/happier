@@ -29,7 +29,10 @@ vi.mock('@/sync/http/client', () => ({
     async () =>
       new Response(
         JSON.stringify({
-          error: 'public_preview_admission_denied',
+          error:
+            fetchBoundary.reasonCode === 'public_preview_disabled'
+              ? 'public_preview_denied'
+              : 'public_preview_admission_denied',
           reasonCode: fetchBoundary.reasonCode,
         }),
         { status: 403, headers: { 'content-type': 'application/json' } },
@@ -77,6 +80,14 @@ describe('LocalServicePreviewLanding', () => {
       expect(routerMock.value?.spies.replace).toHaveBeenCalledWith('/');
     },
   );
+
+  it('says a Home that no longer shares previews publicly is the reason, not an expired link', async () => {
+    const screen = await renderLanding('public_preview_disabled');
+    const text = screen.getTextContent();
+    expect(text).toContain('localServices.publicPreview.landing.publicSharingOff');
+    expect(text).not.toContain('localServices.publicPreview.landing.ended');
+    expect(text).toContain('localServices.publicPreview.landing.openHappier');
+  });
 
   it('retries an unreachable preview with the shared Retry', async () => {
     const screen = await renderLanding('preview_unreachable');

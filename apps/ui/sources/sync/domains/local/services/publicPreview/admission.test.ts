@@ -29,9 +29,9 @@ describe('requestLocalServicePublicPreviewAdmission', () => {
         await expect(requestLocalServicePublicPreviewAdmission('p')).resolves.toEqual({ kind });
     });
 
-    it('shows a Home that no longer serves public previews as ended, not as a retryable outage', async () => {
+    it('shows a Home that no longer serves public previews as its own ended reason, not as a retryable outage', async () => {
         fetchSpy.mockResolvedValueOnce(reply(403, { error: 'public_preview_denied', reasonCode: 'public_preview_disabled' }));
-        await expect(requestLocalServicePublicPreviewAdmission('p')).resolves.toEqual({ kind: 'ended' });
+        await expect(requestLocalServicePublicPreviewAdmission('p')).resolves.toEqual({ kind: 'ended', reason: 'public_preview_disabled' });
     });
 
     it('treats an unreachable or unreadable Home as unavailable', async () => {

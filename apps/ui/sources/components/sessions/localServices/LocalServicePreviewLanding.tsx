@@ -63,7 +63,9 @@ export function LocalServicePreviewLanding(props: Readonly<{ exposureId: string 
                 reason={t('localServices.publicPreview.landing.noAccess')} action={openHappier('no-access')} /></ItemList>;
         case 'ended':
             return <ItemList><SurfaceStateCard testID={`${testID}-ended`} kind="unavailable" title={title}
-                reason={t('localServices.publicPreview.landing.ended')} action={openHappier('ended')} /></ItemList>;
+                reason={state.reason === 'public_preview_disabled'
+                    ? t('localServices.publicPreview.landing.publicSharingOff')
+                    : t('localServices.publicPreview.landing.ended')} action={openHappier('ended')} /></ItemList>;
         case 'unavailable':
             return <ItemList><SurfaceStateCard testID={`${testID}-unavailable`} kind="error" title={title}
                 reason={t('localServices.publicPreview.landing.unavailable')}
