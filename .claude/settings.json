@@ -126,7 +126,9 @@
       "Bash(sudo:*)",
       "Bash(rm -rf /:*)",
       "Bash(mkfs:*)",
-      "Bash(dd:*)"
+      "Bash(dd:*)",
+      "Bash(pkill:*)",
+      "Bash(killall:*)"
     ]
   }
 }
