@@ -48,12 +48,10 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     if (actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1) {
       const review = readAccountCertificateIdentityReview(preview);
       if (!review) return false;
-      const confirmed = await Modal.confirm(
-        review.intent === 'replace' ? t('settingsAccount.replaceCertificate')
-          : t('friends.providerGate.connect', { provider: t('settingsAccount.deviceSignIns.methods.certificate') }),
-        review.displayName ?? undefined,
-        { confirmText: t('common.confirm'), signal: context.signal },
-      );
+      const { confirmAccountCertificateConnection } = await import('@/components/account/AccountCertificateConnectReview');
+      const confirmed = await confirmAccountCertificateConnection({
+        review, serverId: accountContext.serverId, ...(context.signal ? { signal: context.signal } : {}),
+      });
       if (context.signal?.aborted) return false;
       accountContext.assertCurrent();
       return confirmed;

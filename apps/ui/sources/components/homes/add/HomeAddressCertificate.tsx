@@ -3,11 +3,11 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierFieldTextBox, resolveHappierFieldTextInputMetrics } from '@happier-dev/plugin-ui/presentation';
 
+import { CertificateCard, CertificateCardLine } from '@/components/homes/certificate/CertificateCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
-import { Icon } from '@/components/ui/icons/Icon';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -60,11 +60,13 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     }
     const shown = certificate.candidate ?? (onRemove || certificate.availability === 'managed' ? certificate.binding : null);
     const card = shown ? (
-        <CertificateCard
+        <SavedOrChosenCertificateCard
             certificate={certificate}
             display={shown}
             onChoose={onChoose}
             onRemove={onRemove ?? certificate.cancel}
+            // A saved Home's replacement is checked with the Home before it is kept: it can be stopped while that runs.
+            onCancelCheck={onRemove ? certificate.cancel : undefined}
             testID={`${testID}.card`}
         />
     ) : null;
@@ -85,14 +87,14 @@ export function HomeAddressCertificatePanel(props: Readonly<{
     return <View style={styles.stack}>{card}{notice}</View>;
 }
 
-function CertificateCard(props: Readonly<{
+function SavedOrChosenCertificateCard(props: Readonly<{
     certificate: HomeClientCertificateControl;
     display: HomeClientCertificateDisplay;
     onChoose: () => void;
     onRemove: () => void;
+    onCancelCheck?: (() => void) | undefined;
     testID: string;
 }>) {
-    const { theme } = useUnistyles();
     const { origin, phase, locked } = props.certificate;
     const { display, onChoose, onRemove } = props;
     const label = display.label.trim() || t('homesJourneys.certificate.unnamed');
@@ -100,6 +102,7 @@ function CertificateCard(props: Readonly<{
     const issuer = display.issuer?.trim();
     const checking = phase === 'checking';
     const expired = display.status === 'expired';
+    const unusable = display.status === 'unavailable';
     const actions = React.useMemo((): ItemAction[] => [
         { id: 'replace', title: t('homesJourneys.certificate.replace'), icon: 'arrows-clockwise', onPress: onChoose },
         ...(!display.managed ? [{
@@ -110,53 +113,53 @@ function CertificateCard(props: Readonly<{
         ? t('homesJourneys.certificate.aboutIssuer', { issuer, host })
         : t('homesJourneys.certificate.about', { host });
     const date = display.expiresAt !== null ? formatCalendarDate(display.expiresAt) : null;
+    // The device's own status comes before any date: a certificate it can't use says so first.
     const state = checking ? t('homesJourneys.certificate.checking')
+        : unusable ? t('homesJourneys.certificate.unavailableTitle')
         : expired && date ? t('homesJourneys.certificate.expiredOn', { date })
             : date ? t('homesJourneys.certificate.validUntil', { date })
                 : issuer ?? null;
     return (
-        <SurfaceCard padding="sm" testID={props.testID}>
-            <View style={styles.cardRow}>
-                <View style={styles.cardMark}>
-                    <Icon name="seal-check" size={18} color={theme.colors.text.secondary} />
-                </View>
-                <View style={styles.cardText} accessible accessibilityHint={about}>
-                    <Text variant="body" emphasis="semiBold" style={styles.primary} numberOfLines={2}>{label}</Text>
-                    {/* Checking → valid / expired changes in place, with the short word fade (none under reduced motion). */}
-                    {state ? (
-                        <WordCrossFade wordKey={checking ? 'checking' : expired ? 'expired' : 'settled'}>
-                            <Text
-                                variant="meta"
-                                style={expired && !checking ? styles.expired : styles.secondary}
-                                numberOfLines={1}
-                                accessibilityLiveRegion={checking ? 'polite' : undefined}
-                            >
-                                {state}
-                            </Text>
-                        </WordCrossFade>
-                    ) : null}
-                    {host ? (
-                        <Text variant="meta" style={styles.secondary} numberOfLines={1} ellipsizeMode="middle">
-                            {t('homesJourneys.certificate.forAddress', { address: host })}
-                        </Text>
-                    ) : null}
-                    {display.managed ? (
-                        <Text variant="meta" style={styles.secondary} numberOfLines={1}>{t('homesJourneys.certificate.managed')}</Text>
-                    ) : null}
-                </View>
-                {/* The organization controls locked selections. */}
-                {checking || locked || props.certificate.availability === 'managed' ? null : (
-                    <ItemRowActions
-                        title={label}
-                        actions={actions}
-                        overflowOnly
-                        overflowTriggerTestID={`${props.testID}.options`}
-                        overflowTriggerAccessibilityLabel={t('homesJourneys.certificate.options')}
-                        overflowPhoneSheet={{ subtitle: about }}
-                    />
-                )}
-            </View>
-        </SurfaceCard>
+        <CertificateCard
+            label={label}
+            accessibilityHint={about}
+            testID={props.testID}
+            // The organization controls locked selections; a saved Home's replacement being checked offers Cancel.
+            trailing={checking ? (props.onCancelCheck ? (
+                <RoundButton
+                    testID={`${props.testID}.cancel`}
+                    size="small"
+                    display="secondary"
+                    title={t('common.cancel')}
+                    onPress={props.onCancelCheck}
+                />
+            ) : null) : locked || props.certificate.availability === 'managed' ? null : (
+                <ItemRowActions
+                    title={label}
+                    actions={actions}
+                    overflowOnly
+                    overflowTriggerTestID={`${props.testID}.options`}
+                    overflowTriggerAccessibilityLabel={t('homesJourneys.certificate.options')}
+                    overflowPhoneSheet={{ subtitle: about }}
+                />
+            )}
+        >
+            {/* Checking → valid / expired changes in place, with the short word fade (none under reduced motion). */}
+            {state ? (
+                <WordCrossFade wordKey={checking ? 'checking' : unusable ? 'unusable' : expired ? 'expired' : 'settled'}>
+                    <CertificateCardLine
+                        tone={(expired || unusable) && !checking ? 'warning' : 'secondary'}
+                        accessibilityLiveRegion={checking ? 'polite' : undefined}
+                    >
+                        {state}
+                    </CertificateCardLine>
+                </WordCrossFade>
+            ) : null}
+            {host ? (
+                <CertificateCardLine ellipsizeMode="middle">{t('homesJourneys.certificate.forAddress', { address: host })}</CertificateCardLine>
+            ) : null}
+            {display.managed ? <CertificateCardLine>{t('homesJourneys.certificate.managed')}</CertificateCardLine> : null}
+        </CertificateCard>
     );
 }
 
@@ -219,32 +222,11 @@ function CertificatePassword(props: Readonly<{ certificate: HomeClientCertificat
 }
 
 const styles = StyleSheet.create((theme) => ({
-    cardRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space.s12,
-    },
-    cardMark: {
-        width: 36,
-        height: 36,
-        borderRadius: 18,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.surface.inset,
-    },
-    cardText: {
-        flex: 1,
-        minWidth: 0,
-        gap: theme.space.s2,
-    },
     primary: {
         color: theme.colors.text.primary,
     },
     secondary: {
         color: theme.colors.text.secondary,
-    },
-    expired: {
-        color: theme.colors.state.warning.textForeground,
     },
     stack: {
         gap: theme.space.s12,

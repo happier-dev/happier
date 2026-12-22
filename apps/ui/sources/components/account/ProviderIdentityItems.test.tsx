@@ -230,10 +230,13 @@ describe('ProviderIdentityItems', () => {
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm');
+        const show = vi.spyOn(Modal, 'show');
         const events: string[] = [];
         let proofHash: string;
-        confirm.mockImplementation(async (_title, verifiedName) => {
-            events.push('review:' + verifiedName);
+        // The review sheet is answered at the modal host; what it shows is the certificate the Home verified.
+        confirm.mockImplementation(async () => {
+            const review = (show.mock.calls.at(-1)?.[0].props as { review?: { displayName: string | null } } | undefined)?.review;
+            events.push('review:' + review?.displayName);
             return consent;
         });
         vi.stubGlobal('location', { origin: 'https://certificate-home.example.test' });
@@ -303,6 +306,7 @@ describe('ProviderIdentityItems', () => {
         } finally {
             vi.unstubAllGlobals();
             confirm.mockRestore();
+            show.mockRestore();
             disposeExecutor();
         }
     });
@@ -433,12 +437,38 @@ describe('ProviderIdentityItems', () => {
 
         const row = () => itemProps().find(item => item.title === 'Company certificate');
         await vi.waitFor(() => expect(row()?.subtitle)
-            .toBe('settingsAccount.certificateConnectedWithNote(note=settingsAccount.certificateLastLoginMethod)'));
+            .toBe('settingsAccount.certificateConnected\nsettingsAccount.certificateLastLoginMethod'));
         // The certificate's subject is never shown: the linked projection carries no identity.
         expect(row()?.detail).toBeUndefined();
+        // The menu says why, in the reason's own words.
         expect(certificateMenuAction('disconnect')).toMatchObject({
-            disabled: true, subtitle: 'settingsAccount.certificateDisconnectBlocked',
+            disabled: true, subtitle: 'settingsAccount.certificateLastLoginMethod',
         });
+        // The way out (AS5): Add another way opens the Account's existing sign-in method setup.
+        const addAnotherWay = mountedScreen?.root.findAllByProps({ testID: 'settings-account-identity-mtls-add-another-way' })
+            .find(node => typeof node.props.onPress === 'function');
+        expect(addAnotherWay).toBeDefined();
+        await act(async () => { addAnotherWay?.props.onPress(); });
+        const { ACCOUNT_SECURITY_SETTINGS } = await import('@/components/settings/account/accountSecuritySettings');
+        expect(shared.routerPush).toHaveBeenCalledWith(
+            `/settings/account/security?setting=${encodeURIComponent(ACCOUNT_SECURITY_SETTINGS.settings.password.anchor)}`);
+    });
+
+    it('links a certificate a Team requires to that Team, and offers no invented way out', async () => {
+        shared.authEntryReply.current = { status: 200, body: {
+            v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null,
+        } };
+        const management = linkedCertificateProfile.linkedIdentityManagementV1[0];
+        await renderScreen(<ProviderIdentityItems profile={{
+            ...linkedCertificateProfile,
+            linkedIdentityManagementV1: [{ ...management, disconnectReason: 'required_by_team', requiredByTeams: [{ id: 'team-9', name: 'Acme' }] }],
+        }} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
+        const teamLink = () => mountedScreen?.root.findAllByProps({ testID: 'settings-account-identity-mtls-team' })
+            .find(node => typeof node.props.onPress === 'function');
+        await vi.waitFor(() => expect(teamLink()).toBeDefined());
+        expect(mountedScreen?.root.findAllByProps({ testID: 'settings-account-identity-mtls-add-another-way' })).toHaveLength(0);
+        await act(async () => { teamLink()?.props.onPress(); });
+        expect(shared.routerPush).toHaveBeenCalledWith(`/settings/teams/${getActiveServerSnapshot().serverId}/team-9/authentication`);
     });
 
     it('fails closed when linked-identity management metadata is absent', async () => {

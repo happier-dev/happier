@@ -1,11 +1,17 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
-import { useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { oauthProviderIconName } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
+import { ACCOUNT_SECURITY_SETTINGS } from '@/components/settings/account/accountSecuritySettings';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { homeCollectionHref } from '@/components/settings/server/collection/homeCollectionModel';
+import { teamAuthenticationPath } from '@/components/settings/teams/teamsRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -23,6 +29,8 @@ import {
 export type AccountCertificateIdentityItemProps = AccountCertificateIdentityInput & Readonly<{
     displayName: string;
     badgeIconName?: string | undefined;
+    /** The Team that requires this certificate, when it is one: its sign-in page is the way out. */
+    managedTeamAddress?: Readonly<{ serverId: string; teamId: string }> | undefined;
 }>;
 
 function failureMessage(code: string): string {
@@ -106,46 +114,83 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
             disabled: !state.canReplace || !actionsReady,
             onPress: state.replace,
         },
-        // Replacing or removing the certificate this device holds is the Home's "This device" section, not an
-        // Account change; only a device that can hold one has that section.
-        ...(canOpenDeviceCertificate && homeId ? [{
-            id: 'device',
-            title: t('settingsAccount.certificateOnThisDevice'),
-            icon: 'device-mobile' as const,
-            onPress: () => router.push(homeCollectionHref(homeId) as never),
-        }] : []),
         {
             id: 'disconnect',
             title: t('settingsAccount.disconnectCertificate'),
             icon: 'trash',
             destructive: true,
             disabled: !state.canDisconnect || !actionsReady,
-            ...(blockedReason ? { subtitle: t('settingsAccount.certificateDisconnectBlocked') } : {}),
+            // Why it can't go now reads in the menu itself, not only on the row.
+            ...(blockedReason ? { subtitle: blockedReason } : {}),
             onPress: state.disconnect,
         },
+        // Replacing or removing the certificate this device holds is the Home's "This device" section, not an
+        // Account change: navigation, so it closes the menu. Only a device that can hold one has that section.
+        ...(canOpenDeviceCertificate && homeId ? [{
+            id: 'device',
+            title: t('settingsAccount.certificateOnThisDevice'),
+            icon: 'device-mobile' as const,
+            onPress: () => router.push(homeCollectionHref(homeId) as never),
+        }] : []),
     ];
-    const note = [blockedReason, failure === blockedReason ? null : failure].filter(Boolean).join(' · ');
+    // AS5: the reason stands on its own line under "Connected", with its way out where one exists: Add another way for
+    // the last way in, the Team for a Team requirement. A temporary management failure has none.
+    const teamAddress = state.disconnectReason === 'required_by_team' ? props.managedTeamAddress ?? null : null;
+    const addAnotherWay = state.disconnectReason === 'last_login_method' && !busy;
+    const status = state.pending === 'replace'
+        ? t('settingsAccount.certificateReplacing')
+        : t('settingsAccount.certificateConnected');
+    const lines = [status, teamAddress ? null : blockedReason, failure === blockedReason ? null : failure].filter(Boolean);
+    const menu = (
+        <ItemRowActions
+            title={props.displayName}
+            actions={certificateMenu}
+            overflowOnly
+            overflowTriggerTestID="settings-account-identity-mtls-options"
+            overflowTriggerAccessibilityLabel={t('settingsAccount.certificateOptions')}
+        />
+    );
     return (
         <Item
             title={props.displayName}
-            subtitle={note
-                ? t('settingsAccount.certificateConnectedWithNote', { note })
-                : t('settingsAccount.certificateConnected')}
+            subtitle={lines.join('\n')}
+            subtitleLines={0}
             subtitleTestID="settings-account-identity-mtls-status"
             mode="info"
             showChevron={false}
             icon={icon}
             loading={busy}
-            rightElementOutsidePressable
-            rightElement={busy ? undefined : (
-                <ItemRowActions
-                    title={props.displayName}
-                    actions={certificateMenu}
-                    overflowOnly
-                    overflowTriggerTestID="settings-account-identity-mtls-options"
-                    overflowTriggerAccessibilityLabel={t('settingsAccount.certificateOptions')}
+            bottomElement={teamAddress && blockedReason ? (
+                <TextLinkButton
+                    testID="settings-account-identity-mtls-team"
+                    label={blockedReason}
+                    size="meta"
+                    tone="strong"
+                    onPress={() => router.push(teamAuthenticationPath(teamAddress) as never)}
                 />
-            )}
+            ) : undefined}
+            bottomElementInset="text"
+            rightElementOutsidePressable
+            rightElement={busy ? undefined : addAnotherWay ? (
+                <View style={styles.actions}>
+                    <RoundButton
+                        testID="settings-account-identity-mtls-add-another-way"
+                        size="small"
+                        display="secondary"
+                        title={t('settingsAccount.certificateAddAnotherWay')}
+                        onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.accountSecurity, ACCOUNT_SECURITY_SETTINGS.settings.password) as never)}
+                    />
+                    {menu}
+                </View>
+            ) : menu}
         />
     );
 }
+
+const styles = StyleSheet.create((theme) => ({
+    actions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+    },
+}));

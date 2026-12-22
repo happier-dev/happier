@@ -53,6 +53,15 @@ type ProviderIdentityRowProvider = (typeof authProviderRegistry)[number] | Reado
 }>;
 
 
+/** The Team whose requirement keeps the certificate linked: the one managing it, else the first that requires it. */
+function certificateTeamAddress(
+    serverId: string,
+    management: NonNullable<Profile['linkedIdentityManagementV1']>[number] | null,
+): ManagedTeamAddress | undefined {
+    const teamId = management?.managedBy?.kind === 'team' ? management.managedBy.team.id : management?.requiredByTeams[0]?.id;
+    return teamId ? { serverId, teamId } : undefined;
+}
+
 function createCertificateRowProvider(displayName: string, badgeIconName?: string | null): ProviderIdentityRowProvider {
     return { id: 'mtls', displayName, ...(badgeIconName ? { badgeIconName } : {}) };
 }
@@ -625,6 +634,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                     linked={getLinkedProvider(props.profile, provider.id) !== null}
                     connectAvailable={connectAvailable === true}
                     management={management}
+                    managedTeamAddress={certificateTeamAddress(activeServer.serverId, management)}
                 />
             ))}
         </>
