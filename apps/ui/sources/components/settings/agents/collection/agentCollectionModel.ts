@@ -87,6 +87,26 @@ export function buildAgentCollection(params: Readonly<{
     return filterAgentCollectionByQuery({ onMachine, available, waiting, total: entries.length + definitions.length }, params.query);
 }
 
+export type AgentCollectionGroupKey = 'onMachine' | 'available' | 'enabled' | 'more' | 'waiting';
+export type AgentCollectionGroup = Readonly<{ key: AgentCollectionGroupKey; rows: readonly AgentCollectionRow[] }>;
+
+/**
+ * The page's groups, in order, for the rail list and the phone grid alike. With a Machine chosen the Agents sit on it
+ * or are available to install; with none, nothing was detected anywhere, so they group by what the Account has
+ * enabled. Agents whose place the Machine's check has not answered yet wait last, in their own group, so a layout
+ * represents them without listing them on the Machine.
+ */
+export function resolveAgentCollectionGroups(collection: AgentCollection, machineLabel: string | null): readonly AgentCollectionGroup[] {
+    const waiting: AgentCollectionGroup = { key: 'waiting', rows: collection.waiting };
+    return machineLabel
+        ? [{ key: 'onMachine', rows: collection.onMachine }, { key: 'available', rows: collection.available }, waiting]
+        : [
+            { key: 'enabled', rows: collection.onMachine.filter((row) => row.status !== 'disabled') },
+            { key: 'more', rows: [...collection.onMachine.filter((row) => row.status === 'disabled'), ...collection.available] },
+            waiting,
+        ];
+}
+
 /** Text search is a local lens; ordinary held facts stay available to the condition header. */
 /**
  * What a row asks of the viewer, for the rail and the grid alike: a sign-in whenever the machine reports one

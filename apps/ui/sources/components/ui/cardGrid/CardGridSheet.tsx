@@ -4,13 +4,18 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_PAGE_METRICS,
   HappierPressable,
+  happierPageTextMetrics,
   useHappierPageSection,
 } from '@happier-dev/plugin-ui/presentation';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { Text } from '@/components/ui/text/Text';
+import { SkeletonMark, SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 
 import { CARD_GRID_SHEET, resolveCardGridSheetColumns } from './cardGridMetrics';
+
+const WAITING_TITLE_LINE_HEIGHT = happierPageTextMetrics('rowTitle').lineHeight;
+const WAITING_STATE_LINE_HEIGHT = happierPageTextMetrics('meta').lineHeight;
 
 export type CardGridSheetCell = Readonly<{
   key: string;
@@ -34,6 +39,11 @@ export const CardGridSheet = React.memo(
     props: Readonly<{
       testID?: string;
       cells: readonly CardGridSheetCell[];
+      /**
+       * Cells whose item is still arriving, after the drawn ones: each holds a cell's mark, name and state lines as
+       * placeholders, so the cells that land do not move the sheet. Unnamed and not pressable; the section says why.
+       */
+      waiting?: number;
     }>,
   ) {
     const { theme } = useUnistyles();
@@ -48,13 +58,27 @@ export const CardGridSheet = React.memo(
     }, []);
     // Until measured the grid holds the phone's three, so a phone's first paint is its final layout.
     const perRow = columns ?? 3;
+    const cellStyle = (index: number) => [
+      styles.cell,
+      { width: `${100 / perRow}%` as const },
+      (index + 1) % perRow === 0
+        ? null
+        : {
+            borderRightWidth: StyleSheet.hairlineWidth,
+            borderRightColor: theme.colors.border.subtle,
+          },
+      index < perRow
+        ? null
+        : {
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: theme.colors.border.subtle,
+          },
+    ];
     return (
       <View testID={props.testID}
         // A drawn sheet holds the cells edge to edge; an open section has no edge, so they stand on its rows' edges.
         style={[styles.grid, section?.framed === false ? { marginHorizontal: section.rowInsetPx } : null]} onLayout={onLayout}>
         {props.cells.map((cell, index) => {
-          const lastInRow = (index + 1) % perRow === 0;
-          const firstRow = index < perRow;
           return (
             <HappierPressable
               key={cell.key}
@@ -64,22 +88,7 @@ export const CardGridSheet = React.memo(
                 cell.state ? `${cell.title}. ${cell.state.label}` : cell.title
               }
               onPress={cell.onPress}
-              style={[
-                styles.cell,
-                { width: `${100 / perRow}%` },
-                lastInRow
-                  ? null
-                  : {
-                      borderRightWidth: StyleSheet.hairlineWidth,
-                      borderRightColor: theme.colors.border.subtle,
-                    },
-                firstRow
-                  ? null
-                  : {
-                      borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: theme.colors.border.subtle,
-                    },
-              ]}
+              style={cellStyle(index)}
             >
               <View style={[styles.mark, cell.dimmed ? styles.dimmed : null]}>
                 {cell.mark}
@@ -107,6 +116,14 @@ export const CardGridSheet = React.memo(
             </HappierPressable>
           );
         })}
+        {Array.from({ length: props.waiting ?? 0 }, (_, offset) => (
+          <View key={`waiting:${offset}`} testID={props.testID ? `${props.testID}.waiting` : undefined}
+            style={cellStyle(props.cells.length + offset)} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <View style={styles.mark}><SkeletonMark size={CARD_GRID_SHEET.markPx} /></View>
+            <SkeletonTitle lineHeight={WAITING_TITLE_LINE_HEIGHT} />
+            <SkeletonTitle lineHeight={WAITING_STATE_LINE_HEIGHT} line="meta" />
+          </View>
+        ))}
       </View>
     );
   },

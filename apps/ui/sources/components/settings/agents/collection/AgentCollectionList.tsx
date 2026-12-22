@@ -32,7 +32,7 @@ import { resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCata
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import type { OpenAgentAddModalParams } from '../add/agentAddModalConfig';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
-import { buildAgentCollection, filterAgentCollectionByQuery, isCommandAgentDefinition, resolveAgentRowAttention, resolveSelectedAgentCollectionId, type AgentCollectionRow } from './agentCollectionModel';
+import { buildAgentCollection, filterAgentCollectionByQuery, isCommandAgentDefinition, resolveAgentCollectionGroups, resolveAgentRowAttention, resolveSelectedAgentCollectionId, type AgentCollectionGroupKey, type AgentCollectionRow } from './agentCollectionModel';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { resolveAgentsMachineCandidateAvailability, type AgentAdministrationCatalog } from './useAgentAdministrationCatalog';
@@ -263,7 +263,9 @@ export function useAgentCollection(
         allCollection,
         // The Machine's inventory is not known yet (never read, or its first read is under way): no agent can be placed
         // as on the Machine or available, so a surface holds the space of what will arrive.
-        detecting: executionTarget !== null && (inventory.status === 'loading' || inventory.status === 'idle') && inventory.agents.length === 0,
+        // An Agent still waiting for its place is the same fact for any surface that shows what is available.
+        detecting: executionTarget !== null && (allCollection.waiting.length > 0
+            || ((inventory.status === 'loading' || inventory.status === 'idle') && inventory.agents.length === 0)),
         refreshDetection: inventory.refresh,
     } as const;
 }
@@ -482,27 +484,24 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
         />
     );
 
-    // With no machine chosen nothing was detected anywhere, so the list makes no "On <machine>"
-    // claim: it groups by what the Account has enabled, which needs no machine.
-    const groups: ReadonlyArray<Readonly<{ key: string; title: string; rows: readonly AgentCollectionRow[] }>> = machineLabel
-        ? [
-            { key: 'onMachine', title: t('settingsAgents.collection.onMachine', { machine: machineLabel }), rows: collection.onMachine },
-            { key: 'available', title: t('settingsAgents.collection.availableToInstall'), rows: collection.available },
-        ]
-        : [
-            { key: 'enabled', title: t('settingsAgents.collection.enabledGroup'), rows: collection.onMachine.filter((row) => row.status !== 'disabled') },
-            {
-                key: 'more',
-                title: t('settingsAgents.collection.moreAgents'),
-                rows: [...collection.onMachine.filter((row) => row.status === 'disabled'), ...collection.available],
-            },
-        ];
+    // One grouping for the rail list and the phone grid (the model owns membership); this layer names the groups.
+    const groupTitle = (key: AgentCollectionGroupKey) => {
+        switch (key) {
+            case 'onMachine': return t('settingsAgents.collection.onMachine', { machine: machineLabel ?? '' });
+            case 'available': return t('settingsAgents.collection.availableToInstall');
+            case 'enabled': return t('settingsAgents.collection.enabledGroup');
+            case 'more': return t('settingsAgents.collection.moreAgents');
+            case 'waiting': return t('machineAgents.checkingAgents');
+        }
+    };
+    const groups = resolveAgentCollectionGroups(collection, machineLabel).map((group) => ({ ...group, title: groupTitle(group.key) }));
     const firstGroupKey = groups.find((group) => group.rows.length > 0)?.key ?? null;
     const total = collection.total + commandBackends.length + invalidDefinitions.length;
     const searchable = total > SEARCH_THRESHOLD || query.length > 0;
     const noMatches = total > 0
         && collection.onMachine.length === 0
         && collection.available.length === 0
+        && collection.waiting.length === 0
         && visibleCustomBackends.length === 0
         && visibleInvalidDefinitions.length === 0;
     const emptyRow = total === 0 ? (
@@ -528,16 +527,16 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             {emptyRow}
             {groups.map((group) => group.rows.length > 0 ? (
                 <React.Fragment key={group.key}>
-                    <CollectionListGroupLabel title={group.title} count={group.rows.length} first={group.key === firstGroupKey} />
-                    {group.rows.map(renderRow)}
+                    <CollectionListGroupLabel title={group.title} count={group.key === 'waiting' ? undefined : group.rows.length}
+                        first={group.key === firstGroupKey} />
+                    {group.key === 'waiting'
+                        // Rows the Machine's check has not placed yet wait last, unnamed, at a catalog row's own height,
+                        // so no named row moves when they land.
+                        ? <SkeletonRows rows={group.rows.length} rowHeight={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight}
+                            testID="settings-agents-collection.waiting" />
+                        : group.rows.map(renderRow)}
                 </React.Fragment>
             ) : null)}
-            {collection.waiting.length > 0 ? (
-                // Rows the Machine's check has not placed yet wait last, unnamed, at a catalog row's own height, so no
-                // named row moves when they land.
-                <SkeletonRows rows={collection.waiting.length} rowHeight={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight}
-                    testID="settings-agents-collection.waiting" />
-            ) : null}
             {visibleCustomBackends.length + visibleInvalidDefinitions.length > 0 ? (
                 <CollectionListGroupLabel
                     title={t('settingsAgents.collection.customAgents')}
@@ -611,7 +610,10 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                         : machineLabel && group.key === 'available' ? t('capabilities.agentsHome.addMoreTitle') : group.title}
                     description={machineLabel && group.key === 'available'
                         ? t('capabilities.agentsHome.addMoreOnMachine', { machine: machineLabel }) : undefined}>
-                    <CardGridSheet testID={`settings-agents-collection.grid.${group.key}`} cells={group.rows.map(gridCellOf)} />
+                    {group.key === 'waiting'
+                        // Still being checked: held as cells at a cell's size, never listed under Ready.
+                        ? <CardGridSheet testID="settings-agents-collection.grid.waiting" cells={[]} waiting={group.rows.length} />
+                        : <CardGridSheet testID={`settings-agents-collection.grid.${group.key}`} cells={group.rows.map(gridCellOf)} />}
                 </ItemGroup>
             ) : null)}
             {visibleCustomBackends.length + visibleInvalidDefinitions.length > 0 ? (
