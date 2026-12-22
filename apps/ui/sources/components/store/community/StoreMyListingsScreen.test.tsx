@@ -474,9 +474,13 @@ describe('Store → My listings', () => {
         () => expect(screen.findByTestId('store.mine.details.edit.category')).not.toBeNull(),
         { timeout: 10_000 },
       );
+      // The Gallery row names the gallery once; the images beneath it carry no second heading.
+      const galleryLabel = t('capabilities.store.community.publish.galleryLabel');
+      expect(screen.getTextContent().split(galleryLabel).length - 1).toBe(1);
       await screen.pressByTestIdAsync('store.mine.details.edit.category');
       screen.changeTextByTestId('store.mine.details.category', 'editorial-systems');
       await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
+      expect(screen.getTextContent().split(galleryLabel).length - 1).toBe(1);
       expect(screen.findByTestId(`store.gallery.move-earlier.${second}`)).not.toBeNull();
       await screen.pressByTestIdAsync(`store.gallery.move-earlier.${second}`);
       await screen.pressByTestIdAsync(`store.gallery.cover.${second}`);

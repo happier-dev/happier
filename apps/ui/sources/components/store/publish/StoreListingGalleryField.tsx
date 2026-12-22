@@ -17,6 +17,8 @@ import { appendStoreGalleryUploads, storeGalleryImageUri, storeGalleryUpload, ty
 export function StoreListingGalleryField(props: Readonly<{
   gallery: StoreListingGallery;
   disabled: boolean;
+  /** A row that already names the gallery (My listings' Gallery row) draws it without the field's own label. */
+  unlabelled?: boolean;
   storedImageUrl?: (key: string) => string | undefined;
   onChange: (update: (gallery: StoreListingGallery) => StoreListingGallery) => void;
 }>) {
@@ -57,8 +59,8 @@ export function StoreListingGalleryField(props: Readonly<{
     });
   }
 
-  return (
-    <HappierField label={t('capabilities.store.community.publish.galleryLabel')} theme={pluginTheme}>
+  const content = (
+    <>
       <View style={styles.gallery}>
         {gallery.items.map((item, index) => {
           const uri = storeGalleryImageUri(item, storedImageUrl);
@@ -83,6 +85,13 @@ export function StoreListingGalleryField(props: Readonly<{
       </View>
       {disabled ? null : <RoundButton size="small" display="secondary" title={t('capabilities.store.community.publish.addImages')} testID="store.gallery.add" action={addImages} />}
       {pickFailed ? <Text accessibilityLiveRegion="polite" style={styles.error}>{t('capabilities.store.community.publish.imagePickFailed')}</Text> : null}
+    </>
+  );
+  // The field's own spacing between the images and Add images, without its label.
+  if (props.unlabelled) return <View style={{ gap: pluginTheme.spacing.xsmall }}>{content}</View>;
+  return (
+    <HappierField label={t('capabilities.store.community.publish.galleryLabel')} theme={pluginTheme}>
+      {content}
     </HappierField>
   );
 }

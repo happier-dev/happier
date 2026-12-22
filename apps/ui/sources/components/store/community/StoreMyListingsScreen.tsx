@@ -775,6 +775,7 @@ function ListingDetail(
               {(edit === 'gallery' || draft.gallery?.items.length) ? (
                 <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
                   <StoreListingGalleryField
+                    unlabelled
                     gallery={draft.gallery ?? EMPTY_STORE_LISTING_GALLERY}
                     disabled={!editable || edit !== 'gallery'}
                     storedImageUrl={storedImageUrl}
