@@ -979,7 +979,7 @@ test(`source daemon tunnel failure waits for the local server and retries withou
 test('closing source daemon recovery cancels local server readiness without dispatching a worker', { timeout: 10_000 }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-tunnel-close-' });
   const target = { name: 'daemon', platform: 'posix', ssh: 'daemon-ssh', repoDir: '/remote/repo', cliHomeDir: '/remote/home' };
-  const tunnels = [];
+  const children = [];
   let observeServerWait;
   const waitingForServer = new Promise(resolve => { observeServerWait = resolve; });
   let readinessSignal;
@@ -991,11 +991,11 @@ test('closing source daemon recovery cancels local server readiness without disp
   }, {
     runProcess: async ({ command, args }) => {
       if (command === 'ssh' && String(args.at(-1)).includes('/dev/tcp/')) {
-        probes += 1; tunnels[0].exitCode = 1; return { code: 1 };
+        probes += 1; children.find(child => child.command === 'ssh').exitCode = 1; return { code: 1 };
       }
       return { code: 0 };
     },
-    spawnProcess: input => { const child = { ...input, exitCode: null }; if (input.command === 'ssh') tunnels.push(child); return child; },
+    spawnProcess: input => { const child = { ...input, exitCode: null }; children.push(child); return child; },
     stopProcess: async child => { child.exitCode = 0; },
     waitForProcess: async () => await new Promise(() => {}),
     waitForRetry: async () => { await new Promise(setImmediate); },
@@ -1009,6 +1009,8 @@ test('closing source daemon recovery cancels local server readiness without disp
   assert.equal(readinessSignal.aborted, true);
   assert.equal(probes, 1);
   assert.equal(controller.workers.length, 0);
+  assert.equal(children.some(child => child.command === 'mutagen'), false, 'a source snapshot borrows sync without a competing monitor');
+  assert.ok(children.every(child => child.exitCode != null), 'shutdown must still release the tunnel');
 });
 
 test('source Expo retires its legacy remote Stack before dependency bootstrap and on close', async (t) => {
@@ -4538,23 +4540,19 @@ test('supervisor streams Mutagen status for the lifetime of the controller', asy
       },
     );
 
-    assert.ok(
-      calls.some(
-        (call) =>
-          call.kind === 'spawn'
-          && call.label === 'mutagen'
-          && call.command === 'mutagen'
-          && call.args.includes('--template')
-          && call.args[3].includes('(eq .Name "happier-linux")')
-          && typeof call.lineFilter === 'function',
-      ),
-    );
-    const monitorCall = calls.find((call) => call.kind === 'spawn' && call.label === 'mutagen');
+    const monitors = calls.filter(call => call.kind === 'spawn' && call.command === 'mutagen');
+    assert.equal(monitors.length, 1);
+    const [monitorCall] = monitors;
+    assert.equal(monitorCall.label, 'mutagen');
+    assert.ok(monitorCall.args.includes('--template'));
+    assert.ok(monitorCall.args[3].includes(`(eq .Name "${resolveMutagenSessionName('linux', repoDir)}")`));
+    assert.equal(monitorCall.worker.exitCode, null);
     assert.equal(monitorCall.lineFilter({ stream: 'stdout', line: 'happier-linux|Watching|1||false|0' }), true);
     assert.equal(monitorCall.lineFilter({ stream: 'stdout', line: 'happier-linux|Watching|1||false|0' }), false);
     assert.equal(monitorCall.lineFilter({ stream: 'stdout', line: 'happier-linux|Scanning|1||false|0' }), true);
     assert.equal(monitorCall.lineFilter({ stream: 'stderr', line: 'transport failed' }), true);
     await controller.close();
+    assert.equal(monitorCall.worker.exitCode, 0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

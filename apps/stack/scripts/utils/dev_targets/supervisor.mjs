@@ -727,19 +727,19 @@ export async function startStackDevTargets(
     const openSsh = syncProject.openSsh;
     const mutagenEnv = syncProject.env;
     const sharedLoopbackByTarget = new Map();
-    const mutagenMonitorEnv = {
-      ...mutagenEnv,
-      HAPPIER_STACK_PROCESS_KIND: 'infra',
-    };
-    monitorWorker = spawnProcess({
-      label: 'mutagen',
-      command: 'mutagen',
-      args: buildMutagenMonitorArgs(
-        configuredTargets.map((target) => resolveMutagenSessionName(target.name, sourceDir)),
-      ),
-      lineFilter: createMutagenMonitorLineFilter(),
-      env: mutagenMonitorEnv,
-    });
+    // Retained runtimes borrow the producer's mirrors. Only foreground
+    // development needs a separate stream of status lines in its console.
+    if (!retainedRuntime) {
+      monitorWorker = spawnProcess({
+        label: 'mutagen',
+        command: 'mutagen',
+        args: buildMutagenMonitorArgs(
+          configuredTargets.map((target) => resolveMutagenSessionName(target.name, sourceDir)),
+        ),
+        lineFilter: createMutagenMonitorLineFilter(),
+        env: { ...mutagenEnv, HAPPIER_STACK_PROCESS_KIND: 'infra' },
+      });
+    }
 
     const verifyLoadedRuntimeIdentity = async (plan, component, excludedOwnerStartedAt) => {
       if (!retainedRuntime && !plan.preserveDaemon) return;
@@ -1870,7 +1870,7 @@ export async function startStackDevTargets(
           await stopProcess(tunnel);
         }
         await Promise.allSettled(lifecycleTasks);
-        await stopProcess(monitorWorker);
+        if (monitorWorker) await stopProcess(monitorWorker);
         await syncProject.release('pause');
         if (stopFailure) throw stopFailure;
       },
@@ -1889,7 +1889,7 @@ export async function startStackDevTargets(
     for (const tunnel of tunnelsByTarget.values()) {
       await stopProcess(tunnel).catch(() => {});
     }
-    await stopProcess(monitorWorker).catch(() => {});
+    if (monitorWorker) await stopProcess(monitorWorker).catch(() => {});
     await syncProject?.release(syncProject.projectCreated ? 'terminate' : 'pause').catch(() => {});
     throw error;
   }
