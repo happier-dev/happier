@@ -5,7 +5,9 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
+import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
+import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
 import { composeWelcomeEntryModel } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeWayButton } from '@/components/onboarding/preAuth/WelcomeActionCard';
@@ -52,7 +54,7 @@ export function HomeSignInPane(props: Readonly<{
     const compact = useViewportClass() === 'compact';
     const returning = useHasCompletedAuthOnce();
     const lastSignInMethodId = useLastSignInMethod();
-    const [chosen, setChosen] = React.useState<HomeAuthenticationAction | null>(null);
+    const [chosen, setChosen] = React.useState<(HomeAuthenticationAction & Readonly<{ certificateSource?: HomeCertificateSignInSource }>) | null>(null);
     // "I already use Happier" opens the same Home's ways in (the welcome's restore context), not a second list.
     const [showWays, setShowWays] = React.useState(false);
     const target = React.useMemo(() => ({ kind: 'saved_profile' as const, profileRef: profile.id }), [profile.id]);
@@ -82,6 +84,9 @@ export function HomeSignInPane(props: Readonly<{
         placement: { hasHome: true, canConnectDirectly: false, platform: compact ? 'phone' : 'computer', canScanQr: false, canShowQr: false },
         lastSignInMethodId,
     });
+    const homeCertificate = useHomeAuthenticationCertificate(target, chosen === null && model.actions.some(({ action }) => (
+        action.kind === 'authenticate' && action.request.execution.kind === 'mtls'
+    )));
     const viewModel = projectWelcomeEntryViewModel(model, {
         options: {
             homeLabel: label,
@@ -99,6 +104,7 @@ export function HomeSignInPane(props: Readonly<{
         returningGreeting: NO_RETURNING_GREETING,
         hasHome: true,
         serviceName: null,
+        homeCertificate,
         canRetryService: false,
         canChooseService: false,
     });
@@ -119,14 +125,16 @@ export function HomeSignInPane(props: Readonly<{
         return catalog.actions.find((candidate) => candidate.method.id === request.method.id
             && candidate.action.id === request.action.id && candidate.action.mode === request.action.mode);
     };
-    const choose = (index: number) => {
+    const choose = (index: number, certificateSource?: HomeCertificateSignInSource) => {
         const action = model.actions[index]?.action;
         if (action?.kind === 'scan_or_paste_home') {
             setShowWays(true);
             return;
         }
         const match = catalogActionAt(index);
-        if (match) setChosen(match);
+        if (match) setChosen(match.execution.kind === 'mtls' && certificateSource
+            ? { ...match, certificateSource }
+            : match);
     };
 
     // The ways list: the chosen row (the model's first until the person picks another) holds its way in its own
@@ -155,7 +163,8 @@ export function HomeSignInPane(props: Readonly<{
         if (waysList && !wayAction) onPrimaryChange?.(null);
     }, [onPrimaryChange, wayAction, waysList]);
     if (waysList) {
-        const wayIsForm = wayAction?.execution.kind === 'key_entry' || wayAction?.execution.kind === 'email_password';
+        const wayHasDetail = wayAction?.execution.kind === 'key_entry' || wayAction?.execution.kind === 'email_password'
+            || wayAction?.execution.kind === 'mtls';
         const wayTitle = way?.display.title;
         const wayFlow = wayAction && way ? (
             <HomeAuthenticationFlow
@@ -163,6 +172,7 @@ export function HomeSignInPane(props: Readonly<{
                 target={target}
                 actions={[wayAction]}
                 openChosenAction
+                certificate={homeCertificate}
                 transport={catalog.transport ?? undefined}
                 verifiedServerFeatures={catalog.verifiedServerFeatures}
                 keyChallengeV2Available={catalog.keyChallengeV2Available}
@@ -178,7 +188,7 @@ export function HomeSignInPane(props: Readonly<{
         return (
             <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
                 <WelcomeEntryView model={viewModel} compact={compact}
-                    chosenWay={way ? { id: way.id, detail: wayIsForm ? wayFlow : undefined } : undefined}
+                    chosenWay={way ? { id: way.id, detail: wayHasDetail ? wayFlow : undefined } : undefined}
                     interaction={{
                         admission: wayBusy ? { ...admission, pendingActionId: way?.display.testID ?? 'way' } : admission,
                         getActionId: (index) => model.actions[index]?.id,
@@ -186,8 +196,8 @@ export function HomeSignInPane(props: Readonly<{
                         onNoticeAction: () => catalog.retry(),
                         onSelfHosting: () => {},
                     }} />
-                {/* A one-tap way draws nothing in its row; its browser wait or problem stands under the list. */}
-                {wayIsForm ? null : wayFlow}
+                {/* Methods with no inline detail keep their browser wait or problem under the list. */}
+                {wayHasDetail ? null : wayFlow}
             </View>
         );
     }
@@ -208,6 +218,7 @@ export function HomeSignInPane(props: Readonly<{
                     target={target}
                     actions={[chosen]}
                     openChosenAction
+                    chosenCertificateSource={chosen.certificateSource}
                     transport={catalog.transport ?? undefined}
                     verifiedServerFeatures={catalog.verifiedServerFeatures}
                     keyChallengeV2Available={catalog.keyChallengeV2Available}

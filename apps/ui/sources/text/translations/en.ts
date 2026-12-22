@@ -20247,6 +20247,8 @@ const enWelcome = {
   useDifferentHome: 'Use a different Home',
   keyEntryDescription: "Paste your recovery key.",
   certificateDescription: 'Use the certificate installed on this device.',
+  boundCertificateDescription: ({ certificate }: { certificate: string }) => `Uses ${certificate}`,
+  certificateBrowserChoice: 'Use a certificate in your browser',
   certificateRequiredTitle: "Your Home could not verify a certificate",
   certificateRequiredBody: "Select or install your Home’s certificate and try again. If it’s already selected, ask your Home administrator to check the gateway.",
   certificateRejectedTitle: "This certificate isn’t accepted here",

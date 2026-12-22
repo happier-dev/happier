@@ -49,6 +49,7 @@ import {
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
+import { resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
 
@@ -62,6 +63,8 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     loginWithCredentials: LoginWithCredentials;
     returnTo: string;
     automatic?: true;
+    /** A chosen method entered from a surface that has not presented its certificate sources. */
+    offerCertificateSourceChoice?: true;
     transport?: AccountDirectoryAuthTransport;
     keyChallengeV2Available?: boolean;
     /** Verified /v1/features observation from Welcome; reused only for the same current Home. */
@@ -240,6 +243,7 @@ function readCertificateAccountRefusal(status: number, payload: unknown): Certif
 
 export type HomeAuthenticationExecutionOutcome =
     | CertificateAuthenticationFailure
+    | Readonly<{ kind: 'certificate_source_choice'; label: string }>
     | Readonly<{ kind: 'handled' }>
     | Readonly<{
         kind: 'no_effect';
@@ -273,7 +277,9 @@ export async function executeHomeAuthentication(
     return await runExecutableHomeAuthentication(options) ?? { kind: 'handled' };
 }
 
-async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticationOptions): Promise<CertificateAuthenticationFailure | void> {
+async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticationOptions): Promise<
+    CertificateAuthenticationFailure | Extract<HomeAuthenticationExecutionOutcome, { kind: 'certificate_source_choice' }> | void
+> {
     const request = options.request;
     if (request.authority.purpose !== 'home') return;
     const resolvedTarget = resolveHomeAuthenticationTarget(request.authority.target);
@@ -551,15 +557,23 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
             ? await readHomeClientCertificateBinding(certificateOrigin)
             : null;
         if (options.signal?.aborted) return;
-        const useApprovedNativeCertificate = nativeBinding?.status === 'available' && (nativeBinding.managed || !nativeBinding.locked);
-        if (nativeCertificatePlatform && certificateOrigin && !useApprovedNativeCertificate
-            && (isManagedHomeClientCertificateLocked(certificateOrigin)
-                || (desktopHomeCertificate && nativeBinding?.status === 'failed'))) {
+        const managedLock = nativeCertificatePlatform && certificateOrigin !== null && isManagedHomeClientCertificateLocked(certificateOrigin);
+        const { device, browser } = resolveHomeCertificateSignInSources(nativeBinding, managedLock);
+        const certificateSource = 'certificateSource' in request ? request.certificateSource : undefined;
+        const requestedBrowser = certificateSource === 'browser';
+        if (requestedBrowser && !browser) {
+            return { kind: 'certificate_failed', reason: 'transport_failed', code: 'client_certificate_locked' };
+        }
+        if (!device && (!browser || certificateSource === 'device'
+            || (desktopHomeCertificate && nativeBinding?.status === 'failed'))) {
             const code = nativeBinding?.status === 'failed' ? nativeBinding.code
                 : nativeBinding?.status === 'expired' ? 'client_certificate_expired' : 'client_certificate_unavailable';
             return { kind: 'certificate_failed', reason: 'transport_failed', code };
         }
-        const needsBrowserHandoff = crossOriginBrowser || (nativeCertificatePlatform && !useApprovedNativeCertificate);
+        if (device && browser && options.offerCertificateSourceChoice && !options.automatic && certificateSource === undefined) {
+            return { kind: 'certificate_source_choice', label: device.label };
+        }
+        const needsBrowserHandoff = requestedBrowser || crossOriginBrowser || (nativeCertificatePlatform && !device);
         if (options.automatic && needsBrowserHandoff) {
             return { kind: 'certificate_failed', reason: 'consent_required' };
         }
@@ -688,7 +702,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                     if (options.signal?.aborted) throw new Error('Home authentication cancelled');
                     const handoff = await openExternalAuthenticationUrl(startUrl, desktopAttemptId);
                     if (options.signal?.aborted) return;
-                    if (desktopHomeCertificate && handoff === 'system_browser') {
+                    if ((desktopHomeCertificate || requestedBrowser) && handoff === 'system_browser') {
                         const presentation = describeHomeAuthenticationAction({ execution: { kind: 'mtls' }, providerName: '' });
                         options.onBrowserHandoff?.({
                             providerName: request.method.presentation?.displayName ?? presentation.title,

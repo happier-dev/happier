@@ -5,6 +5,8 @@ import { usePendingTerminalConnect } from '@/hooks/session/usePendingTerminalCon
 
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
+import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
+import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { readAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { onboardingAuthHistoryState, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
@@ -218,6 +220,9 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         },
         lastSignInMethodId,
     });
+    const homeCertificate = useHomeAuthenticationCertificate(homeTarget, composedModel?.actions.some(({ action }) => (
+        action.kind === 'authenticate' && action.request.authority.purpose === 'home' && action.request.execution.kind === 'mtls'
+    )) === true);
     const returningGreeting = useReturningGreeting({ besideLogin: composedModel?.hasLoginDoor ?? false });
     const policyField = homePolicy.lock ? 'home' : servicePolicy.lock ? 'accountService' : 'personalHome';
     const policyLock = homePolicy.lock ?? servicePolicy.lock ?? getOrganizationPolicyFieldLock('personalHome');
@@ -237,6 +242,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         showGreeting: !props.restoreWays && props.showGreeting !== false,
         terminalWaiting,
         returningGreeting,
+        homeCertificate,
         hasHome,
         serviceName,
         serviceRefusal: accountServiceEntry?.refusal,
@@ -262,7 +268,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         return <WelcomeEntryView model={viewModel} compact={compactViewport} waysLeading={props.waysLeading} />;
     }
 
-    const onAction = (index: number) => {
+    const onAction = (index: number, certificateSource?: HomeCertificateSignInSource) => {
         const action = model.actions[index]?.action;
         // The certificate step owns its own result. Let the mounted QR retain
         // its waiting state until that new step takes over.
@@ -280,7 +286,9 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
                 presentUseServiceAsHomeSheet({ serviceName: action.name, serviceUrl: action.url });
                 return;
             case 'authenticate': {
-                const request = action.request;
+                const request = certificateSource && action.request.authority.purpose === 'home' && action.request.execution.kind === 'mtls'
+                    ? { ...action.request, certificateSource }
+                    : action.request;
                 if (request.authority.purpose === 'home') return 'emailProvision' in action && action.emailProvision
                     ? props.onContinueWithHomeAuthentication?.(request, action.emailProvision)
                     : props.onContinueWithHomeAuthentication?.(request);

@@ -17996,6 +17996,8 @@ settingsSession: {
     useDifferentHome: "別のHomeを使う",
     keyEntryDescription: "リカバリーキーを貼り付けます。",
     certificateDescription: "このデバイスにインストールされた証明書を使います。",
+    boundCertificateDescription: ({ certificate }: { certificate: string }) => `${certificate} を使用します`,
+    certificateBrowserChoice: 'ブラウザーで証明書を使用',
     certificateRequiredTitle: "ホームで証明書を確認できませんでした",
     certificateRequiredBody: "ホームの証明書を選択またはインストールして、再試行してください。選択済みの場合は、ホームの管理者にゲートウェイの確認を依頼してください。",
     certificateRejectedTitle: "この証明書はここでは使えません",

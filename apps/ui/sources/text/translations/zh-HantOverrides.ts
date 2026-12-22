@@ -14623,6 +14623,8 @@ settingsSession: {
         useDifferentHome: '使用其他 Home',
         keyEntryDescription: "貼上你的復原金鑰。",
         certificateDescription: '使用此裝置上安裝的憑證。',
+        boundCertificateDescription: ({ certificate }: { certificate: string }) => `使用 ${certificate}`,
+        certificateBrowserChoice: '在瀏覽器中使用憑證',
         emailSignInDescription: '使用你之前用過的電子郵件登入。',
         emailCreateDescription: '用你的電子郵件地址建立帳戶。',
         emailConnectDescription: '新增到你已有的帳戶。',

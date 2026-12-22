@@ -16,8 +16,11 @@ export type HomeAuthenticationActionPresentation = Readonly<{
      * Absent when the title already says everything (an external provider).
      */
     description?: string;
+    browserChoice?: string;
     iconName: IconName;
 }>;
+
+export type HomeAuthenticationCertificate = Readonly<{ label: string; browserAvailable: boolean }>;
 
 export function describeHomeAuthEntryRefusal(refusal: HomeAuthEntryRefusal): Readonly<{ title: string; reason?: string }> {
     switch (refusal.reason) {
@@ -45,6 +48,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
     execution: HomeAuthenticationExecution;
     /** Localized or Home-published label, used only by real external providers. */
     providerName: string;
+    certificate?: HomeAuthenticationCertificate | null;
 }>): HomeAuthenticationActionPresentation {
     const execution = input.execution;
     if (execution.kind === 'generated_key') {
@@ -55,10 +59,14 @@ export function describeHomeAuthenticationAction(input: Readonly<{
     }
     if (execution.kind === 'mtls') {
         const enrollment = execution.action === 'provision' && execution.mode === 'keyed';
+        const certificate = input.certificate;
         return {
             slug: enrollment ? 'mtls-provision' : 'mtls',
             title: enrollment ? t('addFlows.signInNewAccountSubmit') : t('welcome.signInWithCertificate'),
-            description: t('welcome.certificateDescription'),
+            description: certificate
+                ? t('welcome.boundCertificateDescription', { certificate: certificate.label.trim() || t('homesJourneys.certificate.unnamed') })
+                : t('welcome.certificateDescription'),
+            ...(certificate?.browserAvailable && execution.action !== 'connect' ? { browserChoice: t('welcome.certificateBrowserChoice') } : {}),
             iconName: 'shield-check',
         };
     }

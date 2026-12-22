@@ -299,6 +299,61 @@ describe('executeHomeAuthentication native mTLS', () => {
         expect(loginWithCredentials).not.toHaveBeenCalled();
     });
 
+    it('can explicitly use the browser certificate at the approved gateway despite an available native binding', async () => {
+        const gateway = 'https://certificate-gateway.example.test:8443/happier';
+        boundary.approvedCertificateOrigin.current = new URL(gateway).origin;
+        const gatewayTarget = {
+            ...target,
+            descriptor: { ...target.descriptor, endpoints: [{ kind: 'https' as const, url: gateway }] },
+        };
+        const loginWithCredentials = vi.fn();
+        const onBrowserHandoff = vi.fn<(handoff: { cancel: () => Promise<void> }) => void>();
+        const options = {
+            request: {
+                ...request, authority: { purpose: 'home' as const, target: gatewayTarget }, intendedHome: gatewayTarget,
+                certificateSource: 'browser' as const,
+            },
+            transport: { runtimeOrigin: 'http://127.0.0.1:49152' },
+            loginWithCredentials,
+            onBrowserHandoff,
+            returnTo: '/setup/wizard',
+        };
+        const result = await executeHomeAuthentication(options);
+        expect(boundary.openUrl).toHaveBeenCalledOnce();
+        expect(result).toEqual({ kind: 'handled' });
+        const start = new URL(boundary.openUrl.mock.calls[0]![0]);
+        expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+        expect(start.searchParams.get('returnTo')).toBe('happier:///mtls');
+        const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(
+            gateway, { serverId: target.descriptor.homeServerIdentityId },
+        );
+        expect(pending.value).toMatchObject({ provider: 'mtls', serverUrl: gateway, returnTo: '/setup/wizard' });
+        expect(start.searchParams.get('proofHash'))
+            .toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
+        expect(boundary.startEndpoint).not.toHaveBeenCalled();
+        expect(boundary.request).not.toHaveBeenCalled();
+        expect(loginWithCredentials).not.toHaveBeenCalled();
+        await onBrowserHandoff.mock.calls[0]![0].cancel();
+        expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(
+            gateway, { serverId: target.descriptor.homeServerIdentityId },
+        )).value).toBeNull();
+    });
+
+    it('rejects an explicit browser certificate choice when the approved gateway has a managed lock', async () => {
+        await setManagedGrants('https://edge.example.test');
+        const options = {
+            request: { ...request, certificateSource: 'browser' as const },
+            loginWithCredentials: vi.fn(),
+            returnTo: '/setup/wizard',
+        };
+        await expect(executeHomeAuthentication(options)).resolves.toEqual({
+            kind: 'certificate_failed', reason: 'transport_failed', code: 'client_certificate_locked',
+        });
+        expect(boundary.openUrl).not.toHaveBeenCalled();
+        expect(boundary.startEndpoint).not.toHaveBeenCalled();
+        expect(boundary.request).not.toHaveBeenCalled();
+    });
+
     it.each([
         { entry: 'Home', teamAdmission: undefined },
         { entry: 'Team', teamAdmission: { teamId: 'team-one', origin: 'home' as const } },

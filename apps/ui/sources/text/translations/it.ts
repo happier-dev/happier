@@ -17933,6 +17933,8 @@ settingsSession: {
     useDifferentHome: "Usa un altro Home",
     keyEntryDescription: "Incolla la tua chiave di recupero.",
     certificateDescription: "Usa il certificato installato su questo dispositivo.",
+    boundCertificateDescription: ({ certificate }: { certificate: string }) => `Usa ${certificate}`,
+    certificateBrowserChoice: 'Usa un certificato nel browser',
     certificateRequiredTitle: "La tua Casa non ha potuto verificare un certificato",
     certificateRequiredBody: "Seleziona o installa il certificato della tua Casa e riprova. Se è già selezionato, chiedi a chi amministra la Casa di controllare il gateway.",
     certificateRejectedTitle: "Questo certificato non è accettato qui",

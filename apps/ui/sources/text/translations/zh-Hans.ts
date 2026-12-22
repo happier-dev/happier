@@ -17217,6 +17217,8 @@ settingsSession: {
     useDifferentHome: "使用其他 Home",
     keyEntryDescription: "粘贴你的恢复密钥。",
     certificateDescription: "使用此设备上安装的证书。",
+    boundCertificateDescription: ({ certificate }: { certificate: string }) => `使用 ${certificate}`,
+    certificateBrowserChoice: '在浏览器中使用证书',
     certificateRequiredTitle: "主站无法验证证书",
     certificateRequiredBody: "请选择或安装此主站的证书，然后重试。如果已选择，请让主站管理员检查网关。",
     certificateRejectedTitle: "此处不接受这份证书",

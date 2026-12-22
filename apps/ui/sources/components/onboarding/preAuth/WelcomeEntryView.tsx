@@ -9,6 +9,7 @@ import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -35,7 +36,7 @@ export type { WelcomeEntryViewModel } from './welcomeEntryViewModel';
 export type WelcomeEntryViewInteraction = Readonly<{
     admission: WelcomeActionAdmission;
     getActionId: (index: number) => string | undefined;
-    onAction: (index: number) => Promise<void> | void;
+    onAction: (index: number, certificateSource?: HomeCertificateSignInSource) => Promise<void> | void;
     /** A notice's one way on (Try again, or the alternative choice), by its test id. */
     onNoticeAction: (testID: string) => void;
     /** Opens the Home choice: the Home door, and Choose another Home when the Home can't be used. */
@@ -132,14 +133,25 @@ function WelcomeDoors({
     const [doorPressed, setDoorPressed] = React.useState(false);
     const onDoorPressedChange = model.heading?.rotation && Platform.OS === 'web' ? setDoorPressed : undefined;
     const actionIdAt = (index: number) => interaction?.getActionId(index) ?? `welcome-action-${index}`;
+    const secondaryAt = (index: number, display: WelcomeEntryViewModel['doors'][number]['display']) => {
+        if (!display.browserChoice) return undefined;
+        return {
+            testID: `${display.testID}-browser`, title: display.browserChoice,
+            onPress: interaction ? () => interaction.onAction(index, 'browser') : noAction,
+        };
+    };
     const renderAction = ({ index, display }: WelcomeEntryViewModel['doors'][number]) => {
         const actionId = actionIdAt(index);
-        return <WelcomeActionCard key={actionId} {...display} actionId={actionId}
-            onPressedChange={onDoorPressedChange}
-            disabled={!interaction} onPress={interaction ? () => interaction.onAction(index) : noAction} />;
+        const secondary = secondaryAt(index, display);
+        return <React.Fragment key={actionId}>
+            <WelcomeActionCard {...display} actionId={actionId} onPressedChange={onDoorPressedChange}
+                disabled={!interaction} onPress={interaction ? () => interaction.onAction(index, display.certificateSource) : noAction} />
+            {secondary ? <WelcomeActionCard {...secondary} presentation="link" disabled={!interaction} /> : null}
+        </React.Fragment>;
     };
     const quietWays = model.quietWays.map(({ index, display }): WelcomeWay => ({ ...display, actionId: actionIdAt(index),
-        disabled: !interaction, onPress: interaction ? () => interaction.onAction(index) : noAction }));
+        disabled: !interaction, onPress: interaction ? () => interaction.onAction(index, display.certificateSource) : noAction,
+        secondary: secondaryAt(index, display) }));
     // A computer's shell takes the self-hosting door to its top-right corner; a phone keeps it under the column.
     const selfHostingInCorner = useShellCornerDoor(model.selfHosting ? {
         testID: model.selfHosting.display.testID, label: model.selfHosting.display.title, onPress: interaction?.onSelfHosting,

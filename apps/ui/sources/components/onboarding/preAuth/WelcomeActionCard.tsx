@@ -61,6 +61,7 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
      */
     escape?: boolean;
     disabled?: boolean;
+    expanded?: boolean;
     /** The work this action started is still running on its owner (a Home's retry), after the press itself returned. */
     busy?: boolean;
     /** Observe the same press lifecycle as the card's tactile response. */
@@ -131,6 +132,7 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
             accessibilityLabel={title}
             accessibilityHint={subtitle}
             describedById={subtitleId}
+            expanded={props.expanded}
             disabled={props.disabled || props.busy === true || (!escape && admission.pendingActionId !== null)}
             busy={pending}
             // The admission holds the run. A control waiting for it too would refuse the press that tries again.
@@ -250,6 +252,7 @@ export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Read
     subtitle?: string;
     iconName?: IconName;
     disabled?: boolean;
+    expanded?: boolean;
     onPress: () => Promise<void> | void;
 }>) {
     const admission = React.useContext(WelcomeActionAdmissionContext);
@@ -261,6 +264,7 @@ export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Read
             accessibilityLabel={props.title}
             accessibilityHint={props.subtitle}
             tooltip={props.title}
+            expanded={props.expanded}
             iconName={props.iconName ?? 'arrow-right'}
             disabled={props.disabled || admission.pendingActionId !== null}
             busy={admission.pendingActionId === actionId}
@@ -270,6 +274,12 @@ export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Read
 });
 
 /** One way in under the doors: a round mark in a row, or a named pill when it stands alone. */
+export type WelcomeSecondaryAction = Readonly<{
+    testID: string;
+    title: string;
+    onPress: () => Promise<void> | void;
+}>;
+
 export type WelcomeWay = Readonly<{
     testID: string;
     actionId?: string;
@@ -280,6 +290,7 @@ export type WelcomeWay = Readonly<{
     accentColor?: string | null;
     disabled?: boolean;
     onPress: () => Promise<void> | void;
+    secondary?: WelcomeSecondaryAction;
 }>;
 
 /**
@@ -295,16 +306,35 @@ export function WelcomeWays(props: Readonly<{
     compact?: boolean;
     onPressedChange?: (pressed: boolean) => void;
 }>): React.ReactElement {
+    const [opened, setOpened] = React.useState<string | null>(null);
+    const wayId = (way: WelcomeWay) => way.actionId ?? way.testID;
+    const selected = props.ways.find((way) => wayId(way) === opened && way.secondary);
+    const expanded = (way: WelcomeWay) => way.secondary ? way === selected : undefined;
+    const choose = (way: WelcomeWay) => way.secondary
+        ? () => setOpened((current) => current === wayId(way) ? null : wayId(way))
+        : way.onPress;
+    const detail = selected?.secondary ? (
+        <View>
+            <WelcomeActionCard {...selected} testID={`${selected.testID}-selected`} primary />
+            <WelcomeActionCard {...selected.secondary} presentation="link" disabled={selected.disabled} />
+        </View>
+    ) : null;
     const lone = props.leading == null && props.ways.length === 1 ? props.ways[0]! : null;
     if (lone) {
-        return <WelcomeActionCard {...lone} presentation="pill" primary={false} onPressedChange={props.onPressedChange} />;
+        return <>
+            <WelcomeActionCard {...lone} presentation="pill" primary={false} expanded={expanded(lone)} onPress={choose(lone)} onPressedChange={props.onPressedChange} />
+            {detail}
+        </>;
     }
     return (
-        <View role="group" aria-label={props.label} style={[stylesheet.waysRow, props.compact ? stylesheet.waysRowCompact : null]}>
-            {props.leading}
-            {props.ways.map(way => <WelcomeWayButton key={way.actionId ?? way.testID} testID={way.testID} actionId={way.actionId}
-                title={way.title} subtitle={way.subtitle} iconName={way.iconName} disabled={way.disabled} onPress={way.onPress} />)}
-        </View>
+        <>
+            <View role="group" aria-label={props.label} style={[stylesheet.waysRow, props.compact ? stylesheet.waysRowCompact : null]}>
+                {props.leading}
+                {props.ways.map(way => <WelcomeWayButton key={wayId(way)} testID={way.testID} actionId={way.actionId}
+                    title={way.title} subtitle={way.subtitle} iconName={way.iconName} disabled={way.disabled} expanded={expanded(way)} onPress={choose(way)} />)}
+            </View>
+            {detail}
+        </>
     );
 }
 

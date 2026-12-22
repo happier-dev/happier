@@ -17542,6 +17542,8 @@ settingsSession: {
     useDifferentHome: "Использовать другой Home",
     keyEntryDescription: "Вставьте ключ восстановления.",
     certificateDescription: "Используйте сертификат, установленный на этом устройстве.",
+    boundCertificateDescription: ({ certificate }: { certificate: string }) => `Используется сертификат ${certificate}`,
+    certificateBrowserChoice: 'Использовать сертификат в браузере',
     certificateRequiredTitle: "Дому не удалось проверить сертификат",
     certificateRequiredBody: "Выберите или установите сертификат своего Дома и повторите попытку. Если он уже выбран, попросите администратора Дома проверить шлюз.",
     certificateRejectedTitle: "Этот сертификат здесь не принимается",

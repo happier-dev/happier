@@ -16769,6 +16769,8 @@ settingsSession: {
         useDifferentHome: 'Fes servir un altre Home',
         keyEntryDescription: "Enganxa la teva clau de recuperació.",
         certificateDescription: 'Fes servir el certificat instal·lat en aquest dispositiu.',
+        boundCertificateDescription: ({ certificate }: { certificate: string }) => `Fa servir ${certificate}`,
+        certificateBrowserChoice: 'Fes servir un certificat al navegador',
         certificateRequiredTitle: "La teva Llar no ha pogut verificar cap certificat",
         certificateRequiredBody: "Selecciona o instal·la el certificat de la teva Llar i torna-ho a provar. Si ja està seleccionat, demana a l’administrador de la Llar que comprovi la passarel·la.",
         certificateRejectedTitle: "Aquí no s’accepta aquest certificat",

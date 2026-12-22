@@ -17799,6 +17799,8 @@ settingsSession: {
         useDifferentHome: 'Anderes Home verwenden',
         keyEntryDescription: "Füge deinen Wiederherstellungsschlüssel ein.",
         certificateDescription: 'Verwende das auf diesem Gerät installierte Zertifikat.',
+        boundCertificateDescription: ({ certificate }: { certificate: string }) => `Verwendet ${certificate}`,
+        certificateBrowserChoice: 'Zertifikat im Browser verwenden',
         certificateRequiredTitle: "Dein Home konnte kein Zertifikat bestätigen",
         certificateRequiredBody: "Wähle oder installiere das Zertifikat für dein Home und versuche es erneut. Ist es bereits ausgewählt, bitte die Home-Administration, das Gateway zu prüfen.",
         certificateRejectedTitle: "Dieses Zertifikat wird hier nicht akzeptiert",

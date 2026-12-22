@@ -17589,6 +17589,8 @@ settingsSession: {
     useDifferentHome: "Utiliser un autre Home",
     keyEntryDescription: "Colle ta clé de récupération.",
     certificateDescription: "Utilise le certificat installé sur cet appareil.",
+    boundCertificateDescription: ({ certificate }: { certificate: string }) => `Utilise ${certificate}`,
+    certificateBrowserChoice: 'Utiliser un certificat dans le navigateur',
     certificateRequiredTitle: "Ton Foyer n’a pas pu vérifier de certificat",
     certificateRequiredBody: "Sélectionne ou installe le certificat de ton Foyer et réessaie. S’il est déjà sélectionné, demande à la personne qui administre le Foyer de vérifier la passerelle.",
     certificateRejectedTitle: "Ce certificat n’est pas accepté ici",

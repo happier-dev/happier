@@ -17548,6 +17548,8 @@ settingsSession: {
     useDifferentHome: "Użyj innego Home",
     keyEntryDescription: "Wklej swój klucz odzyskiwania.",
     certificateDescription: "Użyj certyfikatu zainstalowanego na tym urządzeniu.",
+    boundCertificateDescription: ({ certificate }: { certificate: string }) => `Używa certyfikatu ${certificate}`,
+    certificateBrowserChoice: 'Użyj certyfikatu w przeglądarce',
     certificateRequiredTitle: "Twój Dom nie mógł zweryfikować certyfikatu",
     certificateRequiredBody: "Wybierz lub zainstaluj certyfikat swojego Domu i spróbuj ponownie. Jeśli jest już wybrany, poproś administratora Domu o sprawdzenie bramy.",
     certificateRejectedTitle: "Ten certyfikat nie jest tutaj akceptowany",

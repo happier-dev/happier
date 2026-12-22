@@ -3,6 +3,7 @@ import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
 import type { AccountDirectoryAuthenticationAction, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 
 type CatalogMethod = ProjectedAuthenticationCatalog['methods'][number];
 type CatalogAction = CatalogMethod['enabledActions'][number];
@@ -14,6 +15,7 @@ export type WelcomeAuthenticationMethod =
         execution: HomeAuthenticationExecution;
         authority: Readonly<{ purpose: 'home'; target: HomeTargetInput }>;
         intendedHome: HomeTargetInput | null;
+        certificateSource?: HomeCertificateSignInSource;
     }>
     | Readonly<{
         method: CatalogMethod;
