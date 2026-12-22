@@ -1,6 +1,7 @@
 import { log } from '@/log';
 import { randomUUID } from '@/platform/randomUUID';
-import { initializeMobileOrganizationPolicy, readOrganizationCertificate } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { initializeMobileOrganizationPolicy, readOrganizationCertificate, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -115,10 +116,14 @@ export async function prepareHomeClientCertificateEndpoint(
     const origin = resolveHomeClientCertificateOrigin(address);
     const attemptId = origin ? readHomeCertificateAttempt(attempt, origin) : null;
     if (attempt && !attemptId) throw new HomeClientCertificateTransportError('client_certificate_unavailable');
-    if (!origin) return null;
     throwIfAborted(signal);
     const policy = initializeMobileOrganizationPolicy();
-    if (policy) await awaitCertificatePreparation(policy, signal);
+    if (policy) {
+        await awaitCertificatePreparation(policy, signal);
+        const observation = readOrganizationPolicy();
+        if (observation.status === 'invalid') assertOrganizationPolicyEndpointAllowed(observation, scope, address);
+    }
+    if (!origin) return null;
     const managed = readOrganizationCertificate(address, scope);
     if (managed?.locked && attemptId) throw new HomeClientCertificateTransportError('client_certificate_locked');
     if (!native) {

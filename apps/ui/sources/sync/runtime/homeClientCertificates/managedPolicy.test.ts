@@ -101,6 +101,28 @@ describe('managed phone Home certificate admission', () => {
         }
     });
 
+    it('selects the managed Home at credential boot after an earlier profile read', async () => {
+        const { getActiveServerSnapshot, setActiveServerId, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const previous = await upsertServerProfile({ serverUrl: 'https://previous.example.test', source: 'manual' });
+        await setActiveServerId(previous.id);
+        expect(getActiveServerSnapshot().serverUrl).toBe(previous.serverUrl);
+
+        const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+        await resolveBootCredentials('android');
+
+        expect(getActiveServerSnapshot().serverUrl).toBe(home);
+    });
+
+    it('surfaces a rejected managed policy read and does not prepare an ordinary binding', async () => {
+        boundary.readManagedOrganizationPolicy.mockRejectedValueOnce(new Error('Managed settings provider unavailable'));
+        const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
+
+        await expect(prepareHomeClientCertificateEndpoint(home, null)).rejects.toMatchObject({
+            code: 'organization_policy_invalid',
+        });
+        expect(boundary.prepareBinding).not.toHaveBeenCalled();
+    });
+
     it('refuses a locked attempt and a missing managed grant before opening an ordinary route', async () => {
         boundary.prepareManagedBinding.mockResolvedValue({ status: 'failed', code: 'client_certificate_unavailable' });
         const { prepareHomeClientCertificateEndpoint } = await import('./runtime');

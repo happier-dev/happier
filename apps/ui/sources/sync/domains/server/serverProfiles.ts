@@ -1143,8 +1143,8 @@ function dedupeIdentityProfiles(params: Readonly<{
 
 // Parse cache keyed by the raw persisted string: readPersistedState sits on hot selector
 // paths and re-parsing the whole blob per call costs CPU and breaks referential stability.
-// Keying by the raw value (re-read every call) stays correct for cross-tab and self-heal
-// writes without invalidation wiring; local writes clear it explicitly.
+// Re-read storage and the managed Home seed so cross-tab writes and late-arriving
+// native policy cannot leave the cached profile projection stale.
 type HomeDescriptorObservation = Readonly<{
     profileCreatedAt: number;
     descriptor: HomeConnectionDescriptorV1;
@@ -1152,6 +1152,7 @@ type HomeDescriptorObservation = Readonly<{
 
 let persistedStateParseCache: {
     raw: string;
+    managedHomeUrl: string | undefined;
     base: Required<PersistedServerState>;
     observationsRaw: string | undefined;
     observations: ReadonlyMap<string, HomeDescriptorObservation>;
@@ -1331,6 +1332,7 @@ function cacheProfileState(
     raw: string,
     base: Required<PersistedServerState>,
     observationsRaw: string | undefined,
+    managedHomeUrl: string | undefined,
 ): Required<PersistedServerState> {
     const previous = persistedStateParseCache;
     const observations = previous && previous.observationsRaw === observationsRaw
@@ -1359,7 +1361,7 @@ function cacheProfileState(
         servers[id] = projected;
     }
     const state = servers === base.servers ? base : { ...base, servers };
-    persistedStateParseCache = { raw, base, observationsRaw, observations, state };
+    persistedStateParseCache = { raw, managedHomeUrl, base, observationsRaw, observations, state };
     return state;
 }
 
@@ -1378,9 +1380,11 @@ function readPersistedState(): Required<PersistedServerState> {
         };
     }
     const observationsRaw = storage.getString(HOME_DESCRIPTOR_CACHE_KEY);
-    if (persistedStateParseCache?.raw === raw) {
+    const organizationPolicy = readOrganizationPolicy();
+    const managedHomeUrl = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home?.url : undefined;
+    if (persistedStateParseCache?.raw === raw && persistedStateParseCache.managedHomeUrl === managedHomeUrl) {
         if (persistedStateParseCache.observationsRaw === observationsRaw) return persistedStateParseCache.state;
-        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw);
+        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw, managedHomeUrl);
     }
 
     try {
@@ -1448,10 +1452,8 @@ function readPersistedState(): Required<PersistedServerState> {
             homeViewStateInitialized = true;
         }
 
-        const organizationPolicy = readOrganizationPolicy();
-        const policyHome = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home : undefined;
-        const effectiveServers = policyHome
-            ? applyRuntimeSeedPolicy(deduped.servers, [{ url: policyHome.url, name: '', source: 'preconfigured' }])
+        const effectiveServers = managedHomeUrl
+            ? applyRuntimeSeedPolicy(deduped.servers, [{ url: managedHomeUrl, name: '', source: 'preconfigured' }])
             : deduped.servers;
         const state: Required<PersistedServerState> = {
             activeServerIdIsExplicit,
@@ -1465,7 +1467,7 @@ function readPersistedState(): Required<PersistedServerState> {
         // Cache even a not-yet-persisted canonical projection: mounted external-store
         // readers require stable identity for unchanged bytes. Reads stay side-effect
         // free; the next explicit mutation persists it under the existing write lock.
-        return cacheProfileState(raw, state, observationsRaw);
+        return cacheProfileState(raw, state, observationsRaw, managedHomeUrl);
     } catch (error) {
         if (error instanceof ServerProfilesPersistenceError) throw error;
         const seeded = applyRuntimeSeedPolicy({});

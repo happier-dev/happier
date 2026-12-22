@@ -22,6 +22,7 @@ import { activateStackRuntimeServer, readStackRuntimeServerUrl } from '@/sync/do
 import { invokeDesktopHost, isDesktopHost } from '@/utils/platform/desktopHost';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { initializeMobileOrganizationPolicy, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { parseToken } from '@/utils/auth/parseToken';
 import { withHomeMutationAuthority } from '@/sync/domains/server/homeMutationLock';
 import type { ReceivePreparedBootCredential } from './runAppBootSequence';
@@ -233,6 +234,12 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
     serverId: string;
     accountId: string;
 }>, receivePrepared?: ReceivePreparedBootCredential): Promise<AuthCredentials | null> {
+    const managedPolicy = initializeMobileOrganizationPolicy();
+    if (managedPolicy) {
+        // Resolve the managed Home before selecting credentials or starting discovery.
+        await managedPolicy;
+        if (readOrganizationPolicy().status === 'invalid') return null;
+    }
     if (platformOs !== 'web' && !target) {
         const scope = await TokenStorage.readActiveNativeConfirmedAccountErasure();
         if (scope) {

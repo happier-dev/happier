@@ -21,7 +21,7 @@ let loadedFeatureLock: OrganizationPolicyLock | null = null;
 let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
 let mobileRead: Promise<void> | undefined;
 
-/** Native startup establishes managed authority before selecting the first Home. */
+/** Managed authority is resolved by Home selection and protected requests. */
 export function initializeMobileOrganizationPolicy(): Promise<void> | undefined {
     if (mobileRead) return mobileRead;
     const native = homeClientCertificateNative;
@@ -30,7 +30,7 @@ export function initializeMobileOrganizationPolicy(): Promise<void> | undefined 
     const read = native.readManagedOrganizationPolicy.bind(native);
 
     function refresh(): void {
-        const observed: Promise<void> = read().then(
+        const observed: Promise<void> = Promise.resolve().then(read).then(
             raw => {
                 if (observed !== mobileRead) return mobileRead;
                 if (mobilePolicy && mobilePolicy.raw === raw && (raw !== null || mobilePolicy.result.status === 'absent')) return;

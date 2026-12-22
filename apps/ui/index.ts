@@ -97,7 +97,6 @@ if (process.env.EXPO_OS !== 'web') {
 // native headless tasks). Lazy screens import only its narrow public handle.
 let demoBoot: Promise<unknown> | undefined;
 let webRuntimeBoot: Promise<unknown> | undefined;
-let nativeRuntimeBoot: Promise<unknown> | undefined;
 if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
     require('./sources/unistyles');
     const { bootDemoRuntime } = require('./sources/demoMode/runtime/demoBoot') as typeof import('./sources/demoMode/runtime/demoBoot');
@@ -124,14 +123,9 @@ if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
     }
 } else {
     require('./sources/unistyles');
-    const { initializeMobileOrganizationPolicy } = require('./sources/sync/domains/organizationPolicy/organizationPolicy') as
-        typeof import('./sources/sync/domains/organizationPolicy/organizationPolicy');
-    const policy = initializeMobileOrganizationPolicy();
-    if (policy) {
-        nativeRuntimeBoot = policy.then(() => require('./sources/sync/syncEngine'));
-    } else {
-        require('./sources/sync/syncEngine');
-    }
+    // Native can invoke AppRegistry.runApplication as soon as entry evaluation
+    // returns. Keep registration and headless runtime publication synchronous.
+    require('./sources/sync/syncEngine');
 }
 // Android action broadcasts start the main React host without mounting Router.
 // Define the existing notification task before either headless or UI delivery.
@@ -174,8 +168,6 @@ if (demoBoot) {
     void webRuntimeBoot.then(mountRouter);
 } else if (desktopStartupRoute) {
     void desktopStartupRoute.then(mountRouter, mountRouter);
-} else if (nativeRuntimeBoot) {
-    void nativeRuntimeBoot.then(mountRouter);
 } else {
     mountRouter();
 }
