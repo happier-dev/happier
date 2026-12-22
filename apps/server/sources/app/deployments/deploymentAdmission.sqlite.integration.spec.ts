@@ -38,8 +38,7 @@ import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/m
 import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { artifactKeyFields, sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { readProjectDeploymentDefaultsInTx, setProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { auth } from '@/app/auth/auth';
@@ -81,23 +80,6 @@ import { Server } from 'socket.io';
 import { setDeploymentEnvironmentControllerInTx } from './deploymentControllerService';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
-
-async function sealEnrolledRecipientKey(accountId: string, dataKey: Uint8Array, purpose: 'artifact' | 'saved-secret' | 'machine') {
-    const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
-    if (!recipient) throw new Error('Expected an enrolled Account recipient');
-    return await sealAccountRecipientDataKey({
-        recipient: { kind: 'other', recipient: recipient.recipient }, purpose, dataKey, randomBytes: nacl.randomBytes,
-    });
-}
-
-async function artifactKeyFields(mode: 'plain' | 'e2ee', accountId: string, dataKey: Uint8Array) {
-    if (mode === 'plain') return { dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) };
-    const envelope = await sealEnrolledRecipientKey(accountId, dataKey, 'artifact');
-    return {
-        dataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
-        expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
-    };
-}
 
 function observeRequesterMachineGrantReads(actorAccountId: string) {
     let count = 0;

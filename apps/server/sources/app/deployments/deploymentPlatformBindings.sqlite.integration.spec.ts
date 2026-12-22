@@ -5,19 +5,19 @@ import nacl from 'tweetnacl';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
+    encodePlainMachineStoredContent, sealSessionDataKeyBundleV0,
     sealSavedSecretResourceStoredContentV1, formatSharedSavedSecretRefV1, captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol';
 import { encodeEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { artifactKeyFields, sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx } from './environmentSecretGrantRepository';
@@ -34,9 +34,8 @@ it.each([
     { mode: 'plain', targetKind: 'cloudflare-workers', pluginId: 'happier.deploy.cloudflare' },
     { mode: 'e2ee', targetKind: 'cloudflare-workers', pluginId: 'happier.deploy.cloudflare' },
 ] as const)('commits $mode $targetKind bindings and exact same-Link provenance with one Environment CAS', async ({ mode, targetKind, pluginId }) => {
-    const keys = nacl.box.keyPair();
-    const owner = await db.account.create({ data: { encryptionMode: mode,
-        ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
+    const enrolled = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+    const owner = enrolled ? { id: enrolled.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
     const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
         requestKey: crypto.randomUUID(), name: 'Platform site', audience: [], repository: {
             provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -49,8 +48,8 @@ it.each([
         active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
         metadata: mode === 'plain' ? encodePlainMachineStoredContent(machineMetadata)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(machineMetadata, machineKey))),
-        dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
-            : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) } });
+        dataEncryptionKey: enrolled ? privacyKit.decodeBase64((await sealEnrolledRecipientKey(owner.id, machineKey, 'machine')).encryptedDataKey)
+            : privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
     const dataKey = nacl.randomBytes(32);
     const seal = async (content: unknown) => mode === 'plain'
         ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(content))
@@ -58,8 +57,7 @@ it.each([
     const artifact = async (kind: string, content: unknown) => {
         const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
             header: await seal({ kind, title: 'Platform site' }), body: await seal({ body: JSON.stringify(content) }),
-            dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) });
+            ...await artifactKeyFields(mode, owner.id, dataKey) });
         if (!created.ok) throw new Error(created.error);
         return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
     };
@@ -95,13 +93,11 @@ it.each([
             content: sealSavedSecretResourceStoredContentV1(mode === 'plain'
                 ? { resourceId, mode, content: resourceContent }
                 : { resourceId, mode, content: resourceContent, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }) }) } });
-    if (mode === 'e2ee') {
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(owner);
-        if (readiness.status !== 'available') throw new Error('Fixture Account recipient is unavailable');
+    if (enrolled) {
+        const envelope = await sealEnrolledRecipientKey(owner.id, resourceKey, 'saved-secret');
         await db.savedSecretResourceKeyEnvelope.create({ data: { resourceId, recipientAccountId: owner.id,
-            recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey,
-                recipientPublicKey: keys.publicKey, randomBytes: nacl.randomBytes })) } });
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+            encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey) } });
     }
     expect(await inTx(tx => readSavedSecretResourcesForAccountInTx(tx, owner.id, undefined, [resourceId])))
         .toMatchObject([{ revision: 1, materialStatus: 'ready', capabilities: { use: true } }]);
