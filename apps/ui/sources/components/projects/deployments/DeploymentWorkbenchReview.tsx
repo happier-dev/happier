@@ -13,7 +13,6 @@ import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
-    DeploymentBackupSectionActions,
     deploymentBackupAttention,
     useDeploymentBackupFacts,
     useDeploymentBackupOperations,
@@ -32,7 +31,6 @@ type ProviderReadSetup = Parameters<NonNullable<HostDatabaseWorkbench['renderPro
 type ManagedWriteTarget = Pick<Extract<WriteSetup['target'], { kind: 'managed_deployment' }>, 'kind' | 'environment' | 'targetLinkId'>;
 type Binding = Extract<EnvironmentSecretBindingV1, { purpose: 'dataRole' }>;
 type SecretSource = NonNullable<Binding['source']>;
-const noMoreActions: readonly never[] = [];
 const backupCopy = 'projects.deployments.settingsSections.databaseAccess.backup';
 const setupCopy = 'projects.deployments.settingsSections.databaseAccess.setup';
 
@@ -76,12 +74,16 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
     });
     const { lastGood } = deploymentBackupAttention(backup.facts);
     return <Stack gap="small">
-        {input && operations.run ? <DeploymentBackupSectionActions operations={operations} onRestore={null}
-            more={noMoreActions} testID="database-workbench.production-backup" /> : null}
-        {input ? <Text tone="secondary" variant="meta" value={lastGood
-            ? `${t(`${backupCopy}.action`)} ${formatAsOfTime(lastGood.completedAt)}`
-            : backup.facts?.status === 'loading' ? t('common.loading')
-            : backup.facts?.status === 'unavailable' ? unavailable : t(`${backupCopy}.empty`)} /> : null}
+        {/* The last backup, then the way to make a newer one beside it: the action follows from the fact. */}
+        {input ? <Row gap="small" align="center" wrap>
+            <Text tone="secondary" variant="meta" value={lastGood
+                ? `${t(`${backupCopy}.action`)} ${formatAsOfTime(lastGood.completedAt)}`
+                : backup.facts?.status === 'loading' ? t('common.loading')
+                : backup.facts?.status === 'unavailable' ? unavailable : t(`${backupCopy}.empty`)} />
+            {operations.run ? <Button testID="database-workbench.production-backup.run" variant="secondary" size="small"
+                title={operations.backingUp ? t('projects.deployments.checksBackingUp') : t('projects.deployments.backupRun')}
+                disabled={operations.change.running} onPress={operations.run} /> : null}
+        </Row> : null}
         {operations.change.outcome ? <DeployOutcomeBanner controller={operations.change.banner}
             machine={operations.machineId ?? ''} copy="setting" /> : null}
         {operations.result ? <Text tone="secondary" variant="meta" value={operations.result} /> : null}
