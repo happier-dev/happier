@@ -8,6 +8,7 @@ import { useRouter } from 'expo-router';
 
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { useAuth } from '@/auth/context/AuthContext';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -91,6 +92,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         props.target?.serverIdentityId,
         props.target?.runtimeOrigin,
         props.target?.homeCarrier,
+        props.target?.certificateEndpoint,
         props.target?.expectedAccountId,
         props.target?.requireKeyChallengeV2,
         props.target?.admission?.kind,
@@ -117,6 +119,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         authenticationControllerRef.current = controller;
         const cancellation = mergeAbortSignals([controller.signal, props.target?.signal]);
         const isCurrent = () => mountedRef.current && !cancellation.signal.aborted;
+        let closeTransport: (() => Promise<void>) | undefined;
         let retireUnadmittedSignIn: (() => Promise<boolean>) | undefined;
         try {
             if (!isCurrent()) return { kind: 'cancelled' };
@@ -124,7 +127,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             // Both ingress paths use the exact endpoint auth owner, which can run
             // before an authenticated connection exists and preserves the target.
             const active = getActiveServerSnapshot();
-            const target: Omit<SecretKeyLoginTarget, 'serverIdentityId'> & Readonly<{ serverIdentityId?: string }> = props.target ?? {
+            const selectedTarget: Omit<SecretKeyLoginTarget, 'serverIdentityId'> & Readonly<{ serverIdentityId?: string }> = props.target ?? {
                 ...(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: active.serverId }) ?? {
                     endpointUrl: active.serverUrl, canonicalServerUrl: active.serverUrl,
                     serverId: active.serverId,
@@ -133,9 +136,9 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 homeCarrier: getActiveServerHomeCarrier() ?? undefined,
                 requireKeyChallengeV2: false,
             };
-            if (!target.endpointUrl) return { kind: 'home_required' };
-            home = target.canonicalServerUrl;
-            const persistenceTarget = { serverUrl: home, serverId: target.serverId ?? target.serverIdentityId };
+            if (!selectedTarget.endpointUrl) return { kind: 'home_required' };
+            home = selectedTarget.canonicalServerUrl;
+            const persistenceTarget = { serverUrl: home, serverId: selectedTarget.serverId ?? selectedTarget.serverIdentityId };
             let allowed = false;
             await presentFirstKeyCredentialLifecycle({
                 run: async () => {
@@ -145,6 +148,17 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 onCompleted: () => { allowed = true; },
             });
             if (!allowed || !isCurrent()) return { kind: 'cancelled' };
+
+            const admitted = await acquireHomeAuthenticationTransport({
+                ...(selectedTarget.serverIdentityId
+                    ? { serverIdentityId: selectedTarget.serverIdentityId, canonicalServerUrl: home }
+                    : { runtimeOrigin: selectedTarget.runtimeOrigin ?? selectedTarget.endpointUrl }),
+                certificateScope: 'home',
+                signal: cancellation.signal,
+            }, selectedTarget);
+            closeTransport = admitted.close;
+            if (!isCurrent()) return { kind: 'cancelled' };
+            const target = { ...selectedTarget, ...admitted.transport, runtimeOrigin: admitted.transport.runtimeOrigin ?? undefined };
 
             let originalHomeId: string | undefined;
             let rotatedHomeId: string | undefined;
@@ -241,8 +255,12 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         } finally {
             cancellation.dispose();
             if (authenticationControllerRef.current === controller) authenticationControllerRef.current = null;
-            if (retireUnadmittedSignIn && !await retireUnadmittedSignIn().catch(() => false)) {
-                console.warn('Could not confirm sign-out of the incomplete recovery-key login.');
+            try {
+                if (retireUnadmittedSignIn && !await retireUnadmittedSignIn().catch(() => false)) {
+                    console.warn('Could not confirm sign-out of the incomplete recovery-key login.');
+                }
+            } finally {
+                await closeTransport?.().catch(() => console.warn('Could not release the recovery-key Home transport.'));
             }
         }
     }, [auth, handleSuccess, props]);

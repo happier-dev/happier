@@ -28,11 +28,26 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { AccountPqEnrollmentMutationRequestV1Schema, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 
 
 installTokenStorageWebPlatformMocks();
 // The network boundary: every request the real HTTP client issues, keyed by observed origin and path.
 const boundary = { request: vi.fn() };
+const nativeBoundary = vi.hoisted(() => ({ protectedOrigin: '' }));
+const certificateListener = 'http://127.0.0.1:49173';
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(address: string): Promise<HomeCertificateBindingResolution> {
+            return address === nativeBoundary.protectedOrigin
+                ? { status: 'ready', bindingId: 'approved-restore-certificate' }
+                : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'restore-listener', port: 49173, capability: 'restore-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 const router = vi.hoisted(() => ({ dismissTo: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -45,6 +60,7 @@ beforeEach(() => {
     restore = installLocalStorageMock().restore;
     router.dismissTo.mockClear();
     boundary.request.mockReset();
+    nativeBoundary.protectedOrigin = '';
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         return boundary.request(url.origin, url.pathname, init);
@@ -198,18 +214,36 @@ it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before 
     expect(homeBPaths).toEqual(expect.arrayContaining(['/v1/auth/challenge', '/v1/auth']));
 });
 
-it('reclassifies this device\'s active keys as history when the person restores with their recovery key on a Plain Account', async () => {
+it.each([
+    { route: 'Manual Restore over ordinary HTTPS', entry: 'manual', requiresCertificate: false },
+    { route: 'Manual Restore over protected HTTPS', entry: 'manual', requiresCertificate: true },
+    { route: 'Welcome recovery over a protected saved address', entry: 'welcome', requiresCertificate: true },
+])('restores a Plain Account and retains its previous keys as history from $route', async ({ entry, requiresCertificate }) => {
     const fixture = createDirectoryHttpFixture();
-    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const descriptor = fixture.home.connectionDescriptor;
     const identity = fixture.home.homeServerIdentityId;
+    const enteredUrl = 'https://kept-restore-address.test';
+    const home = await adoptHomeProfile({
+        descriptor, source: 'account-directory', descriptorAuthority: 'current_connection_observation',
+        ...(entry === 'welcome' ? { addressSelection: {
+            serverIdentityId: identity, canonicalServerUrl: descriptor.canonicalServerUrl,
+            enteredUrl, useCanonical: false,
+        } } : {}),
+    });
+    if (entry === 'welcome') await setActiveServerId(home.id, { scope: 'device' });
     const key = 'A'.repeat(43);
+    if (requiresCertificate) nativeBoundary.protectedOrigin = entry === 'welcome' ? enteredUrl : home.serverUrl;
     // A sibling device switched the Account to Plain; this device still holds its genuine keys as active.
     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: identity }, { token: fixture.token, secret: key });
     const features = createRootLayoutFeaturesResponse({ capabilities: { auth: { keyChallenge: { v2: true } },
         serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: home.serverUrl } } });
-    boundary.request.mockImplementation(async (endpoint: string, path: string) => {
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
         if (path === '/v1/auth/ping') return Response.json({});
-        expect(endpoint).toBe(home.serverUrl);
+        if (requiresCertificate && (endpoint !== certificateListener
+            || new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== 'restore-admission')) {
+            return new Response(null, { status: 400 });
+        }
+        expect(endpoint).toBe(requiresCertificate ? certificateListener : home.serverUrl);
         if (path === '/v1/features') return Response.json(features);
         if (path === '/v1/auth/challenge') return Response.json({ challengeId: 'plain-restore', nonce: 'nonce',
             issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -221,13 +255,26 @@ it('reclassifies this device\'s active keys as history when the person restores 
     });
     let completed = false;
     screen = await renderScreen(<AuthProvider initialCredentials={{ token: fixture.token, secret: key }}>
-        <SecretKeyLoginForm target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
-            serverIdentityId: identity, serverId: identity, requireKeyChallengeV2: true }}
-            onAuthenticated={async () => { completed = true; }} />
+        {entry === 'welcome' ? <SecretKeyLoginEmbedded /> : (
+            <SecretKeyLoginForm target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
+                serverIdentityId: identity, serverId: identity, requireKeyChallengeV2: true }}
+                onAuthenticated={async () => { completed = true; }} />
+        )}
     </AuthProvider>);
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(key); });
-    await act(async () => { await screen!.findByTestId('restore-manual-submit')!.props.onPress(); });
-    await vi.waitFor(() => expect(completed).toBe(true));
+    let submission: Promise<void> | undefined;
+    act(() => { submission = screen!.findByTestId('restore-manual-submit')!.props.onPress(); });
+    const restoreRequests = () => boundary.request.mock.calls.filter(([, path]) => (
+        path === '/v1/features' || path === '/v1/auth/challenge' || path === '/v1/auth'
+    ));
+    await vi.waitFor(() => expect(restoreRequests().length).toBeGreaterThan(0));
+    if (requiresCertificate) {
+        const [endpoint, , init] = restoreRequests()[0]!;
+        expect(endpoint).toBe(certificateListener);
+        expect(new Headers(init?.headers).get('x-happier-home-client-certificate-admission')).toBe('restore-admission');
+    }
+    await act(async () => { await submission; });
+    expect(entry === 'welcome' ? router.dismissTo.mock.calls.length > 0 : completed).toBe(true);
     const stored = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: identity });
     expect(stored).toMatchObject({ token: fixture.token, secret: key, custody: 'historical' });
 });
