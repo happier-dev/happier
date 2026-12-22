@@ -3844,10 +3844,38 @@ describe('createActionExecutor (approvals)', () => {
       error: context.surface === 'plugin'
         ? 'plugin_action_caller_required'
         : 'approvals_not_supported',
+      ...(context.surface === 'plugin' ? {} : { failureCause: {
+        phase: 'approval.artifact_create', errorClass: 'Error', errorCode: 'approvals_not_supported', httpStatus: null,
+        nativeErrorReason: 'request_creation_unavailable',
+      } }),
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
       requestId: 'test-request:execution.run.start',
     });
     expect(executionRunStart).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a host that cannot continue an admitted Ask from one that cannot create it', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: { items: [] } }));
+    const approval = {
+      actionId: 'agents.backends.list' as const,
+      input: {},
+      context: { surface: 'cli' as const, serverId: 'server-1', actionCaller: { kind: 'host' as const } },
+      execute,
+    };
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'a1' }));
+    await expect(createExecutor({ approvalsCreate }).requestApprovalForAdmittedInvocation(approval))
+      .resolves.toMatchObject({
+        ok: false,
+        errorCode: 'approvals_not_supported',
+        failureCause: { phase: 'approval.continuation', nativeErrorReason: 'continuation_unavailable' },
+      });
+    expect(approvalsCreate).toHaveBeenCalledOnce();
+    await expect(createExecutor().requestApprovalForAdmittedInvocation(approval)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'approvals_not_supported',
+      failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'request_creation_unavailable' },
+    });
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it.each(['cli', 'mcp'] as const)('routes %s approval custody without executing when no live waiter is available', async (surface) => {

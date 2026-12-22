@@ -147,7 +147,7 @@ import type { ReviewCommentV1 } from '../reviews/comments/v1.js';
 import { buildAcceptedReviewFindingsForVerifyV1,
   REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewCommentGetResponseV1Schema } from '../reviews/comments/actions.js';
-import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectApprovalExecutionOutcomeUnknownV1, projectActionExecuteFailure, parseActionExecuteFailure, projectActionFailureCauseV1 } from './actionExecutionResult.js';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, isActionOutcomeUnknownErrorCodeV1, projectApprovalExecutionOutcomeUnknownV1, projectActionExecuteFailure, parseActionExecuteFailure, projectActionFailureCauseV1 } from './actionExecutionResult.js';
 import { createApprovalReplay } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
@@ -1123,7 +1123,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && readRecord(readRecord(input).header).kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
       return approvalContextUnavailable();
     }
-    if (!deps.approvalsCreate) return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
+    if (!deps.approvalsCreate) return createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requestCreationUnavailable);
     // An unsigned native Ask needs an identity even when Automation selection has no rows,
     // unless the calling host explicitly owns request-ID minting for its admitted surfaces.
     const ctx = hostOptions?.requireExplicitApprovalRequestId
@@ -1857,7 +1857,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   async function writeApprovedDecision(
     artifactId: string, request: ApprovalRequest, serverId: string | null, context: ActionExecutorContext,
   ): Promise<ActionExecuteFailure | null> {
-    if (!deps.approvalsUpdate) return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
+    if (!deps.approvalsUpdate) return createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable);
     let updated: unknown;
     try {
       updated = await deps.approvalsUpdate({ artifactId, request, serverId, context });
@@ -2068,7 +2068,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     context: ActionExecutorContext; tokenExecution?: import('./blockingApprovalCoordinator.js').BlockingApprovalTokenExecution }>> {
     const { artifactId, request, actionId, ctx, retainHostOperationApproval, hostApprovalLifetime, retainedPluginPublication, retainedInvocation } = args;
     if (!deps.approvalsWaitForDecision || !deps.approvalsUpdate) {
-      return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
+      return createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable);
     }
 
     const effectiveServerId = normalizeId(ctx.serverId) || null;
@@ -3864,7 +3864,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!target || (ctx.defaultSessionMachineId && ctx.defaultSessionMachineId !== target.machineId)) {
           return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         }
-        if (!updatePending) return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
+        if (!updatePending) return createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable);
         sessionSecretTarget = target;
         ctx = { ...ctx, defaultSessionId: sessionId, defaultSessionMachineId: target.machineId };
       }
@@ -5593,11 +5593,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           };
         }
         if (!deps.approvalsCreate) {
-          return classifyExecutionRunStartPreDispatchFailure(actionId, {
-            ok: false,
-            errorCode: 'approvals_not_supported',
-            error: 'approvals_not_supported',
-          });
+          return classifyExecutionRunStartPreDispatchFailure(actionId,
+            createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requestCreationUnavailable));
         }
         // Supported unsigned proposals capture the delivery owner's target
         // before durable approval takes custody. Unsupported approval stops

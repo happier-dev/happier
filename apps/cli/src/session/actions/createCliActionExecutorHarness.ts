@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createActionExecuteFailureError, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { isReviewAgentRunActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
@@ -360,8 +360,10 @@ export function createCliActionExecutorHarness(
           });
         }
         // Token-only requesters cannot seal an Ask on this Machine.
-        throw createActionExecuteFailureError({ ok: false, errorCode: 'approvals_not_supported',
-          error: 'approvals_not_supported', effectAttempted: false });
+        throw createActionExecuteFailureError({
+          ...createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired),
+          effectAttempted: false,
+        });
       }
       const store = createCliApprovalsArtifactStore({
         credentials: requester.credentials, serverId: params.serverId,

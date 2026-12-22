@@ -764,9 +764,9 @@ it.each([
       if (transport && envelope.v === 2) {
         const result = openExternalActionResponseV2({ envelope: outcome.response, request: envelope, binding, material: transport.material });
         if (explicitDescribeAsk) {
-          // An unconfirmed Ask needs the approval owner. The receiving installation
-          // has no requester sign-in with which to create an approval Artifact.
-          expect(result).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+          // This restricted host cannot create an Ask. It refuses before Provider work.
+          expect(result).toMatchObject({ ok: false, errorCode: 'approvals_not_supported', effectAttempted: false,
+            failureCause: { phase: 'approval.artifact_create', nativeErrorReason: 'request_creation_unavailable' } });
           expect(providerDispatches).toBe(0);
           expect(requesterSourceReads).toBe(0);
         } else if (mismatchedProviderRow) {

@@ -32,7 +32,7 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
-import { resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveApprovalNotSupportedDescriptionKey, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -307,7 +307,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         && asRecord(record.details)?.reason === 'encryption_inconsistent') {
         return t('approvals.artifactEncryptionInconsistent');
     }
-    if (code === 'approvals_not_supported') return t('approvals.requestNotSupported');
+    const approvalDescriptionKey = resolveApprovalNotSupportedDescriptionKey(code, cause);
+    if (approvalDescriptionKey) return t(approvalDescriptionKey);
     if (cause?.phase.startsWith('plugin.webhook.')) {
         switch (cause.errorCode) {
             case 'idempotency_conflict':

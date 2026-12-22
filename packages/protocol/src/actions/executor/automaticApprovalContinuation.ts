@@ -7,7 +7,7 @@ import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from 
 import { WorkflowFinalResultV1Schema, projectWorkflowFinalResultDeliverableTextV1 } from '../../workflows/workflowProgressV1.js';
 import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunStateV3.js';
 import type { ActionExecutorContext, ActionExecuteFailure, ActionExecutorDeps } from './types.js';
-import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
+import { ActionExecuteFailureSchema, APPROVAL_NOT_SUPPORTED_REASONS_V1, createApprovalNotSupportedFailureV1 } from '../actionExecutionResult.js';
 import { actionAutomationAdmissionUnavailableV1, type ActionAutomationPortV1, type ActionAutomationSelectionV1,
   type ActionAutomationTriggerReferenceV1, type ActionAutomationPrivateMatchingV1 } from './actionAutomationAdmission.js';
 import { createActionAutomationInvocationV1 } from './actionSettlement.js';
@@ -331,7 +331,7 @@ export function createAutomaticApprovalContinuation(deps: Pick<ActionExecutorDep
     } } : {}),
     write: async (artifactId, request, context) => {
       if (request.status === 'approved') return writeApprovedDecision(artifactId, request, request.executionOriginV1.serverId, context);
-      if (!deps.approvalsUpdate) return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
+      if (!deps.approvalsUpdate) return createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable);
       const response = await deps.approvalsUpdate({ artifactId, request, serverId: request.executionOriginV1.serverId, context });
       const failure = ActionExecuteFailureSchema.safeParse(response);
       return failure.success ? failure.data : null;

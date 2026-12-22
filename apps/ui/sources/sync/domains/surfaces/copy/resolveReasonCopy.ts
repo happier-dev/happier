@@ -13,12 +13,21 @@ import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDae
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
-import { REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 export function resolveMachineAccessWithdrawalCopy(code: unknown): string | null {
     return code === 'access_removed' ? t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) : null;
+}
+
+export function resolveApprovalNotSupportedDescriptionKey(
+    code: unknown,
+    cause?: ActionFailureCauseV1 | null,
+): TranslationKeyNoParams | null {
+    if (code !== 'approvals_not_supported') return null;
+    return cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable
+        ? 'approvals.continuationNotSupported' : 'approvals.requestNotSupported';
 }
 
 /**

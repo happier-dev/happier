@@ -190,7 +190,9 @@ describe('createActionExecutor (session.checkpoint / session.restore)', () => {
     for (const surface of ['agent', 'mcp', 'cli'] as const) {
       const context = { surface, authority: 'account_automation', defaultSessionId: 'sess_1', sessionListAccess: 'current_session' } as const;
       expect(await executor.execute('session.checkpoint', input, context), surface)
-        .toEqual({ ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' });
+        .toEqual({ ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported',
+          failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode: 'approvals_not_supported',
+            httpStatus: null, nativeErrorReason: 'request_creation_unavailable' } });
       expect(effects).toEqual([]);
       const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.checkpoint': [surface] } });
       expect(await executor.execute('session.checkpoint', input, { ...context, actionsSettings }))

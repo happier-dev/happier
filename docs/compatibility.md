@@ -232,8 +232,12 @@ Machine uses it to seal the requester's Ask once the Home's signed seal proof na
 it. An older admission carrying a predecessor key without this public key gets
 `requester_account_material_unavailable` with reason `requester_readmission_required`.
 A fresh admission from the requester’s device supplies the public key. An
-E2EE requester projected as token-only still gets `approvals_not_supported`.
-Both are refused before any Ask is created. The credential schema is
+E2EE requester projected as token-only gets `approvals_not_supported` with reason
+`requester_sign_in_required`. Both are refused before any Ask is created. Hosts
+that lack approval creation or continuation carry `request_creation_unavailable`
+or `continuation_unavailable` in the same Action failure cause. Earlier hosts
+can send the bare code. The App offers signed-in approval recovery for that code.
+The recipient key's explicit `update_required` refusal retains the update guidance. The credential schema is
 closed, so a 0.3 Machine from before this field refuses credentials that carry it.
 Both sides must load together. No stored format changes beyond the same optional
 field in private Session custody.

@@ -64,10 +64,22 @@ describe('Action failure presentation', () => {
         ]));
     });
 
-    it('directs a requester that cannot ask for approval to an updated Happier app', () => {
+    it('offers signed-in App recovery when a legacy host supplies no capability reason', () => {
         const code = 'approvals_not_supported';
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback'))
-            .toMatch(/approval.*update.*Happier/i);
+            .toMatch(/request approval.*signed in/i);
+    });
+
+    it.each([
+        ['approval.artifact_create', 'request_creation_unavailable', /request approval.*signed in/i],
+        ['approval.artifact_create', 'requester_sign_in_required', /request approval.*signed in/i],
+        ['approval.continuation', 'continuation_unavailable', /continue.*approval.*Open Happier/i],
+    ])('presents the current host refusal from %s with reason %s', (phase, nativeErrorReason, guidance) => {
+        const errorCode = 'approvals_not_supported';
+        const failure = { ok: false, errorCode, error: errorCode, failureCause: {
+            phase, errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason,
+        } };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback')).toMatch(guidance);
     });
 
     it('distinguishes withheld Reviewer settings from a failed Settings read in a Review start result', () => {

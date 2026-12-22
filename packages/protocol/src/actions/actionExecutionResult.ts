@@ -232,6 +232,25 @@ export type ActionExecuteFailure = Readonly<Omit<z.infer<typeof ActionExecuteFai
   automationNotices?: readonly ActionAutomationNoticeV1[] | undefined;
 }>;
 
+export const APPROVAL_NOT_SUPPORTED_REASONS_V1 = {
+  requestCreationUnavailable: 'request_creation_unavailable',
+  requesterSignInRequired: 'requester_sign_in_required',
+  continuationUnavailable: 'continuation_unavailable',
+} as const;
+
+type ApprovalNotSupportedReasonV1 = typeof APPROVAL_NOT_SUPPORTED_REASONS_V1[keyof typeof APPROVAL_NOT_SUPPORTED_REASONS_V1];
+
+/** Approval hosts know which part of the approval flow they could not serve. */
+export function createApprovalNotSupportedFailureV1(reason: ApprovalNotSupportedReasonV1): ActionExecuteFailure {
+  const errorCode = 'approvals_not_supported';
+  return { ok: false, errorCode, error: errorCode,
+    failureCause: {
+      phase: reason === APPROVAL_NOT_SUPPORTED_REASONS_V1.continuationUnavailable ? 'approval.continuation' : 'approval.artifact_create',
+      errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason: reason,
+    },
+  };
+}
+
 function readDeclaredActionFailureCode(error: unknown): string | null {
   try {
     const failure = parseActionExecuteFailure(error);
