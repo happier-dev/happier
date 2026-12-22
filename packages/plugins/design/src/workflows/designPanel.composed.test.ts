@@ -1,4 +1,7 @@
 import { expect, it } from 'vitest';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { type TargetActionApprovalRequestV1, TARGET_ACTION_APPROVAL_LIMITS_V1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import {
     createActionExecutor,
     createWorkflowAccountRunActionOwner,
@@ -29,6 +32,9 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automatio
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../../apps/cli/src/daemon/workflows/workflowCoordinator.testkit';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '../../../../../apps/cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createTargetActionExecutor } from '../../../../../apps/cli/src/plugins/runtime/invocation/actionExecutor';
+import { createUnavailablePluginInvocationServiceBinding } from '../../../../../apps/cli/src/plugins/runtime/invocation/services/factory';
+import { createTargetActionCurrentIntentAdapter } from '../../../../../apps/cli/src/session/actions/approvals/targetActionCurrentIntent';
 import { createCliWidgetInputActionDepsV1 } from '../../../../../apps/cli/src/session/actions/widgetInputActionDeps';
 import { readCliWidgetCatalogProjectionV1 } from '../../../../../apps/cli/src/session/actions/widgetCatalogProjection';
 import { loadBundledPluginLocatorResult } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/locators';
@@ -52,6 +58,7 @@ import { DesignPanelSummarySchema } from './designPanelResults.js';
 
 it.each([
     { judge: 'absent', allFailed: false },
+    { judge: 'large_seed', allFailed: false },
     { judge: 'failed', allFailed: false },
     { judge: 'ranked', allFailed: false },
     { judge: 'retained', allFailed: false },
@@ -77,8 +84,10 @@ it.each([
     const retained = judge === 'retained';
     const refOnly = judge === 'hallucinated_reference' || judge === 'seed_reference';
     const saveFails = judge === 'save_failed';
-    const savedRevision = { headerVersion: 2, bodyVersion: 1 };
-    const seed = work('Original hero', { ...pinned('artifact'), frameId: 'hero', frameRevision: 3 });
+    const largeSeed = judge === 'large_seed';
+    const savedRevision = { headerVersion: largeSeed ? 1 : 2, bodyVersion: 1 };
+    const originalText = largeSeed ? 'Original pinned hero '.repeat(11_500) : 'Original hero';
+    const seed = work(originalText, { ...pinned('artifact'), frameId: 'hero', frameRevision: 3 });
     seed.themeModes = [
         { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-brand': '#f03' } },
         { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-brand': '#09f' } },
@@ -88,6 +97,7 @@ it.each([
     seed.frames.hero!.modeId = 'light';
     seed.breakpoints = [1024];
     seed.designSystem = { serverId: 'home', artifactId: 'brand-system', bodyVersion: 2 };
+    if (largeSeed) expect(Buffer.byteLength(JSON.stringify(seed))).toBeGreaterThan(TARGET_ACTION_APPROVAL_LIMITS_V1.artifactJsonBytes);
     const seedReads: unknown[] = [];
     const saved = new Map<string, { header: Record<string, unknown>; body: ReturnType<typeof work> }>();
     const candidate = (artifactId: string) => ({
@@ -118,6 +128,30 @@ it.each([
     const declarations = manifest.contributes.actions.filter(action => Object.hasOwn(panelActions, action.id))
         .map(action => projectDaemonContributedActionDefinition(manifest, action));
     const listDeclarations = () => declarations;
+    const approvals = new Map<string, TargetActionApprovalRequestV1>();
+    const unavailableReasons: string[] = [];
+    // The test stores approval Artifacts in memory. Creation, consent, and
+    // settlement still use the same target Action owners as the Workflow host.
+    const readApproval = async (id: string) => approvals.get(id) ?? null;
+    const updateApproval = async ({ artifactId, request }: { artifactId: string; request: TargetActionApprovalRequestV1 }) => {
+        const previous = approvals.get(artifactId);
+        if (!previous) throw new Error('Expected the published Save approval');
+        const result = admitTargetActionApprovalTransition(previous, request);
+        if (result.ok) approvals.set(artifactId, request);
+        return result;
+    };
+    const decide = createTargetActionApprovalDecision({
+        read: readApproval, update: updateApproval, hasLiveInvocation: id => approvals.has(id),
+    });
+    const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
+        async create(request, onReady) {
+            const artifactId = `save-approval-${approvals.size + 1}`;
+            approvals.set(artifactId, request);
+            onReady?.({ artifactId, request });
+            return { artifactId };
+        },
+        read: readApproval, update: updateApproval,
+    });
     const existingTabs = judge === 'absent' ? [] : [{ id: 'notes', title: 'Notes', items: [{ itemId: 'original', width: 'full' as const }] }];
     const deps: ActionExecutorDeps = {
         listContributedActionDefinitions: listDeclarations,
@@ -160,7 +194,37 @@ it.each([
                     } };
                 } } },
             } as unknown as PluginAccountActionContext;
-            return { ok: true, result: await handler.run(StrictJsonValueSchema.parse(input), port) };
+            const payload = StrictJsonValueSchema.parse(input);
+            if (!largeSeed || action.localId !== DESIGN_ACTION_IDS.panelSaveVariant) {
+                return { ok: true, result: await handler.run(payload, port) };
+            }
+            const save = designPanelResultActions[DESIGN_ACTION_IDS.panelSaveVariant];
+            const targetExecutor = createTargetActionExecutor({
+                resolve: () => ({ ...save, qualifiedId: `${DESIGN_PLUGIN_ID}/actions/${action.localId}`,
+                    pluginId: DESIGN_PLUGIN_ID, localId: action.localId, occurrenceId: 'save-occurrence', input: payload,
+                    hostAccess: [], accountId, sourceCustody: { kind: 'development', registeredRootId: 'design' },
+                    policyFingerprint: 'b'.repeat(64) }),
+                resolveAuthorizationFacts: () => ({ generation: { targetGeneration: 'save-occurrence',
+                    desiredGeneration: 'save-occurrence', appliedGeneration: 'save-occurrence' },
+                    resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+                resolveHostBinding: async resolved => ({ action: resolved,
+                    serviceBinding: createUnavailablePluginInvocationServiceBinding('save-occurrence', 'panel-save') }),
+                requestCurrentIntent: request => requestCurrentIntent({
+                    ...request, approvalInputCustody: 'live_only',
+                    reportUnavailable: reason => unavailableReasons.push(reason),
+                    async onLiveApprovalRequested(artifactId) {
+                        expect(saved.size).toBe(0);
+                        expect(await decide({ artifactId, decision: 'approve',
+                            context: { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId } }))
+                            .toMatchObject({ ok: true });
+                    },
+                }),
+                invoke: async resolved => ({ status: 'executed', value: await save.run(StrictJsonValueSchema.parse(resolved.input), port) }),
+            });
+            const outcome = await targetExecutor.execute({ pluginId: DESIGN_PLUGIN_ID, localId: action.localId,
+                input: payload, surface: 'agent', invocationAuthority: 'account_automation', requireCurrentIntent: true, signal });
+            return outcome.status === 'executed' ? { ok: true, result: outcome.value }
+                : { ok: false, errorCode: 'code' in outcome ? outcome.code : 'approval_required', error: 'Panel Save did not execute' };
         },
         widgetAccountScope: () => ({ serverId: 'home', accountId: 'requester' }),
         ...createCliWidgetInputActionDepsV1({
@@ -310,12 +374,20 @@ it.each([
     } } }, context)).rejects.toMatchObject({ code: 'session_target_unavailable' });
     expect(store.list()).toEqual([]);
     const request = { ...start,
-        ...(judge === 'absent' ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
+        ...(judge === 'absent' || largeSeed ? {} : { judgeEngine: { agentTarget: judgeAgent } }),
     };
     const outcome = await designPanelStartAction.run(request, context);
     expect(outcome, JSON.stringify({ outcome, steps: store.list()
         .map(({ blockId, lifecycle, reason, reasonMessage }) => ({ blockId, lifecycle, reason, reasonMessage })) }))
         .toMatchObject({ state: 'succeeded' });
+    if (largeSeed) {
+        expect([...approvals.values()], JSON.stringify({ reasons: unavailableReasons,
+            steps: store.list().map(({ blockId, reason }) => ({ blockId, reason })) })).toHaveLength(1);
+        const approval = [...approvals.values()][0]!;
+        expect(approval).toMatchObject({ status: 'executed', execution: { ok: true }, input: { target } });
+        expect(JSON.stringify(approval.input)).not.toContain('Original pinned hero');
+        expect(saved.size).toBe(1);
+    }
     expect(launches).toEqual(expect.arrayContaining(engines.map(({ agentTarget, modelSelection }) =>
         ({ target: agentTarget, modelSelection, placement: 'detached_run' }))));
     const candidates = [...saved.keys()].map(candidate);
@@ -325,7 +397,8 @@ it.each([
     expect(summary.variants.filter(row => row.status === 'completed').map(row => row.results.variant))
         .toEqual(candidates);
     expect(saved.size).toBe(expectedCount);
-    expect(seedReads).toEqual([{ artifactId: target.ref.artifactId, revision: target.revision }]);
+    expect(seedReads).toEqual(Array.from({ length: 1 + (saveFails ? 1 : expectedCount) }, () =>
+        ({ artifactId: target.ref.artifactId, revision: target.revision })));
     expect(summary.variants.filter(row => row.status === 'failed')).toEqual(expectedCount === 2 ? [] : [
         ...(expectedCount === 0 ? [{ status: 'failed', index: 0,
             reason: allFailed ? 'provider_unavailable' : refOnly ? 'invalid_output' : 'artifact_create_failed' }] : []),
@@ -345,9 +418,9 @@ it.each([
         }
         expect(Object.values(frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: artifact.header.title });
     }
-    expect(candidateReads).toEqual(judge === 'absent' ? [] : candidates.map(({ variant }) =>
+    expect(candidateReads).toEqual(judge === 'absent' || largeSeed ? [] : candidates.map(({ variant }) =>
         ({ id: 'artifact.get', input: { artifactId: variant.artifactId, revision: variant.revision } })));
-    const shouldCritique = judge !== 'absent' && judge !== 'unreadable' && expectedCount > 0;
+    const shouldCritique = !largeSeed && judge !== 'absent' && judge !== 'unreadable' && expectedCount > 0;
     expect(critiques).toEqual(shouldCritique ? [{ target: judgeAgent, placement: 'detached_run' }] : []);
     if (shouldCritique) {
         expect(judgeInputs).toEqual([['Create a clearer hero', candidates]]);

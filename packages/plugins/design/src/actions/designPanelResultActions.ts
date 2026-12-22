@@ -2,9 +2,8 @@ import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { collectDesignFontFaces, collectDesignFontFamilies } from '../artifacts/designFontClosure.js';
-import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { DesignBreakpointProjectionSchema } from '../artifacts/designSystemV1.js';
+import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
+import { collectDesignSceneAssetIds, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designId, importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
@@ -18,7 +17,7 @@ import {
     designPanelJsonSchema,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignWorkRevision } from './designActions.js';
+import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignWorkRevision, readWorkBreakpoints } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -32,10 +31,6 @@ export const DesignPanelTargetSchema = z.strictObject({
 
 const variantSaveInput = DesignPanelVariantDraftSchema.extend({
     target: DesignPanelTargetSchema,
-    seed: z.object({
-        work: DesignWorkV1Schema, breakpointProjection: DesignBreakpointProjectionSchema,
-        header: z.object({ projectKey: z.string().optional(), projectSourceId: z.string().optional() }),
-    }),
 });
 
 const [completedVariant, failedVariant] = DesignPanelVariantOutcomesSchema.element.options;
@@ -48,7 +43,7 @@ const panelWorkflowVariantOutcomes = z.array(z.discriminatedUnion('status', [
 export const designPanelResultActions = {
     [DESIGN_ACTION_IDS.panelSaveVariant]: {
         ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, 'Save Design panel variant',
-            variantSaveInput, true, async ({ title, html, target, seed }, context) => {
+            variantSaveInput, true, async ({ title, html, target }, context) => {
                 const serverId = context.accountScope?.serverId;
                 if (!serverId) throw new PluginError({ code: 'design_content_unavailable', message: 'The Design Home is unavailable.' });
                 let frameStyles: DesignStylesV1 = {};
@@ -62,8 +57,10 @@ export const designPanelResultActions = {
                 const frameId = 'variant';
                 // A draft is one frame; use the first requested frame's rendering environment.
                 const targetFrame = target.frames[0]!;
-                const scene = resolveDesignRenderScene(seed.work, targetFrame,
-                    { breakpoints: seed.breakpointProjection.breakpoints, personalBreakpoints: [] });
+                const opened = await openDesignWorkRevision(context, target.ref, target.revision);
+                const { work: seed, artifact: { header } } = opened;
+                const { breakpoints } = await readWorkBreakpoints(context, serverId, opened);
+                const scene = resolveDesignRenderScene(seed, targetFrame, { breakpoints, personalBreakpoints: [] });
                 if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The Panel target frame is unavailable.' });
                 const work: DesignWorkV1 = {
                     ...emptyWork,
@@ -71,25 +68,27 @@ export const designPanelResultActions = {
                     nodes: { [frameId]: { kind: 'frame', title, children: [] } },
                     frames: { [frameId]: { frameId, frameRevision: 1, layerTree, stylesheet: '', styles: frameStyles,
                         viewportId: scene.viewportId, ...(scene.frame.modeId ? { modeId: scene.frame.modeId } : {}) } },
-                    viewports: [seed.work.viewports.find(viewport => viewport.id === scene.viewportId)
+                    viewports: [seed.viewports.find(viewport => viewport.id === scene.viewportId)
                         ?? { id: scene.viewportId, name: 'Panel', ...scene.viewport }],
-                    themeModes: seed.work.themeModes, breakpoints: seed.breakpointProjection.breakpoints,
-                    ...(seed.work.designSystem ? { designSystem: seed.work.designSystem } : {}),
+                    themeModes: seed.themeModes, breakpoints: [...breakpoints],
+                    ...(seed.designSystem ? { designSystem: seed.designSystem } : {}),
                 };
                 const scenes = Object.values(work.frames);
                 const tokens = work.themeModes.map(mode => mode.tokens);
                 const imageIds = collectDesignSceneAssetIds(work);
-                const needsMedia = imageIds.size > 0 || (seed.work.assets.length > 0 && collectDesignFontFamilies(scenes, tokens).size > 0);
-                const opened = needsMedia ? await openDesignWorkRevision(context, target.ref, target.revision) : undefined;
-                const fontFaces = collectDesignFontFaces(opened?.media?.fontFaces, scenes, tokens);
+                const fontFaces = collectDesignFontFaces(opened.media?.fontFaces, scenes, tokens);
                 const assetIds = new Set([...imageIds, ...fontFaces.map(face => face.assetId)]);
                 const media = assetIds.size ? {
-                    assets: new Map([...(opened?.media?.assets ?? [])].filter(([id]) => assetIds.has(id))), fontFaces,
+                    assets: new Map([...(opened.media?.assets ?? [])].filter(([id]) => assetIds.has(id))), fontFaces,
                 } : undefined;
                 const prepared = prepareDesignRepoDraftCopy({ title, draft: { ...work, assets: [...assetIds] }, media });
-                const { artifactId, revision } = await createDesignWork(context, { ...prepared, ...seed.header });
+                const { artifactId, revision } = await createDesignWork(context, {
+                    ...prepared,
+                    ...(typeof header.projectKey === 'string' ? { projectKey: header.projectKey } : {}),
+                    ...(typeof header.projectSourceId === 'string' ? { projectSourceId: header.projectSourceId } : {}),
+                });
                 return { variant: { serverId, artifactId, revision }, frameIds: [frameId] };
-            }, { surfaces: ['agent'] }),
+            }, { surfaces: ['agent'], settings: true }),
         resultSchema: designPanelJsonSchema(DesignPanelCandidateSchema),
     },
     [DESIGN_ACTION_IDS.panelJudgeCandidates]: {

@@ -100,7 +100,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         kind: 'action', id: 'variant', name: 'Save the Design variant',
                         actionId: DESIGN_ACTION_IDS.panelSaveVariant,
                         input: { title: result('draft', ['title']), html: result('draft', ['html']),
-                            target: input('target'), seed: result('seed', [], { kind: 'outer', levels: 1 }) },
+                            target: input('target') },
                     },
                 ],
             },

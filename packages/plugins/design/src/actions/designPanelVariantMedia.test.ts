@@ -59,7 +59,6 @@ it.each(['image', 'font', 'font-token', 'both', 'neither', 'missing'] as const)(
     reads.length = 0;
     const pending = designPanelResultActions[DESIGN_ACTION_IDS.panelSaveVariant].run({ title: 'Variant', html,
         target: { ref, revision, frames: [{ frameId, frameRevision: seed.frames[frameId]!.frameRevision }] },
-        seed: seedResult,
     }, context);
     if (kind === 'missing') {
         await expect(pending).rejects.toMatchObject({ code: 'design_invalid_snapshot' } satisfies Partial<PluginError>);
@@ -67,7 +66,7 @@ it.each(['image', 'font', 'font-token', 'both', 'neither', 'missing'] as const)(
         return;
     }
     await expect(pending).resolves.toMatchObject({ variant: { artifactId: 'variant', revision } });
-    expect(reads).toEqual(expectedIds.length ? [{ artifactId: ref.artifactId, revision }] : []);
+    expect(reads).toEqual([{ artifactId: ref.artifactId, revision }]);
     if (!saved) throw new Error('Expected the saved variant');
     const reopened = decodeDesignWorkContent(saved, saved.bytes);
     expect([...reopened.work.assets].sort()).toEqual(expectedIds.sort());
