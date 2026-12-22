@@ -445,7 +445,7 @@ function writeArtifactPublicShareTransaction(input: ArtifactPublicShareWrite) {
             const sourceKind = decodeArtifactKindV1(source.kind).kindHint;
             // The keyholding host recognizes unclassified E2EE Workflows. Home can open unclassified plain headers.
             if (sourceKind == null && mode.mode === 'plain') {
-                const openedSource = openArtifactStoredContentBytes({ ...source, artifactId: source.id, mode: mode.mode, field: 'header', content: source.header });
+                const openedSource = openArtifactStoredContentBytes({ ...source, accountId: input.userId, artifactId: source.id, mode: mode.mode, field: 'header', content: source.header });
                 const sourceHeader = openedSource ? decodePlainArtifactStoredContent(openedSource) : undefined;
                 if (!sourceHeader || typeof sourceHeader !== 'object' || Array.isArray(sourceHeader)
                     || !('kind' in sourceHeader) || sourceHeader.kind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
