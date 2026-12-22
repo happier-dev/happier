@@ -20,6 +20,7 @@ import {
     evaluateAgentSessionCapabilitySupport,
     evaluateAgentSessionCompactionAvailability,
     evaluateNativeForkEligibility,
+    isPublishedAgentSessionResetCreditSupported,
     readPublishedAgentSessionRollbackModes,
     type AgentSessionCapabilityKey,
 } from '@happier-dev/agents';
@@ -205,7 +206,11 @@ export function readAgentSessionUsageLimitRecoveryOperations(
     const current = query.currentAgentCapabilities;
     if (!agentId || current?.agentId !== agentId) return NO_USAGE_LIMIT_RECOVERY_OPERATIONS;
     const activity = query.sessionActive ? 'active' : 'inactive';
-    return current.capabilities.sessions?.usageLimitRecovery?.[activity] ?? NO_USAGE_LIMIT_RECOVERY_OPERATIONS;
+    const declared = current.capabilities.sessions?.usageLimitRecovery?.[activity] ?? NO_USAGE_LIMIT_RECOVERY_OPERATIONS;
+    // The Agent declares the operation; only the opened Session knows whether its mode can spend a credit.
+    return declared.includes('consumeResetCredit') && !isPublishedAgentSessionResetCreditSupported(query.metadata)
+        ? declared.filter(operation => operation !== 'consumeResetCredit')
+        : declared;
 }
 
 /** The shared compaction owner resolves both declaration and opened-runtime evidence. */

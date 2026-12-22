@@ -4540,15 +4540,22 @@ describe('SessionView (direct sessions)', () => {
     { scenario: 'custodian without a current issue', supportsConsume: true, guest: false, currentIssue: false },
     { scenario: 'custodian with a Connected Account issue before switching to native auth', supportsConsume: true, guest: false,
       currentIssue: true, connectedIssue: true },
-    { scenario: 'custodian of a Codex ACP Session', supportsConsume: true, guest: false, currentIssue: true, unsupportedMode: 'acp' },
-    { scenario: 'custodian of a Codex Cloud Session', supportsConsume: true, guest: false, currentIssue: true, unsupportedMode: 'cloud' },
+    // The opened runtime publishes whether its mode can spend; Codex ACP says no and Cloud publishes nothing.
+    { scenario: 'custodian of a Codex ACP Session', supportsConsume: true, guest: false, currentIssue: true, unsupportedMode: 'acp',
+      published: 'unsupported' },
+    { scenario: 'custodian of a Codex Cloud Session', supportsConsume: true, guest: false, currentIssue: true, unsupportedMode: 'cloud',
+      published: null },
+    { scenario: 'custodian of a native Session opened before its runtime published spending support', supportsConsume: true,
+      guest: false, currentIssue: true, stopped: true, published: null },
     { scenario: 'custodian with a current issue', supportsConsume: true, guest: false, currentIssue: true },
+    { scenario: 'custodian of a stopped native Session that published spending support', supportsConsume: true, guest: false,
+      currentIssue: true, stopped: true },
     { scenario: 'custodian of a retained native Session without an explicit binding', supportsConsume: true, guest: false,
       currentIssue: true, legacyNative: true, stopped: true },
     { scenario: 'custodian whose settled reset could not resume the stopped Session', supportsConsume: true, guest: false,
       currentIssue: true, stopped: true, lifecycleErrorCode: 'session_usage_limit_recovery_resume_failed' },
   ])('offers native reset-credit consumption only to a supported custodian with a current issue ($scenario)', async ({
-    supportsConsume, guest, editor, stopped, currentIssue, connectedIssue, legacyNative, unsupportedMode, lifecycleErrorCode,
+    supportsConsume, guest, editor, stopped, currentIssue, connectedIssue, legacyNative, unsupportedMode, lifecycleErrorCode, published = 'supported',
   }) => {
     installCodexAgentProjection({ capabilities: { sessions: {
       open: ['resume'], delivery: ['newTurn'], cancel: true,
@@ -4588,6 +4595,12 @@ describe('SessionView (direct sessions)', () => {
           } },
         }),
         providerAccountUsageRefsV1: { v: 1, recordIds: [snapshot.recordId], updatedAtMs: 1_000 },
+        ...(published ? { agentRuntimeCapabilitiesV1: { sessionCapabilities: {
+          sessionListing: 'supported',
+          sessionFork: { conversation: 'supported', fromMessage: 'supported' },
+          sessionRollback: { conversation: 'supported' },
+          usageLimitRecovery: { checkNow: 'supported', consumeResetCredit: published },
+        } } } : {}),
         ...(currentIssue ? { sessionUsageLimitRecoveryV1: {
           v: 1,
           status: 'exhausted',
@@ -4645,7 +4658,7 @@ describe('SessionView (direct sessions)', () => {
       }));
     }
 
-    if (!supportsConsume || guest || editor || !currentIssue || connectedIssue || unsupportedMode) {
+    if (!supportsConsume || guest || editor || !currentIssue || connectedIssue || unsupportedMode || published !== 'supported') {
       expect(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit')).toBeNull();
       expect(findProviderUsageRecoveryAction(screen)).toBeUndefined();
       return;

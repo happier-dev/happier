@@ -156,8 +156,7 @@ import { useSessionRolesRailParams } from "@/components/roles/session/sessionRol
 import { useDaemonMergedProjectionInputs } from "@/agents/backendCatalog/useDaemonMergedProjectionInputs";
 import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { readAgentSessionCompactionAvailability, readAgentSessionUsageLimitRecoveryOperations, readCurrentProjectedAgentCapabilities, supportsAgentLifecycleCapability } from "@/agents/backendCatalog/currentAgentCapabilities";
-import { parsePermissionIntentAlias, readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
-import { supportsCodexNativeResetCreditRuntime } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
+import { parsePermissionIntentAlias, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
 import { useInSessionAgentPickerControls } from "@/components/sessions/agentPicker/useInSessionAgentPickerControls";
 import { isAskHappierStatusOfferState } from "@/components/sessions/bots/askHappierEntry";
 import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOffer";
@@ -2146,10 +2145,7 @@ export function useSessionComposerController({
         currentAgentCapabilities: currentLifecycleAgentCapabilities,
     }), [currentLifecycleAgentCapabilities, lifecycleAgentId, ownerMetadata, session.active, session.lastRuntimeIssue?.agentId]);
     const canCheckUsageLimitNow = usageLimitRecoveryOperations.includes('checkNow');
-    const nativeResetCreditOperationSupported = React.useMemo(() => (
-        !cloudSession && usageLimitRecoveryOperations.includes('consumeResetCredit')
-        && supportsCodexNativeResetCreditRuntime(readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(ownerMetadata))
-    ), [cloudSession, ownerMetadata, usageLimitRecoveryOperations]);
+    const nativeResetCreditOperationSupported = usageLimitRecoveryOperations.includes('consumeResetCredit');
     const resetCreditMachineCustodianId = useServerScopedMachine(
         sessionRouteServerId,
         hasWriteAccess && isSessionAccessOwner(session.access, session.accessLevel) && nativeResetCreditOperationSupported

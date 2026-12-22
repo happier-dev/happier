@@ -164,6 +164,15 @@ export function readPublishedAgentSessionRollbackModes(metadata: unknown): reado
   return parsed.success ? parsed.data : [];
 }
 
+/** Spending a reset credit needs the opened Session's own publication; an absent one is unsupported. */
+export function isPublishedAgentSessionResetCreditSupported(metadata: unknown): boolean {
+  const sessionCapabilities = readPublishedRuntimeCapabilities(metadata)?.sessionCapabilities;
+  const recovery = sessionCapabilities && typeof sessionCapabilities === 'object' && !Array.isArray(sessionCapabilities)
+    ? (sessionCapabilities as Readonly<Record<string, unknown>>).usageLimitRecovery : undefined;
+  return Boolean(recovery && typeof recovery === 'object' && !Array.isArray(recovery)
+    && (recovery as Readonly<Record<string, unknown>>).consumeResetCredit === 'supported');
+}
+
 function readPublishedAgentSessionCapability(
   metadata: unknown,
   capability: AgentSessionCapabilityKey,

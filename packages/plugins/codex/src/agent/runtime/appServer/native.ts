@@ -68,6 +68,7 @@ import {
   readCanonicalCodexAgentRuntimeDescriptorV1,
   readCodexCloudThreadId,
   readExactCodexProviderSessionId,
+  supportsCodexNativeResetCreditRuntime,
 } from '../../../protocol/runtimeDescriptorV1.js';
 import {
   createCodexSharedAppServer,
@@ -670,7 +671,7 @@ export function createCodexNativeAppServerSessionRuntime(
     runtimeCapabilities: {
       sessionCapabilities: {
         ...sessionCapabilities,
-        // SessionOwnerMetadataV1 projects the probe only. Spending is advertised by the Agent manifest.
+        // Spending support is added once the opened Session's descriptor is known.
         usageLimitRecovery: { checkNow: usageLimitRecovery.checkNow },
       },
       backend: { session: { media: CODEX_NATIVE_SESSION_MEDIA_CAPABILITIES } },
@@ -1210,6 +1211,16 @@ export async function openCodexNativeAppServerSession(
   );
   // A daemon-proxied resume reuses a server this open did not launch.
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
+  const runtimeDescriptorV1 = buildCodexAgentRuntimeDescriptorV1({
+    backendMode: 'appServer',
+    providerSessionId: providerSessionId ?? runtime.identity.read().providerSessionId,
+    home: runtimeDescriptor?.home,
+    homePath,
+    connectedServiceId: runtimeDescriptor?.connectedServiceId,
+    connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
+    connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
+  });
+  const sessionCapabilities = sessionRuntime.runtimeCapabilities?.sessionCapabilities;
   return {
     ...sessionRuntime,
     describeExternalTranscriptSource({ providerSessionId }) {
@@ -1246,17 +1257,13 @@ export async function openCodexNativeAppServerSession(
           },
         }
       : {}),
-    runtimeDescriptorV1: buildCodexAgentRuntimeDescriptorV1({
-      backendMode: 'appServer',
-      providerSessionId: providerSessionId ?? runtime.identity.read().providerSessionId,
-      home: runtimeDescriptor?.home,
-      homePath,
-      connectedServiceId: runtimeDescriptor?.connectedServiceId,
-      connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
-      connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
-    }),
+    runtimeDescriptorV1,
     runtimeCapabilities: {
       ...sessionRuntime.runtimeCapabilities,
+      ...(sessionCapabilities?.usageLimitRecovery ? { sessionCapabilities: { ...sessionCapabilities,
+        // This Session's own mode decides whether a declared reset credit can be spent here.
+        usageLimitRecovery: { ...sessionCapabilities.usageLimitRecovery,
+          consumeResetCredit: supportsCodexNativeResetCreditRuntime(runtimeDescriptorV1) ? 'supported' as const : 'unsupported' as const } } } : {}),
       localControl: sharedAppServer
         ? {
             supported: true,

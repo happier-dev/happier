@@ -1146,6 +1146,8 @@ const SessionOwnerAgentRuntimeCapabilitiesV1Schema = lazyZodSchema(() => z.stric
     usageReporting: z.optional(SessionOwnerAgentRuntimeCapabilitySupportLevelV1Schema),
     usageLimitRecovery: z.optional(z.strictObject({
       checkNow: SessionOwnerAgentRuntimeCapabilitySupportLevelV1Schema,
+      // Whether this opened Session's own mode can spend a declared reset credit.
+      consumeResetCredit: z.optional(SessionOwnerAgentRuntimeCapabilitySupportLevelV1Schema),
     })),
     compaction: z.optional(z.nullable(PluginAgentSessionCompactionCapabilityV2Schema)),
   }))),

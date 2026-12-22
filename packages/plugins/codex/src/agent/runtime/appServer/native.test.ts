@@ -251,6 +251,37 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     });
   });
 
+  it.each([
+    { scenario: 'native login home', agent: {}, consumeResetCredit: 'supported' },
+    { scenario: 'Connected Account home', consumeResetCredit: 'unsupported',
+      agent: { home: 'connectedService', connectedServiceId: 'openai-codex', connectedServiceProfileId: 'work' } },
+  ])('publishes whether the opened Session can spend a reset credit ($scenario)', async ({ agent, consumeResetCredit }) => {
+    const appServer = createAppServerSession();
+    runtimeModuleMocks.createCodexAppServerRuntime.mockReturnValueOnce(appServer.runtime);
+    const context = {
+      signal: new AbortController().signal,
+      services: {
+        logger: { debug: vi.fn() },
+        sessions: { current: { media: { registerSourceRoot: vi.fn() } } },
+        connectedAccounts: createConnectedAccountsFixture(),
+      },
+      session: { id: 'session-1', services: {} },
+      workState: nativeSessionWorkState,
+      ui: { title: { set: vi.fn(async () => undefined) } },
+    } as unknown as AgentSessionRuntimeContext;
+
+    const session = await openCodexNativeAppServerSession({
+      kind: 'resume',
+      sessionId: 'session-1',
+      cwd: '/tmp/codex',
+      providerSessionId: 'thread-381',
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId: 'thread-381', ...agent } },
+    }, context);
+
+    expect(session.runtimeCapabilities?.sessionCapabilities?.usageLimitRecovery)
+      .toEqual({ checkNow: 'supported', consumeResetCredit });
+  });
+
   it('projects the app-server runtime auth facet onto the native session runtime', () => {
     const appServer = createAppServerSession();
     const runtimeAuth = {
