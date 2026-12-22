@@ -16,8 +16,6 @@ import { t } from '@/text';
 
 import { confirmDeleteApprovalProfile, renameApprovalProfile, setApprovalProfileMachineDefault,
     type ApprovalProfileWriter } from './approvalProfileWrites';
-import { ApiTokenSettingsScope } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
-import { ApprovalProfileConnectionsNotice, ApprovalProfileUsedBy } from './ApprovalProfileConnections';
 import { showNewApprovalProfile } from './profile/NewApprovalProfileModal';
 import { buildApprovalProfileSettingsRoute } from './approvalProfileSettingsRoute';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
@@ -110,13 +108,6 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
                 ) : undefined}
                 menu={profile && menu.length > 0 ? <PageHeaderMenu testID="settings-actions:approval-profile-page:menu" actions={menu} /> : undefined}
             />
-            {/* Only its owner's keys can use a profile, so nobody else's page reads theirs. */}
-            {isOwner && profile ? (
-                <ApiTokenSettingsScope>
-                    <ApprovalProfileConnectionsNotice profileId={profile.id} />
-                    <ApprovalProfileUsedBy profileId={profile.id} />
-                </ApiTokenSettingsScope>
-            ) : null}
         </>
     );
 });

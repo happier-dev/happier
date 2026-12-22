@@ -29,12 +29,15 @@ const TEST_ID = 'settings-actions:approval-profile-connections';
  */
 export const ApprovalProfileSaveResult = React.memo(function ApprovalProfileSaveResult(props: Readonly<{ profileId: string }>) {
     const progress = useApprovalProfileApplyProgress(useActiveServerAccountScope(), props.profileId);
+    // Progress from before the page opened stays the same record; only a save run since then is news here.
+    const [progressAtOpen] = React.useState(progress);
     if (!progress || !progress.connectionsUnread && Object.keys(progress.connections).length === 0) return null;
     if (progress.running) {
         return <AttentionBanner testID={TEST_ID} tone="neutral" iconName="arrows-clockwise" announce="status"
             title={t('approvalProfileConnections.updatingConnections')} />;
     }
-    return <ApiTokenSettingsScope readOnMount={false}><ApprovalProfileConnectionsNotice profileId={props.profileId} afterSave /></ApiTokenSettingsScope>;
+    return <ApiTokenSettingsScope readOnMount={false}><ApprovalProfileConnectionsNotice profileId={props.profileId}
+        afterSave={progress === progressAtOpen ? undefined : true} /></ApiTokenSettingsScope>;
 });
 
 /**

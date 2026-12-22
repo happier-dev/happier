@@ -14,6 +14,7 @@ import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev
 import {
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    AccountApiTokensListHttpInputV1Schema,
     accountApiTokenLabelBindingV1,
     AccountApiTokensUpdateHttpInputV1Schema,
     type AccountApiTokenSummaryV1,
@@ -23,6 +24,7 @@ import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-
 
 import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { collectNodeText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -69,6 +71,11 @@ const content = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_A
     actions: { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: { disabledSurfaces: [], approvalRequiredSurfaces: [] } },
 } });
 const usedBy = (tokenId: string) => `settings-actions:approval-profile-used-by:${tokenId}`;
+// The row's text: a pressable row resolves to its host, which carries no `detail` prop.
+const rowText = (screen: Awaited<ReturnType<typeof renderScreen>>, testId: string) => {
+    const node = screen.findByTestId(testId);
+    return node?.findAllByType('Text').flatMap(collectNodeText).join(' ') ?? '';
+};
 
 let account: SecretSettingsTestHarness;
 let rows: Map<string, AccountApiTokenSummaryV1>;
@@ -77,7 +84,7 @@ let updated: string[];
 let beforeUpdate: Map<string, () => void | Promise<void>>;
 /** Runs after the Home read its key rows and before the answer arrives. Throwing loses that answer. */
 let answerList: () => void | Promise<void>;
-/** Reads of the whole key list; a key's own update looks up only that key. */
+/** Reads of the key collection (the whole list, a profile's stopped keys, or several keys); a key's own update looks up only that key. */
 let listReads: number;
 
 const lost = () => { throw new TypeError('Failed to fetch'); };
@@ -118,8 +125,16 @@ beforeEach(async () => {
         handleRequest: async (path, init) => {
             const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
             if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
-                const tokens = [...rows.values()].filter(row => body.tokenId === undefined || row.tokenId === body.tokenId);
-                if (body.tokenId === undefined) {
+                // The Home's own selections (auth.ts listApiTokens): a profile's stopped roots, several roots, or one key.
+                const query = AccountApiTokensListHttpInputV1Schema.parse(body);
+                const roots = [...rows.values()].filter(row => row.parentTokenId === null);
+                const tokenId = 'tokenId' in query ? query.tokenId : undefined;
+                const tokens = 'updatingApprovalProfileId' in query
+                    ? roots.filter(row => row.grant.approvalProfile?.profileId === query.updatingApprovalProfileId && row.grant.approvalProfileUpdating === true)
+                    : 'tokenIds' in query ? roots.filter(row => query.tokenIds.includes(row.tokenId))
+                    : ('includeChildren' in query && query.includeChildren ? [...rows.values()] : roots)
+                        .filter(row => tokenId === undefined || row.tokenId === tokenId);
+                if (tokenId === undefined) {
                     listReads += 1;
                     await answerList();
                 }
@@ -381,36 +396,32 @@ describe('saving a profile that keys use', () => {
         const screen = await openAction();
         const zed = gate();
         beforeUpdate.set(ZED, zed.pass);
+        await editOff(screen);
+        // The save reads only the keys it stopped; no screen list joins it, during or after.
+        const before = listReads;
         let saving: Promise<unknown> | undefined;
         try {
             await React.act(async () => {
-                saving = screen.pressByTestIdAsync(mode('off'));
+                saving = screen.pressByTestIdAsync(SAVE);
                 await zed.arrived;
             });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}updatingConnections`));
-            expect(listReads).toBe(1);
+            expect(listReads - before).toBe(1);
         } finally {
             await React.act(async () => { zed.open(); await saving; });
         }
         await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
-        expect(listReads).toBe(1);
+        expect(listReads - before).toBe(1);
         expect(updated).toEqual([CLAUDE, ZED]);
 
-        const list = gate();
-        answerList = list.pass;
+        // The acknowledged rows never stand in for the list: a fresh key list still holds every key.
         const observeList = vi.fn();
         function ObserveList() {
             const state = useApiTokenSettingsControllerState(useApiTokenSettingsScopeController());
             React.useEffect(() => { observeList(state); }, [state]);
             return null;
         }
-        try {
-            await renderScreen(<ApiTokenSettingsScope><ObserveList /></ApiTokenSettingsScope>);
-            await list.arrived;
-            expect(observeList).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'loading', tokens: [] }));
-        } finally {
-            await React.act(async () => { list.open(); });
-        }
+        await renderScreen(<ApiTokenSettingsScope><ObserveList /></ApiTokenSettingsScope>);
         await vi.waitFor(() => expect(observeList).toHaveBeenLastCalledWith(expect.objectContaining({
             phase: 'ready',
             tokens: [CLAUDE, ZED, UNRELATED].map(tokenId => expect.objectContaining({ tokenId })),
@@ -421,7 +432,7 @@ describe('saving a profile that keys use', () => {
         await twoKeys();
         const screen = await openAction();
         loseUpdatesOf(ZED);
-        await screen.pressByTestIdAsync(mode('off'));
+        await turnOff(screen);
         await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
         // Mount the list to keep a full snapshot that still includes the key about to be revoked.
         const list = await renderScreen(<ApiTokenSettingsScope><ApiTokensSettingsScreen /></ApiTokenSettingsScope>);
@@ -451,14 +462,18 @@ describe('saving a profile that keys use', () => {
     it('shows keys another client’s save left behind on the profile’s page', async () => {
         await twoKeys();
         await saveElsewhere();
+        const beforeOpen = listReads;
         const screen = await openProfile();
-        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
-        expect(screen.findByTestId(usedBy(ZED))?.props.detail).toBe(`${copy}outOfDate`);
+        await vi.waitFor(() => expect(rowText(screen, usedBy(ZED))).toContain(`${copy}outOfDate`));
+        expect(listReads - beforeOpen).toBe(1);
+        expect(screen.findAllHostsByTestId(`${CONNECTIONS}:retry`)).toHaveLength(1);
+        expect(screen.findAllHostsByTestId(usedBy(CLAUDE))).toHaveLength(1);
+        expect(screen.findAllHostsByTestId(usedBy(ZED))).toHaveLength(1);
         expect(screen.findByTestId(usedBy(UNRELATED))).toBeNull();
         const before = listReads;
         await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
         await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
-        await vi.waitFor(() => expect(screen.findByTestId(usedBy(ZED))?.props.detail).toBeUndefined());
+        await vi.waitFor(() => expect(rowText(screen, usedBy(ZED))).not.toContain(`${copy}outOfDate`));
         expect(updated).toEqual([CLAUDE, ZED]);
         // A two-key Retry reads the collection once to find both targets.
         await vi.waitFor(() => expect(listReads - before).toBe(1));
@@ -469,11 +484,15 @@ describe('saving a profile that keys use', () => {
         const { createSessionFixture } = await import('@/dev/testkit');
         const session = (id: string, name: string, approvalProfileId?: string) => createSessionFixture({ id, metadata: {
             ...createSessionFixture().metadata!, name, ...(approvalProfileId ? { approvalProfileId } : {}) } });
-        await React.act(async () => storage.getState().applySessions([session('s1', 'Weekly review', PROFILE), session('s2', 'Something else')]));
+        await React.act(async () => {
+            storage.getState().applySessions([session('s1', 'Weekly review', PROFILE), session('s2', 'Something else')]);
+            storage.getState().applyReady();
+        });
         const screen = await openProfile();
         const row = 'settings-actions:approval-profile-used-by:sessions';
-        await vi.waitFor(() => expect(screen.findByTestId(row)?.props.title).toBe(`${copy}sessions(count=1)`));
-        expect(screen.findByTestId(row)?.props.subtitle).toBe('Weekly review');
+        await vi.waitFor(() => expect(rowText(screen, row)).toContain(`${copy}sessions(count=1)`));
+        expect(rowText(screen, row)).toContain('Weekly review');
+        expect(screen.findAllHostsByTestId(row)).toHaveLength(1);
         expect(screen.findByTestId('settings-actions:approval-profile-used-by:none')).toBeNull();
     });
 
@@ -712,6 +731,8 @@ describe('a key its profile stopped', () => {
         expect(screen.getTextContent()).not.toContain(actionTitle);
 
         await screen.pressByTestIdAsync(`${NOTICE}.choose`);
+        // The menu opens on the next frame.
+        await vi.waitFor(() => expect(screen.findByTestId(`${NOTICE}.choose:${READ_ONLY_APPROVAL_PROFILE_ID}`)).not.toBeNull());
         expect(screen.findByTestId(`${NOTICE}.choose:${PROFILE}`)).toBeNull();
         await screen.pressByTestIdAsync(`${NOTICE}.choose:${READ_ONLY_APPROVAL_PROFILE_ID}`);
         await vi.waitFor(() => expect(screen.findByTestId(NOTICE)).toBeNull());

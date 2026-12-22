@@ -542,6 +542,7 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                                     />
                                 )}
                             />
+                            {owned && profile ? <ApprovalProfileUsedBy profileId={profile.id} /> : null}
                             {targetSettings.profileRow ? (
                                 <ApprovalProfileDraftBar profileRow={targetSettings.profileRow} account={account}
                                     contributedActions={contributedActions} write={writePolicy} />
@@ -584,7 +585,6 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                             void writePolicy({ edit: ({ unlistedDefault: _previous, ...current }) => next === 'off'
                                 ? { ...current, unlistedDefault: 'off' } : current });
                         }} />
-                    {owned ? <ApprovalProfileUsedBy profileId={profile.id} /> : null}
                     <ApprovalProfilePageFooter profile={targetSettings.profileRow.profile}
                         machineApprovalProfiles={targetSettings.machineApprovalProfiles} write={writePolicy} />
                 </>
