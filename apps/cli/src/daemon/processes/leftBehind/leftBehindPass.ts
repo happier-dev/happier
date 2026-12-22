@@ -123,6 +123,15 @@ export function createLeftBehindPass(input: Readonly<{
             const observation = await observeFresh();
             return observation.status === 'ok' ? { status: 'ok' as const, items: tracker.confirmed() } : observation;
         },
+        /**
+         * A fresh read of every current left-behind item, without the confirmation
+         * interval. Only a caller that independently knows the owners ended (no
+         * daemon is running for this Home) may act on it.
+         */
+        async readCurrent() {
+            const observation = await observeFresh();
+            return observation.status === 'ok' ? { status: 'ok' as const, items: tracker.current() } : observation;
+        },
         confirmed: tracker.confirmed,
         dispose() { disposed = true; clearTimer(); scheduledOwners.clear(); },
     };

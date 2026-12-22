@@ -21,6 +21,7 @@ import {
   type DaemonLockSnapshot,
 } from '@happier-dev/cli-common/process';
 import type { readDaemonState as readDaemonStateFn } from '@/persistence';
+import type { ProcessOwnerRef } from '@/processes/ownerTag';
 import { daemonPost, resolveDaemonStopAcknowledgementTimeoutMs, type DaemonControlRequestOptions } from './controlHttp';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import {
@@ -290,8 +291,11 @@ export async function cleanupDaemonState(): Promise<void> {
   }
 }
 
+export type DaemonStopSessionProcess = Readonly<{ pid: number; owner: ProcessOwnerRef }>;
+export type DaemonStopSessionSurvivor = DaemonStopSessionProcess & Readonly<{ reasonCode: string }>;
+
 export type DaemonStopResult = Readonly<
-  | { status: 'not_running' }
+  | { status: 'not_running'; endedSessionProcesses?: readonly DaemonStopSessionProcess[] }
   | { status: 'stopped'; method: 'graceful' | 'force' }
 >;
 
@@ -309,16 +313,22 @@ export class DaemonStopIncompleteError extends Error {
   readonly code = 'daemon_stop_incomplete';
   readonly reason: DaemonStopIncompleteReason;
   readonly pid: number | undefined;
+  /** Session processes that outlived a no-daemon `--kill-sessions` stop. */
+  readonly survivors: readonly DaemonStopSessionSurvivor[] | undefined;
 
-  constructor(input: Readonly<{ reason: DaemonStopIncompleteReason; pid?: number }>) {
+  constructor(input: Readonly<{ reason: DaemonStopIncompleteReason; pid?: number; survivors?: readonly DaemonStopSessionSurvivor[] }>) {
+    const survivors = input.survivors?.length
+      ? `; Session processes still running: ${input.survivors.map(survivor => `PID ${survivor.pid}`).join(', ')}`
+      : '';
     super(
       input.pid === undefined
-        ? `Daemon stop is incomplete (${input.reason})`
-        : `Daemon stop is incomplete for PID ${input.pid} (${input.reason})`,
+        ? `Daemon stop is incomplete (${input.reason})${survivors}`
+        : `Daemon stop is incomplete for PID ${input.pid} (${input.reason})${survivors}`,
     );
     this.name = 'DaemonStopIncompleteError';
     this.reason = input.reason;
     this.pid = input.pid;
+    this.survivors = input.survivors;
   }
 }
 
@@ -607,6 +617,24 @@ async function requestDaemonStopAcknowledgement(params: NonNullable<Parameters<t
   }
 }
 
+/**
+ * With no daemon, its Session processes have no live owner left to stop them.
+ * The left-behind owner ends what remains; anything it cannot end is reported.
+ */
+async function notRunning(stopSessions: boolean): Promise<DaemonStopResult> {
+  if (!stopSessions) return { status: 'not_running' };
+  const [{ endHomeLeftBehindProcesses }, { listSessionMarkers }, { configuration }] = await Promise.all([
+    import('@/daemon/processes/leftBehind/endHomeLeftBehind'),
+    import('@/daemon/sessionRegistry'),
+    import('@/configuration'),
+  ]);
+  const result = await endHomeLeftBehindProcesses({ happierHomeDir: configuration.happyHomeDir, markers: await listSessionMarkers() });
+  if (result.status === 'incomplete') {
+    throw new DaemonStopIncompleteError({ reason: 'session_cleanup_incomplete', survivors: result.survivors });
+  }
+  return { status: 'not_running', endedSessionProcesses: result.ended };
+}
+
 export async function stopDaemon(params: {
   logout?: boolean;
   stopSessions?: boolean;
@@ -614,7 +642,7 @@ export async function stopDaemon(params: {
 } = {}): Promise<DaemonStopResult> {
   params.signal?.throwIfAborted();
   if (!hasAnyDaemonLifecycleArtifactSync()) {
-    return { status: 'not_running' };
+    return await notRunning(params.stopSessions === true);
   }
   const lightCtx = resolveLightweightActiveServerContext();
   if (lightCtx) {
@@ -624,7 +652,7 @@ export async function stopDaemon(params: {
       const observation = createPublishedDaemonOwnerObservation(state, lightCtx.daemonLockFile);
       if (!await observation.isPresent()) {
         await observation.reclaimIfDead();
-        return { status: 'not_running' };
+        return await notRunning(params.stopSessions === true);
       }
       try {
         await requestDaemonStopAcknowledgement({
@@ -663,7 +691,7 @@ export async function stopDaemon(params: {
       const lockPid = readDaemonLockPid();
       if (!lockPid) {
         logger.debug('No daemon state found');
-        return { status: 'not_running' };
+        return await notRunning(params.stopSessions === true);
       }
 
       logger.debug(`No daemon state found; falling back to daemon lock PID ${lockPid}`);
@@ -673,7 +701,7 @@ export async function stopDaemon(params: {
     const observation = createPublishedDaemonOwnerObservation(state, configuration.daemonLockFile);
     if (!await observation.isPresent()) {
       await observation.reclaimIfDead();
-      return { status: 'not_running' };
+      return await notRunning(params.stopSessions === true);
     }
     logger.debug(`Stopping daemon with PID ${state.pid}`);
 

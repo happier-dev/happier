@@ -6,12 +6,13 @@ export type LeftBehindItem = Readonly<{
     pid: number; start: ResolvedProcessOwnership['start']; owner: ProcessOwnerRef;
     ref: string; firstSeenAtMs: number; confirmedAtMs: number;
 }>;
+export type LeftBehindCandidate = Omit<LeftBehindItem, 'confirmedAtMs'> & Readonly<{ confirmedAtMs?: number }>;
 export type LeftBehindObservation =
     | Readonly<{ status: 'ok'; capturedAtMs: number; rows: readonly ResolvedProcessOwnership[] }>
     | Readonly<{ status: 'unavailable'; reason: string }>;
 
 export function createLeftBehindTracker() {
-    let candidates = new Map<string, Omit<LeftBehindItem, 'confirmedAtMs'> & { confirmedAtMs?: number }>();
+    let candidates = new Map<string, LeftBehindCandidate>();
     return {
         observe(observation: LeftBehindObservation): void {
             if (observation.status !== 'ok') return;
@@ -27,6 +28,10 @@ export function createLeftBehindTracker() {
                 next.set(key, { ...item, ...(confirmedAtMs === undefined ? {} : { confirmedAtMs }) });
             }
             candidates = next;
+        },
+        /** Every current candidate, confirmed or not, for a caller that already knows its owner ended. */
+        current(): readonly LeftBehindCandidate[] {
+            return [...candidates.values()];
         },
         confirmed(): readonly LeftBehindItem[] {
             return [...candidates.values()].flatMap(item => item.confirmedAtMs === undefined ? [] : [{ ...item, confirmedAtMs: item.confirmedAtMs }]);

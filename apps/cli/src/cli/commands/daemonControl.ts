@@ -483,13 +483,33 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         }
       }
     }
-    await steps.run('Stopping daemon', () => stopDaemon({
-      ...stopOptions,
-      ...(context.signal ? { signal: context.signal } : {}),
-    }), (result) => {
-      if (result.status !== 'stopped') return 'No daemon was running';
-      return result.method === 'force' ? forcedDaemonStopMessage : 'Stopped daemon';
-    });
+    const jsonRequested = args.includes('--json');
+    let result: Awaited<ReturnType<typeof stopDaemon>>;
+    try {
+      result = await steps.run('Stopping daemon', () => stopDaemon({
+        ...stopOptions,
+        ...(context.signal ? { signal: context.signal } : {}),
+      }), (result) => {
+        if (result.status !== 'stopped') {
+          const ended = result.endedSessionProcesses?.length ?? 0;
+          return ended ? `No daemon was running; ended ${ended} left-behind Session process${ended === 1 ? '' : 'es'}` : 'No daemon was running';
+        }
+        return result.method === 'force' ? forcedDaemonStopMessage : 'Stopped daemon';
+      });
+    } catch (error) {
+      const { isDaemonStopIncompleteError } = await import('@/daemon/controlClientCore');
+      if (!jsonRequested || !isDaemonStopIncompleteError(error)) throw error;
+      await printDaemonJson({
+        ok: false,
+        error: error.code,
+        reason: error.reason,
+        ...(error.pid === undefined ? {} : { pid: error.pid }),
+        ...(error.survivors?.length ? { survivors: error.survivors } : {}),
+        message: error.message,
+      });
+      process.exit(1);
+    }
+    if (jsonRequested) await printDaemonJson({ ok: true, ...result });
     process.exit(0);
   }
 
