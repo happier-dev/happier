@@ -740,7 +740,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                 <StepForm>{credentialFields(provisioningStep, collectsStepCredentials)}</StepForm>
                 {formProblem}
                 {progressNotice}
-                <View style={styles.stepActions}>
+                <View style={styles.stepSubmit}>
                     <StepActions onBack={stepBack}>
                         {stepPrimary(
                             provisioningStep ? 'email-password-create' : 'email-password-submit',
@@ -751,21 +751,22 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                                 : t('settingsAccount.nativePassword.signIn'),
                             provisioningStep ? submitProvision : submitLogin,
                         )}
-                        {!provisioningStep ? (
-                            <StepQuietActions actions={[
-                                {
-                                    testID: 'email-password-forgot',
-                                    label: t('settingsAccount.nativePassword.forgotPassword'),
-                                    onPress: () => setView({ kind: 'forgot' }),
-                                },
-                                ...(props.onOpenEmailProvision ? [{
-                                    testID: 'email-password-open-provision',
-                                    label: t('settingsAccount.nativePassword.signUpWithEmail'),
-                                    onPress: () => { void props.onOpenEmailProvision?.(); },
-                                }] : []),
-                            ]} />
-                        ) : null}
                     </StepActions>
+                    {/* Under the row, not in it: a line wider than Sign in would push Back away from it. */}
+                    {!provisioningStep ? (
+                        <StepQuietActions actions={[
+                            {
+                                testID: 'email-password-forgot',
+                                label: t('settingsAccount.nativePassword.forgotPassword'),
+                                onPress: () => setView({ kind: 'forgot' }),
+                            },
+                            ...(props.onOpenEmailProvision ? [{
+                                testID: 'email-password-open-provision',
+                                label: t('settingsAccount.nativePassword.signUpWithEmail'),
+                                onPress: () => { void props.onOpenEmailProvision?.(); },
+                            }] : []),
+                        ]} />
+                    ) : null}
                 </View>
             </>;
         }
@@ -933,6 +934,8 @@ const styles = StyleSheet.create((theme) => ({
     // Direction A rhythm: heading, fields and actions a section apart; fields a group apart.
     stepRoot: { width: '100%', gap: theme.space.s24 },
     stepActions: { width: '100%', alignItems: 'center', gap: theme.space.s16 },
+    // The quiet line sits as close under Sign in as every step's (StepActions' own rhythm).
+    stepSubmit: { width: '100%', alignItems: 'center', gap: theme.space.s12 },
     // In a host's row: the fields and the quiet links on one left edge, a group apart.
     hosted: { width: '100%', gap: theme.space.s12 },
     hostedLinks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16 },
