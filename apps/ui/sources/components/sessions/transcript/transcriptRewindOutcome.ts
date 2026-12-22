@@ -1,47 +1,61 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CheckpointFailedScopeV1 } from '@happier-dev/protocol/sessions/control/checkpoints/v1';
+import type { CheckpointCodeRollbackResult } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
 import type { SessionRollbackRangePublicationFailure } from '@happier-dev/protocol/sessions/rollback';
 
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
+/** Why Happier's Git checkpoint did not put the files back. */
+export type CheckpointRollbackFailureStatus = Exclude<CheckpointCodeRollbackResult['status'], 'applied' | 'conversation_only'>;
+
 /** The conversation went back, but something beside it did not settle. */
 export type PartialTranscriptRewind =
     /** The native workspace did not go back, for the provider's typed reason. */
     | Readonly<{ kind: 'partial'; workspaceFailure: CheckpointFailedScopeV1; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
-    /** The Git checkpoint did not put the files back; `filesFailureCode` is its status. */
-    | Readonly<{ kind: 'partial'; filesFailureCode: string; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
+    /** The Git checkpoint did not put the files back, for its typed status. */
+    | Readonly<{ kind: 'partial'; checkpointStatus: CheckpointRollbackFailureStatus; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     | Readonly<{ kind: 'partial'; failure: ActionExecuteFailure; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     /** Only the transcript record is missing; `filesRestored` says whether the files went back too. */
     | Readonly<{ kind: 'partial'; rangePublicationFailure: SessionRollbackRangePublicationFailure; filesRestored: boolean }>;
 
-/** How one rewind ended. A refusal carries the owner's message unchanged; a failure is the Action's typed failure. */
+/**
+ * How one rewind ended. A refusal carries the owner's typed fact, never its prose: the Git checkpoint's status, or the
+ * Session runtime's code (`null` when its answer was unreadable). A failure is the Action's typed failure.
+ */
 export type TranscriptRewindOutcome =
     | Readonly<{ kind: 'done' }>
     | Readonly<{ kind: 'approval' }>
-    | Readonly<{ kind: 'refused'; message: string }>
+    | Readonly<{ kind: 'refused'; checkpointStatus: CheckpointRollbackFailureStatus }>
+    | Readonly<{ kind: 'refused'; code: string | null }>
     | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>
     | PartialTranscriptRewind;
 
 export type TranscriptRewindNotice = Readonly<{
     id: 'range' | 'files' | 'rewind';
     title: string;
-    reason: string;
+    /** `null` when the code alone says it: an Agent's or the runtime's code shows only under Technical details. */
+    reason: string | null;
     code: string | null;
 }>;
 
+function checkpointReason(status: CheckpointRollbackFailureStatus): string {
+    switch (status) {
+        case 'conflict': return t('session.rollback.rewind.checkpointConflict');
+        case 'aborted': return t('session.rollback.rewind.checkpointAborted');
+        case 'unavailable': return t('session.rollback.rewind.checkpointUnavailable');
+    }
+}
+
 function presentFilesNotRestored(outcome: PartialTranscriptRewind): TranscriptRewindNotice | null {
     if ('filesRestored' in outcome) return null;
-    // An owner's own prose (an Agent's or the checkpoint's) is not localized: the reason is ours, its code stays.
-    return {
-        id: 'files',
-        title: t('session.rollback.rewind.partialTitle'),
-        reason: 'failure' in outcome
-            ? presentActionExecutionFailure(outcome.failure).reason
-            : t('session.rollback.rewind.partialFallback'),
-        code: 'failure' in outcome ? outcome.failure.errorCode
-            : 'workspaceFailure' in outcome ? outcome.workspaceFailure.code : outcome.filesFailureCode,
-    };
+    const title = t('session.rollback.rewind.partialTitle');
+    if ('failure' in outcome) {
+        return { id: 'files', title, reason: presentActionExecutionFailure(outcome.failure).reason, code: outcome.failure.errorCode };
+    }
+    // An Agent's own prose is not localized: its code alone goes under Technical details.
+    if ('workspaceFailure' in outcome) return { id: 'files', title, reason: null, code: outcome.workspaceFailure.code };
+    return { id: 'files', title, reason: checkpointReason(outcome.checkpointStatus), code: outcome.checkpointStatus };
 }
 
 /** What a rewind that did not fully settle says, one notice per fact, each with its owner's reason and code. */
@@ -49,7 +63,12 @@ export function presentUnsettledTranscriptRewind(
     outcome: Extract<TranscriptRewindOutcome, { kind: 'refused' | 'failed' | 'partial' }>,
 ): readonly TranscriptRewindNotice[] {
     const title = t('session.rollback.rewind.refusedTitle');
-    if (outcome.kind === 'refused') return [{ id: 'rewind', title, reason: outcome.message, code: null }];
+    if (outcome.kind === 'refused') {
+        if ('checkpointStatus' in outcome) {
+            return [{ id: 'rewind', title, reason: checkpointReason(outcome.checkpointStatus), code: outcome.checkpointStatus }];
+        }
+        return [{ id: 'rewind', title, reason: outcome.code ? null : t('errors.unknownError'), code: outcome.code }];
+    }
     if (outcome.kind === 'failed') {
         return [{
             id: 'rewind',

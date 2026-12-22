@@ -91,7 +91,8 @@ export function showActionFailureDetails(failure: ActionFailureDetails, alert = 
 /** Deliberate disclosure of a typed Action failure, never its private transport details. */
 export function alertActionFailure(failure: Readonly<{
     title?: string;
-    reason: string;
+    /** `null` when the code alone says it: the alert keeps only the title and Technical details. */
+    reason: string | null;
     code: string | null;
     requestId?: string | null;
     context?: ActionFailureContext;
@@ -100,7 +101,7 @@ export function alertActionFailure(failure: Readonly<{
 }>, alert = Modal.alert.bind(Modal)): void {
     const code = failure.code;
     if (!code) {
-        alert(t('common.error'), failure.reason);
+        alert(t('common.error'), failure.reason ?? undefined);
         return;
     }
     // The demo's definite refusal is not an error: a calm notice says so and offers Get Happier.
@@ -111,7 +112,7 @@ export function alertActionFailure(failure: Readonly<{
     const uncertain = isActionOutcomeUnknownErrorCodeV1(code);
     alert(
         failure.title ?? t(uncertain ? 'toolView.pending.unknownTitle' : 'common.error'),
-        uncertain ? t('toolView.pending.unknownDescription') : failure.reason,
+        uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? undefined,
         [
             ...(failure.recovery ? [{ text: failure.recovery.label, onPress: failure.recovery.onPress }] : []),
             { text: t('approvals.technicalDetails'), quiet: true, onPress: () => showActionFailureDetails({ code, failureCause: failure.failureCause, context: {

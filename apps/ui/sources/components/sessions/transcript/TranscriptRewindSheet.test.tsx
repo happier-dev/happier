@@ -88,20 +88,27 @@ describe('TranscriptRewindSheet', () => {
     await screen.unmount();
   });
 
-  it('keeps the owner refusal in the sheet, word for word, and stays open', async () => {
-    const run = vi.fn(async () => ({
-      kind: 'refused' as const,
-      message: 'The exact provider rewind point is unavailable.',
-    }));
+  it('keeps the owner refusal in the sheet as its title and code, without its English prose, and stays open', async () => {
+    // What the Session runtime returns when the Agent refuses: a code and an English message.
+    const execute = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: false,
+        errorCode: 'native_conversation_rollback_mode_unsupported',
+        errorMessage: 'The exact provider rewind point is unavailable.',
+      },
+    });
     const { screen, onFinish } = await renderSheet({
       choices: choicesFor({ rollbackModes: ['workspace_only'] }),
-      run,
+      run: (selection) =>
+        runTranscriptRewind({ sessionId: 'session-1', serverId: undefined, selection, executor: { execute } }),
     });
     await screen.pressByTestIdAsync('rewind-scope-confirm');
     expect(screen.findByTestId('rewind-scope-outcome')).not.toBeNull();
-    expect(screen.getTextContent()).toContain(
-      'The exact provider rewind point is unavailable.',
-    );
+    expect(screen.getTextContent()).toContain('session.rollback.rewind.refusedTitle');
+    expect(screen.getTextContent()).not.toContain('The exact provider rewind point is unavailable.');
+    await screen.pressByTestIdAsync('rewind-scope-outcome-details-toggle');
+    expect(screen.getTextContent()).toContain('native_conversation_rollback_mode_unsupported');
     expect(onFinish).not.toHaveBeenCalled();
     await screen.unmount();
   });
@@ -193,7 +200,9 @@ describe('TranscriptRewindSheet', () => {
           }),
         ],
         filesRestored: false,
-        files: 'session.rollback.rewind.partialFallback',
+        // The Agent's code alone: the title, with the code under Technical details.
+        files: null,
+        filesCard: true,
       },
       {
         name: 'the Git checkpoint put the files back',
@@ -218,7 +227,8 @@ describe('TranscriptRewindSheet', () => {
           },
         ],
         filesRestored: false,
-        files: 'reverse patch did not apply cleanly',
+        // The checkpoint's own diagnostic is English prose; the notice says its status in the person's language.
+        files: 'session.rollback.rewind.checkpointConflict',
       },
       {
         name: 'the Git checkpoint Action failed',
@@ -230,7 +240,7 @@ describe('TranscriptRewindSheet', () => {
       },
     ])(
       'says so, and what happened to the files, when $name',
-      async ({ offer, pick, results, filesRestored, files }) => {
+      async ({ offer, pick, results, filesRestored, files, filesCard }) => {
         const execute = vi.fn();
         for (const result of results) execute.mockResolvedValueOnce(result);
         const { screen, onFinish } = await renderSheet({
@@ -255,10 +265,11 @@ describe('TranscriptRewindSheet', () => {
         const text = screen.getTextContent();
         expect(text).toContain('session.rollback.rewind.notRecordedTitle');
         expect(text.includes('notRecordedFilesRestored')).toBe(filesRestored);
-        if (files) {
+        if (files || filesCard) {
           expect(screen.findByTestId('rewind-scope-outcome')).not.toBeNull();
           expect(text).toContain('session.rollback.rewind.partialTitle');
-          expect(text).toContain(files);
+          if (files) expect(text).toContain(files);
+          expect(text).not.toContain('reverse patch did not apply cleanly');
           // The files the person must still put right come first.
           expect(text.indexOf('session.rollback.rewind.partialTitle')).toBeLessThan(
             text.indexOf('session.rollback.rewind.notRecordedTitle'),
