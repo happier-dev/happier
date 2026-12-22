@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
 import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixture';
@@ -112,8 +113,9 @@ const { SessionItem } = await import('./SessionItem');
 const { SessionListSessionItem } = await import('./sessionListSessionItem');
 const { LeavingSessionsProvider } = await import('@/components/sessions/keepOrLetGo/leavingSessionsView');
 const { getActiveServerSnapshot, upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
-const { getLeavingSessionsEntry, resetLeavingSessionsResourceForTests } = await import('@/sync/domains/session/retention/leavingSessionsResource');
+const { resetLeavingSessionsResourceForTests } = await import('@/sync/domains/session/retention/leavingSessionsResource');
 const { resetRuntimeFetch, setRuntimeFetch } = await import('@/sync/http/client');
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { buildRenderableFromRowAndCache } = await import('@/sync/engine/sessions/sessionSnapshot');
 const { fetchSessionListPageCompat } = await import('@/sync/engine/sessions/sessionHttpCompat');
 const { createCompactSessionListRowFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
@@ -238,6 +240,7 @@ describe('SessionItem outer row accessible semantics', () => {
     it('shows a deadline on an ordinary row beyond the Leaving page without opening that page', async () => {
         vi.useRealTimers();
         const now = Date.now();
+        const retentionDays = 30;
         const firstDeadline = now + 3 * 86_400_000;
         const latestDeadline = now + 5 * 86_400_000;
         let homeDeadline = firstDeadline;
@@ -261,10 +264,13 @@ describe('SessionItem outer row accessible semantics', () => {
         setRuntimeFetch(async (input) => {
             const url = new URL(String(input));
             if (url.pathname === '/health') return Response.json({ status: 'ok' });
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                return Response.json(retentionFeatures(now - 86_400_000, retentionDays));
+            }
             if (url.pathname !== '/v2/sessions/leaving') return Response.json({}, { status: 404 });
             requested.push(url.pathname + url.search);
             return Response.json({
-                rule: { retentionDays: 30, noticeDays: 7, floorAt: latestDeadline },
+                rule: { retentionDays, noticeDays: 7, floorAt: latestDeadline },
                 count: 201,
                 newestLeavesAt: latestDeadline,
                 sessions: Array.from({ length: 200 }, (_, index) => ({ id: 'head-' + index, leavesAt: latestDeadline })),
@@ -274,6 +280,7 @@ describe('SessionItem outer row accessible semantics', () => {
         try {
             await upsertAndActivateServer({ serverUrl: 'http://leaving-tail.example.test' });
             const { serverId } = getActiveServerSnapshot();
+            await getServerFeaturesSnapshot({ serverId, force: true });
             const listElement = (session: Awaited<ReturnType<typeof readOrdinaryRow>>, oneLine = false) => <LeavingSessionsProvider enabled>
                 <SessionListSessionItem {...listRowProps} compact={oneLine} compactMinimal={oneLine}
                     rowViewModel={createSessionItemRowViewModel({ session, serverId })}
@@ -285,13 +292,11 @@ describe('SessionItem outer row accessible semantics', () => {
             </LeavingSessionsProvider>;
             const screen = await renderScreen(listElement(await readOrdinaryRow(serverId)));
             try {
-                await act(async () => {
-                    await vi.waitFor(() => expect(getLeavingSessionsEntry().status).toBe('ready'));
-                });
+                const firstLabel = formatLeavingRowLabel(firstDeadline, now);
+                await act(async () => {});
+                expect(screen.getTextContent()).toContain(firstLabel);
                 expect(requested).toEqual(['/v2/sessions/leaving?limit=200&projection=ids']);
                 const occurrenceId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: 'leaving-tail' });
-                const firstLabel = formatLeavingRowLabel(firstDeadline, now);
-                expect(screen.getTextContent()).toContain(firstLabel);
                 expect(readOuterRow(screen, occurrenceId).props.accessibilityLabel).toContain(firstLabel);
 
                 homeDeadline = latestDeadline;
