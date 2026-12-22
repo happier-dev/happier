@@ -282,12 +282,20 @@ function normalizeSegment(segment: string): Readonly<{
 const wrappedContinuationCandidatePattern = /\n {2,}\S/;
 const listItemLinePattern = /^\s*(?:[-*+]|\d+[.)])\s/;
 
-/** An indented line that carries on the list item above it, rather than starting a block of its own. */
-function isListItemContinuationLine(line: string): boolean {
-    if (readLeadingSpaceCount(line) < 2 || isBlankLine(line)) return false;
-    if (listItemLinePattern.test(line)) return false;
+/**
+ * The one rule for "does this line carry on the list item above it": `previous` is that item's last
+ * line, `line` is indented, and neither a hard break the author wrote (two trailing spaces or a
+ * backslash) nor the start of another block (list line, quote, heading, code fence, HTML, or a table
+ * row, which the renderer draws as a table) stands between them. The enriched renderer draws every
+ * other source newline in an item as a break, so the joiner below and the line parser that serves
+ * portable HTML both use this rule.
+ */
+export function continuesListItem(previous: string, line: string): boolean {
+    if (isBlankLine(previous) || isBlankLine(line) || readLeadingSpaceCount(line) < 2) return false;
+    if (previous.endsWith('  ') || previous.endsWith('\\')) return false;
+    if (listItemLinePattern.test(line) || fenceBoundaryPattern.test(line) || line.includes('|')) return false;
     const first = line.trimStart().charAt(0);
-    return first !== '`' && first !== '~' && first !== '>' && first !== '|' && first !== '<' && first !== '#';
+    return first !== '>' && first !== '#' && first !== '<';
 }
 
 /**
@@ -316,8 +324,7 @@ function joinListItemSoftWraps(markdown: string): string {
             continue;
         }
         const previous = out.length > 0 ? out[out.length - 1]! : '';
-        if (inItem && !isBlankLine(previous) && isListItemContinuationLine(line)
-            && !previous.endsWith('  ') && !previous.endsWith('\\')) {
+        if (inItem && continuesListItem(previous, line)) {
             out[out.length - 1] = `${previous} ${line.trim()}`;
             changed = true;
             continue;

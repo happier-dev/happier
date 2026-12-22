@@ -1,5 +1,6 @@
 import type { MarkdownBlock, MarkdownTableAlignment } from "./markdownTypes";
 import { parseMarkdownSpans } from "./parseMarkdownSpansCore";
+import { continuesListItem } from './rendering/normalizeLooseListContinuations';
 import { portableMarkdownLinkPolicy, type MarkdownLinkPolicy } from './markdownLinkPolicyCore';
 
 const MIN_CODE_FENCE_LENGTH = 3;
@@ -9,14 +10,6 @@ const CLOSING_CODE_FENCE_RE = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
 const TABLE_SEPARATOR_RE = /^[|\s\-:=]*$/;
 const NUMBERED_LIST_RE = /^(\s*)(\d+)\.\s+(.*)$/;
 const BULLET_LIST_RE = /^(\s*)-\s+(.*)$/;
-
-/** A line that carries on the list item above it: indented, and not another list line, fence, table row or option. */
-function isListItemContinuation(line: string): boolean {
-    const trimmed = line.trim();
-    if (trimmed.length === 0 || !/^\s{2,}\S/.test(line)) return false;
-    if (NUMBERED_LIST_RE.test(line) || BULLET_LIST_RE.test(line)) return false;
-    return !trimmed.startsWith('```') && !trimmed.startsWith('<') && !trimmed.includes('|');
-}
 
 type CodeFenceMarker = '`' | '~';
 
@@ -468,7 +461,7 @@ export function parseMarkdownBlockContent(
                     const nextLine = lines[index]!;
                     const nextMatch = NUMBERED_LIST_RE.exec(nextLine);
                     if (!nextMatch) {
-                        if (!isListItemContinuation(nextLine)) break;
+                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
                         const last = allLines[allLines.length - 1]!;
                         last.content = `${last.content} ${nextLine.trim()}`;
                         index++;
@@ -498,7 +491,7 @@ export function parseMarkdownBlockContent(
                     const nextLine = lines[index]!;
                     const nextMatch = BULLET_LIST_RE.exec(nextLine);
                     if (!nextMatch) {
-                        if (!isListItemContinuation(nextLine)) break;
+                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
                         const last = allLines[allLines.length - 1]!;
                         last.content = `${last.content} ${nextLine.trim()}`;
                         index++;
