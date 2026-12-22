@@ -5,7 +5,7 @@ import type {
     DiscussionOpenedMessageV1,
     DiscussionOpenedSummaryV1,
 } from '@happier-dev/protocol/discussions/actions';
-import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, type DiscussionMessagesResponseV1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionDraftSubmission } from './discussionRepository';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionListResultV1Schema, DiscussionDetailsResultV1Schema,
@@ -19,14 +19,15 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/pr
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { DiscussionCreateRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionCreateResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionSettingsResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
-import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
+import { DiscussionSummaryV1Schema, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { act, flushHookEffects, renderHook } from '@/dev/testkit';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { useSyncExternalStore } from 'react';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { useDiscussionSettings } from '@/components/discussions/useDiscussionSettings';
@@ -396,45 +397,61 @@ it('receives a new message through HTTP change catch-up and the mounted reposito
 it('retains newly received history when an older summary read fails and then recovers', async () => {
     const pendingSummary = createDeferred<Response>();
     const summaryStarted = createDeferred<void>();
+    const summaryFailure = response({ error: 'discussions_unavailable' }, 409);
     const requests: string[] = [];
+    const id = 'discussion-a';
+    const detailPath = '/v1/discussions/discussion-a';
     let delaySummary = false;
     let head = 1;
-    const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
         requests.push(path);
         const url = new URL(path, 'https://home.invalid');
+        const row = { ...storedSummary(id), messageSeq: head };
         if (!url.pathname.endsWith('/messages')) {
             if (delaySummary) {
                 delaySummary = false;
                 summaryStarted.resolve();
                 return pendingSummary.promise;
             }
-            return response({ discussion: { ...storedSummary('discussion-a'), messageSeq: head } });
+            return response({ discussion: row });
         }
         const after = Number(url.searchParams.get('afterSeq') ?? 0);
-        return response({ messages: Array.from({ length: head }, (_, index) => storedMessage('discussion-a', index + 1))
-            .filter(row => row.seq > after), hasMoreOlder: false, messageSeq: head });
+        return messagePageResponse(init, row, {
+            messages: Array.from({ length: head - after }, (_, index) => storedMessage(id, after + index + 1)),
+            hasMoreOlder: false,
+            messageSeq: head,
+        });
     }) });
     try {
-        await repository.refreshDiscussion('discussion-a');
-        const seed = repository.getSnapshot().threads['discussion-a']!.messages[0];
+        await repository.refreshDiscussion(id);
+        const seed = repository.getSnapshot().threads[id]!.messages[0];
         delaySummary = true;
-        const staleSummary = repository.refreshSummary('discussion-a');
+        const staleSummary = repository.refreshSummary(id);
         await summaryStarted.promise;
         head = 2;
-        await repository.refreshMessages('discussion-a', undefined, undefined, new Set([2]));
-        const received = repository.getSnapshot().threads['discussion-a']!.messages;
-        expect(received.map(row => row.seq)).toEqual([1, 2]);
-        pendingSummary.resolve(response({ error: 'discussions_unavailable' }, 409));
+        const refreshedMessages = repository.refreshMessages(id, undefined, undefined, new Set([2]));
+        let received: readonly DiscussionOpenedMessageV1[];
+        try {
+            await vi.waitFor(() => expect(repository.getSnapshot().threads[id]!.messages.map(row => row.seq)).toEqual([1, 2]));
+            await refreshedMessages;
+            received = repository.getSnapshot().threads[id]!.messages;
+        } finally {
+            pendingSummary.resolve(summaryFailure);
+            await Promise.allSettled([staleSummary, refreshedMessages]);
+        }
         await staleSummary;
-        await repository.refreshSummary('discussion-a');
-        const recovered = repository.getSnapshot().threads['discussion-a']!;
+        await repository.refreshSummary(id);
+        const recovered = repository.getSnapshot().threads[id]!;
         expect(recovered).toMatchObject({ status: 'ready', incomplete: false, hasMoreOlder: false, messageSeq: 2 });
         expect(recovered.messages).toBe(received);
         expect(recovered.messages[0]).toBe(seed);
-        expect(requests.filter(path => path.includes('/messages'))).toEqual([
-            '/v1/discussions/discussion-a/messages', '/v1/discussions/discussion-a/messages?afterSeq=1',
+        expect(requests).toEqual([
+            detailPath, `${detailPath}/messages`, detailPath, `${detailPath}/messages?afterSeq=1`, detailPath,
         ]);
-    } finally { repository.clear(); }
+    } finally {
+        pendingSummary.resolve(summaryFailure);
+        repository.clear();
+    }
 });
 
 it('shares summary failure and recovery across observers without retrying at idle', async () => {
@@ -1143,7 +1160,7 @@ function draftSubmission(kind: 'newDiscussion' | 'discussion' = 'newDiscussion')
 
 /** Compose the real resource HTTP/crypto adapter; only its request leaves this process. */
 function httpClient(request: (path: string, init?: RequestInit) => Promise<Response>,
-    crypto: Partial<Pick<Parameters<typeof createDiscussionActionAdapter>[0], 'accountMode' | 'encryption' | 'ownerContentPublicKeyFingerprint'>> = {}): DiscussionRepositoryClient {
+    crypto: Partial<Pick<Parameters<typeof createDiscussionActionAdapter>[0], 'accountMode' | 'encryption' | 'serverIdentityId'>> = {}): DiscussionRepositoryClient {
     const adapter = { scope, availability: 'available', accountMode: 'plain', encryption: null, request, ...crypto } as const;
     const execute = createDiscussionActionAdapter(adapter);
     function opened<T>(schema: { parse(value: unknown): T }, value: unknown): DiscussionClientOutcome<T> {
@@ -1199,6 +1216,15 @@ function storedSummary(id: string) {
 function storedMessage(discussionId: string, seq: number) {
     const { messageRef: _messageRef, content, ...row } = message(seq, null, discussionId);
     return { ...row, content: { t: 'plain' as const, v: content } };
+}
+
+function messagePageResponse(init: RequestInit | undefined, row: DiscussionSummaryV1,
+    page: Omit<DiscussionMessagesResponseV1, 'keyContext'>): Response {
+    if (page.messages.length === 0 || new Headers(init?.headers).get('accept') !== DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1) {
+        return response(page);
+    }
+    const { encryptionMode, keyReadiness, dataEncryptionKey, taskKey } = row;
+    return response({ ...page, keyContext: { encryptionMode, keyReadiness, dataEncryptionKey, taskKey } });
 }
 
 function storedProposalMessage(discussionId: string, seq: number) {
@@ -1376,27 +1402,37 @@ describe('Discussion repository', () => {
     });
 
     it('does not reopen a settled proposal when an older HTTP read finishes after its decision read', async () => {
+        const id = 'discussion-a';
+        const row = storedSummary(id);
         let decided = false;
         let pauseRead = false;
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
-        const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
-            if (!path.includes('/messages')) return response({ discussion: storedSummary('discussion-a') });
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+            if (!path.includes('/messages')) return response({ discussion: row });
             const disposition = decided ? { state: 'declined', decidedBy: { accountId: scope.accountId, atMs: 10 } } : { state: 'open' };
-            const messages = [{ ...storedProposalMessage('discussion-a', 1), docEditProposalDispositionV1: disposition }];
+            const messages = [{ ...storedProposalMessage(id, 1), docEditProposalDispositionV1: disposition }];
             if (pauseRead) { pauseRead = false; entered.resolve(); await release.promise; }
-            return response({ messages, hasMoreOlder: false, messageSeq: 1 });
+            return messagePageResponse(init, row, { messages, hasMoreOlder: false, messageSeq: 1 });
         }) });
-        await repository.refreshDiscussion('discussion-a');
+        await repository.refreshDiscussion(id);
+        expect(repository.getSnapshot().threads[id]?.messages[0]?.docEditProposalDispositionV1?.state).toBe('open');
         pauseRead = true;
-        const stale = repository.refreshMessages('discussion-a');
-        await entered.promise;
-        decided = true;
-        await repository.refreshMessages('discussion-a');
-        expect(repository.getSnapshot().threads['discussion-a']?.messages[0]?.docEditProposalDispositionV1?.state).toBe('declined');
-        release.resolve();
-        await stale;
-        expect(repository.getSnapshot().threads['discussion-a']?.messages[0]?.docEditProposalDispositionV1?.state).toBe('declined');
+        const stale = repository.refreshMessages(id);
+        try {
+            await entered.promise;
+            decided = true;
+            await expect(repository.openMessage(message(1).messageRef)).resolves.toMatchObject({
+                docEditProposalDispositionV1: { state: 'declined' },
+            });
+            release.resolve();
+            await stale;
+            expect(repository.getSnapshot().threads[id]?.messages[0]?.docEditProposalDispositionV1?.state).toBe('declined');
+        } finally {
+            release.resolve();
+            await Promise.allSettled([stale]);
+            repository.clear();
+        }
     });
 
     it('does not restore an unreadable settled root from a delayed open scoped list and recovers through a current authorized read', async () => {
@@ -1670,13 +1706,16 @@ describe('Discussion repository', () => {
     it('retains an uncertain create with initial people until its original key-delivery lifecycle is retried', async () => {
         const secret = new Uint8Array(32).fill(17);
         const encryption = await Encryption.create(secret);
-        const ownerContentPublicKeyFingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-            material: { type: 'legacy', secret } }).contentPublicKeyFingerprint;
+        const serverIdentityId = 'srv_discussion_repository_create';
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret, homeId: serverIdentityId, accountId: scope.accountId,
+        });
         let stored: DiscussionCreateResponseV1 | null = null;
         let preparationAvailable = false;
         const creates: DiscussionCreateRequestV1[] = [];
         const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
             const url = new URL(path, 'https://home.invalid');
+            if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return response(currentness);
             if (url.pathname === '/v1/discussions' && init?.method === 'GET') return response({
                 discussions: stored && url.searchParams.get('state') !== 'archived' ? [stored.discussion] : [], nextCursor: null });
             if (url.pathname === '/v1/discussions' && init?.method === 'POST') {
@@ -1694,7 +1733,7 @@ describe('Discussion repository', () => {
                 : response({ error: 'discussion_content_unavailable' }, 503);
             if (url.pathname.endsWith('/messages')) return response({ messages: stored ? [stored.firstMessage] : [], hasMoreOlder: false, messageSeq: 1 });
             return response({ discussion: stored?.discussion });
-        }, { encryption, accountMode: 'e2ee', ownerContentPublicKeyFingerprint }) });
+        }, { encryption, accountMode: 'e2ee', serverIdentityId }) });
         const outcome = await repository.create({ creationLocalId: 'create-with-people', messageLocalId: 'first-message',
             title: 'Together', content: { v: 1, parts: [{ t: 'text', text: 'Hello' }] },
             participants: [{ kind: 'account', accountId: 'account-b' }], draftSubmission: draftSubmission() });
@@ -1704,9 +1743,19 @@ describe('Discussion repository', () => {
         preparationAvailable = true;
         expect(await repository.retry('create-with-people')).toMatchObject({ kind: 'succeeded', value: { discussion: { id: 'discussion-a' } } });
         expect(creates).toHaveLength(2);
-        expect(creates[1]?.dataEncryptionKey).toBe(creates[0]?.dataEncryptionKey);
-        expect(creates[1]?.creationLocalId).toBe('create-with-people');
-        expect(creates[1]?.firstMessage.localId).toBe('first-message');
+        const [initial, retry] = creates;
+        expect(initial).toMatchObject({
+            dataEncryptionKey: expect.any(String),
+            expectedOwnerContentPublicKeyFingerprint: expect.any(String),
+            creationEqualityEvidenceV1: { kind: 'e2eeTag' },
+            firstMessage: { requestEqualityEvidenceV1: { kind: 'e2eeTag' } },
+        });
+        expect(retry?.dataEncryptionKey).toBeUndefined();
+        expect(retry?.expectedOwnerContentPublicKeyFingerprint).toBeUndefined();
+        expect(retry?.creationLocalId).toBe('create-with-people');
+        expect(retry?.firstMessage.localId).toBe('first-message');
+        expect(retry?.creationEqualityEvidenceV1).toEqual(initial?.creationEqualityEvidenceV1);
+        expect(retry?.firstMessage.requestEqualityEvidenceV1).toEqual(initial?.firstMessage.requestEqualityEvidenceV1);
     });
 
     it('retires only the denied resource and keeps an unrelated Home HTTP read current', async () => {
@@ -1717,7 +1766,7 @@ describe('Discussion repository', () => {
         let pendingReads = false;
         let pendingList = false;
         let denied = false;
-        const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path) => {
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
             const url = new URL(path, 'https://home.invalid');
             if (url.pathname === '/v1/discussions') {
                 if (url.searchParams.get('state') === 'archived') return response({ discussions: [], nextCursor: null });
@@ -1728,11 +1777,12 @@ describe('Discussion repository', () => {
                 return response({ discussions: [storedSummary('discussion-a')], nextCursor: 'home-page-2' });
             }
             const discussionId = url.pathname.split('/')[3]!;
-            if (!url.pathname.endsWith('/messages')) return response({ discussion: storedSummary(discussionId) });
+            const row = storedSummary(discussionId);
             if (discussionId === 'discussion-a' && denied) return response({ error: 'discussion_read_denied' }, 403);
+            if (!url.pathname.endsWith('/messages')) return response({ discussion: row });
             const seq = pendingReads ? 2 : 1;
             if (pendingReads) await (discussionId === 'discussion-a' ? oldA : currentB).promise;
-            return response({ messages: [storedMessage(discussionId, seq)], hasMoreOlder: false, messageSeq: seq });
+            return messagePageResponse(init, row, { messages: [storedMessage(discussionId, seq)], hasMoreOlder: false, messageSeq: seq });
         }) });
         await repository.refreshList('active');
         await repository.loadMoreList('active');
@@ -1744,18 +1794,27 @@ describe('Discussion repository', () => {
         const neighborRead = repository.refreshMessages('discussion-b');
         pendingList = true;
         const staleList = repository.refreshList('active');
-        await listArrived.promise;
-        denied = true;
-        await repository.refreshMessages('discussion-a');
-        oldA.resolve();
-        currentB.resolve();
-        oldList.resolve();
-        await Promise.all([staleRead, neighborRead, staleList]);
-        const snapshot = repository.getSnapshot();
-        expect(snapshot.lists.active.items.map(row => row.id)).toEqual(['discussion-b']);
-        expect(snapshot.threads['discussion-a']?.messages ?? []).toEqual([]);
-        expect(snapshot.threads['discussion-b']).toMatchObject({ status: 'ready', messageSeq: 2 });
-        expect(snapshot.threads['discussion-b']?.messages.map(row => row.seq)).toEqual([1, 2]);
+        try {
+            await listArrived.promise;
+            denied = true;
+            await expect(repository.refreshSummary('discussion-a')).resolves.toBe(false);
+            expect(repository.getSnapshot().threads['discussion-a']).toMatchObject({ status: 'revoked', errorCode: 'discussion_read_denied' });
+            oldA.resolve();
+            currentB.resolve();
+            oldList.resolve();
+            await Promise.all([staleRead, neighborRead, staleList]);
+            const snapshot = repository.getSnapshot();
+            expect(snapshot.lists.active.items.map(row => row.id)).toEqual(['discussion-b']);
+            expect(snapshot.threads['discussion-a']?.messages ?? []).toEqual([]);
+            expect(snapshot.threads['discussion-b']).toMatchObject({ status: 'ready', messageSeq: 2 });
+            expect(snapshot.threads['discussion-b']?.messages.map(row => row.seq)).toEqual([1, 2]);
+        } finally {
+            oldA.resolve();
+            currentB.resolve();
+            oldList.resolve();
+            await Promise.allSettled([staleRead, neighborRead, staleList]);
+            repository.clear();
+        }
     });
 
     it('reads an anchored projection past an unrelated first Home page through the same HTTP repository', async () => {
