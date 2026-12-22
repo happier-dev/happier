@@ -2572,7 +2572,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const modelState = backend.getSessionModelState();
       // Selecting a model can advertise configuration options absent from the previous catalog.
       // Preserve legacy pass-through only when the Agent has not advertised a catalog.
-      const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(backend.getSessionConfigOptionsState(), modelState);
+      const nativeOptions = backend.getSessionConfigOptionsState();
+      const advertisedOptionIds = resolveAdvertisedSessionConfigOptionIds(nativeOptions, modelState);
       const applicableOptions = requestedOptions.filter(([id]) => (
         standaloneOptionIds.has(id) || advertisedOptionIds === null || advertisedOptionIds.has(id)
       ));
@@ -2585,7 +2586,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const projectedOptionUpdates = [];
       let projectionModel = targetModel;
       for (const [id, value] of applicableOptions) {
-        if (standaloneOptionIds.has(id)) continue;
+        // Native controls take precedence over a plugin's legacy model projection.
+        if (standaloneOptionIds.has(id) || nativeOptions?.some((option) => option.id === id)) continue;
         if (
           (!options.definition?.models?.projectUpdate
             && !awaitableAdapter.projectUpdate)

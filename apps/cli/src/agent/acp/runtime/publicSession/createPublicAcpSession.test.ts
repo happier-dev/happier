@@ -128,6 +128,7 @@ import { ingestBundledPluginManifest, readBundledPluginManifestInput } from '@/p
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { PLUGIN_MANIFEST as ANTIGRAVITY_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/antigravity/src/manifest';
 import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition';
+import { GROK_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { GROK_ACP_HISTORY } from '../../../../../../../packages/plugins/grok/src/agent/acp/historyControls';
 import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 
@@ -334,6 +335,13 @@ function writePublicComposerAgent(dir: string): string {
           options: [{ value: 'none', name: 'None' }, { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }],
         }] : []),
       ];
+      const grokConfigOptions = () => [
+        { id: 'model', name: 'Model', category: 'model', type: 'select',
+          currentValue: 'grok-4.7', options: [{ value: 'grok-4.7', name: 'Grok 4.7' }] },
+        { id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select',
+          currentValue: selectedOptions.reasoning_effort ?? 'high',
+          options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+      ];
       const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
       // This scripted ACP producer supports these concrete modes for the raw-policy scenario.
       // Advertisement and setter admission share the producer's catalog.
@@ -354,6 +362,7 @@ function writePublicComposerAgent(dir: string): string {
               options: [{ value: 'brief', name: 'Brief' }, { value: 'thorough', name: 'Thorough' }] },
           ];
         }
+        if (result.sessionId && scenario === 'grok-native-controls') result.configOptions = grokConfigOptions();
         if (result.sessionId && scenario === 'cursor-scoped-reasoning') result.configOptions = cursorConfigOptions();
         if (result.sessionId && scenario === 'config-catalog') {
           result.configOptions = configCatalog;
@@ -698,6 +707,17 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, {});
             }
           } else if (request.method === 'session/set_config_option') {
+            if (scenario === 'grok-native-controls') {
+              const { configId, value } = request.params;
+              const option = grokConfigOptions().find(option => option.id === configId);
+              if (!option?.options.some(choice => choice.value === value)) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unavailable control' } });
+                continue;
+              }
+              selectedOptions[configId] = value;
+              ok(request.id, { configOptions: grokConfigOptions() });
+              continue;
+            }
             if (scenario === 'cursor-scoped-reasoning') {
               const { configId, value } = request.params;
               const option = cursorConfigOptions().find(option => option.id === configId);
@@ -1617,6 +1637,9 @@ function writePublicComposerAgent(dir: string): string {
               || scenario === 'projected-config-models'
             ) {
               update(sessionId, JSON.stringify({ selectedMode, selectedModel, selectedOptions }));
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'grok-native-controls') {
+              update(sessionId, selectedOptions.reasoning_effort ?? 'high');
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'auth' || scenario === 'auth-dynamic') {
               update(sessionId, JSON.stringify({ lifecycleMethods, initializeMetadata, newSessionMetadata }));
@@ -3918,6 +3941,36 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('delivers live Grok effort through the advertised ACP option on the next prompt', async () => {
+    await withTempDir('happier-public-acp-grok-effort-', async dir => {
+      const fixture = createFixture(dir, 'grok-native-controls');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-grok-effort', cwd: dir }, {
+        ...fixture.options,
+        definition: { mcp: { policy: 'drop' }, models: GROK_ACP_RUNTIME_DEFINITION.models },
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      try {
+        expect(fixture.readModels()).toMatchObject({
+          currentModelId: 'grok-4.7',
+          models: [expect.objectContaining({ modelOptions: [expect.objectContaining({
+            id: 'reasoning_effort', currentValue: 'high',
+          })] })],
+        });
+        await expect(session.updateConfiguration!({
+          mode: { value: null, updatedAtMs: 0 },
+          model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: null, updatedAtMs: 0 },
+          options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } },
+        })).resolves.toMatchObject({ status: 'applied', changed: ['options.reasoning_effort'] });
+        await session.send({ inputIds: ['grok-effort'], input: { text: 'report applied effort' },
+          delivery: { kind: 'newTurn', turnId: 'grok-effort' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'low' }));
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
   it('publishes full ACP configuration catalogs, setter responses, notification refresh and live commands', async () => {
     await withTempDir('happier-public-acp-config-catalog-', async (dir) => {
       const fixture = createFixture(dir, 'config-catalog');
@@ -4149,6 +4202,7 @@ describe('createPublicAcpSession', () => {
         expect(fixture.readModels()).toEqual({
           observedAt: expect.any(Number),
           currentModelId: 'provider-current',
+          currentModelEvidence: 'provider_observed',
           models: [{
             id: 'provider-current',
             name: 'Provider current',
