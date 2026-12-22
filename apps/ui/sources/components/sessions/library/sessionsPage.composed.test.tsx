@@ -1097,8 +1097,6 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
     const homes = await serveSessionActionHome({
         homes: [{ key: 'history', serverUrl: 'https://sessions-historical.test', accountId, currentAccount: true,
             accountMode: 'e2ee', credentials: { token, secret: encodeBase64(secret, 'base64url') },
-            settings: { collectionColumnPreferencesV1: { 'happier.sessions': { orderedIds: ['cpu', 'memory'],
-                placements: { cpu: 'pinned', memory: 'pinned' } } } },
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
         route(request) {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
@@ -1128,6 +1126,8 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
         const { default: SessionsRoute } = await import('@/app/(app)/sessions');
         const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
         const { SessionAgentCatalogIdentityIcon } = await import('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { id: serverId, serverUrl } = homes.homes.history!;
         const screen = await renderMountedCurrentUiContext(
             <DestinationInstanceHost tabId="sessions-history" ref={{ kind: 'sessionsLibrary', params: {} }}
                 pathname="/sessions" focused visible stackOwned>
@@ -1144,6 +1144,25 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
                     .map(request => SessionListQueryV1Schema.parse(request.body).cursor ?? null);
                 expect(pages).toEqual([null, historyCursor]);
             });
+            const readSavedSettings = async () => {
+                const response = await homes.fetch(serverUrl + '/v2/account/settings', {
+                    headers: { Authorization: 'Bearer ' + token },
+                });
+                if (!response?.ok) throw new Error('Historical Home Settings snapshot unavailable');
+                return AccountSettingsV2GetResponseSchema.parse(await response.json());
+            };
+            const { version } = await readSavedSettings();
+            await act(async () => {
+                expect(await createDefaultActionExecutor().execute('settings.set', {
+                    anchor: 'appearance.collectionColumns',
+                    value: {
+                        collectionId: 'happier.sessions',
+                        preferences: { orderedIds: ['cpu', 'memory'], placements: { cpu: 'pinned', memory: 'pinned' } },
+                    },
+                }, { surface: 'ui', serverId, expectedAccountId: accountId })).toMatchObject({ ok: true });
+            });
+            await expect.poll(readSavedSettings).toMatchObject({ version: version + 1, content: { t: 'encrypted' } });
+
             await screen.pressByTestIdAsync('sessions-library:tab:all');
             await measureMountedCollections(screen, viewport);
             await waitForHomeGovernance(() => {
@@ -1156,7 +1175,6 @@ it('hydrates title, agent and Project grouping for historical compact rows throu
             await waitForHomeGovernance(() => expect(screen.findHostByTestId(cpuSort)).not.toBeNull());
             expect(screen.getTextContent()).toContain(t('session.rightPanel.resources.columnNow'));
             await measureMountedCollections(screen, viewport);
-            const serverId = homes.homes.history!.id;
             const rowFor = (sessionId: string) => screen.findHostByTestId('sessions-library-row:' +
                 buildSessionListIndexNodeId({ type: 'session', serverId, sessionId }));
             await waitForHomeGovernance(async () => {
