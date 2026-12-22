@@ -721,6 +721,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
             return () => { if (destinationListeners.delete(listener)) destinationListenersSnapshot = null; };
         },
         getPointer: () => pointer,
+        getCarryInput: () => carry?.input ?? null,
         subscribePointer: listener => {
             pointerListeners.add(listener);
             pointerListenersSnapshot = null;

@@ -141,5 +141,7 @@ export type EntityDragDropRuntime = Readonly<{
     /** Scoped subscription: wakes only when target registrations (optionally matching `kind`) or explicit destination refresh change available destinations. */
     subscribeDestinations?: (listener: () => void, kind?: EntityDragKindV1) => () => void;
     getPointer: () => WindowPointer | null;
+    /** How the current carry is held, or `null` with none: only a pointer's carry ends with that pointer. */
+    getCarryInput: () => EntityDragInput | null;
     subscribePointer: (listener: () => void) => () => void;
 }>;
