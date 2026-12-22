@@ -18976,6 +18976,14 @@ coordinated, one-way 0.3 upgrade. Released 0.2 readers tolerate the additional k
 but use the legacy defaults when the old fields are absent. A pre-upgrade device
 backup preserves the original settings for restoration with its matching 0.2 installation.
 
+### Certificate sign-in credentials (0.3 development)
+
+The CLI requests `credentialKind: 'terminal'` during direct certificate sign-in
+and in the signed certificate enrollment claim. Home checks the requested kind
+in the keyed proof and issues the terminal credential with Account automation
+authority. Browser and App claims that omit the kind receive an Account
+credential. Use matching 0.3 development CLI and Home builds for this entry.
+
 ### Native email/password authentication (0.3 development)
 
 The following describes the current development source, not a released feature.

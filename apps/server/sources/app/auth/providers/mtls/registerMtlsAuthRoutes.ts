@@ -89,6 +89,7 @@ const MTLS_ENROLLMENT_START_SCHEMA = z.strictObject({
     proofHash: MtlsProofHashSchema,
     teamId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
     admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
+    credentialKind: MtlsDirectSignInInputV1Schema.shape.credentialKind,
 });
 
 const MTLS_CLAIM_PROOF_FIELDS = {
@@ -114,6 +115,7 @@ const MTLS_CLAIM_REQUEST_SCHEMA = z.union([
         contentPublicKey: z.string(),
         contentPublicKeySig: z.string(),
         termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
+        credentialKind: MtlsDirectSignInInputV1Schema.shape.credentialKind,
     }),
 ]);
 
@@ -539,7 +541,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     const prepared = await inTx(async tx => {
                         const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
                         if (resolveMtlsSecurityBinding(env) !== resolveMtlsSecurityBinding(requestHomeEnv, mtlsEnv)) return null;
-                        const { purpose, proofHash, admission, teamId } = parsed.data;
+                        const { purpose, proofHash, admission, teamId, credentialKind } = parsed.data;
                         const invitation = admission ? await resolveTeamInvitationFreshAccountAdmissionReferenceInTx(tx, admission) : null;
                         if (admission && (!invitation || (teamId && invitation.teamId !== teamId))) return null;
                         const selectedTeamId = invitation?.teamId ?? teamId;
@@ -550,7 +552,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         };
                         const admissionState = await resolveMtlsAccountEnrollmentInTx(tx, context, "sign_in_existing");
                         if (admissionState.kind === "existing_plain") {
-                            return await finalizeMtlsAuthenticationInTx(tx, context, admissionState.prepared);
+                            return await finalizeMtlsAuthenticationInTx(tx, { ...context, credentialKind }, admissionState.prepared);
                         }
                         const pending = await createMtlsAccountClaimCodeInTx(tx, {
                             env,
@@ -594,7 +596,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 : null;
             const direct = MtlsDirectSignInInputV1Schema.safeParse(stepUp ? {} : request.body ?? {});
             if (!direct.success) return reply.code(400).send({ error: "invalid-step-up-request" });
-            const { teamId: selectedTeam, admission: invitationAdmission } = direct.data;
+            const { teamId: selectedTeam, admission: invitationAdmission, credentialKind } = direct.data;
             if (stepUp) {
                 const [linkedIdentity, account] =
                     await Promise.all([
@@ -672,6 +674,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         requestIp: request.ip,
                         env,
                         homeGovernancePolicy,
+                        credentialKind,
                         ...(team ? { team } : {}),
                     });
                 }, { isolationLevel: "Serializable" /* mTLS finalization composes Account creation/currentness with invitation and Team-policy admission. */ });

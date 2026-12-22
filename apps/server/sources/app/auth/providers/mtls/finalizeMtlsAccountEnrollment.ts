@@ -1,4 +1,5 @@
 import * as privacyKit from 'privacy-kit';
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { createMtlsAccountEnrollmentContinuationV1, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { randomUUID } from 'node:crypto';
@@ -102,6 +103,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
         contentPublicKey: string;
         contentPublicKeySig: string;
         termsAcceptance?: HostedTermsAcceptance;
+        credentialKind?: 'terminal';
     }>,
 ): Promise<Readonly<{ token: string; teamId?: string | null }>> {
     const { env, homeGovernancePolicy, identity } = context;
@@ -125,10 +127,11 @@ export async function finalizeMtlsAccountEnrollmentInTx(
     }
     if (!contentKeyBinding) throw new MtlsFinalizationAbort('invalid-code');
 
+    const kind = input.credentialKind ?? 'account';
     const proof = await readAccountContinuationProof({
         challengeId: input.challengeId,
         operation: createMtlsAccountEnrollmentContinuationV1(input.code),
-        credentialKind: 'account',
+        credentialKind: kind,
         proofSuite: input.proofSuite,
         locator,
         signature,
@@ -186,7 +189,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
     if (!await consumeAcquiredMtlsAuthenticationClaimInTx(tx, claim)) throw new MtlsFinalizationAbort('invalid-code');
 
     const token = await auth.createTokenInTx(tx, accountId, undefined, {
-        signIn: 'new', signInMethod: 'mtls', kind: 'account', authority: 'present_user',
+        signIn: 'new', signInMethod: 'mtls', kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind],
         authenticationEvidence,
     });
     return { token, ...(team ? { teamId: joined && joined.outcome === 'seat_pending' ? null : team.id } : {}) };

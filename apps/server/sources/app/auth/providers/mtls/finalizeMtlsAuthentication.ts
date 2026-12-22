@@ -1,3 +1,4 @@
+import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
@@ -111,6 +112,7 @@ export async function finalizeMtlsAuthenticationInTx(
             invitation?: MtlsTeamInvitationReference;
         }>;
         claim?: AcquiredMtlsAuthenticationClaim;
+        credentialKind?: "terminal";
         env: NodeJS.ProcessEnv;
         homeGovernancePolicy: HomeGovernancePolicyRecord;
     }>,
@@ -217,9 +219,10 @@ export async function finalizeMtlsAuthenticationInTx(
         }
     }
 
+    const kind = params.credentialKind ?? "account";
     const token = await auth.createTokenInTx(tx, accountId, undefined, { signIn: "new", signInMethod: "mtls",
-        kind: "account",
-        authority: "present_user",
+        kind,
+        authority: AUTH_TOKEN_KIND_AUTHORITIES[kind],
         authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }],
     });
 

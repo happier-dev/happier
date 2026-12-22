@@ -179,7 +179,11 @@ it.each([
     vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected pairing request'));
     const fakeOrigin = 'https://certificate-entry.example.test';
     const identity = 'srv_certificate_entry';
-    const token = 'certificate-enrollment-token';
+    const certificateToken = (credentialKind: 'account' | 'terminal') => `e30.${Buffer.from(JSON.stringify({
+      sub: 'certificate-account',
+      provenance: { v: 1, kind: credentialKind, authority: credentialKind === 'terminal' ? 'account_automation' : 'present_user' },
+    })).toString('base64url')}.fixture`;
+    const token = certificateToken('terminal');
     const code = 'pending-certificate-enrollment-code';
     const operation = createMtlsAccountEnrollmentContinuationV1(code);
     const challenge = {
@@ -215,12 +219,10 @@ it.each([
         }
         const body = JSON.parse(String(init?.body));
         if (restoreOnly) {
-          expect(body).toEqual({});
           return Response.json({ error: 'restore-required' }, { status: 409 });
         }
         if (scenario === 'keyless') {
-          expect(body).toEqual({});
-          return Response.json({ success: true, token });
+          return Response.json({ success: true, token: certificateToken(body.credentialKind ?? 'account') });
         }
         expect(body.purpose).toBe(operation.kind);
         if (scenario === 'returning encrypted account') {
@@ -238,15 +240,16 @@ it.each([
         expect(body).toMatchObject({ purpose: operation.kind, code, challengeId: challenge.challengeId, proofSuite: 'ed25519' });
         expect(createHash('sha256').update(body.proof, 'utf8').digest('hex')).toBe(proofHash);
         const locator = decodeBase64(body.publicKey, 'base64');
+        const credentialKind = body.credentialKind ?? 'account';
         expect(tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
-          proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account', locator, challenge, continuation: operation.digest,
+          proofSuite: 'ed25519', purpose: operation.kind, credentialKind, locator, challenge, continuation: operation.digest,
         }), decodeBase64(body.signature, 'base64'), locator)).toBe(true);
         expect(verifyAccountContentKeyBindingV1({
           accountSigningPublicKey: locator, contentPublicKey: decodeBase64(body.contentPublicKey, 'base64'),
           signature: decodeBase64(body.contentPublicKeySig, 'base64'),
         })).not.toBeNull();
         claimed = true;
-        return Response.json({ success: true, token });
+        return Response.json({ success: true, token: certificateToken(credentialKind) });
       }
       return Response.json({ error: 'unsupported' }, { status: 404 });
     }));

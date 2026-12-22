@@ -98,10 +98,11 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
 
   const keyed = input.method === 'certificate-enroll';
   const proof = keyed ? createExternalAuthProof() : undefined;
+  const credentialKind = 'terminal';
   input.signal?.throwIfAborted();
   const started = await post(gateway, '/v1/auth/mtls', proof
-    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash }
-    : {}, input.signal);
+    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash, credentialKind }
+    : { credentialKind }, input.signal);
   const pending = await readPayload(started);
   if (!started.ok) return readRefusal(started, pending);
   const existingToken = readToken(pending);
@@ -138,7 +139,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   let keepMachineKey = false;
   try {
     const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
-      proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account', locator: signing.publicKey,
+      proofSuite: 'ed25519', purpose: operation.kind, credentialKind, locator: signing.publicKey,
       challenge: challenge.data, continuation: operation.digest,
     }), signing.secretKey);
     const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -150,7 +151,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
     // A sent claim can commit even if the terminal is cancelled. Read it and
     // show its recovery key before returning to the normal custody checks.
     const claimed = await post(input.runtime.runtimeOrigin, '/v1/auth/mtls/claim', {
-      purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519',
+      purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519', credentialKind,
       publicKey: encodeBase64(signing.publicKey, 'base64'), signature: encodeBase64(signature, 'base64'),
       contentPublicKey: encodeBase64(contentPublicKey, 'base64'), contentPublicKeySig: encodeBase64(contentPublicKeySig, 'base64'),
       ...(hosted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),

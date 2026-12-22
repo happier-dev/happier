@@ -1258,7 +1258,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
-    it.each(["native start", "browser claim"] as const)("reuses existing Plain enrollment admission at %s", async (entry) => {
+    it.each(["native start", "terminal start", "browser claim"] as const)("reuses existing Plain enrollment admission at %s", async (entry) => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
@@ -1280,12 +1280,14 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.ready();
 
         const certificate = {
-            headers: { "x-happier-client-cert-email": "alice@example.com" },
+            headers: { "x-happier-client-cert-email": `${entry.replace(" ", "-")}@example.com` },
             remoteAddress: "127.0.0.1",
         } as const;
         const initial = await app.inject({ method: "POST", url: "/v1/auth/mtls", ...certificate });
         expect(initial.statusCode, initial.body).toBe(200);
-        const account = await db.account.findFirstOrThrow({ select: { id: true, encryptionMode: true } });
+        const created = await auth.verifyToken(initial.json().token);
+        if (!created) throw new Error("expected a verified starting credential");
+        const account = await db.account.findUniqueOrThrow({ where: { id: created.userId }, select: { id: true, encryptionMode: true } });
         expect(account.encryptionMode).toBe("plain");
 
         const purpose = "mtls_account_enrollment";
@@ -1293,7 +1295,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const proofHash = createHash("sha256").update(proof).digest("hex");
         let request: InjectOptions = {
             method: "POST", url: "/v1/auth/mtls", ...certificate,
-            payload: { purpose, proofHash },
+            payload: { purpose, proofHash, ...(entry === "terminal start" ? { credentialKind: "terminal" } : {}) },
         };
         let code: string | null = null;
         if (entry === "browser claim") {
@@ -1312,7 +1314,11 @@ describe("authRoutes (mTLS) (integration)", () => {
         const signedIn = await app.inject(request).finally(() => { captureSqliteStatement = undefined; });
         expect(signedIn.statusCode, signedIn.body).toBe(200);
         expect(signedIn.json()).toMatchObject({ success: true, token: expect.any(String) });
-        expect((await auth.verifyToken(signedIn.json().token))?.userId).toBe(account.id);
+        expect(await auth.verifyToken(signedIn.json().token)).toMatchObject({
+            userId: account.id,
+            authTokenKind: entry === "terminal start" ? "terminal" : "account",
+            authTokenMintedAuthority: entry === "terminal start" ? "account_automation" : "present_user",
+        });
 
         const selects = sql.filter(statement => /^SELECT\b/iu.test(statement.trim()));
         expect({
@@ -1487,6 +1493,25 @@ describe("authRoutes (mTLS) (integration)", () => {
         const claimBody = claimRes.json() as any;
         expect(claimBody.success).toBe(true);
         expect(typeof claimBody.token).toBe("string");
+        const browser = await auth.verifyToken(claimBody.token);
+        expect(browser).toMatchObject({
+            authTokenKind: "account", authTokenMintedAuthority: "present_user",
+        });
+
+        const terminal = await app.inject({
+            method: "POST",
+            url: "/v1/auth/mtls",
+            headers: {
+                "x-happier-client-cert-email": "alice@example.com",
+                "x-happier-client-cert-sha256": "sha256:abc123",
+                "x-happier-client-cert-issuer": "CN=Example Root CA",
+            },
+            payload: { credentialKind: "terminal" },
+        });
+        expect(terminal.statusCode, terminal.body).toBe(200);
+        expect(await auth.verifyToken(terminal.json().token)).toMatchObject({
+            userId: browser?.userId, authTokenKind: "terminal", authTokenMintedAuthority: "account_automation",
+        });
 
         // Claim codes must be single-use to avoid replay within the TTL window.
         const claimRes2 = await app.inject({
@@ -2162,7 +2187,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
-    it("completes proof-bound certificate enrollment without keyless login on a required-E2EE Home", async () => {
+    it.each(["account", "terminal"] as const)("completes proof-bound certificate enrollment as %s on a required-E2EE Home", async (credentialKind) => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
@@ -2217,11 +2242,16 @@ describe("authRoutes (mTLS) (integration)", () => {
             action.kind === "authenticate" && action.methodId === "mtls" ? [{ action: action.action, mode: action.mode }] : [],
         )).toEqual([{ action: "provision", mode: "keyed" }]);
 
+        const certificateEmail = `alice-${credentialKind}@example.com`;
+        const originalAccountCount = await db.account.count();
+        const secondCertificateEmail = `bob-${credentialKind}@example.com`;
+        const identityWhere = { provider: "mtls", providerUserId: certificateEmail };
+        const verifiedPeer = (email: string) => ({ "x-happier-client-cert-email": email, "x-happier-client-cert-upn": email });
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls",
             headers: {
-                "x-happier-client-cert-email": "alice@example.com",
+                ...verifiedPeer(certificateEmail),
                 "x-happier-client-cert-sha256": "sha256:abc123",
             },
         });
@@ -2229,15 +2259,18 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(res.statusCode).toBeGreaterThanOrEqual(400);
         expect(res.statusCode).toBeLessThan(500);
         expect(res.json()).not.toHaveProperty("token");
-        expect(await db.account.count()).toBe(0);
+        expect(await db.account.count()).toBe(originalAccountCount);
 
-        const verifiedPeer = (email: string) => ({ "x-happier-client-cert-email": email, "x-happier-client-cert-upn": email });
-        const headers = verifiedPeer("alice@example.com");
+        const headers = verifiedPeer(certificateEmail);
         const prepare = (proof: string, peerHeaders = headers) => app.inject({
             method: "POST",
             url: "/v1/auth/mtls",
             headers: peerHeaders,
-            payload: { purpose: "mtls_account_enrollment", proofHash: createHash("sha256").update(proof).digest("hex") },
+            payload: {
+                purpose: "mtls_account_enrollment",
+                proofHash: createHash("sha256").update(proof).digest("hex"),
+                ...(credentialKind === "terminal" ? { credentialKind } : {}),
+            },
         });
         const prepareDevice = async (proof: string, peerHeaders = headers) => {
             const prepared = await prepare(proof, peerHeaders);
@@ -2256,13 +2289,13 @@ describe("authRoutes (mTLS) (integration)", () => {
             });
             const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
                 proofSuite: "ed25519",
-                credentialKind: "account",
+                credentialKind,
                 purpose: operation.kind,
                 locator: signing.publicKey,
                 continuation: operation.digest,
                 challenge,
             }), signing.secretKey);
-            const complete = (proofSignature = signature) => app.inject({
+            const complete = (proofSignature = signature, requestedKind = credentialKind) => app.inject({
                 method: "POST",
                 url: "/v1/auth/mtls/claim",
                 payload: {
@@ -2271,6 +2304,7 @@ describe("authRoutes (mTLS) (integration)", () => {
                     publicKey: privacyKit.encodeBase64(signing.publicKey),
                     signature: privacyKit.encodeBase64(proofSignature),
                     proofSuite: "ed25519",
+                    ...(requestedKind === "terminal" ? { credentialKind: requestedKind } : {}),
                     contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
                     contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
                 },
@@ -2279,11 +2313,14 @@ describe("authRoutes (mTLS) (integration)", () => {
         };
         const firstDevice = await prepareDevice("mtls-enrollment-first-device-proof");
         const otherDevice = await prepareDevice("mtls-enrollment-other-device-proof");
+        const mismatched = await firstDevice.complete(firstDevice.signature, credentialKind === "terminal" ? "account" : "terminal");
+        expect(mismatched.statusCode, mismatched.body).toBe(401);
+        expect(mismatched.json()).toEqual({ error: "invalid-code" });
         const tampered = new Uint8Array(firstDevice.signature);
         tampered[0] = tampered[0]! ^ 1;
         expect((await firstDevice.complete(tampered)).statusCode).toBe(401);
-        expect(await db.account.count()).toBe(0);
-        expect(await db.accountIdentity.count()).toBe(0);
+        expect(await db.account.count()).toBe(originalAccountCount);
+        expect(await db.accountIdentity.count({ where: identityWhere })).toBe(0);
         expect(await db.homeSettings.count()).toBe(0);
 
         const attempts = await Promise.all([firstDevice, otherDevice].map(async (device) => ({
@@ -2292,7 +2329,10 @@ describe("authRoutes (mTLS) (integration)", () => {
         })));
         expect(attempts.map(({ response }) => response.statusCode).sort()).toEqual([200, 409]);
         const winner = attempts.find(({ response }) => response.statusCode === 200)!;
-        expect(winner.response.json()).toHaveProperty("token", expect.any(String));
+        expect(await auth.verifyToken(winner.response.json().token)).toMatchObject({
+            authTokenKind: credentialKind,
+            authTokenMintedAuthority: credentialKind === "terminal" ? "account_automation" : "present_user",
+        });
         const loser = attempts.find(({ response }) => response.statusCode === 409)!;
         expect(loser.response.json()).toEqual({ error: "restore-required" });
         const account = await db.account.findUniqueOrThrow({
@@ -2301,15 +2341,15 @@ describe("authRoutes (mTLS) (integration)", () => {
         });
         expect(account.encryptionMode).toBe("e2ee");
         expect(Buffer.from(account.contentPublicKey ?? [])).toEqual(Buffer.from(winner.device.contentPublicKey));
-        expect(account.AccountIdentity).toMatchObject([{ provider: "mtls", providerUserId: "alice@example.com" }]);
+        expect(account.AccountIdentity).toMatchObject([identityWhere]);
         expect((await winner.device.complete()).statusCode).toBe(401);
         expect((await prepare("mtls-enrollment-returning-device-proof")).json()).toEqual({ error: "restore-required" });
 
-        const nextPerson = await prepareDevice("mtls-enrollment-second-person-proof", verifiedPeer("bob@example.com"));
+        const nextPerson = await prepareDevice("mtls-enrollment-second-person-proof", verifiedPeer(secondCertificateEmail));
         const second = await nextPerson.complete();
         expect(second.statusCode, second.body).toBe(200);
-        expect(second.json()).toHaveProperty("token", expect.any(String));
-        expect(await db.accountIdentity.count({ where: { provider: "mtls" } })).toBe(2);
+        expect(await auth.verifyToken(second.json().token)).toMatchObject({ authTokenKind: credentialKind });
+        expect(await db.accountIdentity.count({ where: { ...identityWhere, providerUserId: secondCertificateEmail } })).toBe(1);
         const baseline = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
         expect(baseline.values).toMatchObject({ HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_upn" });
         expect(baseline.revision).toBe(1);
@@ -2342,8 +2382,8 @@ describe("authRoutes (mTLS) (integration)", () => {
         const returning = await app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { code, proof } });
         expect(returning.statusCode, returning.body).toBe(409);
         expect(returning.json()).toEqual({ error: "restore-required" });
-        expect(await db.account.count()).toBe(2);
-        expect(await db.accountIdentity.count()).toBe(2);
+        expect(await db.account.count()).toBe(originalAccountCount + 2);
+        expect(await db.accountIdentity.count({ where: identityWhere })).toBe(1);
 
         await app.close();
     });

@@ -17,4 +17,5 @@ export type TeamInvitationAccountAdmissionV1 = z.infer<
 export const MtlsDirectSignInInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
+  credentialKind: z.optional(z.literal('terminal')),
 }));
