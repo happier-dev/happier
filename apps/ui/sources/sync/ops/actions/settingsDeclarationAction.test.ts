@@ -2125,6 +2125,7 @@ function readSummaryCatalogAccount() {
                     expect(input).toMatchObject({ purpose: 'scm_diff_summary', machineId: 'settings-summary-machine' });
                     const profiles = getResolvedBackendCatalogEntries({ enabledAgentIds: getEnabledAgentIds(settingsDefaults),
                         backendEnabledByTargetKey: settingsDefaults.backendEnabledByTargetKey }).flatMap(entry => buildScmDiffSummaryModelProfiles({
+                        endpointProtocol: null,
                         backendTarget: readBackendTargetRefV2(entry.backendTarget), models: getAgentStaticModels(entry.agentId, { catalogOnly: true }),
                         agentFormats: getAgentCore(entry.agentId)?.structuredOutput?.formats }));
                     return { items: [], scmDiffSummaryCatalog: { profiles, automaticProfiles: profiles,
@@ -2184,6 +2185,7 @@ async function offeredSummaryProfiles() {
         backendEnabledByTargetKey: settingsDefaults.backendEnabledByTargetKey,
         acpCatalogSnapshot: catalog,
     }).flatMap(entry => buildScmDiffSummaryModelProfiles({
+        endpointProtocol: null,
         backendTarget: readBackendTargetRefV2(entry.backendTarget),
         models: getAgentStaticModels(entry.agentId, { catalogOnly: true }),
         agentFormats: entry.kind === 'builtInAgent' ? getAgentCore(entry.agentId)?.structuredOutput?.formats : null,

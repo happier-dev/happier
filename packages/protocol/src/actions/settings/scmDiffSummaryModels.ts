@@ -14,7 +14,10 @@ export function selectAgentModelProfilesForPurpose(profiles: readonly ScmDiffSum
 /** Project the owning catalog's actual model descriptors into the shared Summary preference. */
 export function buildScmDiffSummaryModelProfiles(params: Readonly<{
     backendTarget: BackendTargetRefV2 | AgentExecutionTargetV1;
-    models: readonly Pick<AgentProbeModel, 'id' | 'name' | 'capabilities' | 'costTier' | 'modelOptions'>[];
+    models: readonly (Pick<AgentProbeModel, 'id' | 'name' | 'capabilities' | 'costTier' | 'modelOptions'>
+        & Pick<ProviderModelDescriptorV1, 'apiCapabilities'>)[];
+    /** Bound catalogs supply the selected application's protocol. Native probes have no binding. */
+    endpointProtocol: string | null;
     catalogModels?: readonly Pick<ProviderModelDescriptorV1, 'id' | 'costTier'>[];
     agentFormats?: readonly string[] | null;
     purpose?: AgentModelChoicePurpose;
@@ -27,7 +30,8 @@ export function buildScmDiffSummaryModelProfiles(params: Readonly<{
         return { catalogId: encodeScmDiffSummaryModelOverride(modelSelector), title: model.name, modelSelector,
             ...(costTier ? { costTier } : {}),
             ...readEffortValues(model),
-            structuredOutput: resolveModelStructuredOutputSupport({ model, catalogModel: true, agentFormats: params.agentFormats }) };
+            structuredOutput: resolveModelStructuredOutputSupport({ model, catalogModel: true,
+                endpointProtocol: params.endpointProtocol, agentFormats: params.agentFormats }) };
     });
     return params.purpose ? selectAgentModelProfilesForPurpose(profiles, params.purpose) : profiles;
 }

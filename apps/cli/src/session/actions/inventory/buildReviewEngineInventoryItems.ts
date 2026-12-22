@@ -136,7 +136,10 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
   cwd?: string;
   signal?: AbortSignal;
   readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
-  readProviderOfferedModel?: (ref: ProviderBoundModelRef) => Promise<AgentModelDescriptor | undefined>;
+  readProviderOfferedModel?: (ref: ProviderBoundModelRef) => Promise<Readonly<{
+    model: AgentModelDescriptor;
+    endpointProtocol: string;
+  }> | undefined>;
   /** One batched observation from the existing Machine inventory readiness owner. */
   readReadiness?: (targetKeys: readonly string[]) => Promise<readonly (MachineAgentExecutionStateV1 | undefined)[] | null>;
 }>, defaultScope = params.scope): Promise<readonly ActionReviewEngineInventoryItem[]> {
@@ -205,10 +208,13 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
     const unavailableCode = params.scope && !item.reviewScopes?.includes(params.scope) ? REVIEW_ENGINE_SCOPE_UNSUPPORTED
       : !item.enabled ? 'account_disabled' : readinessUnreadable || isAgentStartReadinessBlockingV1(state) ? state : undefined;
     let model: AgentModelDescriptor | undefined;
+    let endpointProtocol: string | null = null;
     if (!unavailableCode && params.includeNarrationCapabilities !== false) {
       try {
         if (selection?.providerConnectionId) {
-          model = await params.readProviderOfferedModel?.(selection);
+          const offer = await params.readProviderOfferedModel?.(selection);
+          model = offer?.model;
+          endpointProtocol = offer?.endpointProtocol ?? null;
         } else if (params.readNativeOfferedModel) {
           const { readExecutionRunOfferedModel } = await readStructuredOutputAdmission();
           model = await readExecutionRunOfferedModel({
@@ -221,7 +227,7 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
         params.signal?.throwIfAborted();
       }
     }
-    const structuredNarration = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model) }) === 'supported';
+    const structuredNarration = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model), endpointProtocol }) === 'supported';
     return { ...ReviewEngineListItemSchema.parse({ ...item, enabled: !unavailableCode, available: !unavailableCode,
       capabilities: { ...item.capabilities, structuredNarration },
       ...(state ? { readiness: state } : {}), ...(unavailableCode ? { unavailableCode } : {}),

@@ -515,7 +515,7 @@ describe('saved output restoration', () => {
         const { SCM_DIFF_SUMMARY_SETTING_KEYS } = await import('@/settings/scmDiffSummary/settings');
         const target = { backendTarget: { kind: 'backend' as const, backendId: 'codex' },
             models: [{ id: 'pr-draft-model', name: 'PR draft model', capabilities: { structuredOutput: 'supported' as const } }] };
-        const profile = buildScmDiffSummaryModelProfiles(target)[0]!;
+        const profile = buildScmDiffSummaryModelProfiles({ ...target, endpointProtocol: null })[0]!;
         // These restoration cases exercise an admitted draft, with an explicitly offered model.
         // Catalog transport is the boundary; selection and readiness remain real.
         (await createScmDiffSummaryModelCatalogHttpBoundary({ serverUrl: 'https://restore.example.test',

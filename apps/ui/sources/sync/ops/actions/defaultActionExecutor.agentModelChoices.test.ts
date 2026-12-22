@@ -35,7 +35,7 @@ describe('background model selection through Account Settings Actions', () => {
     it.each(['agent', 'mcp'] as const)('persists the shared picker selection for both anchors on %s', async surface => {
         const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: getEnabledAgentIds(settingsDefaults),
             backendEnabledByTargetKey: settingsDefaults.backendEnabledByTargetKey });
-        const profiles = entries.flatMap(entry => buildScmDiffSummaryModelProfiles({ backendTarget: readBackendTargetRefV2(entry.backendTarget),
+        const profiles = entries.flatMap(entry => buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: readBackendTargetRefV2(entry.backendTarget),
             models: getAgentStaticModels(entry.agentId, { catalogOnly: true }), agentFormats: getAgentCore(entry.agentId)?.structuredOutput?.formats }));
         const choices = projectAgentModelChoices({ purpose: 'walkthrough', defaultModelTitle: 'Default',
             executableProfiles: profiles, automaticProfiles: profiles,

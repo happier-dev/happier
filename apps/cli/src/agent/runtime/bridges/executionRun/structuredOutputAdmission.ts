@@ -149,7 +149,7 @@ export async function assertExecutionRunStructuredOutputModelAllowed(params: Mod
   const modelId = params.teamCredentialModel?.modelId ?? params.modelSelection?.modelId ?? params.modelId ?? 'default';
   const model = await readExecutionRunOfferedModel(params);
   const support = resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model),
-    endpointProtocol: params.prepared?.providerBinding?.upstream?.protocol });
+    endpointProtocol: params.prepared?.providerBinding?.upstream?.protocol ?? null });
   if (support !== 'supported') {
     const code = 'model_structured_output_unsupported';
     throw Object.assign(new Error('The selected model does not establish structured JSON output support.'), {
@@ -175,5 +175,5 @@ export async function readExecutionRunSelectedModelStructuredOutputSupport(param
       .some(model => model.id === modelId)) return false;
   const model = params.prepared?.providerBinding?.model ?? await readExecutionRunOfferedModel(params);
   return resolveModelStructuredOutputSupport({ model, catalogModel: Boolean(model),
-    endpointProtocol: params.prepared?.providerBinding?.upstream?.protocol }) === 'supported';
+    endpointProtocol: params.prepared?.providerBinding?.upstream?.protocol ?? null }) === 'supported';
 }

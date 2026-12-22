@@ -171,6 +171,7 @@ describe('dynamic model probe cache', () => {
         if (entry?.kind !== 'success') throw new Error('Expected the persisted chat catalog to remain readable');
         expect(entry.value.availableModels.map(model => model.id)).toEqual(value.availableModels.map(model => model.id));
         const profiles = buildScmDiffSummaryModelProfiles({
+            endpointProtocol: null,
             backendTarget: { kind: 'backend', backendId: 'codex' },
             models: entry.value.availableModels,
             agentFormats: ['json'],

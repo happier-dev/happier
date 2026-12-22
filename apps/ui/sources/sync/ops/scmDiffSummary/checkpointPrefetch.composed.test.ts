@@ -95,7 +95,7 @@ describe('completed checkpoint transcript prefetch', () => {
     it.each(['unset', 'saved'] as const)('preserves the %s model preference through checkpoint generation and reuses its run on replay', async preference => {
         network.generate.mockImplementation(async ({ payload }) => pendingCheckpointResult(payload, 'checkpoint-comparison', 'checkpoint-run'));
         const { lifetime } = createLifetime();
-        const profile = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'claude' },
+        const profile = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'claude' },
             models: getAgentStaticModels('claude', { catalogOnly: true }), agentFormats: getAgentCore('claude')?.structuredOutput?.formats,
         }).find(candidate => candidate.structuredOutput === 'supported');
         if (!profile?.modelSelector?.backendTargetKey || !profile.modelSelector.modelId) throw new Error('Expected a structured Claude model');

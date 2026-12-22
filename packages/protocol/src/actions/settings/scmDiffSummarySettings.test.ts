@@ -102,8 +102,8 @@ describe('portable SCM Summary setting admission', () => {
         const models = [{ id: 'structured', name: 'Structured', capabilities: { structuredOutput: 'supported' as const } },
             { id: 'text', name: 'Text', capabilities: { structuredOutput: 'unsupported' as const } }];
         const params = { backendTarget: { kind: 'backend' as const, backendId: 'catalog-agent' }, models };
-        expect(buildScmDiffSummaryModelProfiles({ ...params, purpose: 'walkthrough' }).map(profile => profile.title)).toEqual(['Structured']);
-        expect(buildScmDiffSummaryModelProfiles({ ...params, purpose: 'runner' }).map(profile => profile.title)).toEqual(['Structured', 'Text']);
+        expect(buildScmDiffSummaryModelProfiles({ endpointProtocol: null, ...params, purpose: 'walkthrough' }).map(profile => profile.title)).toEqual(['Structured']);
+        expect(buildScmDiffSummaryModelProfiles({ endpointProtocol: null, ...params, purpose: 'runner' }).map(profile => profile.title)).toEqual(['Structured', 'Text']);
     });
     it('keeps surrounding-file investigation off until explicitly enabled through the shared setting owner', async () => {
         const key = 'scm.diffSummary.investigateSurroundingFiles';
@@ -127,7 +127,7 @@ describe('portable SCM Summary setting admission', () => {
             { id: 'cheap-denied', name: 'Cheap denied', costTier: 'low', capabilities: { structuredOutput: 'unsupported' } },
             { id: 'cheap', name: 'Cheap', costTier: 'low', capabilities: { structuredOutput: 'supported' } },
         ].map(model => ProviderModelDescriptorV1Schema.parse(model));
-        const profiles = buildScmDiffSummaryModelProfiles({ backendTarget, models });
+        const profiles = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget, models });
         const selected = resolveScmDiffSummaryModelSelection({ runner: null, defaultBackendTarget: backendTarget, catalogProfiles: profiles });
         expect(selected).toMatchObject({ success: true, backendTarget, modelSelector: { modelId: 'cheap' } });
         if (!selected.success) throw new Error('Expected admitted default');

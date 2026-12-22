@@ -152,7 +152,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             ...(acpCatalog ? { acpCatalogSnapshot: acpCatalog } : {}), ...(params.signal ? { signal: params.signal } : {}),
         });
         params.signal?.throwIfAborted();
-        const profiles = probe.source === 'unavailable' ? [] : buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: probe.availableModels,
+        const profiles = probe.source === 'unavailable' ? [] : buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: probe.availableModels, endpointProtocol: null,
             catalogModels: getAgentStaticModels(agentId, { catalogOnly: true }) });
         return { profiles, ...(probe.spawnFailure ? { probeFailures: [{ backendTargetKey: selector.backendTargetKey, spawnFailure: probe.spawnFailure }] } : {}),
             isCurrent: (current: AccountSettings) => !params.signal?.aborted
@@ -274,7 +274,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                 const unavailableTargetKeys = new Set(automatic.unavailableTargets?.map(target => target.backendTargetKey));
                 const explicitProfiles = [...registry.agentDefinitionsById.values()].flatMap(entry => entry.identity
                     ? listAgentExecutionTargetsV1(entry.identity).flatMap(target => unavailableTargetKeys.has(buildBackendTargetKeyV2(target))
-                        ? buildScmDiffSummaryModelProfiles({ backendTarget: target,
+                        ? buildScmDiffSummaryModelProfiles({ backendTarget: target, endpointProtocol: null,
                             models: projectNativeModelStructuredOutputCapabilities(getAgentStaticModels(entry.id, { catalogOnly: true }),
                                 readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats) }) : []) : []);
                 const requestedTargets = new Set(configuredTargets);
@@ -374,9 +374,10 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                                 return [];
                             }
                             if (route.kind === 'team') {
-                                return route.models.flatMap(({ descriptor, selection }) => {
+                                return route.models.flatMap(({ descriptor, selection, application }) => {
                                     const { kind: _kind, ...ref } = selection;
-                                    return buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: [descriptor] })
+                                    return buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models: [descriptor],
+                                        endpointProtocol: application.protocol })
                                         .map(({ effortValues: _effortValues, ...profile }) => {
                                             const modelSelector = { backendTargetKey, modelId: ref.modelId,
                                                 modelSelection: { source: 'team_resource' as const, ...ref }, connectedServices: null };
@@ -398,7 +399,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
                             if (route.kind === 'personal' && observation?.source === 'unavailable') return [];
                             const models = observation?.availableModels ?? projectNativeModelStructuredOutputCapabilities(staticModels,
                                 readAgentStructuredOutputCapabilities(entry.richDefinition?.definition)?.formats);
-                            const modelProfiles = buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models });
+                            const modelProfiles = buildScmDiffSummaryModelProfiles({ backendTarget: executionTarget, models, endpointProtocol: null });
                             return route.kind === 'personal' ? modelProfiles.map(profile => {
                                 const modelSelector = { ...profile.modelSelector, backendTargetKey, connectedServices: route.connectedServices };
                                 return { ...profile, modelSelector, catalogId: encodeScmDiffSummaryModelOverride(modelSelector) };

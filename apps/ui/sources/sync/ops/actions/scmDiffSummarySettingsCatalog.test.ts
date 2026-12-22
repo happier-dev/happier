@@ -94,7 +94,7 @@ describe('Summary settings machine catalog admission', () => {
         expect(await binding.prepare(settings, true, { readScmDiffSummaryCatalog: reader })).toBeNull();
         const source = sources.find(source => source.entry.agentId === 'claude');
         if (!source) throw new Error('Expected bundled catalog metadata');
-        profiles = buildScmDiffSummaryModelProfiles({ backendTarget: readBackendTargetRefV2(source.entry.backendTarget),
+        profiles = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: readBackendTargetRefV2(source.entry.backendTarget),
             models: source.models, agentFormats: source.agentFormats });
         const connected = await reader(settings, '');
         expect(connected?.profiles).toEqual(profiles);

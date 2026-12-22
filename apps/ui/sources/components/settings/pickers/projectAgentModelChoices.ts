@@ -55,7 +55,7 @@ export function projectAgentModelChoices(params: Readonly<{
         }
         const profiles = params.purpose === 'walkthrough'
             ? (params.executableProfiles ?? []).filter(profile => profile.modelSelector?.backendTargetKey === targetKey)
-            : buildScmDiffSummaryModelProfiles({ backendTarget: source.entry.backendTarget, models, catalogModels: source.catalogModels, agentFormats: source.agentFormats });
+            : buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: source.entry.backendTarget, models, catalogModels: source.catalogModels, agentFormats: source.agentFormats });
         const discoverable = params.purpose === 'walkthrough' ? params.discoveryTargetKeys?.includes(targetKey) === true : source.discoverable;
         if (params.purpose === 'walkthrough' && profiles.length === 0 && !discoverable && params.probeFailureTargetKeys?.includes(targetKey) !== true) return [];
         const offered = selectAgentModelProfilesForPurpose(profiles, params.purpose);

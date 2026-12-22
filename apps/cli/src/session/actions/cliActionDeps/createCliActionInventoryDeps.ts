@@ -703,7 +703,9 @@ export function createCliActionInventoryDeps(params: Readonly<{
           if (!projection.success || projection.data.status !== 'success' || projection.data.agentTargetKey !== ref.agentTargetKey) return undefined;
           const row = projection.data.groups.find(group => group.connectionId === ref.providerConnectionId)?.rows
             .find(row => row.ref.modelId === ref.modelId && row.descriptor.id === ref.modelId && row.compatibility.confirmed);
-          return row?.descriptor;
+          const compatibility = row?.compatibility.result;
+          return row && compatibility && compatibility.status !== 'incompatible'
+            ? { model: row.descriptor, endpointProtocol: compatibility.selectedProtocol } : undefined;
         } } : {}),
         ...(selectedMachineId && params.getReviewReadinessDeps ? {
           readReadiness: targets => readAgentTargetReadinessV1(params.getReviewReadinessDeps!(captured.catalog), selectedMachineId,

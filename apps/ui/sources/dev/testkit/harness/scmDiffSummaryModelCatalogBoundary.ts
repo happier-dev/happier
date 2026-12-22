@@ -36,7 +36,7 @@ export async function createScmDiffSummaryModelCatalogHttpBoundary(params: Reado
             const byTarget = params.targets.map(target => {
                 const targetKey = buildBackendTargetKeyV2(target.backendTarget);
                 const discover = discoveryTargetKey === targetKey || (selector.success && selector.data.backendTargetKey === targetKey);
-                return buildScmDiffSummaryModelProfiles({ ...target, models: [...target.models, ...(discover ? target.discoveredModels ?? [] : [])] });
+                return buildScmDiffSummaryModelProfiles({ endpointProtocol: null, ...target, models: [...target.models, ...(discover ? target.discoveredModels ?? [] : [])] });
             });
             const automaticTarget = params.automaticTarget;
             const automaticIndex = automaticTarget === undefined ? 0 : params.targets.findIndex(target =>

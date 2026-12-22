@@ -277,7 +277,7 @@ export function resolveModelDisplayName(
  */
 export function resolveModelStructuredOutputSupport(params: Readonly<{
   model?: Pick<ProviderModelDescriptorV1, 'capabilities' | 'apiCapabilities'> | null;
-  endpointProtocol?: string;
+  endpointProtocol: string | null;
   catalogModel: boolean;
   agentFormats?: readonly string[] | null;
 }>): z.infer<typeof CapabilitySupportSchema> {

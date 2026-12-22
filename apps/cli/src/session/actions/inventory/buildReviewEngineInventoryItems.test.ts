@@ -354,11 +354,13 @@ describe('buildReviewEngineInventoryItems', () => {
   });
 
   it.each([
-    ['muse-spark-1.3-contributor', null, true],
-    ['muse-spark-1.3', null, false],
-    ['muse-spark-1.3-contributor', 'pc_fixture', true],
-    ['muse-spark-1.3', 'pc_fixture', false],
-  ] as const)('offers narration for selected model %s on connection %s', async (modelId, providerConnectionId, structuredNarration) => {
+    ['muse-spark-1.3-contributor', null, null, true],
+    ['muse-spark-1.3', null, null, false],
+    ['muse-spark-1.3-contributor', 'pc_fixture', null, true],
+    ['muse-spark-1.3', 'pc_fixture', null, false],
+    ['responses-only', 'pc_fixture', 'openai-chat', false],
+    ['responses-only', 'pc_fixture', 'openai-responses', true],
+  ] as const)('offers narration for selected model %s on connection %s and protocol %s', async (modelId, providerConnectionId, protocol, structuredNarration) => {
     const agent = projectManifestAgentContribution({
       pluginId: 'happier.agent.muse', provenance: 'first_party', source: { kind: 'bundled' },
       definition: PluginAgentContributionV2Schema.parse({
@@ -368,7 +370,9 @@ describe('buildReviewEngineInventoryItems', () => {
     });
     const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity! });
     const offeredModel = (offeredId: string) => ({
-      id: offeredId, name: offeredId, capabilities: resolveMuseModelCapabilities(offeredId),
+      id: offeredId, name: offeredId,
+      ...(protocol ? { apiCapabilities: { openaiResponses: { structuredOutput: 'supported' as const } } }
+        : { capabilities: resolveMuseModelCapabilities(offeredId) }),
     });
     const input = {
       accountSettings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: {
@@ -377,7 +381,8 @@ describe('buildReviewEngineInventoryItems', () => {
       registrySnapshot: { agentDefinitionsById: new Map([[agent.id, agent]]), executionRunProfiles: [] },
       readNativeOfferedModel: vi.fn(async ({ modelId: offeredId }: { modelId: string }) => offeredModel(offeredId)),
       readProviderOfferedModel: vi.fn(async (ref: { providerConnectionId: string | null; modelId: string }) =>
-        ref.providerConnectionId === 'pc_fixture' ? offeredModel(ref.modelId) : undefined),
+        ref.providerConnectionId === 'pc_fixture'
+          ? { model: offeredModel(ref.modelId), endpointProtocol: protocol ?? 'openai-chat' } : undefined),
     };
     const executor = createActionExecutor({
       reviewEnginesList: async args => buildReviewEngineInventory({ acpCatalogSnapshot: emptyCatalog, ...input, ...args }),

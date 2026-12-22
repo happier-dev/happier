@@ -933,7 +933,7 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             'tool.executionRuns': { ok: true, checkedAt: Date.now(), data: { protocolVersion: 2, features: { detachedScope: true },
                 backends: { claude: { available: true } } } },
         } });
-        const profiles = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'claude' },
+        const profiles = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'claude' },
             models: getAgentStaticModels('claude'), agentFormats: getAgentCore('claude')?.structuredOutput?.formats });
         const settings = { ...initialStorage.settings, experiments: true, featureToggles: { 'execution.runs': true },
             'scm.diffSummary.runnerV1': runnerOfProfile(profiles.find(profile => profile.structuredOutput === 'supported')!) };
@@ -1380,7 +1380,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
         boundary.capabilities = async () => ({ protocolVersion: 1, results: {
             'tool.executionRuns': { ok: true, checkedAt: Date.now(), data: { backends: { claude: { available: true } } } },
         } });
-        const profiles = buildScmDiffSummaryModelProfiles({ backendTarget: { kind: 'backend', backendId: 'claude' },
+        const profiles = buildScmDiffSummaryModelProfiles({ endpointProtocol: null, backendTarget: { kind: 'backend', backendId: 'claude' },
             models: getAgentStaticModels('claude'), agentFormats: getAgentCore('claude')?.structuredOutput?.formats });
         const supported = profiles.filter((profile) => profile.structuredOutput === 'supported');
         const stored = runnerOfProfile(supported[0]!);
