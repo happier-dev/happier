@@ -4944,12 +4944,11 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository: pr.repository })))) {
     throw pluginError('channels_pr_link_checkout_not_verified', 'The pull request repository does not match the Session’s accepted checkout.');
   }
-  const retainedBindingRows = await readSessionPullRequestBindings(request.sessionId, context);
   // A Workflow trigger names only the Session and PR, so an attach without a
   // credential joins the connection this Session already linked for the
   // repository rather than the purpose-selected default.
   const credentialRef = request.credentialRef !== undefined ? request.credentialRef : await readSessionRepositoryLinkCredential({
-    bindings: retainedBindingRows.map(({ binding }) => binding),
+    bindings: (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding),
     isRequestedRepository: repository => sameScmHostingRepositoryIdentity(requestedRepository,
       normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository })),
     context,
@@ -4995,16 +4994,6 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       credentialRef: prepared.setup.credentialRef,
     },
   };
-  const retainedBindings = retainedBindingRows.map(({ binding }) => binding);
-  const bindingsById = new Map(retainedBindings.map(binding => [binding.id, binding]));
-  const retainedSessionPrByNumber = new Map<number, ConversationBindingV1[]>();
-  for (const binding of retainedBindings) {
-    if (binding.connectionId === connectionId && binding.target.kind === 'session' && binding.target.pullRequestLink !== undefined) {
-      const bucket = retainedSessionPrByNumber.get(binding.target.pullRequestLink.number);
-      if (bucket === undefined) retainedSessionPrByNumber.set(binding.target.pullRequestLink.number, [binding]);
-      else bucket.push(binding);
-    }
-  }
   const attachedBindingIds: string[] = [];
   // Admission proved that every operand has this one repository identity.
   // The PR number therefore deduplicates aliases as well as identical operands.
@@ -5046,6 +5035,16 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   }));
   for (const resolved of resolvedPrs) {
     if (!resolved.ok) throw resolved.error;
+  }
+  const retainedBindings = (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding);
+  const bindingsById = new Map(retainedBindings.map(binding => [binding.id, binding]));
+  const retainedSessionPrByNumber = new Map<number, ConversationBindingV1[]>();
+  for (const binding of retainedBindings) {
+    if (binding.connectionId === connectionId && binding.target.kind === 'session' && binding.target.pullRequestLink !== undefined) {
+      const bucket = retainedSessionPrByNumber.get(binding.target.pullRequestLink.number);
+      if (bucket === undefined) retainedSessionPrByNumber.set(binding.target.pullRequestLink.number, [binding]);
+      else bucket.push(binding);
+    }
   }
   for (const resolved of resolvedPrs) {
     if (!resolved.ok) throw resolved.error;

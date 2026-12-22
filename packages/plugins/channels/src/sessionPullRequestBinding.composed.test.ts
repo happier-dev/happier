@@ -36,10 +36,16 @@ describe('registered Session PR URL attach', () => {
     const materializedAccounts: unknown[] = [];
     const credential = { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: '99' };
     const requests: Array<Readonly<{ method?: string; url: string }>> = [];
+    let waitForRepositoryRead: (() => Promise<void>) | undefined;
     const http = createPluginHttpFixture({ request: async (request) => {
       requests.push(request);
       if (request.method !== undefined && request.method !== 'GET') throw new Error('Linking an existing PR must not write to GitHub');
       const path = new URL(request.url).pathname;
+      if (path === '/repos/acme/widgets' && waitForRepositoryRead) {
+        const wait = waitForRepositoryRead;
+        waitForRepositoryRead = undefined;
+        await wait();
+      }
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? viewer
         : path === '/repos/acme/widgets/issues/comments' ? []
@@ -233,14 +239,27 @@ describe('registered Session PR URL attach', () => {
       expect(await read()).toMatchObject({ kind: 'relations', links: [{ linkedAtMs }] });
       const retained = await state.get(result.bindingId);
       if (!retained) throw new Error('Missing attached binding');
-      const configured = await core.invokeAction('session-pull-request-watch-v1', {
-        kind: 'configure', sessionId: 'session-1', bindingId: result.bindingId, expectedRevision: retained.revision,
-        policy: { mode: 'notify', archiveAfterMerge: false },
-      }, { surface: 'ui' });
-      expect(configured).toMatchObject({ kind: 'updated', bindingId: result.bindingId });
-      expect(await core.invokeAction('session-pull-request-binding-v1', input, {
-        surface: 'mcp', services,
-      })).toEqual(result);
+      const setupStarted = Promise.withResolvers<void>();
+      const resumeSetup = Promise.withResolvers<void>();
+      waitForRepositoryRead = async () => {
+        setupStarted.resolve();
+        await resumeSetup.promise;
+      };
+      const reattach = core.invokeAction('session-pull-request-binding-v1', input, { surface: 'mcp', services });
+      try {
+        await Promise.race([
+          setupStarted.promise,
+          reattach.then(() => { throw new Error('Reattach completed without the provider setup read'); }),
+        ]);
+        const configured = await core.invokeAction('session-pull-request-watch-v1', {
+          kind: 'configure', sessionId: 'session-1', bindingId: result.bindingId, expectedRevision: retained.revision,
+          policy: { mode: 'notify', archiveAfterMerge: false },
+        }, { surface: 'ui' });
+        expect(configured).toMatchObject({ kind: 'updated', bindingId: result.bindingId });
+      } finally {
+        resumeSetup.resolve();
+      }
+      await expect(reattach).resolves.toEqual(result);
       expect(completions).toHaveLength(3);
       expect((await state.get(result.bindingId))?.value.payload).toMatchObject({ enabled: true,
         target: { pullRequestWatch: { policy: { mode: 'notify' } } } });
