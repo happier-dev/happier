@@ -358,6 +358,7 @@ export function StatementsView(
         minListWidth={420}
         minDetailWidth={340}
         preferredListRatio={0.62}
+        detailBackLabel={translate('plugins.database.insights.statements', 'Statements')}
         detailHeader={() => ({
           title: translate('plugins.database.insights.statement', 'Statement'),
         })}

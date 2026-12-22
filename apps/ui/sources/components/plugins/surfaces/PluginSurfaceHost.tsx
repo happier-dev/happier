@@ -248,8 +248,8 @@ import { useNavigationBackControl } from '@/components/ui/layout/NavigationBackC
 import { NavigationLargeTitleProvider, useNavigationChromeShowsBack, useNavigationLeavesLargeTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBackStep';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
+import { usePluginPageBar } from './pluginPageBar';
 import { useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
-import { DefaultBackButton } from '@/components/navigation/Header';
 import { PluginArtifactHostingStatusProvider, renderPluginNavigationActions, renderPluginSearchToggle } from './pluginPageHeaderActions';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import {
@@ -1305,7 +1305,6 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     // A phone's top-level collection page draws its name as its large title (`PluginPageContent`).
     const largeTitle = useNavigationLeavesLargeTitle();
     const chromePublisher = useNavigationTitleChromePublisher();
-    const setChromeTitle = chromePublisher?.setTitle;
     const setDetailTitle = chromePublisher?.setDetailTitle;
     // Only the mount that is the page may name its tab: a plugin's own app page in a workspace tab, or its details tab.
     // An Environment, Machine, rail, widget or file viewer stands in a page that has its own name.
@@ -1324,11 +1323,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             publishPageName: namesDetailsTab ? (name: string | undefined) => { pageName = name; publish(); } : undefined,
         };
     }, [namesDetailsTab, setDetailTitle, setPageTitle]);
-    const setChromeBack = chromePublisher?.setBack;
-    // A phone's band draws the page's pushed detail's way back, beside the Machine (one row, never two).
-    const publishChromeBack = React.useMemo(() => !chromeShowsTitle || setChromeBack === undefined ? undefined
-        : (press: (() => void) | null, label?: string) => { setChromeBack(press === null ? null : <DefaultBackButton onPress={press} label={label} />); },
-    [chromeShowsTitle, setChromeBack]);
+    const { publishBack, publishTitle } = usePluginPageBar();
     const BackControl = useNavigationBackControl();
     const columnMaxWidthPx = useLayoutMaxWidth();
     // The header's own Back answers a page-internal step before it leaves the page, so a pushed detail draws none of its own.
@@ -1346,11 +1341,11 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         columnMaxWidthPx,
         renderNavigationActions: renderPluginNavigationActions,
         navigationBackSpendsStep,
-        ...(publishChromeBack === undefined ? {} : { publishBack: publishChromeBack }),
-        ...(setChromeTitle === undefined ? {} : { publishTitle: setChromeTitle }),
+        ...(publishBack === undefined ? {} : { publishBack }),
+        ...(publishTitle === undefined ? {} : { publishTitle }),
         // The large title's line keeps the page's search behind the magnifier every main screen draws.
         ...(largeTitle ? { largeTitle, renderSearchToggle: renderPluginSearchToggle } : {}),
-    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishChromeBack, titlePublishers, setChromeTitle]);
+    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishBack, publishTitle, titlePublishers]);
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();

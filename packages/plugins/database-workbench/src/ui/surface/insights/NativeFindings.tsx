@@ -215,6 +215,7 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }
       minListWidth={420}
       minDetailWidth={340}
       preferredListRatio={0.62}
+      detailBackLabel={t('plugins.database.insights.findings', 'Findings')}
       detailHeader={key => {
         const object = byKey.get(key)?.object;
         const title = object

@@ -963,6 +963,7 @@ export function RelationData(
       minListWidth={GRID_MIN_TABLE_WIDTH}
       minDetailWidth={320}
       preferredListRatio={0.66}
+      detailBackLabel={props.relation.name}
       detailHeader={detailHeader}
       renderDetail={() =>
         open ? (

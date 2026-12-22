@@ -398,6 +398,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
         gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx, marginBottom: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx }}>{props.actions}</View> : null}
       <HappierPageHeader
         title={props.title}
+        {...(backInBand && !inlineSplit ? { underChrome: true } : {})}
         // A line led by a mark is the item's facts line (the header's meta), its mark before the words.
         {...(props.subtitle === undefined ? {} : props.subtitleLeading === undefined && props.subtitleAttention === undefined
           ? { description: typeof props.subtitle === 'string' ? props.subtitle : props.subtitle.join(' · ') }

@@ -80,6 +80,8 @@ export type HappierPageHeaderProps = Readonly<{
    * rule"); hosts state this fact and pages never choose a title size.
    */
   largeTitle?: boolean;
+  /** The title stands right under navigation chrome that holds its way back (a pushed detail on a phone). */
+  underChrome?: boolean;
   /** An inline mark after the title, such as a release-channel badge. */
   titleAccessory?: ReactNode;
   /** One sentence saying what the page is for (string or element, as for `title`). */
@@ -593,8 +595,9 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
           // shell pane, or a detail beside a collection's list, puts its title line (a control's height) on the
           // shell's one title row, level with the rail's first icon and every column title (owner 2026-11-10).
           // Elsewhere (a phone's body title, a window without the shell) the page keeps the page's top.
-          // A large title hangs from the phone bar that left it the name, as close as the purpose line would.
-          paddingTop: flushTop && showTitle ? 0 : !showTitle || props.largeTitle === true
+          // A large title hangs from the phone bar that left it the name, as close as the purpose line would; so does a
+          // pushed detail's title under the bar that holds its way back.
+          paddingTop: flushTop && showTitle ? 0 : !showTitle || props.largeTitle === true || props.underChrome === true
             ? HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx
             : onShellTitleRow || collectionLayout?.detailBeside === true
               ? resolveHappierTitleRowInsetPx(HAPPIER_PAGE_METRICS.controlHeightPx)

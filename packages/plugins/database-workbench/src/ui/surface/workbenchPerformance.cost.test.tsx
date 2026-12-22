@@ -464,10 +464,10 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             const names = (await mounted.getAllByRole('button')).map(el => el.name ?? '').filter(name => name.includes('calls'));
             expect(names.length).toBeGreaterThanOrEqual(6);
             for (const name of names.slice(0, 6)) {
-                // A finding opens over its list at this width; Back returns to it.
+                // A finding opens over its list at this width; its Back names the list.
                 await mounted.press(await mounted.getByRole('button', { name }));
                 await settle(6);
-                await mounted.press(await mounted.getByRole('button', { name: 'Back' }));
+                await mounted.press(await mounted.getByRole('button', { name: 'Findings' }));
                 await settle(6);
             }
 
