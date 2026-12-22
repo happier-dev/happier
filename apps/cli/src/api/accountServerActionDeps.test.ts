@@ -39,6 +39,7 @@ import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { projectAdmittedManagedMachinePresetForRecipientV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachinePresetCreateInputV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encrypt, getRandomBytes } from './encryption';
@@ -409,15 +410,19 @@ describe('Account API token HTTP adapter', () => {
       const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, homeId,
         actor: { accountId: author.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(author.credentials) },
         recipientCensus: census, randomBytes: length => new Uint8Array(length).fill(43) });
-      return { id, homeId, revision: 1, owner: { kind: 'account', accountId: author.accountId },
+      return { id, homeId, owner: { kind: 'account', accountId: author.accountId },
         contentEncryptionMode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
         controller: { machineId: 'host-a', installationId: 'installation-a' } };
     };
-    const own = await sealedPreset('own-preset', owner, [owner.recipient]);
+    const own = { ...await sealedPreset('own-preset', owner, [owner.recipient]), revision: 1 };
     // The requester has a recipient envelope, but ownership still governs the ordinary Account preset read.
-    const foreign = await sealedPreset('foreign-preset', other, [other.recipient, owner.recipient]);
-    const team = { ...await sealedPreset('team-preset', other, [other.recipient, owner.recipient]),
+    const foreign = { ...await sealedPreset('foreign-preset', other, [other.recipient, owner.recipient]), revision: 1 };
+    const team = { ...await sealedPreset('team-preset', other, [other.recipient, owner.recipient]), revision: 1,
       owner: { kind: 'team', teamId: 'team' } };
+    const createTeamPreset = ManagedMachinePresetCreateInputV1Schema.parse({
+      ...await sealedPreset('new-team-preset', owner, [owner.recipient, other.recipient]),
+      owner: team.owner, configurationRevision: 0, setupRevision: 0,
+    });
     const retained = ManagedGetOutputV1Schema.parse({
       machine: { id: 'retained-machine', homeId: team.homeId, custodianAccountId: 'other',
         preset: { id: team.id, revision: team.revision, contentEncryptionMode: 'e2ee' },
@@ -431,8 +436,13 @@ describe('Account API token HTTP adapter', () => {
     app.post('/v1/machines/presets/get', async request => ({ kind: 'found',
       preset: presets.find(preset => preset.id === (request.body as { id: string }).id) }));
     app.post('/v1/machines/presets/list', async () => ({ kind: 'listed', presets }));
-    app.post('/v1/machines/presets/create', async () => ({ kind: 'saved', preset: team,
-      skippedRecipientAccountIds: ['waiting-team-member'] }));
+    app.post('/v1/machines/presets/create', async request => {
+      const submitted = ManagedMachinePresetCreateInputV1Schema.parse(request.body);
+      expect(submitted).toEqual(createTeamPreset);
+      expect(presets.map(preset => preset.id)).not.toContain(submitted.id);
+      return { kind: 'saved', preset: { ...submitted, revision: 0 },
+        skippedRecipientAccountIds: ['waiting-team-member'] };
+    });
     app.post(managedMachineActionEndpointPathV1('machines.managed.get'), async () => retained);
     const deps = createAccountServerActionDeps({ token: owner.credentials.token, serverId: 'route-preset', serverIdentityId: homeId,
       serverHttpBaseUrl: 'http://account.test', credentials: owner.credentials });
@@ -448,10 +458,6 @@ describe('Account API token HTTP adapter', () => {
     const openedTeam = { kind: 'opened', presetId: team.id, content };
     expect(await executor.execute('machines.presets.get', { homeId: 'srv_preset', id: team.id }, context))
       .toMatchObject({ ok: true, result: { kind: 'found', opened: openedTeam } });
-    const { revision: _revision, ...createTeamPreset } = team;
-    expect(await executor.execute('machines.presets.create', createTeamPreset, context)).toMatchObject({
-      ok: true, result: { kind: 'saved', preset: { id: team.id }, skippedRecipientAccountIds: ['waiting-team-member'] },
-    });
     const listed = await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, context);
     expect(listed).toMatchObject({ ok: true, result: { kind: 'listed', opened: [
       { kind: 'opened', presetId: own.id, content: { name: 'Private GPU box' } },
@@ -505,6 +511,11 @@ describe('Account API token HTTP adapter', () => {
       expect(JSON.stringify(decision)).not.toContain(content.name);
       expect(buildActionExecuteResultFromRecordedApprovalExecution(historical)).toMatchObject({ ok: true, result: sealed });
     }
+
+    expect(await executor.execute('machines.presets.create', createTeamPreset, context)).toMatchObject({
+      ok: true, result: { kind: 'saved', preset: { ...createTeamPreset, revision: 0 },
+        skippedRecipientAccountIds: ['waiting-team-member'] },
+    });
   });
 
   it('keeps an own E2EE preset sealed with a typed failure when the host key is not the Account\'s current key', async () => {
