@@ -7,7 +7,8 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { MachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
 import { configuration, reloadConfiguration } from '@/configuration';
 import * as persistence from '@/persistence';
-import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { handleServerCommand } from '../server';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import * as uiAuth from '@/ui/auth';
@@ -15,7 +16,8 @@ import * as recoveryKeySignInAllowed from '@/auth/assertRecoveryKeySignInAllowed
 import { handleAuthEmailNativeCommand } from './nativeEmail';
 
 const originalAdapter = axios.defaults.adapter;
-const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
+  'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
 const homeId = 'srv_recovery_refused_home';
 const ownerUrl = 'https://saved-home.example.test';
 const token = `e30.${Buffer.from(JSON.stringify({ sub: 'acc-recovery-refused-home' })).toString('base64url')}.sig`;
@@ -82,9 +84,9 @@ function serveHome(canonicalServerUrl: string, endpointId: string) {
   };
 }
 
-async function login() {
+async function login(...options: string[]) {
   output = [];
-  await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(randomBytes(32)), '--json']);
+  await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(randomBytes(32)), '--json', ...options]);
   return JSON.parse(output.join(''));
 }
 
@@ -99,7 +101,6 @@ it('leaves no Machine or sign-in behind when this computer refuses to save the H
   const result = await login();
 
   expect(result).toMatchObject({ ok: false, error: { code: 'identity_mismatch', phase: 'credential_persistence' } });
-  expect(result.error.message).toContain(`--server-url ${ownerUrl}`);
   expect(register).not.toHaveBeenCalled();
   expect(signInActive).toBe(false);
   expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toBeNull();
@@ -108,7 +109,8 @@ it('leaves no Machine or sign-in behind when this computer refuses to save the H
 it('tells a person who reinstalled the Home how to replace the saved entry', async () => {
   const serverUrl = new URL(configuration.serverUrl).origin;
   const serverId = configuration.activeServerId;
-  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: serverId, createIfMissing: true, observation: 'exact',
+  await setServerProfileEndpointsById({ id: serverId, serverUrl, webappUrl: serverUrl, use: true });
+  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: serverId, observation: 'exact',
     descriptor: { v: 1, homeServerIdentityId: 'srv_before_reinstall', canonicalServerUrl: serverUrl, revision: 1,
       endpoints: [{ kind: 'https', url: serverUrl }] } });
   serveHome(serverUrl, 'b'.repeat(64));
@@ -116,8 +118,33 @@ it('tells a person who reinstalled the Home how to replace the saved entry', asy
   const result = await login();
 
   expect(result).toMatchObject({ ok: false, error: { code: 'home-identity-mismatch' } });
-  expect(result.error.message).toContain(`happier server remove ${serverId}`);
   expect(signInActive).toBe(false);
+
+  const [, remove, set] = result.error.message.match(/"happier server (remove [^"]+)", then "happier server (set [^"]+)", and sign in again\.$/);
+  await handleServerCommand(remove.split(' '));
+  expect(await getActiveServerProfile({ required: false })).toBeNull();
+  await handleServerCommand(set.split(' '));
+
+  vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: 'machine-1' });
+  env.patch({ HAPPIER_SERVER_URL: undefined });
+  reloadConfiguration();
+  expect(await login()).toMatchObject({ ok: true, data: { serverId: (await getActiveServerProfile()).id } });
+  expect((await getActiveServerProfile()).serverUrl).toBe(serverUrl);
+});
+
+it('signs in with the printed option when the Home is saved at this same address under another entry', async () => {
+  const serverUrl = new URL(configuration.serverUrl).origin;
+  await setServerProfileEndpointsById({ id: 'owner', serverUrl, webappUrl: serverUrl });
+  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'owner', observation: 'exact',
+    descriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverUrl, revision: 1,
+      endpoints: [{ kind: 'https', url: serverUrl }, { kind: 'iroh', endpointId: 'b'.repeat(64) }] } });
+  serveHome(serverUrl, 'c'.repeat(64));
+  vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: 'machine-1' });
+
+  const refused = await login();
+  expect(refused).toMatchObject({ ok: false, error: { code: 'identity_mismatch' } });
+  const option = refused.error.message.match(/add (.+)$/)[1].split(' ');
+  expect(await login(...option)).toMatchObject({ ok: true, data: { serverId: 'owner' } });
 });
 
 it('completes a second login after saving the Home succeeded and registering the Machine failed', async () => {

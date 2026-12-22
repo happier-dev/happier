@@ -96,7 +96,8 @@ export type ServerProfile = Readonly<{
 
 export type RemoveServerProfileResult = Readonly<{
   removed: ServerProfile;
-  active: ServerProfile;
+  /** No Home is active after the active one is removed and no Cloud entry is saved. */
+  active: ServerProfile | null;
 }>;
 
 export type ServerProfileIdentityConflict = Readonly<{
@@ -126,11 +127,13 @@ export class ServerProfileIdentityMismatchError extends Error {
 }
 
 /** What a person is told when the Home that answered isn't the one saved in this entry, and how to replace it. */
-export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | 'name'>): string {
+export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | 'name' | 'serverUrl' | 'localServerUrl'>): string {
   const refusal = `A different Home answered for the saved entry "${profile.name}". Check that you're reaching the right Home.`;
   // Happier Cloud's entry can't be removed.
-  return profile.id === 'cloud' ? refusal
-    : `${refusal} If you replaced it, run "happier server remove ${profile.id} --force", then sign in again with --server-url and its address.`;
+  if (profile.id === 'cloud') return refusal;
+  // `server set` also takes a plain http address on the local network, which --server-url refuses.
+  const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
+  return `${refusal} If you replaced it, run "happier server remove ${profile.id} --force", then "happier server set ${address}", and sign in again.`;
 }
 
 export class ServerProfileDescriptorInvalidError extends Error {
@@ -690,7 +693,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
           ? isKnownUrl(endpoint.url) : isKnownIrohEndpoint(endpoint))) {
         throw new ServerProfileIdentityMismatchError(
           `This Home is already saved on this computer as "${owner.name}", and what it reported here doesn't match that entry. `
-          + `Use its saved address: add --server-url ${owner.serverUrl}`,
+          + `Sign in to the saved entry: add --server ${owner.id}`,
         );
       }
       // Moved addresses belong to the incoming revision. Claiming that revision without
@@ -1136,11 +1139,11 @@ export async function removeServerProfile(
   }
 
   if (resolvedId === activeServerId && !force) {
-    throw new Error(`Cannot remove the active server profile (${resolvedId}). Use --force to switch back to cloud and remove it.`);
+    throw new Error(`Cannot remove the active server profile (${resolvedId}). Use --force to remove it.`);
   }
 
   let removedProfile!: ServerProfile;
-  let activeProfileAfterRemoval!: ServerProfile;
+  let activeProfileAfterRemoval!: ServerProfile | null;
   await updateSettings((current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
@@ -1151,26 +1154,17 @@ export async function removeServerProfile(
     removedProfile = requireProfileProjection(existing, resolvedId);
 
     const { [resolvedId]: _removed, ...rest } = servers as any;
-    const nextActive = resolvedId === current?.activeServerId ? 'cloud' : current?.activeServerId;
     if (resolvedId === current?.activeServerId) {
       assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', coerceProfile((rest as Record<string, unknown>).cloud)?.serverUrl ?? '');
     }
-    if (nextActive === resolvedId) {
-      throw new Error(`Refusing to keep ${resolvedId} as active after removal`);
-    }
-    if (nextActive && !(nextActive in rest)) {
-      // Safety: if active server disappears (corrupt settings), fall back.
-      (rest as any).cloud = (rest as any).cloud ?? (servers as any).cloud;
-      activeProfileAfterRemoval = requireProfileProjection((rest as any).cloud, 'cloud');
-      return { ...current, activeServerId: 'cloud', servers: rest };
-    }
-    const returnedActiveId = nextActive || 'cloud';
-    activeProfileAfterRemoval = requireProfileProjection((rest as any)[returnedActiveId], returnedActiveId);
+    // Without a saved Cloud entry no Home stays active, as on a fresh install.
+    const nextActive = [current?.activeServerId, 'cloud'].find(id => id && id in rest) ?? '';
+    activeProfileAfterRemoval = nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive) : null;
     return { ...current, activeServerId: nextActive, servers: rest };
   });
 
   const removed = await withProfileUsage(removedProfile);
   await clearServerProfileObservations(removed.id);
   if (await hasDeliberateHomeSignOut(removed.id)) await clearDeliberateHomeSignOut(removed.id);
-  return { removed, active: await withProfileUsage(activeProfileAfterRemoval) };
+  return { removed, active: activeProfileAfterRemoval && await withProfileUsage(activeProfileAfterRemoval) };
 }

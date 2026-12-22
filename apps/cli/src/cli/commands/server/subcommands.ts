@@ -518,12 +518,12 @@ async function cmdRemove(args: string[]): Promise<void> {
     await printJsonEnvelope({
       ok: true,
       kind: 'server_remove',
-      data: { removed: summarizeProfile(out.removed), active: summarizeProfile(out.active) },
+      data: { removed: summarizeProfile(out.removed), active: out.active && summarizeProfile(out.active) },
     });
     return;
   }
   console.log(ok(`Removed relay profile: ${out.removed.name} (${out.removed.id})`));
-  console.log(chalk.gray(`  Active relay: ${out.active.name} (${out.active.id})`));
+  console.log(chalk.gray(out.active ? `  Active relay: ${out.active.name} (${out.active.id})` : '  No relay is active now.'));
 }
 
 async function cmdTest(args: string[]): Promise<void> {

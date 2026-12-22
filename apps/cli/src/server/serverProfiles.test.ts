@@ -729,6 +729,21 @@ describe('server profiles', () => {
     });
   });
 
+  it('leaves no server active after removing the active one when no Cloud profile is saved', async () => {
+    await withTempDir('happier-cli-servers-remove-last-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+
+      vi.resetModules();
+      const { addServerProfile, getActiveServerProfile, listServerProfiles, removeServerProfile } = await import('./serverProfiles');
+      const added = await addServerProfile({ name: 'selfhost', serverUrl: 'https://stack.example.test',
+        webappUrl: 'https://app.example.test', use: true });
+
+      expect(await removeServerProfile(added.id, { force: true })).toMatchObject({ removed: { id: added.id }, active: null });
+      expect(await getActiveServerProfile({ required: false })).toBeNull();
+      expect(await listServerProfiles()).toEqual([]);
+    });
+  });
+
   it('can resolve a server profile by name without changing the active server', async () => {
     await withTempDir('happier-cli-servers-resolve-', async (homeDir) => {
       envScope.patch({
