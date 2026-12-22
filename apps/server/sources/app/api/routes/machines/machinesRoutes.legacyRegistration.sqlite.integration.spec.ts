@@ -552,9 +552,10 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         await db.machine.create({ data: {
             id: offline.id, accountId: f.account.id, metadata: "offline-predecessor", active: false,
             installationKeyIsPredecessor: true, installationId: offline.proposal().installationId,
-            installationPublicKey: offline.installation.publicKey,
+            installationPublicKey: new Uint8Array(offline.installation.publicKey),
         } });
-        const dueAt = new Date(Date.now() - 1_000);
+        const admittedAt = new Date();
+        const dueAt = new Date(admittedAt.getTime() - 1_000);
         // Restore the captured 0.2 template bytes, then let the current queue admit the Run and its assignment.
         const automationId = "b".repeat(43);
         const automation = await db.automation.create({ data: {
@@ -566,10 +567,14 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         }, select: { id: true, triggers: { select: { id: true, revision: true } } } });
         const trigger = automation.triggers[0]!;
         const occurrence = await inTx(tx => admitDueAutomationScheduleTriggerTx({ tx, triggerId: trigger.id,
-            expectedRevision: trigger.revision, expectedNextRunAt: dueAt, now: dueAt }));
+            expectedRevision: trigger.revision, expectedNextRunAt: dueAt, now: admittedAt }));
         expect(occurrence).toMatchObject({ kind: "admitted", run: { state: "queued", attempt: 0 } });
         if (occurrence?.kind !== "admitted") throw new Error("Expected the retained scheduled occurrence");
         const runId = occurrence.run.id;
+        expect(await db.automationRun.findUniqueOrThrow({
+            where: { id: runId },
+            select: { scheduledAt: true, dueAt: true, legacyManualIdempotencyKey: true },
+        })).toEqual({ scheduledAt: admittedAt, dueAt, legacyManualIdempotencyKey: null });
         // 20260816231000_add_event_automations_v1 set revision zero and copied the padded, truncated Run/Automation ID.
         const [migrated] = await db.$queryRaw<Array<{ occurrenceKey: string }>>`
             UPDATE "AutomationRun"
