@@ -1216,6 +1216,69 @@ describe('useSessionListRowInteractions', () => {
         await hook.unmount();
     });
 
+    it('files the whole selection with one keyboard drop, keeps focus on the row, and refuses it whole when one Session cannot go', async () => {
+        const serverId = ACTIVE_SCOPE.serverId;
+        const section = { address: { serverId, sectionId: 'folder-a' },
+            display: { status: 'available', value: { name: 'Folder A', icon: null } }, sortKey: null } as const;
+        // A Session already filed gives the keyboard a place inside the folder, as in a list a person uses.
+        const items = renderSessionFolderTreeFixture({ sections: [section],
+            source: [...twoSessionListItems, { ...twoSessionListItems[1]!, type: 'session', sessionId: 'filed' }],
+            assignmentsBySessionKey: { [sessionAddressKey({ serverId, sessionId: 'filed' })]: 'folder-a' } }).items;
+        const session = (id: string) => items.find((item): item is Extract<SessionListIndexItem, { type: 'session' }> =>
+            item.type === 'session' && item.sessionId === id)!;
+        const elsewhere = { ...session('s1'), sessionId: 's3', serverId: 'srv_server_b' };
+        home.answer(serverId, 'GET /v2/session-organization', { body: createSectionSnapshotResponseFixture({ folderId: 'folder-a', name: 'Folder A' }) });
+        home.answer(serverId, folderAssignmentPath, { body: { results: ['s2', 's1'].map(sessionId =>
+            ({ sessionId, ok: true, result: { sessionId, folderId: 'folder-a' } })) } });
+        const drops: Promise<boolean>[] = [];
+        const input = buildInteractionsInput({ listItems: items, sessionSections: [section],
+            selectedSessions: [session('s1'), session('s2')], onKeyboardDrop: drop => { drops.push(drop.applied); } });
+        const hook = await renderMutableInteractions(input);
+        const sourceRowId = treeRowId.session(serverId, 's2');
+        const press = (key: string) => act(async () => {
+            hook.getCurrent().stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'Two', key });
+        });
+        const admission = () => hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission;
+        const placed = document.createElement('div');
+        placed.append(document.createElement('button'));
+        document.body.append(placed);
+        try {
+            await press(' ');
+            const effect = () => { const current = admission(); return current?.status === 'allowed' ? current.effect : null; };
+            let steps = 0;
+            for (; steps < items.length && effect()?.actionId !== 'session.folder.set'; steps += 1) await press('ArrowUp');
+            expect(effect()).toMatchObject({ input: { sessionIds: ['s2', 's1'], folderId: 'folder-a' } });
+            await press('Escape');
+
+            // The same place, now with a Session of another Home in the selection: nothing is filed, and it says why.
+            const pickUpAgain = async (selectedSessions: UseSessionListRowInteractionsInput['selectedSessions']) => {
+                await hook.rerender({ ...input, selectedSessions });
+                await press(' ');
+                for (let step = 0; step < steps; step += 1) await press('ArrowUp');
+            };
+            await pickUpAgain([session('s1'), session('s2'), elsewhere]);
+            expect(admission()).toMatchObject({ status: 'refused', reason: { code: 'scope-mismatch' } });
+            await press('Enter');
+            expect(folderAssignmentRequests()).toEqual([]);
+
+            await pickUpAgain([session('s1'), session('s2')]);
+            await act(async () => {
+                hook.getCurrent().stagedMove.handleRowKey({ sessionKey: sourceRowId, label: 'Two', key: 'Enter' });
+                // The row is drawn again under its folder; the old element, and the focus on it, are gone.
+                platform.os = 'web';
+                hook.getCurrent().registerTreeRowBounds(sourceRowId, placed);
+                platform.os = 'ios';
+            });
+            expect(document.activeElement).toBe(placed.firstElementChild);
+            await act(async () => { expect(await drops[0]).toBe(true); });
+            expect(folderAssignmentRequests()).toEqual([expect.objectContaining({
+                input: { sessionIds: ['s2', 's1'], op: { kind: 'folder', request: { folderId: 'folder-a' } } } })]);
+        } finally {
+            placed.remove();
+            await hook.unmount();
+        }
+    });
+
     it('does not start a folder mutation for a row whose exact Home disables folders', async () => {
         home.requests.length = 0;
         const folderItems: SessionListIndexItem[] = [

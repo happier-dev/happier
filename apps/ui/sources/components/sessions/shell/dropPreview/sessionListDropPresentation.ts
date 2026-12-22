@@ -21,9 +21,10 @@ export type SessionListDropTargetPreview =
     | Readonly<{ kind: 'space-membership'; spaceName: string; operation: SessionSpaceMembershipSetInputV1['operation'] }>
     | Readonly<{ kind: 'put-under'; leadName: string }>
     | Readonly<{ kind: 'reorder'; edge: 'above' | 'below'; siblingName: string }>
-    | Readonly<{ kind: 'folder'; folderName: string }>
+    /** `sessions`: how many Sessions the drop files; a carried folder files none, so nothing "keeps running". */
+    | Readonly<{ kind: 'folder'; folderName: string; sessions?: number }>
     /** A section member dropped back on its own project: it leaves the section, nothing else changes. */
-    | Readonly<{ kind: 'project' }>
+    | Readonly<{ kind: 'project'; sessions?: number }>
     | Readonly<{ kind: 'top-level' }>;
 
 export function describeSessionListDropPreview(target: SessionListDropTargetPreview): EntityDropPreviewV1 {
@@ -53,19 +54,23 @@ export function describeSessionListDropPreview(target: SessionListDropTargetPrev
                 target: target.siblingName,
                 consequence: t('entityDragDrop.preview.orderDetail'),
             };
-        case 'folder':
+        case 'folder': {
+            const sessions = target.sessions ?? 1;
             return {
                 glyph: 'folder',
                 verb: t('entityDragDrop.preview.moveToFolder', { folder: target.folderName }),
                 target: target.folderName,
-                consequence: t('entityDragDrop.preview.folderDetail'),
+                ...(sessions > 0 ? { consequence: sessions > 1
+                    ? t('sessionsList.selectionA11ySelectedCount', { count: sessions }) : t('entityDragDrop.preview.folderDetail') } : {}),
             };
+        }
         case 'project':
             return {
                 glyph: 'folder',
                 verb: t('sessionsList.moveToWorkspaceRoot'),
                 target: t('sessionsList.moveToWorkspaceRoot'),
-                consequence: t('entityDragDrop.preview.leaveSectionDetail'),
+                consequence: (target.sessions ?? 1) > 1
+                    ? t('sessionsList.selectionA11ySelectedCount', { count: target.sessions! }) : t('entityDragDrop.preview.leaveSectionDetail'),
             };
         case 'top-level':
             return {
@@ -82,9 +87,11 @@ export function describeSessionListPlacementPreview(placement: SessionListDropPl
     rowName: (row: SessionListTreeRowMetadata) => string): EntityDropPreviewV1 {
     if (placement.kind === 'put-under') return describeSessionListDropPreview({ kind: 'put-under', leadName: rowName(placement.lead) });
     if (placement.kind === 'membership' && placement.folder) {
-        return describeSessionListDropPreview({ kind: 'folder', folderName: rowName(placement.folder) });
+        return describeSessionListDropPreview({ kind: 'folder', folderName: rowName(placement.folder), sessions: placement.sessionIds.length });
     }
-    if (placement.kind === 'membership' && placement.source.kind === 'session') return describeSessionListDropPreview({ kind: 'project' });
+    if (placement.kind === 'membership' && placement.source.kind === 'session') {
+        return describeSessionListDropPreview({ kind: 'project', sessions: placement.sessionIds.length });
+    }
     if (placement.kind === 'order' && placement.sibling) {
         return describeSessionListDropPreview({ kind: 'reorder', edge: placement.edge, siblingName: rowName(placement.sibling) });
     }

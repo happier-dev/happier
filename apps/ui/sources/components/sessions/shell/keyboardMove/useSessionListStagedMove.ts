@@ -1,4 +1,5 @@
 import { resolveHappierStagedMoveKey } from '@happier-dev/plugin-ui/presentation';
+import type { EntityDropEffectV1 } from '@happier-dev/protocol/plugins/ui';
 import * as React from 'react';
 import { I18nManager } from 'react-native';
 
@@ -32,6 +33,15 @@ export type SessionListStagedMoveView = Readonly<{
     step: number;
 }>;
 
+export type SessionListStagedDrop = Readonly<{
+    sourceRowId: string;
+    label: string;
+    /** What the owner admitted, in the words the dock showed. */
+    effect: EntityDropEffectV1;
+    /** Whether the owner applied it. */
+    applied: Promise<boolean>;
+}>;
+
 export type SessionListStagedMoveController = Readonly<{
     view: SessionListStagedMoveView;
     /** Row key handler: returns true when the key belonged to the staged move. */
@@ -52,6 +62,8 @@ export function useSessionListStagedMove(input: Readonly<{
     foldersFeatureEnabled: boolean;
     beginCarry: (snapshot: SessionListDragSnapshot, mode: 'pointer' | 'keyboard') => SessionListCarry | null;
     runtime: EntityDragDropRuntime;
+    /** Enter released the row: the list keeps focus on it and says where it went. */
+    onDrop?: (drop: SessionListStagedDrop) => void;
 }>): SessionListStagedMoveController {
     const stagedRef = React.useRef<Staged | null>(null);
     const [view, setView] = React.useState<SessionListStagedMoveView>(IDLE_VIEW);
@@ -129,8 +141,12 @@ export function useSessionListStagedMove(input: Readonly<{
             return true;
         }
         if (intent === 'drop') {
-            staged.carry.end(true, null);
+            const { admission } = inputRef.current.runtime.getSnapshot();
+            const applied = staged.carry.end(true, null).then(outcome => outcome?.status === 'applied');
             finish();
+            if (admission?.status === 'allowed') {
+                inputRef.current.onDrop?.({ sourceRowId: staged.snapshot.source.sourceRowId, label: staged.label, effect: admission.effect, applied });
+            }
             return true;
         }
         staged.state = stepSessionListStagedMove({ tree: staged.tree, source: staged.source, state: staged.state, intent });

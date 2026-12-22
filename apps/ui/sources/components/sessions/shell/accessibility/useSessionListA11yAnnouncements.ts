@@ -1,3 +1,4 @@
+import type { EntityDropEffectV1 } from '@happier-dev/protocol/plugins/ui';
 import * as React from 'react';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -26,6 +27,8 @@ export type UseSessionListA11yAnnouncementsResult = Readonly<{
         committed: Promise<boolean>,
         announcement: SessionListA11yDropAnnouncement,
     ) => Promise<void>;
+    /** A keyboard move that was applied: the row and where it went, from the effect the dock previewed. */
+    announceStagedDropAfterCommit: (committed: Promise<boolean>, drop: SessionListA11yAnnouncementSubject & Readonly<{ effect: EntityDropEffectV1 }>) => Promise<void>;
     announceSelectionCount: (announcement: Readonly<{ count: number }>) => void;
 }>;
 
@@ -116,6 +119,16 @@ export function useSessionListA11yAnnouncements(): UseSessionListA11yAnnouncemen
         announceAccessibilityMessage(formatDropAnnouncement(drop));
     }, []);
 
+    const announceStagedDropAfterCommit = React.useCallback(async (
+        committed: Promise<boolean>,
+        { label, effect }: SessionListA11yAnnouncementSubject & Readonly<{ effect: EntityDropEffectV1 }>,
+    ) => {
+        if (!await committed) return;
+        const drop = { item: label, destination: effect.preview.target };
+        announceAccessibilityMessage(effect.actionId === 'session.organization.move' || effect.actionId === 'session.folders.reorder'
+            ? t('sessionsList.dragA11yDroppedReorder', drop) : t('sessionsList.dragA11yDroppedNest', drop));
+    }, []);
+
     const announceSelectionCount = React.useCallback((selection: Readonly<{ count: number }>) => {
         announceAccessibilityMessage(t('sessionsList.selectionA11ySelectedCount', { count: selection.count }));
     }, []);
@@ -125,6 +138,7 @@ export function useSessionListA11yAnnouncements(): UseSessionListA11yAnnouncemen
         announceCancelled,
         announceDropResult,
         announceDropResultAfterCommit,
+        announceStagedDropAfterCommit,
         announceSelectionCount,
-    }), [announceCancelled, announceDropResult, announceDropResultAfterCommit, announcePickedUp, announceSelectionCount]);
+    }), [announceCancelled, announceDropResult, announceDropResultAfterCommit, announcePickedUp, announceSelectionCount, announceStagedDropAfterCommit]);
 }

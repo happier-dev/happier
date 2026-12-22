@@ -1452,7 +1452,24 @@ export function useSessionListViewStateFromPaneState(
     }) => {
         void virtualizedListRef.current?.scrollToIndex(params);
     }, []);
+    const selectedSessionListItems = React.useMemo(() => {
+        if (!sessionListSelectionSnapshot.isSelectionMode || sessionListSelectionSnapshot.selectedKeys.size === 0) {
+            return [] as Array<Extract<SessionListIndexItem, { type: 'session' }>>;
+        }
+        return renderModels.selectionScopeListItems.filter((item): item is Extract<SessionListIndexItem, { type: 'session' }> => (
+            item.type === 'session'
+            && sessionListSelectionSnapshot.selectedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts))
+        ));
+    }, [
+        renderModels.selectionScopeListItems,
+        sessionListSelectionSnapshot.isSelectionMode,
+        sessionListSelectionSnapshot.selectedKeys,
+    ]);
     const rowInteractions = useSessionListRowInteractions({
+        selectedSessions: selectedSessionListItems,
+        onKeyboardDrop: ({ label, effect, applied }) => {
+            void sessionListA11y.announceStagedDropAfterCommit(applied, { label, effect });
+        },
         presentationScopeKey: JSON.stringify([
             filterController.retentionScopeKey,
             filterController.viewContextKey,
@@ -1623,19 +1640,6 @@ export function useSessionListViewStateFromPaneState(
         surfaceOwnership.dataActive,
         sessionRowLayout,
         sessionRowDetails.latestMessage,
-    ]);
-    const selectedSessionListItems = React.useMemo(() => {
-        if (!sessionListSelectionSnapshot.isSelectionMode || sessionListSelectionSnapshot.selectedKeys.size === 0) {
-            return [] as Array<Extract<SessionListIndexItem, { type: 'session' }>>;
-        }
-        return renderModels.selectionScopeListItems.filter((item): item is Extract<SessionListIndexItem, { type: 'session' }> => (
-            item.type === 'session'
-            && sessionListSelectionSnapshot.selectedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId, item.keyParts))
-        ));
-    }, [
-        renderModels.selectionScopeListItems,
-        sessionListSelectionSnapshot.isSelectionMode,
-        sessionListSelectionSnapshot.selectedKeys,
     ]);
     const selectedRowRenderableByKey = useSessionListRowRenderablesForItems(selectedSessionListItems);
     const sessionListSelectionTargetsByKey = React.useMemo(() => {

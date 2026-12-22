@@ -50,7 +50,9 @@ import {
     type SessionListKeyboardMoveDirection,
 } from './move-sheet/buildSessionListKeyboardMoveResult';
 import { setTagsForSession } from './sessionTagUtils';
-import { useSessionListStagedMove } from './keyboardMove/useSessionListStagedMove';
+import { useSessionListStagedMove, type SessionListStagedDrop } from './keyboardMove/useSessionListStagedMove';
+import type { SessionListSessionItem } from './drag/resolveSessionListEntityDrop';
+import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
 import { useSessionListEntityDragDrop, type SessionListBaseCommitContext, type SessionListCarry } from './useSessionListEntityDragDrop';
 import type {
     UseSessionInlineDragCancelEvent,
@@ -85,6 +87,10 @@ type SessionFolderAssignableSessionItem = Readonly<{
 
 export type UseSessionListRowInteractionsInput = Readonly<{
     presentationScopeKey?: string;
+    /** The rows selected now: dragging one of them files them all. */
+    selectedSessions?: readonly SessionListSessionItem[];
+    /** A keyboard move was released: the list says where the row went. */
+    onKeyboardDrop?: (drop: SessionListStagedDrop) => void;
     folderActionsEnabled: boolean;
     isFolderActionsEnabledForServerId: (serverId: string | null | undefined) => boolean;
     sessionSections: readonly SessionSection[];
@@ -125,6 +131,8 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const activeDragSnapshotRef = React.useRef<SessionListDragSnapshot | null>(null);
     const geometryRefreshRef = React.useRef<DragGeometryRefresh | null>(null);
     const keyboardScrollTargetRef = React.useRef<string | null>(null);
+    /** The row a keyboard drop just moved: drawn again in its new group, it takes back the focus its old element held. */
+    const droppedRowIdRef = React.useRef<string | null>(null);
     // Mounted geometry changes (virtualized rows arriving, scroll, resize) re-select the place under a carry.
     const entityDragRuntime = useEntityDragDropRuntime();
     const attachTreeDrop = useEntityDropDomBinding(entityDragRuntime);
@@ -214,6 +222,8 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     setSessionWorkspaceOrderV1Ref.current = input.setSessionWorkspaceOrderV1;
     const pinnedKeySetRef = React.useRef(input.pinnedKeySet);
     pinnedKeySetRef.current = input.pinnedKeySet;
+    const selectedSessionsRef = React.useRef(input.selectedSessions);
+    selectedSessionsRef.current = input.selectedSessions;
     const sessionTagsRef = React.useRef(input.sessionTags);
     sessionTagsRef.current = input.sessionTags;
     const setSessionPinForKeyRef = React.useRef(input.setSessionPinForKey);
@@ -314,6 +324,8 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     const registerTreeRowBounds = React.useCallback<RegisterSessionListTreeRowBounds>((rowId, ref) => {
         if (ref) {
             measuredRowRefsRef.current.set(rowId, ref);
+            if (rowId === droppedRowIdRef.current && Platform.OS === 'web' && ref instanceof HTMLElement
+                && ref.ownerDocument.activeElement === ref.ownerDocument.body) focusFirstEntryWithin(ref);
         } else {
             measuredRowRefsRef.current.delete(rowId);
         }
@@ -462,6 +474,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         presentationScopeKey: JSON.stringify([input.presentationScopeKey ?? null, input.sessionListLayoutV1]),
         resolvePointerGeometry,
         getCommitContext: buildBaseCommitContext,
+        getSelectedSessions: () => selectedSessionsRef.current ?? [],
         getListBounds: () => viewportBoundsRef.current,
         getSourceBounds: rowId => {
             const row = dropGeometryRegistry.getContentGeometry().rows.find(candidate => candidate.id === rowId);
@@ -526,6 +539,13 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             return carry;
         },
         runtime: entityDragRuntime,
+        onDrop: drop => {
+            droppedRowIdRef.current = drop.sourceRowId;
+            void drop.applied.finally(() => {
+                if (droppedRowIdRef.current === drop.sourceRowId) droppedRowIdRef.current = null;
+            });
+            input.onKeyboardDrop?.(drop);
+        },
     });
 
     /**

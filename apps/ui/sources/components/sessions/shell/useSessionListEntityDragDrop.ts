@@ -43,7 +43,7 @@ import { resolveSessionListDragTree, type CommitSessionListDragIntentContext } f
 import type { SessionListDragIntent, SessionListDragSnapshot, SessionListFolderAssignmentDestination, SessionListSpaceMembershipDestination } from './drag/_types';
 import { listSessionListEntityDropDestinations, readSessionListFolderAssignmentDestination, resolveSessionListFolderAssignmentDrop,
     readSessionListSpaceMembershipDestination, resolveSessionListSpaceMembershipDrop, resolveSessionListEntityDrop,
-    type SessionListDropPlacement } from './drag/resolveSessionListEntityDrop';
+    type SessionListDropPlacement, type SessionListSessionItem } from './drag/resolveSessionListEntityDrop';
 import {
     createSessionListOrganizationActionAdapter,
     registerMountedSessionListOrganizationAction,
@@ -81,6 +81,8 @@ export type UseSessionListEntityDragDropInput = Readonly<{
     /** The list's pointer geometry strategy (tree thirds, container zones) for the current snapshot. */
     resolvePointerGeometry: (pointer: WindowPointer | null) => UseSessionInlineDragResolvedDrop;
     getCommitContext: (mutationScope?: SessionOrganizationMutationScope) => SessionListBaseCommitContext;
+    /** The rows selected now; a carry that starts on one of them takes the whole selection. */
+    getSelectedSessions?: () => readonly SessionListSessionItem[];
     getListBounds: () => WindowBounds | null;
     getSourceBounds?: (rowId: string) => WindowBounds | null;
     resolveKeyboardGeometry?: (visual: TreeInstructionVisual) => TreeDropVisualGeometry;
@@ -95,11 +97,13 @@ export type SessionListCarry = Readonly<{
     move: (pointer: WindowPointer | null) => TreeDropVisualGeometry;
     /** Keyboard/chooser: stage a semantic destination (the same intent pointer geometry produces). */
     choose: (destination: SessionListDragIntent | SessionListFolderAssignmentDestination | SessionListSpaceMembershipDestination) => void;
-    end: (success: boolean, pointer: WindowPointer | null) => Promise<void>;
+    /** Settles with the drop's outcome, or `null` when nothing was released. */
+    end: (success: boolean, pointer: WindowPointer | null) => Promise<EntityDropOutcomeV1 | null>;
     cancel: () => void;
 }>;
 
 const NO_GEOMETRY: TreeDropVisualGeometry = Object.freeze({ kind: 'none' });
+const NO_SESSIONS: readonly SessionListSessionItem[] = Object.freeze([]);
 const ACCEPTED_KINDS = Object.freeze(['session', 'session-folder', 'session-workspace'] as const);
 
 function sessionsRecord(serverId: string | null): Readonly<Record<string, SessionRelationRecord>> {
@@ -209,6 +213,8 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
     const pointerVisualRef = React.useRef<TreeDropVisualGeometry>(NO_GEOMETRY);
     /** The topology the current carry started from (pointer or keyboard). */
     const carriedSnapshotRef = React.useRef<SessionListDragSnapshot | null>(null);
+    /** The selection the current carry took with it; a row menu's one-row move never sets it. */
+    const carriedSessionsRef = React.useRef<readonly SessionListSessionItem[]>(NO_SESSIONS);
     const sourceRef = React.useRef<Readonly<{ sourceId: string; scope: EntityDragScopeV1; dispose: () => void }> | null>(null);
     // The invocation supplies its captured credential lifetime, never the focused Home.
     const { executeCaptured: executeMountedAction } = useMountedActionExecution(null);
@@ -298,6 +304,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             item: context.item,
             intent,
             context: commitContext,
+            carriedSessions: carriedSessionsRef.current,
             preview: (placement, admitted) => {
                 destinationKey = admitted.destinationKey;
                 if (context.input === 'keyboard') {
@@ -422,6 +429,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             abort.abort();
             if (carriedSnapshotRef.current === snapshot) {
                 carriedSnapshotRef.current = null;
+                carriedSessionsRef.current = NO_SESSIONS;
                 factsRef.current?.dispose();
                 factsRef.current = null;
                 pointerVisualRef.current = NO_GEOMETRY;
@@ -462,6 +470,10 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
     const beginCarry = React.useCallback((snapshot: SessionListDragSnapshot, mode: 'pointer' | 'keyboard'): SessionListCarry | null => {
         const source = prepareSource(snapshot);
         if (!source) return null;
+        const { serverId, sessionId } = snapshot.source.treeSource.metadata;
+        const selected = inputRef.current.getSelectedSessions?.() ?? NO_SESSIONS;
+        carriedSessionsRef.current = selected.some(row => row.serverId === serverId && row.sessionId === sessionId)
+            ? selected : NO_SESSIONS;
         const carry = runtime.begin(source.sourceId, mode);
         if (!carry) { source.dispose(); return null; }
         const adapter = createEntityDragGestureAdapter(carry);
@@ -484,8 +496,9 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             end: async (success, pointer) => {
                 inputRef.current.onKeyboardGeometry?.(NO_GEOMETRY);
                 // A late refusal or an unknown result stays on the source row's line (lab ST4), not in an alert.
-                await adapter.end(success, pointer);
+                const outcome = await adapter.end(success, pointer);
                 source.dispose();
+                return outcome;
             },
             cancel: () => adapter.cancel(),
         };
