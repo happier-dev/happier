@@ -1962,6 +1962,10 @@ export class ApiClient {
           // Do not retry: this indicates a credentials/key mismatch, not a transient network failure.
           throw new MachineContentPublicKeyMismatchError(opts.machineId, reason);
         }
+        // An older Home cannot store what this version registers.
+        if (body?.error === 'invalid-params' && reason === 'machine_storage_mode_mismatch') {
+          throw createHttpStatusError(400, 'This Home does not support this operation. Update it and try again.', reason);
+        }
       }
 
       if (shouldTreatGetOrCreateMachineErrorAsOffline(error, { url: machinesUrl })) {

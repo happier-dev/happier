@@ -23,7 +23,7 @@ import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
 
-import { createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createHttpStatusError, isAuthenticationStatus, readHomeRefusalCode, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
@@ -380,7 +380,9 @@ async function issueExistingAccountRecoveryChallenge(input: Readonly<{
     serverApiUrl: input.captured.serverApiUrl,
     ...(input.signal ? { signal: input.signal } : {}),
   });
-  if (issued.status < 200 || issued.status >= 300) throw new NativeEmailCommandError('authentication_failed');
+  // A Home released before this route answers 404 without a typed refusal.
+  if (issued.status === 404 && !readServerRefusalCode(issued.data)) throw new NativeEmailCommandError('unsupported');
+  if (issued.status < 200 || issued.status >= 300) throwNativeResponseFailure(issued.data, 'challenge_unavailable', issued.status);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
   assertStillCaptured(input.captured);
   return challenge;
@@ -1310,7 +1312,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       || error instanceof CliAccountModeDowngradeUnverifiedError || error instanceof ServerProfileIdentityMismatchError
-      || isMachineSignInRePairRequiredError(error)
+      || isMachineSignInRePairRequiredError(error) || readHomeRefusalCode(error) === 'machine_storage_mode_mismatch'
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand
