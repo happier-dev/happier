@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
 import type { Page } from '@playwright/test';
 
 import { DatabaseWorktreeTargetV1Schema, type DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -14,13 +12,10 @@ import { OpenProjectResultV1Schema, type OpenProjectInputV1 } from '@happier-dev
 import { buildPluginAppPageRoutePath } from '../../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath';
 import { encodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views';
-import { EXTENDED_DB_OWNER_LABEL, extendedDbOwnerToken } from '../../../scripts/extended-db-docker.ownership.mjs';
-import { parseDockerPortLine, sanitizeDockerEnv } from '../../../scripts/extended-db-docker.plan.mjs';
+import { startDatabaseWorkbenchMysql } from '../process/databaseWorkbenchMysql';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres';
-import { waitFor } from '../timing';
 import { assertHistoryMarker, replayWorkbenchHistory } from './databaseWorkbenchHistoryReplay';
 
-const run = promisify(execFile);
 const standalonePrimarySql = 'SELECT label FROM invoices WHERE id = 1';
 const standaloneDraftSql = 'SELECT label FROM invoices WHERE id = 2';
 
@@ -57,29 +52,11 @@ export async function replayHistory(fixture: {
             await writeFile(join(workspace, '.env.local'), `${variable}=${postgres.selectedDatabaseUrl}\n`, { mode: 0o600 });
             source = { kind: 'env_file', path: '.env.local', variable };
         } else {
-            const password = randomBytes(18).toString('hex');
-            const container = `dbw-history-${key}`;
-            const envFile = join(testDir, 'mysql.env');
-            await writeFile(envFile, `MYSQL_USER=dbw\nMYSQL_DATABASE=dbwqa\nMYSQL_PASSWORD=${password}\nMYSQL_ROOT_PASSWORD=${randomBytes(18).toString('hex')}\n`, { mode: 0o600 });
-            const dockerEnv = sanitizeDockerEnv(process.env);
-            const docker = (args: string[]) => run('docker', args, { env: dockerEnv });
-            const { stdout: started } = await docker(['run', '--pull=never', '--rm', '--memory=1g', '--cpus=2', '-d', '--name', container,
-                '--label', `${EXTENDED_DB_OWNER_LABEL}=${extendedDbOwnerToken()}`,
-                '--env-file', envFile, '-p', '127.0.0.1::3306', 'mysql:8.4']);
-            const containerId = started.trim();
-            cleanup = () => docker(['stop', containerId]);
-            const mysql = (sql: string) => docker(['exec', containerId, 'sh', '-c',
-                'MYSQL_PWD="$MYSQL_PASSWORD" mysql -h127.0.0.1 -udbw dbwqa -Ns -e "$1"', 'mysql', sql]);
-            await waitFor(async () => {
-                await mysql('SELECT 1');
-                return true;
-            }, { context: 'disposable MySQL accepts logins', timeoutMs: 120_000, intervalMs: 250 });
-            await mysql(seed);
-            const { stdout } = await docker(['port', containerId, '3306/tcp']);
-            const { host, port } = parseDockerPortLine(stdout);
-            assert.equal(host, '127.0.0.1');
+            const mysql = await startDatabaseWorkbenchMysql(testDir, () => report('history-fixture-cleanup-failed', { engine }));
+            cleanup = mysql.stop;
+            await mysql.sql(seed);
             const variable = 'MYSQL_QA_URL';
-            await writeFile(join(workspace, '.env.local'), `${variable}=mysql://dbw:${password}@${host}:${port}/dbwqa\n`, { mode: 0o600 });
+            await writeFile(join(workspace, '.env.local'), `${variable}=${mysql.url}\n`, { mode: 0o600 });
             source = { kind: 'env_file', path: '.env.local', variable };
         }
         if (source.kind === 'env_file') {
