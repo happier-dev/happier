@@ -139,6 +139,10 @@ afterEach(async () => {
     await account.reset();
 });
 
+const [{ ReviewDetailHost }, { ReviewDetailView }] = await Promise.all([
+    import('@/components/reviews/detail/ReviewDetailHost'),
+    import('@/components/reviews/detail/ReviewDetailView'),
+]);
 const { SourceControlSettingsView } = await import('./SourceControlSettingsView');
 const { Item } = await import('@/components/ui/lists/Item');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
@@ -244,10 +248,6 @@ describe('SourceControlSettingsView', () => {
     });
 
     it('changes the open Review Host from the lowest score to the median through the mounted Settings control', async () => {
-        const [{ ReviewDetailHost }, { ReviewDetailView }] = await Promise.all([
-            import('@/components/reviews/detail/ReviewDetailHost'),
-            import('@/components/reviews/detail/ReviewDetailView'),
-        ]);
         const artifact: DecryptedArtifact = {
             id: 'quality-review', title: 'Quality Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId: 'quality-review', title: 'Quality Review' },
@@ -258,9 +258,13 @@ describe('SourceControlSettingsView', () => {
                 ] }] }),
             access: 'owner', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         };
+        await restoreViewAccount();
+        const addressedScope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!addressedScope) throw new Error('Expected the mounted Settings Account');
+        rpc.intercept(RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST, async () => ({ success: true, results: [], count: 0, bytes: 0 }));
         const screen = await renderView(<>
             <SourceControlSettingsView />
-            <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />
+            <ReviewDetailHost artifact={artifact} addressedScope={addressedScope} bodyState="ready" onRetry={() => {}} />
         </>);
         const readQuality = () => screen.tree.findByType(ReviewDetailView).props.quality;
         expect(readQuality()).toMatchObject({ aggregation: 'lowest', score: 1 });
