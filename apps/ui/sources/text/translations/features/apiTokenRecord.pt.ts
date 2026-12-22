@@ -7,7 +7,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "Perfil: {name}",
     openProfile: "Abrir perfil",
     canAnswer: "pode responder a pedidos de permissão",
-    readOnlyDetail: "O perfil integrado: todas as ações que só leem.",
+    readOnlyDetail: "O perfil integrado. Pode consultar, mas não seus arquivos, área de transferência, downloads ou tela. Não pode alterar nada.",
     everywhere: "Todas as sessões e máquinas",
     requests: "Pedidos de permissão",
     youAnswer: "Você responde",

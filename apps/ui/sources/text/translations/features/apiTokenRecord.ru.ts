@@ -7,7 +7,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "Профиль: {name}",
     openProfile: "Открыть профиль",
     canAnswer: "может отвечать на запросы разрешений",
-    readOnlyDetail: "Встроенный профиль: все действия, которые только читают.",
+    readOnlyDetail: "Встроенный профиль. Может искать сведения, но не ваши файлы, буфер обмена, загрузки или экран. Ничего не может менять.",
     everywhere: "Все сессии и машины",
     requests: "Запросы разрешений",
     youAnswer: "Отвечаете вы",

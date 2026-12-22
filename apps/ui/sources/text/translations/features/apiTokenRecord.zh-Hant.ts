@@ -7,7 +7,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     profileNamed: "設定檔：{name}",
     openProfile: "開啟設定檔",
     canAnswer: "可以回應權限要求",
-    readOnlyDetail: "內建設定檔：所有僅讀取的動作。",
+    readOnlyDetail: "內建設定檔：可以查詢資訊，但不能存取你的檔案、剪貼簿、下載內容或螢幕。不能變更任何內容。",
     everywhere: "所有工作階段和機器",
     requests: "權限要求",
     youAnswer: "由你回應",
