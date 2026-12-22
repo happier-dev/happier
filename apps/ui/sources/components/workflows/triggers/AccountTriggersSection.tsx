@@ -34,6 +34,7 @@ import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccount
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -521,11 +522,10 @@ function AccountTriggerPopover(props: Readonly<{
                 const expectedRevision = refusedWebhookWrite.current?.set.revision ?? set.revision;
                 const finish = (saved: WorkflowTriggerWriteResult) => {
                     const error = readWorkflowTriggerWebhookRefusal(saved);
-                    if (error) {
-                        refusedWebhookWrite.current = saved;
-                        throw error;
-                    }
-                    props.onWritten(saved.set);
+                    if (error) refusedWebhookWrite.current = saved;
+                    else props.onWritten(saved.set);
+                    publishWorkflowTriggerPostWriteFailure(saved);
+                    if (error) throw error;
                 };
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
@@ -565,9 +565,10 @@ function AccountTriggerPopover(props: Readonly<{
                 finish(saved);
             }}
             onDelete={async () => {
-                await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
+                const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
                     props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 props.onWritten();
+                publishWorkflowTriggerPostWriteFailure(receipt);
             }}
         />
     );
@@ -681,11 +682,10 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
     const finish = (saved: WorkflowTriggerWriteResult) => {
         const error = readWorkflowTriggerWebhookRefusal(saved);
-        if (error) {
-            refusedWebhookWrite.current = saved;
-            throw error;
-        }
-        fireAndForget(sync.refreshAutomations());
+        if (error) refusedWebhookWrite.current = saved;
+        else fireAndForget(sync.refreshAutomations());
+        publishWorkflowTriggerPostWriteFailure(saved);
+        if (error) throw error;
     };
     const canChooseProvisioning = () => props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web' && !cloud && project?.sessionPlacement?.kind === 'preset';
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;

@@ -24,10 +24,16 @@ import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/auto
 import {
     type AutomationTriggerDefinitionInput} from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildMcpEventContributionLocalId } from '../../../../../cli/src/mcp/events/projectMcpEventsToAutomationCatalog';
 import { createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import {
+    createWorkflowAutomationTriggerDetailFixture,
+    selectWorkflowAutomationDetailsFixture,
+    selectWorkflowAutomationListFixture,
+} from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -146,7 +152,7 @@ function listRows() {
         nextCursor: null,
     });
 }
-function installRow(id: string) {
+function installRow(id: string, mutationReceipt: Pick<AutomationDefinitionDetail, 'managedGithubRepositoryHookRemovalError'> = {}) {
     const path = `/v3/automations/${id}`;
     home.answer(serverId, `GET ${path}`, { select: () => ({ body: rows.find(row => row.id === id) }) });
     home.answer(serverId, `PUT ${path}`, { select: raw => {
@@ -173,12 +179,12 @@ function installRow(id: string) {
                     revision: trigger.revision + (value.trigger || value.enabled !== undefined ? 1 : 0) };
             }) });
         rows = rows.map(value => value.id === id ? row : value);
-        return { body: row };
+        return { body: { ...row, ...mutationReceipt } };
     } });
     home.answer(serverId, `DELETE ${path}`, { select: () => {
         const current = rows.find(row => row.id === id);
         rows = rows.filter(row => row.id !== id);
-        return { body: { ok: true, removedRevision: current?.templateVersion } };
+        return { body: { ok: true, removedRevision: current?.templateVersion, ...mutationReceipt } };
     } });
 }
 /** A Machine this Account fully controls; the Home adds the access class only for readers that ask for it. */
@@ -2748,6 +2754,68 @@ describe('Account Workflow Library and settings', () => {
             expect(screen.findByTestId('workflows-column-trigger-search-console-broker')).not.toBeNull();
         } finally {
             Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+    it.each(['turn off', 'remove'] as const)('shows the MCP unsubscribe warning after Account trigger %s is acknowledged', async operation => {
+        const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const warning = 'mcp_webhook_removal_unconfirmed';
+        const set = fixture();
+        const triggerId = AutomationTriggerIdSchema.parse('mcp-trigger');
+        const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' as const };
+        const eventRef = {
+            pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+            localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName),
+        };
+        const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+        const webhook = createWorkflowAutomationTriggerDetailFixture(set.automationId, {
+            triggerId,
+            trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId,
+                sourceContractVersion: 1, sourceConfig, filter: null, displayLabel: 'MCP issue opened',
+                maximumObservationAgeMs: null, observationTransport: {
+                    kind: 'durablePush', webhookEndpointId: `wh_ep_${'A'.repeat(22)}`,
+                    endpointMaterializationRef: { machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'events' },
+                    webhookRoutingSourceInstanceId: sourceInstanceId,
+                },
+            },
+        }, 1);
+        serve(WorkflowTriggerSetV1Schema.parse({ ...set, triggers: [webhook] }));
+        installRow(set.automationId, { managedGithubRepositoryHookRemovalError: warning });
+
+        try {
+            retirePresentationNotice();
+            const screen = await renderAccountScreen(<><AccountTriggersSection /><PresentationNoticeHost /></>);
+            const row = `workflows-column:trigger:${set.automationId}`;
+            const notice = 'current-session-presentation-notice';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+            expect(screen.findAllByTestId(notice)).toHaveLength(0);
+
+            if (operation === 'turn off') {
+                await act(async () => screen.findByTestId(`${row}-switch`)?.props.onValueChange(false));
+                await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-switch`)?.props.value).toBe(false));
+                expect(rows[0]?.triggers).toMatchObject([{ id: triggerId, enabled: false }]);
+            } else {
+                await screen.pressByTestIdAsync(row);
+                await screen.pressByTestIdAsync('workflows-column-trigger-popover-delete');
+                const approve = 'actions.confirmation-review.decision-approve';
+                await waitForHomeGovernance(() => expect(screen.findHostByTestId(approve)).not.toBeNull());
+                expect(screen.findAllByTestId(notice)).toHaveLength(0);
+                await screen.pressByTestIdAsync(approve);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(row)).toBeNull());
+                expect(rows).toEqual([]);
+            }
+
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId(notice)).toHaveLength(1));
+            const notices = readPresentationNotices();
+            expect(notices).toEqual([expect.objectContaining({ code: warning, severity: 'warning' })]);
+            const noticeMessage = notices[0]!.message;
+            expect(screen.getTextContent()).toContain(noticeMessage);
+            const { getTranslationValue } = await vi.importActual<typeof import('@/text/i18n')>('@/text/i18n');
+            const englishMessage = getTranslationValue(noticeMessage, 'en') ?? noticeMessage;
+            expect(englishMessage).toEqual(expect.stringMatching(/\brevok\w*\b/i));
+            expect(englishMessage).toEqual(expect.stringMatching(/\bMCP provider\b/i));
+        } finally {
+            await act(async () => retirePresentationNotice());
         }
     });
     it('shows a saved Cloud Data View schedule and removes its whole Automation after confirmation', async () => {

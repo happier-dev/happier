@@ -43,7 +43,7 @@ import { deriveWorkflowDestinationsV1, resolveWorkflowDestinationsV1 } from '../
 import { resolveWorkflowDefinitionRefV1, resolveWorkflowPluginSourceV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
-import { createActionExecuteFailureError, isActionExecuteFailure } from '../actionExecutionResult.js';
+import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { workflowStoredContentReadErrorCodeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { admitAgentStartV1 } from '../../account/settings/admitAgentStartV1.js';
@@ -155,7 +155,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   /** Host-specific Account admission, in addition to the canonical Agent policy below. */
   assertDefinitionWriteAllowed?: (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => void | Promise<void>;
   resolveMaterializer?: (target: Readonly<{ machineId: string; directory: string; signal?: AbortSignal }>) => Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
-  removeWorkflowTriggers?: (definitionId: string, caller?: DefinitionCaller) => Promise<void>;
+  removeWorkflowTriggers?: (definitionId: string, caller?: DefinitionCaller) => Promise<ActionExecuteFailure | undefined>;
   saveWorkflowSchedule?: ReturnType<typeof createWorkflowTriggerActions>['saveWorkflowSchedule'];
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
   readWorkflowTriggerSummaries?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowSummaries'];
@@ -669,14 +669,14 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const copy = copyIdentity ? await params.artifactStore.read(copyIdentity.artifactId, options) : null;
       if (copy && (copy.access !== 'owner' || copy.ownerAccountId !== artifact.ownerAccountId
           || !isWorkflowPublicationHeaderV1(copy.header))) workflowPublicLinkCopyUnavailable();
-      await params.removeWorkflowTriggers?.(definitionId, caller);
+      const postWriteFailure = await params.removeWorkflowTriggers?.(definitionId, caller);
       if (copy) {
         const removed = await params.artifactStore.delete(copy.artifactId, options);
         if (!removed.ok && removed.errorCode !== 'not_found') throw Object.assign(new Error(removed.error), { code: removed.errorCode });
       }
       const result = await params.artifactStore.delete(definitionId, { ...options, expectedRevision });
       if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
-      return { deleted: true as const, definitionId };
+      return { deleted: true as const, definitionId, ...(postWriteFailure ? { postWriteFailure } : {}) };
     },
   };
 }

@@ -1042,6 +1042,52 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         }
     });
 
+    it.each(["malformed expiry", "unreadable metadata"] as const)(
+        "retires a saved SEP-3415 route and reports unconfirmed provider cleanup for %s",
+        async (storedGrant) => {
+            const fixture = await seedOfflineAutomationTriggerFixture();
+            const refreshBefore = new Date(Date.now() + 60_000).toISOString();
+            const sub = await setupSep3415WebhookSubscriptionV1({
+                accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: 1,
+                serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+                subscribe: async () => ({ subscription: { id: "retained-grant", refreshBefore }, requiresMachineOnlySecret: false }),
+            });
+            const where = { id: sub.endpointId };
+            const { providerRepositoryHookId, routeId, routingPolicy } = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where });
+            expect(providerRepositoryHookId).toBe(sub.subscriptionId);
+            if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
+                throw new Error("Expected persisted webhook routing policy");
+            }
+            const grant = routingPolicy.sep3415Subscription;
+            if (!grant || typeof grant !== "object" || Array.isArray(grant)) throw new Error("Expected persisted SEP-3415 grant");
+            expect(grant.expiresAt).toBe(refreshBefore);
+            await db.pluginWebhookEndpoint.update({
+                where,
+                data: { routingPolicy: { ...routingPolicy, sep3415Subscription: storedGrant === "malformed expiry"
+                    ? { ...grant, expiresAt: "not-an-expiry" } : "unreadable-grant" } },
+            });
+
+            const forward = vi.fn(async () => { throw new Error("Unexpected Machine cleanup"); });
+            await withAuthenticatedTestApp(app => {
+                app.decorate("forwardManagedPluginWebhookToMachine", forward);
+                registerAutomationV3Routes(app);
+            }, async app => {
+                const deleted = await app.inject({
+                    method: "DELETE", url: `/v3/automations/${fixture.automation.id}/triggers`,
+                    headers: { "x-test-user-id": fixture.account.id },
+                    payload: { triggerId: fixture.triggerId, expectedRevision: 1 },
+                });
+                expect(deleted.statusCode, deleted.body).toBe(200);
+                expect(deleted.json().triggers).toEqual([]);
+                expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where }))
+                    .toMatchObject({ enabled: false, revokedAt: expect.any(Date) });
+                expect(await resolveActivePluginWebhookEndpointV1({ routeId, routingKind: "accountEndpoint" })).toBeNull();
+                expect(forward).not.toHaveBeenCalled();
+                expect(deleted.json().managedGithubRepositoryHookRemovalError).toBe("mcp_webhook_removal_unconfirmed");
+            });
+        },
+    );
+
     it("keeps the refreshed expiry when a previously started Home sweep finishes after Machine reconnect", async () => {
         const home = await seedOfflineAutomationTriggerFixture();
         const machine = await seedOfflineAutomationTriggerFixture();

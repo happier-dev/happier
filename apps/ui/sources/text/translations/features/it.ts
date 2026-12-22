@@ -23024,6 +23024,7 @@ const it: WorkflowTriggersCopy = {
         title: "Automazioni",
         info: 'Ciò che parte da questa sessione e ciò che vi scrive.',
         saveFailed: 'Impossibile salvare questo trigger. Le tue modifiche sono ancora qui.',
+        mcpWebhookRemovalUnconfirmed: 'Non è stato possibile confermare la rimozione del webhook MCP. La sottoscrizione precedente potrebbe essere ancora attiva. Revocala presso il provider MCP.',
         machineInfo: "Cosa parte da questa macchina e i workflow che vi girano.",
         machineEmpty: 'Esegui qui un workflow secondo una pianificazione o quando succede qualcosa.',
         alsoRunsHere: "Gira anche qui",

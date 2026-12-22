@@ -1,5 +1,6 @@
 import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from '../../automations/automationPluginSubjectV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
+import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../mcp/protocol2026V1.js';
 import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import type {
   AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationCloudGrowthTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationExecutionDefinitionCreateRequestSchema, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
@@ -82,7 +83,7 @@ import { hasPresentUserActionConsentV1 } from '../decisionAuthority.js';
 import type { ManagedMachineV1 } from '../../machines/managed/managedMachineV1.js';
 import { readMachineRequestReachabilityFailureCodeV1, type MachineRequestReachabilityFailureCodeV1 } from '../../machines/machineReachabilityV1.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
-import { parseActionExecuteFailure, projectActionExecuteFailure } from '../actionExecutionResult.js';
+import { parseActionExecuteFailure, projectActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { normalizeWorkflowActionThrownError, parseWorkflowActionInput } from './workflowAccountActions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
@@ -302,7 +303,7 @@ export interface WorkflowTriggerActions {
   add: (raw: WorkflowTriggerAddRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
   update: (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => Promise<WorkflowTriggerWriteResult>;
   remove: (raw: WorkflowTriggerRemoveRequestV1, caller?: Caller) => Promise<ReturnType<typeof WorkflowTriggerRemoveResultV1Schema.parse>>;
-  removeForWorkflow: (workflow: string, caller?: Caller) => Promise<void>;
+  removeForWorkflow: (workflow: string, caller?: Caller) => Promise<ActionExecuteFailure | undefined>;
   prepareSessionInitialTriggers: (input: Readonly<{
     initialTriggers: readonly SessionInitialTriggerV1[]; project: WorkflowProjectTargetV1; preparedFinalSessionId: string; caller?: Caller;
   }>) => Promise<SessionInitialTriggerAdmissionV1[]>;
@@ -398,8 +399,10 @@ function unresolvedWriteReceipt(cause: unknown): never {
 }
 const PR_BINDING_FAILURE_PHASE = 'workflow.trigger.pr_binding';
 
-function withPostWriteFailure<T extends object>(receipt: T, cause: unknown, phase: string) {
-  const { automationNotices, ...failure } = parseActionExecuteFailure(cause)
+function withPostWriteFailure<T extends object>(receipt: T & { postWriteFailure?: ActionExecuteFailure }, cause: unknown, phase: string) {
+  const previous = receipt.postWriteFailure;
+  const { automationNotices, ...failure } = (previous?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED ? previous : undefined)
+    ?? parseActionExecuteFailure(cause)
     ?? (phase === PR_BINDING_FAILURE_PHASE
       ? projectPrBindingThrownError(cause)
       : normalizeWorkflowActionThrownError(cause, undefined, false, phase));
@@ -408,6 +411,21 @@ function withPostWriteFailure<T extends object>(receipt: T, cause: unknown, phas
     postWriteFailure: { ...failure, ...(automationNotices && { automationNotices: [...automationNotices] }) },
   };
 }
+
+function readManagedSep3415RemovalWarning(code: string | undefined) {
+  if (code !== MCP_WEBHOOK_REMOVAL_UNCONFIRMED) return undefined;
+  return {
+    ok: false,
+    errorCode: code,
+    error: 'Revoke the webhook subscription at the MCP provider to finish cleanup.',
+  } satisfies ActionExecuteFailure;
+}
+
+function withManagedSep3415RemovalWarning<T extends object>(receipt: T, code: string | undefined) {
+  const postWriteFailure = readManagedSep3415RemovalWarning(code);
+  return postWriteFailure ? { ...receipt, postWriteFailure } : receipt;
+}
+
 function projectPrBindingThrownError(cause: unknown) {
   const failure = normalizeActionExecutorThrownError(cause, PR_BINDING_FAILURE_PHASE);
   if (failure.errorCode !== 'action_failed') return projectActionExecuteFailure({ ok: false, ...failure });
@@ -514,10 +532,14 @@ export async function removeWorkflowTriggersForDefinition(
   automations: Pick<WorkflowTriggerAutomationOperations, 'list' | 'delete'>,
   workflow: string,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<ActionExecuteFailure | undefined> {
+  let postWriteFailure: ActionExecuteFailure | undefined;
   for (const row of await automationRows(automations.list, { workflowDefinitionId: workflow })) {
-    if (row.workflowDefinitionId === workflow) await automations.delete(row.id, row, signal);
+    if (row.workflowDefinitionId !== workflow) continue;
+    const deleted = await automations.delete(row.id, row, signal);
+    postWriteFailure ??= readManagedSep3415RemovalWarning(deleted.managedGithubRepositoryHookRemovalError);
   }
+  return postWriteFailure;
 }
 
 /** Trigger semantics compose the one Automation owner; no trigger storage or claim policy lives here. */
@@ -1233,9 +1255,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const trigger = triggerId ? row.triggers.find((item) => item.id === triggerId) : undefined;
     const managedGithubRepositoryHook = row.managedGithubRepositoryHooks?.find(item => item.triggerId === triggerId)?.result;
     const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item => item.triggerId === triggerId)?.result;
-    const receipt = { ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
+    const receipt = withManagedSep3415RemovalWarning({ ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
       ...(managedSep3415Webhook ? { managedSep3415Webhook } : {}),
-      ...(triggerId ? { triggerId } : {}), ...(trigger ? { triggerRevision: trigger.revision } : {}) };
+      ...(triggerId ? { triggerId } : {}), ...(trigger ? { triggerRevision: trigger.revision } : {}) },
+      row.managedGithubRepositoryHookRemovalError);
     let eventRead: ReturnType<typeof eventDefinition> | undefined;
     const readEvent = includeEventDefinition && triggerId
       ? { triggerId, read: () => (eventRead ??= eventDefinition(row, triggerId)) } : undefined;
@@ -1246,15 +1269,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return withPostWriteFailure({ ...receipt, set: { ...triggerSetReceipt(row), health: 'source_unavailable', triggers: [] } },
         cause, 'workflow.trigger.projection');
     }
+    const result = { ...receipt, set };
     if (managedSep3415Webhook?.kind === 'unavailable') {
-      return withPostWriteFailure({ ...receipt, set },
+      return withPostWriteFailure(result,
         { code: managedSep3415Webhook.code }, 'workflow.trigger.mcp_webhook');
     }
-    if (!readEvent) return { ...receipt, set };
+    if (!readEvent) return result;
     try {
-      return { ...receipt, set, triggerDefinition: await readEvent.read() };
+      return { ...result, triggerDefinition: await readEvent.read() };
     } catch (cause) {
-      return withPostWriteFailure({ ...receipt, set }, cause, 'workflow.trigger.eventDefinition');
+      return withPostWriteFailure(result, cause, 'workflow.trigger.eventDefinition');
     }
   };
   const dispatchSettings = (input: Pick<WorkflowTriggerUpdateRequestV1['patch'], 'priority' | 'maxActiveRuns'>) => ({
@@ -2327,8 +2351,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         await withdrawPrivateGscSchedule(privateGscSchedule, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
       }
       const deleted = await deps.automations.delete(row.id, row, caller?.signal);
-      const result = { automationId: row.id, deleted: true as const,
-        ...(deleted.removedRevision === undefined ? {} : { removedRevision: deleted.removedRevision }) };
+      const result = withManagedSep3415RemovalWarning({ automationId: row.id, deleted: true as const,
+        ...(deleted.removedRevision === undefined ? {} : { removedRevision: deleted.removedRevision }) },
+        deleted.managedGithubRepositoryHookRemovalError);
       try {
         await detachPullRequests(row, caller);
       } catch (cause) { return withPostWriteFailure(result, cause, PR_BINDING_FAILURE_PHASE); }

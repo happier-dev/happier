@@ -1,6 +1,7 @@
 export type { WorkflowStoreUpdateCheckResultV1 } from './workflowStoreActionsV1.js';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema } from './workflowStoreActionsV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -964,7 +965,10 @@ export type WorkflowRepositoryDefinitionSummaryV1 = z.infer<typeof WorkflowRepos
 export type WorkflowRepositoryDefinitionUpdateRequestV1 = z.infer<typeof WorkflowRepositoryDefinitionUpdateRequestV1Schema>;
 export type WorkflowRepositoryDefinitionUpdateResultV1 = z.infer<typeof WorkflowRepositoryDefinitionUpdateResultV1Schema>;
 export const WorkflowDefinitionDeleteRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
-export const WorkflowDefinitionDeleteResultV1Schema = lazyZodSchema(() => z.strictObject({ deleted: z.literal(true), definitionId: WorkflowDefinitionIdV1Schema }));
+export const WorkflowDefinitionDeleteResultV1Schema = lazyZodSchema(() => z.strictObject({
+  deleted: z.literal(true), definitionId: WorkflowDefinitionIdV1Schema,
+  postWriteFailure: z.optional(ActionExecuteFailureSchema),
+}));
 export const WorkflowDefinitionImportRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ json: z.string() }), z.strictObject({ yaml: z.string() }),
 ]));

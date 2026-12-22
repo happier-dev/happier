@@ -31,8 +31,8 @@ export type Sep3415SubscriptionGrant = Readonly<{
 /** Published refreshBefore wins even when null; absence alone allows the legacy field. */
 export function normalizeSep3415SubscriptionGrant(result: McpEventsSubscribeResult): Sep3415SubscriptionGrant | null {
     const expiresAt = result.refreshBefore === undefined ? result.expiresAt : result.refreshBefore;
-    const expiryMs = typeof expiresAt === "string" ? Date.parse(expiresAt) : undefined;
-    if (expiryMs !== undefined && !Number.isFinite(expiryMs)) return null;
+    const expiryMs = typeof expiresAt === "string" ? readSep3415SubscriptionExpiryMs(expiresAt) : undefined;
+    if (typeof expiresAt === "string" && expiryMs === undefined) return null;
     return {
         subscriptionId: result.id ?? result.subscriptionId,
         expiresAt: expiryMs === undefined ? expiresAt : new Date(expiryMs).toISOString(),
@@ -219,11 +219,25 @@ export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
     renewedAt?: string;
 }>;
 
+function readStoredSep3415SubscriptionSlot(routingPolicy: unknown): unknown {
+    if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) return undefined;
+    return (routingPolicy as { sep3415Subscription?: unknown }).sep3415Subscription;
+}
+
+export function readSep3415SubscriptionExpiryMs(expiresAt: string): number | undefined {
+    const expiry = Date.parse(expiresAt);
+    return Number.isFinite(expiry) ? expiry : undefined;
+}
+
+export function hasStoredSep3415SubscriptionWithoutFiniteExpiry(routingPolicy: unknown, providerSubscriptionId: string | null): boolean {
+    // A staged endpoint has neither a provider subscription ID nor a stored grant.
+    if (providerSubscriptionId === null && readStoredSep3415SubscriptionSlot(routingPolicy) === undefined) return false;
+    const expiresAt = readStoredSep3415SubscriptionMetadata(routingPolicy)?.expiresAt;
+    return expiresAt === undefined || readSep3415SubscriptionExpiryMs(expiresAt) === undefined;
+}
+
 export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): Sep3415StoredSubscriptionMetadataV1 | null {
-    if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
-        return null;
-    }
-    const candidate = (routingPolicy as { sep3415Subscription?: unknown }).sep3415Subscription;
+    const candidate = readStoredSep3415SubscriptionSlot(routingPolicy);
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
         return null;
     }

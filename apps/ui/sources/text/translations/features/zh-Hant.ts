@@ -22920,6 +22920,7 @@ const zhHant: WorkflowTriggersCopy = {
         title: "自動化",
         info: '從此工作階段啟動的內容，以及寫入此工作階段的內容。',
         saveFailed: '無法儲存此觸發器。你的變更仍在這裡。',
+        mcpWebhookRemovalUnconfirmed: '無法確認 MCP Webhook 已移除。舊訂閱可能仍然有效，請前往 MCP 供應商處撤銷該訂閱。',
         machineInfo: "從這台機器啟動的內容，以及在其上執行的工作流程。",
         machineEmpty: '依排程或在發生某事時在這裡執行工作流程。',
         alsoRunsHere: "也在這裡執行",

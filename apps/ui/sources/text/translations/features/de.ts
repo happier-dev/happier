@@ -22536,6 +22536,7 @@ const de: WorkflowTriggersCopy = {
         title: "Automatisierungen",
         info: 'Was von dieser Sitzung aus startet und was hierhin schreibt.',
         saveFailed: 'Dieser Auslöser konnte nicht gespeichert werden. Deine Änderungen sind noch da.',
+        mcpWebhookRemovalUnconfirmed: 'Das Entfernen des MCP-Webhooks konnte nicht bestätigt werden. Das alte Abonnement ist möglicherweise noch aktiv. Widerrufe es beim MCP-Anbieter.',
         machineInfo: "Was von dieser Maschine aus startet und welche Workflows auf ihr laufen.",
         machineEmpty: 'Führe hier einen Workflow nach Zeitplan oder bei einem Ereignis aus.',
         alsoRunsHere: "Läuft auch hier",

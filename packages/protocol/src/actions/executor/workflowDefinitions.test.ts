@@ -562,7 +562,7 @@ describe('shared workflow definition create', () => {
       delete: async () => { writes.push('artifact'); return { ok: false, errorCode: 'artifact_access_forbidden', error: 'forbidden' }; },
     };
     const actions = createWorkflowDefinitionActions({ artifactStore, encodeListCursor: () => 'cursor',
-      assertDefinitionWriteAllowed: () => {}, removeWorkflowTriggers: async () => { writes.push('triggers'); } });
+      assertDefinitionWriteAllowed: () => {}, removeWorkflowTriggers: async () => { writes.push('triggers'); return undefined; } });
     await expect(actions.delete({ definitionId })).rejects.toMatchObject({ code: 'artifact_access_forbidden' });
     expect(writes).toEqual([]);
   });
@@ -579,7 +579,7 @@ describe('shared workflow definition create', () => {
       delete: async () => { writes.push('artifact'); return { ok: true }; },
     };
     const owner = createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => '',
-      removeWorkflowTriggers: async () => { writes.push('triggers'); } });
+      removeWorkflowTriggers: async () => { writes.push('triggers'); return undefined; } });
     if (damage === 'other_kind') {
       await expect(owner.delete({ definitionId })).rejects.toMatchObject({ code: 'content_unavailable' });
       expect(writes).toEqual([]);

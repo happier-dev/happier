@@ -3,6 +3,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema, type WorkflowArtifactRevisionV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
+import { publishWorkflowPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { HappyError } from '@/utils/errors/errors';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -52,31 +53,17 @@ export async function exportSavedWorkflowDocument(params: Readonly<{ definitionI
  */
 
 /** Dispatch and failure mapping live at the one shared workflow Action seam. */
-async function callDefinitionAction<TResult>(params: Readonly<{
+function callDefinitionAction<TResult>(params: Readonly<{
     actionId: ActionId;
     input: unknown;
     parseResult: (value: unknown) => TResult;
-    deletedArtifactId?: string;
-    deletedArtifactTitle?: string;
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }> & WorkflowActionOperation): Promise<TResult> {
-    const lifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime;
-    const result = await callWorkflowAction({
+    return callWorkflowAction({
         ...params,
         fallbackMessage: 'Workflow definition request failed',
     });
-    if (lifetime?.isCurrent() && params.actionId === 'workflow.definition.delete') {
-        // Deletion retains its landing receipt. The feed publishes content changes
-        // once for every client, including the client that saved them.
-        publishHomeAccountChange(lifetime.scope.serverId, undefined,
-            { workflowDefinitionsAffect: false,
-                ...(params.deletedArtifactId === undefined ? {} : { deletedWorkflowDefinitionIds: [params.deletedArtifactId],
-                    ...(params.deletedArtifactTitle === undefined ? {} : {
-                        deletedArtifactTitles: { [params.deletedArtifactId]: params.deletedArtifactTitle },
-                    }) }) });
-    }
-    return result;
 }
 
 function signalOption(signal: AbortSignal | undefined): Readonly<{ signal?: AbortSignal }> {
@@ -235,16 +222,25 @@ export async function deleteWorkflowDefinition(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Promise<WorkflowDefinitionDeleteResultV1> {
     const input = WorkflowDefinitionDeleteRequestV1Schema.parse({ definitionId: params.definitionId });
-    return callDefinitionAction({
+    const lifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime;
+    const result = await callDefinitionAction({
         actionId: 'workflow.definition.delete',
         input,
-        deletedArtifactId: input.definitionId,
-        ...(params.title === undefined ? {} : { deletedArtifactTitle: params.title }),
         parseResult: (value) => WorkflowDefinitionDeleteResultV1Schema.parse(value),
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
         ...signalOption(params.signal),
         ...(params.onTransportIssued ? { context: { onTransportIssued: params.onTransportIssued } } : {}),
     });
+    if (lifetime?.isCurrent()) {
+        // The feed publishes content changes to every client, including this one.
+        publishHomeAccountChange(lifetime.scope.serverId, undefined, {
+            workflowDefinitionsAffect: false,
+            deletedWorkflowDefinitionIds: [input.definitionId],
+            ...(params.title === undefined ? {} : { deletedArtifactTitles: { [input.definitionId]: params.title } }),
+        });
+        publishWorkflowPostWriteFailure(`workflow-definition-follow-up:${input.definitionId}`, result.postWriteFailure);
+    }
+    return result;
 }
 
 /**

@@ -481,6 +481,14 @@ Home, daemon and UI source. Earlier development readers rejected a socket-only
 declaration carrying that Action. Earlier stored socket observations still load,
 and the exact recovery selector and saved cursor format are unchanged.
 
+After local retirement, an MCP grant with no known finite deadline can
+produce `mcp_webhook_removal_unconfirmed`. A successful
+`workflow.definition.delete` can carry the typed warning in optional
+`postWriteFailure`, as trigger writes already do. Load matching 0.3
+development Action producers, SDK and App readers because earlier strict
+Definition-delete readers reject receipts carrying the new field. Current
+readers accept earlier receipts without the field. No stored format changes.
+
 ## Machine grant access classes (unreleased 0.3)
 
 Class-aware access-list responses include optional `machineAccessClass`, the

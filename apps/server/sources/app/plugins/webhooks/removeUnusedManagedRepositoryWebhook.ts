@@ -1,5 +1,5 @@
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, readGithubRepositoryIdFromEventSourceV1, readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { ManagedPluginWebhookRequestV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -8,7 +8,7 @@ import type { AutomationTriggerItem } from '@/app/automations/automationTypes';
 import { db } from '@/storage/db';
 
 import { isManagedGithubEndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
-import { isSep3415WebhookContributionV1 } from './sep3415SubscriptionMetadata';
+import { hasStoredSep3415SubscriptionWithoutFiniteExpiry, isSep3415WebhookContributionV1 } from './sep3415SubscriptionMetadata';
 
 export type DeletedManagedWebhookConsumer = Pick<AutomationTriggerItem,
     'id' | 'automationId' | 'revision' | 'kind' | 'eventPluginId' | 'eventLocalId'
@@ -33,7 +33,7 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
             select: {
                 id: true, revision: true, pluginId: true, webhookContributionId: true, ensureIdempotencyKey: true, sourceInstanceId: true,
                 providerRepositoryHookId: true, targetMachineId: true, targetMachineInstallationId: true,
-                targetMaterializationId: true, account: { select: { encryptionMode: true } },
+                targetMaterializationId: true, account: { select: { encryptionMode: true } }, routingPolicy: true,
             },
         });
         if (!endpoint) return { kind: 'retained' };
@@ -50,6 +50,10 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
                 accountId, webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision,
                 idempotencyKey: `${endpoint.id}:remove:${endpoint.revision}`,
             });
+            // A stored grant without a known deadline requires manual revocation at the provider.
+            if (hasStoredSep3415SubscriptionWithoutFiniteExpiry(endpoint.routingPolicy, endpoint.providerRepositoryHookId)) {
+                return unavailable(MCP_WEBHOOK_REMOVAL_UNCONFIRMED);
+            }
             return { kind: 'removed' };
         }
         const event = consumer.eventPluginId && consumer.eventLocalId
@@ -98,6 +102,6 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         return removalError ? unavailable(removalError) : { kind: 'removed' };
     } catch {
         return unavailable(consumer.eventPluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
-            ? 'mcp_webhook_removal_unconfirmed' : 'github_webhook_removal_unconfirmed');
+            ? MCP_WEBHOOK_REMOVAL_UNCONFIRMED : 'github_webhook_removal_unconfirmed');
     }
 }

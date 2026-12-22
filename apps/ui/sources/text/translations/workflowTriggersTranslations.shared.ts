@@ -226,6 +226,7 @@ export const en = {
         startsHere: 'Starts here',
         info: 'What starts from this session, and what writes into it.',
         saveFailed: 'Could not save this trigger. Your changes are still here.',
+        mcpWebhookRemovalUnconfirmed: 'MCP webhook removal couldn’t be confirmed. The old subscription may still be active. Revoke it at the MCP provider.',
         machineInfo: "What starts from this Machine, and the workflows that run on it.",
         machineEmpty: 'Run a workflow here on a schedule or when something happens.',
         alsoRunsHere: "Also runs here",

@@ -237,7 +237,7 @@ export function createCliWorkflowFamily(
       },
       removeWorkflowTriggers: async (definitionId, caller) => {
         if (!workflowTriggers) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-        await workflowTriggers.removeForWorkflow(definitionId, caller);
+        return workflowTriggers.removeForWorkflow(definitionId, caller);
       } })
     : null;
 

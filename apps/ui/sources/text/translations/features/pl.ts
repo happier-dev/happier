@@ -23052,6 +23052,7 @@ const pl: WorkflowTriggersCopy = {
         title: "Automatyzacje",
         info: 'To, co startuje z tej sesji, i to, co w niej zapisuje.',
         saveFailed: 'Nie udało się zapisać tego wyzwalacza. Twoje zmiany nadal tu są.',
+        mcpWebhookRemovalUnconfirmed: 'Nie udało się potwierdzić usunięcia webhooka MCP. Poprzednia subskrypcja może być nadal aktywna. Odwołaj ją u dostawcy MCP.',
         machineInfo: "Co startuje z tej maszyny i jakie przepływy pracy na niej działają.",
         machineEmpty: 'Uruchamiaj tu przepływ pracy według harmonogramu lub gdy coś się wydarzy.',
         alsoRunsHere: "Działa też tutaj",

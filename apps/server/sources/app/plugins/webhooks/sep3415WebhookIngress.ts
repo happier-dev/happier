@@ -45,6 +45,7 @@ import {
     normalizeSep3415SubscriptionGrant,
     readDueSep3415WebhookSubscriptions,
     readStoredSep3415DeliveryAttention,
+    readSep3415SubscriptionExpiryMs,
     readStoredSep3415ReplayCursor,
     readStoredSep3415SubscriptionMetadata,
     sep3415RenewalDeadline,
@@ -292,8 +293,8 @@ export function evaluateSep3415WebhookSubscriptionRenewalV1(params: Readonly<{
 }>): Sep3415WebhookSubscriptionRenewalDecisionV1 {
     const { expiresAt } = params;
     if (!expiresAt) return { kind: "fresh" };
-    const expiresAtMs = Date.parse(expiresAt);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs > sep3415RenewalDeadline(params.now).getTime()) {
+    const expiresAtMs = readSep3415SubscriptionExpiryMs(expiresAt);
+    if (expiresAtMs === undefined || expiresAtMs > sep3415RenewalDeadline(params.now).getTime()) {
         return { kind: "fresh" };
     }
     return decideDueSep3415Renewal({ ...params, expiresAt }, params.targetMachineId);

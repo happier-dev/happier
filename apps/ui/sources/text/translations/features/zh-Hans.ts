@@ -22900,6 +22900,7 @@ const zhHans: WorkflowTriggersCopy = {
         title: "自动化",
         info: '从此会话启动的内容，以及写入此会话的内容。',
         saveFailed: '无法保存此触发器。你的更改仍在这里。',
+        mcpWebhookRemovalUnconfirmed: '无法确认 MCP Webhook 已移除。旧订阅可能仍然有效，请在 MCP 提供方处撤销该订阅。',
         machineInfo: "从这台机器启动的内容，以及在其上运行的工作流。",
         machineEmpty: '按计划或在发生某事时在这里运行工作流。',
         alsoRunsHere: "也在这里运行",

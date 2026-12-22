@@ -23042,6 +23042,7 @@ const ca: WorkflowTriggersCopy = {
         title: "Automatitzacions",
         info: 'El que s’inicia des d’aquesta sessió i el que hi escriu.',
         saveFailed: 'No s\'ha pogut desar aquest activador. Els teus canvis encara hi són.',
+        mcpWebhookRemovalUnconfirmed: 'No s’ha pogut confirmar la supressió del webhook d’MCP. La subscripció anterior pot continuar activa. Revoca-la al proveïdor d’MCP.',
         machineInfo: "El que s’inicia des d’aquesta màquina i els fluxos que s’hi executen.",
         machineEmpty: 'Executa aquí un flux de treball amb una programació o quan passi alguna cosa.',
         alsoRunsHere: "També s’executa aquí",

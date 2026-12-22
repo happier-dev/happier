@@ -8,6 +8,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import {
     addWorkflowTrigger,
     listWorkflowTriggerSets,
@@ -192,8 +193,9 @@ export function useAccountWorkflowEditor(props: Readonly<{
             const set = await readSet(row.automationId);
             if (!lifetime?.isCurrent()) return;
             // The Action owns the confirmation; declining it leaves the row and says nothing.
-            await removeWorkflowTrigger(accountTriggerRemoval(set, row.triggerId), actionOptions);
+            const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, row.triggerId), actionOptions);
             reconcileWrite();
+            publishWorkflowTriggerPostWriteFailure(receipt);
         } catch (error) {
             if (error instanceof WorkflowActionError && error.rawCode === 'approval_canceled') return;
             void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
@@ -232,6 +234,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
             }
             const write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
             reconcileWrite(write.set);
+            publishWorkflowTriggerPostWriteFailure(write);
         } catch (error) {
             void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
         } finally {

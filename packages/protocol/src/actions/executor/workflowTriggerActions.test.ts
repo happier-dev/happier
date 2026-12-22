@@ -3910,6 +3910,45 @@ describe('workflow trigger Automation composition', () => {
     expect(afterRemoval.pullRequestLinks).toEqual([{ provider: 'github', ...selected, url: 'https://github.com/happier-dev/happier/pull/42' }]);
   });
 
+  it('preserves the webhook removal warning when detaching the same set from a PR fails', async () => {
+    const { deps, rows, definitions } = fixture();
+    const detachFailure = Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    const removeBinding = vi.fn(async () => { throw detachFailure; });
+    const actions = createWorkflowTriggerActions({ ...deps,
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+      automations: { ...deps.automations,
+        delete: async (id) => ({ ...await deps.automations.delete(id),
+          removedRevision: 3, managedGithubRepositoryHookRemovalError: 'mcp_webhook_removal_unconfirmed' }),
+      },
+      pullRequests: { listLinks: async () => [], attach: async () => undefined, removeTrigger: removeBinding },
+    });
+    const setup = { lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'workflow' as const, ref: workflow } };
+    const pluginId = 'happier.mcp.events';
+    const event = await actions.add({ ...setup, trigger: { ...deploymentEventTrigger,
+      eventRef: { pluginId, localId: 'mcp/fixture/ready' }, sourceInstanceId: 'fixture-ready',
+      sourceConfig: { serverId: 'fixture', eventName: 'ready', delivery: 'webhook' },
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+        machineId: project.machineId, materializationId: 'events', pluginId,
+      } },
+    } });
+    const automationId = event.set.automationId;
+    const withPr = await actions.add({ ...setup, trigger: { kind: 'prComment', enabled: true,
+      pullRequest: { repository: 'happier-dev/happier', number: 42 },
+    } });
+    expect(withPr.set.automationId).toBe(automationId);
+    expect(rows.get(automationId)?.triggers.map(trigger => trigger.kind)).toEqual(['pluginEvent', 'prComment']);
+
+    const action = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, triggers: actions, definitions,
+      runs: { execute: async () => { throw new Error('Unexpected Run write'); } } });
+    const result = await action({ actionId: 'workflow.trigger.remove', input: { automationId }, context: {
+      surface: 'agent', actionCaller: { kind: 'session', sessionId: 'session-one' },
+    } });
+    expect(result).toMatchObject({ automationId, deleted: true, removedRevision: 3 });
+    expect(rows.has(automationId)).toBe(false);
+    expect(removeBinding).toHaveBeenCalledWith({ sessionId: 'session-one', automationId }, expect.anything());
+    expect(result).toMatchObject({ postWriteFailure: { ok: false, errorCode: 'mcp_webhook_removal_unconfirmed' } });
+  });
+
   it.each(['binding', 'wrapped binding', 'uncoded binding', 'projection'] as const)('returns each committed PR revision when %s fails', async phase => {
     const { deps, rows, executor } = fixture();
     const pullRequest = { repository: 'happier-dev/happier', number: 42 };

@@ -1,9 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildMcpEventContributionLocalId } from '../../../../../cli/src/mcp/events/projectMcpEventsToAutomationCatalog';
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { createDeferred } from '@/dev/testkit';
+import {
+    createHomeGovernanceHarness,
+    installHomeGovernanceBoundaries,
+    waitForHomeGovernance,
+} from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import {
+    createWorkflowAutomationDetailFixture,
+    createWorkflowAutomationHttpBoundary,
+    createWorkflowAutomationTriggerDetailFixture,
+    selectWorkflowAutomationListFixture,
+} from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 // The real Action owner asks for destructive confirmation before deleting.
@@ -188,6 +202,90 @@ describe('workflow definition Action client through Account Artifact storage', (
     it('rejects a malformed create before any persistence dispatch', async () => {
         await expect(createWorkflowDefinition({ definitionId, definition: { blocks: [] }, metadata })).rejects.toThrow();
         expect(home.requestsFor('/v1/artifacts')).toEqual([]);
+    });
+
+    it('preserves the historical MCP warning after deleting a Workflow and its attached Automations', async () => {
+        await createWorkflowDefinition({ definitionId, definition, metadata });
+        const mcpAutomationId = 'historical-mcp-hook';
+        const scheduleAutomationId = 'ordinary-schedule';
+        const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' as const };
+        const eventRef = {
+            pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+            localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName),
+        };
+        const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+        const webhook = createWorkflowAutomationTriggerDetailFixture(mcpAutomationId, {
+            triggerId: AutomationTriggerIdSchema.parse('mcp-hook'),
+            trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion: 1,
+                sourceConfig, filter: null, displayLabel: 'MCP issue opened', maximumObservationAgeMs: null,
+                observationTransport: {
+                    kind: 'durablePush', webhookEndpointId: `wh_ep_${'A'.repeat(22)}`,
+                    endpointMaterializationRef: { machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'events' },
+                    webhookRoutingSourceInstanceId: sourceInstanceId,
+                },
+            },
+        }, 1);
+        const automations = createWorkflowAutomationHttpBoundary();
+        automations.rows.set(mcpAutomationId, { ...createWorkflowAutomationDetailFixture({
+            id: mcpAutomationId, workflowDefinitionId: definitionId, revision: 3,
+        }), triggers: [webhook] });
+        automations.rows.set(scheduleAutomationId, createWorkflowAutomationDetailFixture({
+            id: scheduleAutomationId, workflowDefinitionId: definitionId, revision: 2, triggerId: 'schedule-trigger',
+        }));
+        home.answer(serverId, 'GET /v3/automations', {
+            select: (_input, request) => ({ body: selectWorkflowAutomationListFixture(
+                [...automations.rows.values()], Object.fromEntries(new URL(request.url).searchParams),
+            ) }),
+        });
+
+        const warning = 'mcp_webhook_removal_unconfirmed';
+        const homeReceipt = createDeferred<void>();
+        const artifactPath = `/v1/artifacts/${definitionId}`;
+        const webhookPath = `/v3/automations/${mcpAutomationId}`;
+        const schedulePath = `/v3/automations/${scheduleAutomationId}`;
+        home.answer(serverId, `DELETE ${webhookPath}`, {
+            select: () => automations.rows.delete(mcpAutomationId)
+                ? { body: { ok: true, removedRevision: 3, managedGithubRepositoryHookRemovalError: warning },
+                    respondAfter: homeReceipt.promise }
+                : { status: 404, body: { error: 'automation_not_found' } },
+        });
+        home.answer(serverId, `DELETE ${schedulePath}`, {
+            select: async (_input, request) => {
+                const response = await automations.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected the Home Automation persistence boundary');
+                return { status: response.status, body: await response.json() as unknown };
+            },
+        });
+        const deletionPaths = () => home.requests.filter(request => request.method === 'DELETE'
+            && [webhookPath, schedulePath, artifactPath].includes(request.path)).map(request => request.path);
+
+        retirePresentationNotice();
+        const deletion = deleteWorkflowDefinition({ definitionId });
+        void deletion.catch(() => undefined);
+        try {
+            await waitForHomeGovernance(() => expect(automations.rows.has(mcpAutomationId)).toBe(false));
+            expect(home.artifacts(serverId).read(definitionId)).not.toBeNull();
+            expect(deletionPaths()).not.toContain(artifactPath);
+            expect(readPresentationNotices()).toEqual([]);
+
+            homeReceipt.resolve();
+            const receipt = await deletion;
+            expect(automations.rows.size).toBe(0);
+            expect(home.artifacts(serverId).read(definitionId)).toBeNull();
+            await expect(getWorkflowDefinition({ definitionId })).rejects.toMatchObject({ rawCode: 'content_unavailable' });
+            const deletes = deletionPaths();
+            expect(deletes).toHaveLength(3);
+            expect(deletes.slice(0, -1)).toEqual(expect.arrayContaining([webhookPath, schedulePath]));
+            expect(deletes.at(-1)).toBe(artifactPath);
+            expect.soft(receipt).toMatchObject({ deleted: true, definitionId,
+                postWriteFailure: { ok: false, errorCode: warning },
+            });
+            expect(readPresentationNotices()).toEqual([expect.objectContaining({ code: warning, severity: 'warning' })]);
+        } finally {
+            homeReceipt.resolve();
+            await deletion.catch(() => undefined);
+            retirePresentationNotice();
+        }
     });
 
     it('deletes the saved Artifact and confirms the definition is no longer readable', async () => {
