@@ -169,7 +169,7 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
       ? `\${{ always() && (!inputs.select_jobs_explicitly || inputs.${input}) }}`
       : `\${{ !inputs.select_jobs_explicitly || inputs.${input} }}`;
     const condition = parsed?.jobs?.[job]?.if;
-    if (job === 'release-contracts' || job === 'e2e-core') {
+    if (job === 'release-contracts' || job === 'e2e-core' || job === 'installers-smoke-windows') {
       for (const selected of [false, true]) {
         assert.equal(evaluate(condition.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), {select_jobs_explicitly: true, [input]: selected},
           {'gate-prepare': {result: 'skipped'}}), selected,
@@ -211,7 +211,7 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
     assert.equal(
       withoutV03GateSkip(parsed?.jobs?.[job]?.if),
       job === 'self-host-schtasks-e2e'
-        ? "${{ (inputs.select_jobs_explicitly && inputs.run_self_host_schtasks) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_self_host_schtasks == 'true') }}"
+        ? "${{ !cancelled() && !failure() && ((inputs.select_jobs_explicitly && inputs.run_self_host_schtasks) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_self_host_schtasks == 'true')) }}"
         : job === 'e2e-core-slow'
           // This workflow's own nightly schedule runs the full journeys; a scheduled caller selects explicitly.
           ? "${{ (inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule') }}"
@@ -276,7 +276,7 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
 test('native Windows service tests run on ordinary source CI while installer certification keeps its release selection', async () => {
   const workflow = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
   const job = workflow.jobs['installers-smoke-windows'];
-  assert.equal(job.if, '${{ !inputs.select_jobs_explicitly || inputs.run_installers_smoke }}');
+  assert.equal(evaluate(job.if, {}, { 'gate-prepare': { result: 'skipped' } }), true);
   assert.ok(workflow.jobs.gate.needs.includes('installers-smoke-windows'), 'Gate must fail if the native Windows service contracts fail');
   const nativeTests = job.steps.find((step) => step.run?.includes('src/service/windows.test.ts'));
   assert.ok(nativeTests, 'native PowerShell tests must execute on a Windows runner');
@@ -308,12 +308,13 @@ test('direct source CI selects the exact release-contracts proof for alpha', asy
   const inputs = Object.fromEntries(Object.entries(workflow.on.workflow_dispatch.inputs)
     .map(([name, spec]) => [name, spec.default]));
   const github = { event_name: 'workflow_dispatch', ref_name: 'v0.3', sha: 'a'.repeat(40) };
-  for (const id of ['gate-source-policy', 'gate-prepare', 'gate-protocol', 'gate-ui-smoke', 'e2e-core', 'gate']) {
+  for (const id of ['gate-source-policy', 'gate-prepare', 'gate-ui-smoke', 'e2e-core', 'gate']) {
     assert.equal(evaluate(workflow.jobs[id].if, inputs, {}, github), true, id);
   }
   assert.equal(evaluate(workflow.jobs['ui-unit'].if, inputs, {}, github), false);
   assert.equal(workflow.on.workflow_dispatch.inputs.base_sha.type, 'string');
-  const prepared = { 'gate-prepare': { result: 'success', outputs: { packages: '[]', metadata_only: 'false' } } };
+  const prepared = { 'gate-prepare': { result: 'success', outputs: { packages: '[]', metadata_only: 'false', source_artifact: '123' } } };
+  assert.equal(evaluate(workflow.jobs['gate-protocol'].if.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), inputs, prepared, github), true);
   assert.equal(evaluate(workflow.jobs['gate-compiler'].if.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), inputs, prepared, github), true);
   const voice = workflow.jobs['voice-visual-mit-only'];
   assert.equal(evaluate(voice.if, inputs, {}, github), true);

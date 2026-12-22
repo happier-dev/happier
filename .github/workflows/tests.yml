@@ -331,8 +331,7 @@ jobs:
       unit_matrix: ${{ steps.unit-plan.outputs.unit_matrix || steps.select.outputs.unit_matrix }}
       server_db_contract: ${{ steps.select.outputs.server_db_contract }}
       node_version: ${{ steps.toolchain.outputs.node_version }}
-      # Unit gates read package source; only compiler and artifact gates consume built dists.
-      workspace_build: ${{ steps.workspace-build.outcome }}
+      source_artifact: ${{ steps.publish-workspace.outputs.artifact-id }}
     env:
       # The artifact consumer needs the same mandatory web assets as its former install.
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
@@ -455,8 +454,7 @@ jobs:
         run: node --import tsx scripts/ci/checkCloudPlanCatalogReductions.mts "$BASE_SHA"
       - name: Build workspace packages for the compiler and artifact gates
         id: workspace-build
-        # A package compiler error fails gate-compiler and gate-build-artifacts
-        # through the workspace_build output; unit gates still run from source.
+        # Publish source inputs for unit tests before reporting a compiler failure.
         continue-on-error: true
         run: pnpm run prepare:typecheck:workspaces
       - name: Select the unit tests whose import graph reaches the change
@@ -605,6 +603,7 @@ jobs:
           fi
           ls -lh "$RUNNER_TEMP/gate-prepared-workspace.tar"
       - name: Publish this run's prepared workspace
+        id: publish-workspace
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gate-prepared-workspace
@@ -614,6 +613,9 @@ jobs:
           retention-days: 1
           compression-level: 1
           overwrite: true
+      - name: Fail preparation when shared packages did not compile
+        if: ${{ steps.workspace-build.outcome == 'failure' }}
+        run: exit 1
       - name: Upload shared preparation bundled-plugin diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -633,14 +635,6 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Require the shared workspace package build
-        env:
-          WORKSPACE_BUILD: ${{ needs.gate-prepare.outputs.workspace_build }}
-        run: |
-          if [ "$WORKSPACE_BUILD" != success ]; then
-            echo "::error::Workspace package build ${WORKSPACE_BUILD:-unknown} in gate-prepare (step 'Build workspace packages for the compiler and artifact gates'); this gate needs its built packages."
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -673,7 +667,8 @@ jobs:
           pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=ui
   voice-visual-mit-only:
     name: Voice visual assistance — MIT-only UI
-    if: ${{ !inputs.select_jobs_explicitly || inputs.run_ui || github.event_name == 'workflow_dispatch' }}
+    needs: [gate-prepare]
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_ui || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -693,7 +688,7 @@ jobs:
   gate-unit:
     name: Gate — ${{ matrix.package }} tests (${{ matrix.part }}/${{ matrix.parts }})
     needs: [gate-prepare]
-    if: ${{ fromJSON(needs.gate-prepare.outputs.unit_matrix).include[0] != null }}
+    if: ${{ !cancelled() && needs.gate-prepare.outputs.source_artifact != '' && fromJSON(needs.gate-prepare.outputs.unit_matrix).include[0] != null }}
     runs-on: ubuntu-24.04
     # Complete UI partitions in run 38398608504 took up to 2h10m.
     # Twice that duration plus rounding headroom gives a 270-minute hang guard.
@@ -876,14 +871,6 @@ jobs:
     env:
       HAPPIER_UI_VENDOR_WEB_ASSETS: "1"
     steps:
-      - name: Require the shared workspace package build
-        env:
-          WORKSPACE_BUILD: ${{ needs.gate-prepare.outputs.workspace_build }}
-        run: |
-          if [ "$WORKSPACE_BUILD" != success ]; then
-            echo "::error::Workspace package build ${WORKSPACE_BUILD:-unknown} in gate-prepare (step 'Build workspace packages for the compiler and artifact gates'); this gate needs its built packages."
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -1023,7 +1010,7 @@ jobs:
   gate-protocol:
     name: Gate — Protocol contracts
     needs: [gate-prepare]
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ !cancelled() && needs.gate-prepare.outputs.source_artifact != '' && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -2324,7 +2311,7 @@ jobs:
         run: pnpm --filter @happier-dev/iroh-native run test:home-iroh:docker
 
   server-db-contract:
-    if: ${{ !cancelled() && (!inputs.select_jobs_explicitly || inputs.run_server_db_contract || (needs.gate-prepare.result == 'success' && needs.gate-prepare.outputs.server_db_contract == 'true')) }}
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_server_db_contract || (needs.gate-prepare.result == 'success' && needs.gate-prepare.outputs.server_db_contract == 'true')) }}
     needs: [gate-prepare]
     name: Server DB Contract (Postgres + SQLite lineage)
     runs-on: ubuntu-22.04
@@ -2361,6 +2348,7 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+          prepared-artifact: ${{ needs.gate-prepare.result == 'success' && 'gate-prepared-workspace' || '' }}
 
       - name: Check provider schema synchronization
         run: pnpm --dir apps/server run schema:sync:check
@@ -2639,7 +2627,8 @@ jobs:
             --release-channel "${INSTALLERS_RELEASE_CHANNEL}"
 
   installers-smoke-windows:
-    if: ${{ !inputs.select_jobs_explicitly || inputs.run_installers_smoke }}
+    needs: [gate-prepare]
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_installers_smoke) }}
     name: Installer Smoke (Windows)
     runs-on: windows-2022
     timeout-minutes: 45
@@ -3188,8 +3177,8 @@ jobs:
           node --test apps/stack/scripts/self_host_launchd.real.integration.test.mjs
 
   self-host-schtasks-e2e:
-    if: ${{ (inputs.select_jobs_explicitly && inputs.run_self_host_schtasks) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_self_host_schtasks == 'true') }}
-    needs: [ci_plan]
+    if: ${{ !cancelled() && !failure() && ((inputs.select_jobs_explicitly && inputs.run_self_host_schtasks) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_self_host_schtasks == 'true')) }}
+    needs: [gate-prepare, ci_plan]
     name: Self-Host E2E (Windows schtasks)
     runs-on: windows-2022
     timeout-minutes: 120
@@ -3557,9 +3546,9 @@ jobs:
           done
 
   e2e-core:
-    needs: [journey-select]
+    needs: [gate-prepare, journey-select]
     # Ordinary and explicit calls have no journey plan. Manual candidates always run fast core.
-    if: ${{ !cancelled() && (!inputs.select_jobs_explicitly || inputs.run_e2e_core) }}
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_e2e_core) }}
     name: Core E2E (selected SQLite + Triage PostgreSQL)
     runs-on: ubuntu-22.04
     timeout-minutes: 120
@@ -4029,8 +4018,8 @@ jobs:
 
   pre-release-packaged-cli:
     name: Packaged CLI build and runtime smoke (${{ matrix.target }})
-    if: ${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_packaged_cli == 'true' }}
-    needs: [ci_plan]
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_packaged_cli == 'true') }}
+    needs: [gate-prepare, ci_plan]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -4402,8 +4391,8 @@ jobs:
 
   native-runtime-policy:
     name: Native fingerprint requires runtime bump
-    needs: [ci_plan]
-    if: ${{ !inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_mobile_native == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    needs: [gate-prepare, ci_plan]
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_mobile_native == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

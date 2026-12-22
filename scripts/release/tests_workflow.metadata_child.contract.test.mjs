@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import { planGateUnitMatrix } from '../ci/selectAffectedGatePackages.mjs';
 
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
@@ -13,7 +14,7 @@ const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.
 test('ordinary source CI admits core E2E and routes UI integration through the affected gate on v0.3', () => {
   for (const [id, flag] of [['e2e-core', 'run_e2e_core'], ['ui-integration', 'run_ui']]) {
     const expression = workflow.jobs[id].if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-    const admitted = Function('inputs', 'github', `const cancelled = () => false; const startsWith = (value, prefix) => value.startsWith(prefix); return (${expression});`);
+    const admitted = (inputs, github) => evaluate(expression, inputs, {}, github);
     for (const event_name of ['push', 'pull_request', 'schedule', 'workflow_dispatch']) {
       for (const branch of ['v0.3', 'dev', 'hotfix/0.3.1']) {
         const github = { event_name, ref_name: branch, base_ref: branch };
@@ -22,7 +23,7 @@ test('ordinary source CI admits core E2E and routes UI integration through the a
         const jobId = affectedGate && id === 'ui-integration' ? 'gate-unit' : id;
         assert.equal(admitted({ select_jobs_explicitly: false }, github), jobId === id, `${id}: ${event_name} ${branch}`);
         for (const dependency of workflow.jobs[jobId].needs ?? []) {
-          if (dependency === 'journey-select') continue; // Optional for full and explicit fast suites.
+          if (dependency === 'journey-select' || (dependency === 'gate-prepare' && !affectedGate)) continue; // Optional for full and explicit fast suites.
           const dependencyExpression = workflow.jobs[dependency].if?.replace(/^\$\{\{\s*|\s*\}\}$/g, '') ?? 'true';
           const prerequisiteAdmitted = Function('inputs', 'github', `const cancelled = () => false; const startsWith = (value, prefix) => value.startsWith(prefix); return (${dependencyExpression});`);
           assert.equal(prerequisiteAdmitted({ select_jobs_explicitly: false }, github), true, `${id}: ${dependency} must run`);
@@ -140,4 +141,38 @@ test('the affected group keeps harness checks without replaying the journeys own
     ...scripts.filter(name => name !== 'test:core').map(name => '--dir packages/tests run ' + name),
     '--dir packages/sdk run test',
   ]);
+});
+
+test('a failed shared build stops dist consumers while keeping source checks independent', () => {
+  const jobs = workflow.jobs;
+  const prepare = jobs['gate-prepare'];
+  const build = prepare.steps.find(step => step.id === 'workspace-build');
+  const failure = prepare.steps.find(step => step.if?.includes("steps.workspace-build.outcome == 'failure'"));
+  const upload = prepare.steps.find(step => step.with?.name === 'gate-prepared-workspace');
+  assert.ok(prepare.steps.indexOf(build) < prepare.steps.indexOf(upload));
+  assert.ok(prepare.steps.indexOf(upload) < prepare.steps.indexOf(failure));
+  for (const id of ['gate-unit', 'gate-protocol']) {
+    const outputs = { source_artifact: '123', unit_matrix: '{"include":[{}]}' };
+    const admitted = () => evaluate(jobs[id].if.replaceAll('needs.gate-prepare', "needs['gate-prepare']"),
+      {}, { 'gate-prepare': { result: 'failure', outputs } }, { event_name: 'workflow_dispatch' });
+    assert.equal(admitted(), true, id);
+    outputs.source_artifact = '';
+    assert.equal(admitted(), false, id);
+  }
+  assert.equal(spawnSync('bash', ['-c', failure.run]).status, 1);
+  assert.ok(jobs.gate.needs.includes('gate-prepare'));
+  for (const id of ['gate-source-policy', 'process-identity-windows', 'session-holder-windows']) {
+    assert.ok(!jobs[id].needs?.includes('gate-prepare'), id);
+  }
+  for (const id of ['gate-compiler', 'gate-build-artifacts', 'gate-ui-smoke', 'journey-select',
+    'voice-visual-mit-only', 'pre-release-packaged-cli', 'native-runtime-policy',
+    'installers-smoke-windows', 'self-host-schtasks-e2e', 'server-db-contract', 'e2e-core', 'release-contracts']) {
+    const job = jobs[id];
+    assert.ok(job.needs?.includes('gate-prepare'), id);
+    if (!job.if?.includes('cancelled()')) continue;
+    const needs = { 'gate-prepare': { result: 'failure', outputs: {} },
+      ci_plan: { outputs: { run_mobile_native: 'true', run_packaged_cli: 'true', run_self_host_schtasks: 'true' } } };
+    assert.equal(evaluate(job.if.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), {}, needs,
+      { event_name: 'workflow_dispatch', ref_name: 'v0.3' }), false, id);
+  }
 });

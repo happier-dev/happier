@@ -1,3 +1,4 @@
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { CLI_BINARY_TARGETS } from '../../packages/cli-common/src/componentArtif
 const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
 const dependencies = (job) => Array.isArray(job.needs) ? job.needs : [job.needs];
 function admitted(job, outputs, eventName, explicit = false) {
-  return Function('inputs', 'needs', 'github', `return (${job.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
+  return evaluate(job.if,
     { select_jobs_explicitly: explicit, run_self_host_schtasks: explicit },
     { ci_plan: { outputs } }, { event_name: eventName, ref_name: 'v0.3', base_ref: 'v0.3' });
 }
