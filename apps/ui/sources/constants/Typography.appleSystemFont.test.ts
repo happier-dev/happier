@@ -41,6 +41,7 @@ describe('Typography.default Inter on every platform', () => {
     it('uses Inter on non-Apple platforms', async () => {
         const mod = await loadTypography({ platform: { OS: 'android' } });
         expect(mod.Typography.default()).toEqual({ fontFamily: 'Inter-Regular' });
+        expect(mod.getLogoFont()).toBe(mod.FontFamilies.logo.bold);
         expect(mod.Typography.default('semiBold')).toEqual({ fontFamily: 'Inter-SemiBold' });
         expect(mod.Typography.default('italic')).toEqual({ fontFamily: 'Inter-Italic' });
     });
@@ -56,11 +57,11 @@ describe('Typography.default Inter on every platform', () => {
         });
         for (const weight of mod.DEFAULT_FONT_WEIGHTS) {
             expect(mod.Typography.default(weight)).toEqual({
-                fontFamily: `var(--happier-font-default-${weight}, ${mod.FontFamilies.default[weight]})`,
+                fontFamily: `var(--happier-font-default-${weight}, ${mod.FontFamilies.default[weight]}), sans-serif`,
             });
             expect(mod.getHappierFontFamily('default', weight)).toBe(mod.FontFamilies.default[weight]);
         }
-        expect(mod.Typography.mono()).toEqual({ fontFamily: 'var(--happier-font-mono-regular, IBMPlexMono-Regular)' });
+        expect(mod.Typography.mono()).toEqual({ fontFamily: 'var(--happier-font-mono-regular, IBMPlexMono-Regular), monospace' });
     });
 
     it('reads the theme-held family variable on other web platforms, falling back to Inter', async () => {
@@ -68,10 +69,11 @@ describe('Typography.default Inter on every platform', () => {
             platform: { OS: 'web' },
             userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36',
         });
-        expect(mod.Typography.default()).toEqual({ fontFamily: 'var(--happier-font-default-regular, Inter-Regular)' });
-        expect(mod.Typography.default('semiBold')).toEqual({ fontFamily: 'var(--happier-font-default-semiBold, Inter-SemiBold)' });
-        expect(mod.Typography.mono()).toEqual({ fontFamily: 'var(--happier-font-mono-regular, IBMPlexMono-Regular)' });
-        expect(mod.getMonoFont('semiBold')).toBe('var(--happier-font-mono-semiBold, IBMPlexMono-SemiBold)');
+        expect(mod.Typography.default()).toEqual({ fontFamily: 'var(--happier-font-default-regular, Inter-Regular), sans-serif' });
+        expect(mod.Typography.default('semiBold')).toEqual({ fontFamily: 'var(--happier-font-default-semiBold, Inter-SemiBold), sans-serif' });
+        expect(mod.Typography.mono()).toEqual({ fontFamily: 'var(--happier-font-mono-regular, IBMPlexMono-Regular), monospace' });
+        expect(mod.getMonoFont('semiBold')).toBe('var(--happier-font-mono-semiBold, IBMPlexMono-SemiBold), monospace');
+        expect(mod.getLogoFont()).toBe(`${mod.FontFamilies.logo.bold}, sans-serif`);
     });
 
     it('offers a true medium (500) and bold (600) weight on every platform', async () => {
@@ -89,7 +91,7 @@ describe('Typography.default Inter on every platform', () => {
             platform: { OS: 'web' },
             userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15',
         });
-        expect(appleWeb.Typography.default('medium')).toEqual({ fontFamily: 'var(--happier-font-default-medium, Inter-Medium)' });
-        expect(appleWeb.Typography.default('bold')).toEqual({ fontFamily: 'var(--happier-font-default-bold, Inter-SemiBold)' });
+        expect(appleWeb.Typography.default('medium')).toEqual({ fontFamily: 'var(--happier-font-default-medium, Inter-Medium), sans-serif' });
+        expect(appleWeb.Typography.default('bold')).toEqual({ fontFamily: 'var(--happier-font-default-bold, Inter-SemiBold), sans-serif' });
     });
 });

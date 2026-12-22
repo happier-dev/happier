@@ -99,9 +99,15 @@ export function getHappierFontFamily(kind: ThemeFontKind, weight: DefaultFontWei
     return FontFamilies.default[weight as DefaultFontWeight];
 }
 
+/**
+ * Web: the generic family last in every stack, so text waiting on a bundled face (a slow or failed font load)
+ * paints in a sans or a monospace face, never the browser default serif.
+ */
+const WEB_GENERIC_FAMILY = { default: 'sans-serif', mono: 'monospace' } as const satisfies Record<ThemeFontKind, string>;
+
 function readThroughThemeFamily(kind: ThemeFontKind, weight: DefaultFontWeight | MonoFontWeight, family: string): string {
     if (Platform.OS !== 'web') return family;
-    return `var(${themeFontFamilyVariableName(kind, weight)}, ${family})`;
+    return `var(${themeFontFamilyVariableName(kind, weight)}, ${family}), ${WEB_GENERIC_FAMILY[kind]}`;
 }
 
 export const getDefaultFont = (weight: DefaultFontWeight = 'regular', themeFamily: string | null = null) => {
@@ -121,7 +127,7 @@ export const getMonoFont = (weight: MonoFontWeight = 'regular') => {
 };
 
 export const getLogoFont = () => {
-    return FontFamilies.logo.bold;
+    return Platform.OS === 'web' ? `${FontFamilies.logo.bold}, ${WEB_GENERIC_FAMILY.default}` : FontFamilies.logo.bold;
 };
 
 /**
@@ -212,7 +218,7 @@ export const Typography = {
     // Legacy font styles (for backward compatibility)
     legacy: {
         spaceMono: () => ({
-            fontFamily: FontFamilies.legacy.spaceMono,
+            fontFamily: Platform.OS === 'web' ? `${FontFamilies.legacy.spaceMono}, ${WEB_GENERIC_FAMILY.mono}` : FontFamilies.legacy.spaceMono,
         }),
         systemMono: () => ({
             fontFamily: FontFamilies.legacy.systemMono,
