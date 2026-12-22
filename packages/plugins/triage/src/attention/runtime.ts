@@ -1,6 +1,6 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
-import { createCoalescedScheduler, sleepWithSignal } from '@happier-dev/plugin-sdk/async';
+import { createCoalescedScheduler, mapWithConcurrency, sleepWithSignal } from '@happier-dev/plugin-sdk/async';
 import type { PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { buildTriageEntryRouteSegmentV1, TriageReadAttentionResultV1Schema, type TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
@@ -15,6 +15,7 @@ import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1, readUnresolvedReviewNoticeIdsV1 } from '../reviews/source.js';
 import { buildTriageQueueNoticeActivity, readTriageAttentionQueue } from './queue.js';
 
+const TRIAGE_REVIEW_ATTENTION_CONCURRENCY = 4;
 type Operation = NonNullable<TriageAdmittedSourceV1['operations']['readAttention']>;
 type Feed = {
   revision: number;
@@ -75,8 +76,8 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
     if (activeReviews) {
       const noticeContext = { services: context.services, signal };
       const unresolved = await readUnresolvedReviewNoticeIdsV1(noticeContext);
-      for (const reviewId of unresolved) {
-        if (activeReviews.has(reviewId)) continue;
+      const staleReviewIds = [...unresolved].filter(reviewId => !activeReviews.has(reviewId));
+      await mapWithConcurrency(staleReviewIds, TRIAGE_REVIEW_ATTENTION_CONCURRENCY, async reviewId => {
         try {
           const item = await readOneReviewAttentionV1(reviewId, noticeContext);
           if (item.resolved) await publishItem({ source: instance.instance.source, ...item.localRef }, item);
@@ -84,7 +85,7 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
           if (signal.aborted) throw error;
           context.services.logger.warn('Review notice reconciliation unavailable');
         }
-      }
+      }, { signal });
     }
     if (result.pollIntervalMs === undefined) return;
     await sleepWithSignal(result.pollIntervalMs, signal);
@@ -162,7 +163,7 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
     onError: () => { if (!context.signal.aborted) context.services.logger.warn('Review attention unavailable'); },
     drain: async () => {
       const ids = [...reviewIds]; reviewIds.clear();
-      await Promise.all(ids.map(async reviewId => {
+      await mapWithConcurrency(ids, TRIAGE_REVIEW_ATTENTION_CONCURRENCY, async reviewId => {
         context.signal.throwIfAborted();
         const item = await readOneReviewAttentionV1(reviewId, context);
         context.signal.throwIfAborted();
@@ -173,7 +174,7 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
             ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
             ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
             page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
-      }));
+      }, { signal: context.signal });
     },
   });
   const changed = context.services.events.host.subscribe({ eventId: '@happier/account/entities-invalidated', scope: { kind: 'account' } }, event => {

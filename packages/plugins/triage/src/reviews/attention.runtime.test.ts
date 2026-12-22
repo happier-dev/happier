@@ -183,4 +183,95 @@ describe('Review attention invalidation', () => {
       expect(notices).toHaveLength(4);
     } finally { controller.abort(); await running.catch(() => {}); await kit.dispose(); vi.useRealTimers(); }
   });
+
+  it('bounds concurrent review.get calls during reconnect notice reconciliation and invalidation bursts', async () => {
+    vi.useFakeTimers();
+    const { watchableCollections } = createTestkitCorpusCollections();
+    const listeners = new Map<string, (event: { payload: unknown }) => Promise<void>>();
+    const notices: Notice[] = [];
+    const warnings: string[] = [];
+    const controller = new AbortController();
+    const accountId = '3160a9b5-f765-45be-a43f-70ebc630c6db';
+    const counts = { total: 0, needsDecision: 0 };
+    const staleIds = Array.from({ length: 8 }, (_, idx) => `stale-${idx}`);
+    const burstIds = Array.from({ length: 8 }, (_, idx) => `burst-${idx}`);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let totalGets = 0;
+    const settledReview = (reviewId: string) => ({
+      reviewId, subjectKind: 'comparison', state: 'completed', counts,
+      needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+        requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: true },
+    });
+    const context = { signal: controller.signal, services: {
+      storage: { account: { collection: () => watchableCollections.sourceInstances } },
+      events: { host: { subscribe: (target: { eventId: string }, listener: (event: { payload: unknown }) => Promise<void>) => {
+        listeners.set(target.eventId, listener); return { dispose() {} };
+      } } },
+      targetedContributions: { observeForSelf: () => ({ readCurrent: async () => ({ contributions: [{
+        contributor: { pluginId: 'happier.triage', contributionId: 'reviews' },
+        descriptor: REVIEW_DESCRIPTOR_V1, operations: { readAttention: { role: 'readAttention' } },
+      }] }), dispose() {} }) },
+      actions: {
+        executeAdmittedTargetedOperation: async (_operation: unknown, input: TriageReadAttentionInputV1) => readReviewAttentionV1(input, context),
+        execute: async (id: string, input: { reviewId?: string; artifactIds?: string[] }) => {
+          if (id === 'reviews.list') return { items: [], cursor: null };
+          if (id === 'artifact.list' && input.artifactIds) return { items: [] };
+          if (id === 'artifact.list') {
+            return {
+              items: staleIds.map((reviewId, idx) => ({
+                artifactId: `notice-${idx}`,
+                ownerAccountId: accountId,
+                access: 'owner',
+                publicAudience: 'none',
+                header: {
+                  v: 1, kind: 'account_notice.v1', title: reviewId, status: 'open', type: 'decision', resolved: false,
+                  source: { kind: 'plugin', pluginId: 'happier.triage', itemId: `item-${reviewId}` },
+                  page: { pageId: 'triage', subPath: reviewTriageRouteV1(reviewId) },
+                },
+              })),
+            };
+          }
+          if (id === 'review.get' && input.reviewId) {
+            totalGets += 1;
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            try {
+              await new Promise<void>(resolve => setTimeout(resolve, 10));
+              if (input.reviewId === 'stale-3') throw new Error('transient read error');
+              const rev = settledReview(input.reviewId);
+              return { review: rev, reviewHeader: { title: input.reviewId }, human: { needsYou: rev.needsYou } };
+            } finally {
+              inFlight -= 1;
+            }
+          }
+          throw new Error(`Unexpected Action ${id}`);
+        },
+      },
+      notifications: { send: async (notice: Notice) => { notices.push(notice); return { deliveries: [], replayed: false }; } },
+      logger: { warn(msg: string) { warnings.push(msg); } },
+    } } as unknown as BackgroundServiceContext;
+
+    const running = runTriageAttention(context);
+    try {
+      // Phase 1: initial/reconnect stale review notice reconciliation (8 stale notices, 1 transient error).
+      await vi.advanceTimersByTimeAsync(100);
+      expect(totalGets).toBe(8);
+      expect(maxInFlight).toBeGreaterThanOrEqual(2);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(warnings).toContain('Review notice reconciliation unavailable');
+      expect(notices.filter(n => n.resolved)).toHaveLength(7);
+
+      // Phase 2: invalidation burst with 8 reviewIds must stay bounded (<= 4) instead of unbounded Promise.all.
+      maxInFlight = 0;
+      totalGets = 0;
+      notices.length = 0;
+      await listeners.get('@happier/account/entities-invalidated')?.({ payload: { entityIds: burstIds, reviewIds: burstIds } });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(totalGets).toBe(8);
+      expect(maxInFlight).toBeGreaterThanOrEqual(2);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(notices).toHaveLength(8);
+    } finally { controller.abort(); await running; vi.useRealTimers(); }
+  });
 });
