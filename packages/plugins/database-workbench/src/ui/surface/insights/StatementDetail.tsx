@@ -162,7 +162,7 @@ function StatementDetailBody(props: StatementDetailProps) {
                   disabled: advice.execution.status === 'pending' },
                 onSelect: advice.run,
               }] : []),
-              { item: { id: 'copy-statement', label: copy.label, icon: copy.icon, keepMenuOpen: true }, onSelect: copy.copy },
+              { item: { id: 'copy-statement', label: copy.label, keepMenuOpen: true }, onSelect: copy.copy },
             ] : undefined}
             lead={openConsole ? (
               <Button
