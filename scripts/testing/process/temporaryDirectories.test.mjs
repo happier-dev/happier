@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -66,8 +66,13 @@ test('a later run reclaims roots its signal-terminated workers abandoned, counti
 test('test temporary roots disappear on normal process exit, including failure exit', async t => {
   const parent = await mkdtemp(join(tmpdir(), 'temporary-directories-test-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
+  // A Linux worker can read procfs even when the ps utility is unavailable.
+  if (process.platform === 'linux') await writeFile(join(parent, 'ps'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
   for (const code of [0, 1]) {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { createTestTempDirectory } from ${JSON.stringify(helper)}; const fixture = createTestTempDirectory('happier-stack-unit-', ${JSON.stringify(parent)}); console.log(fixture.root); process.exit(${code});`], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { createTestTempDirectory } from ${JSON.stringify(helper)}; const fixture = createTestTempDirectory('happier-stack-unit-', ${JSON.stringify(parent)}); console.log(fixture.root); process.exit(${code});`], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: process.platform === 'linux' ? { ...process.env, PATH: `${parent}:${process.env.PATH}` } : process.env,
+    });
     let output = '', error = '';
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { error += chunk; });

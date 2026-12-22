@@ -300,9 +300,9 @@ read_test_temp_root_users() {
   # One owner observes native and historical custody. Query only bindings for
   # native teardown; same-UID denial reuses its read-only privileged observer.
   # The probe is not a consumer and must not publish inherited temp bindings.
-  # Reclamation passes $2=--references: a root is in use by a process working in
-  # it (cwd, descriptor, mapping) even after that process dropped the binding.
-  test_temp_root_users=$(TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" --test-temp-users --census ${2-} <<< "$1")
+  # Only abandoned-root reclamation has a group census to reuse. Normal Linux
+  # teardown lets the same observer enumerate procfs directly.
+  test_temp_root_users=$(TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/historical_temp_roots.mjs" --test-temp-users "$@")
 }
 
 reap_test_temp_roots() {
@@ -352,7 +352,7 @@ reap_test_temp_roots() {
   # and immediately before removal (a per-root census scales with the abandoned
   # set). It includes cwd, descriptors and mappings: a process working in a
   # root uses it even after dropping the binding.
-  read_test_temp_root_users "$snapshot" --references || return 0
+  read_test_temp_root_users --census --references <<< "$snapshot" || return 0
   for index in "${undecided[@]}"; do
     directory=${candidates[$index]}
     printf '%s\n' "$test_temp_root_users" | grep -Fx -- "$directory" >/dev/null && continue
@@ -377,10 +377,9 @@ if [ "$mode" = test-temp-users ]; then
   # Test producers ask the same custody owner before deleting their root during
   # teardown. Only this non-secret binding is emitted; unknown observation
   # retains every root in the caller's cleanup batch.
-  snapshot=$(ps -eo pid=,pgid=,stat=,uid=) || exit 2
   owner_token=$(sed -n '4p' "$pid_file/.happier-test-temp-owner" 2>/dev/null)
   case "$owner_token" in ''|*[!0-9]*) exit 2 ;; esac
-  read_test_temp_root_users "$snapshot" || exit 2
+  read_test_temp_root_users || exit 2
   printf '%s\n' "$test_temp_root_users"
   exit 0
 fi
