@@ -3095,9 +3095,9 @@ export const en = {
             openGithubTokenTemplateTitle: 'Create GitHub token',
             openGithubTokenTemplateSubtitle: 'Open GitHub with the permissions Happier needs prefilled',
             disconnectConfirmBody: ({ service, profileId }: { service: string; profileId: string }) =>
-                `Disconnect ${service} (${profileId})?`,
+                `Remove ${service} (${profileId})?`,
             disconnectGroupCleanupConfirmBody: ({ service, profileId, groups }: { service: string; profileId: string; groups: string }) =>
-                `Disconnect ${service} (${profileId}) and remove it from ${groups}?`,
+                `Remove ${service} (${profileId}) and take it out of ${groups}?`,
             prompts: {
                 profileIdTitle: 'Profile id',
                 profileIdBody: 'Use a short label like work, personal, alt.',
@@ -3145,8 +3145,8 @@ export const en = {
                 runtimeCooldownOverrideConfirm: 'Switch anyway',
                 disconnectGroupCleanupRetryTitle: 'Remove from pools?',
                 disconnectGroupCleanupRetryBody: ({ service, profileId }: { service: string; profileId: string }) =>
-                    `${service} (${profileId}) is still used by an account pool. Remove it from pools and disconnect it?`,
-                disconnectGroupCleanupRetryConfirm: 'Remove and disconnect',
+                    `${service} (${profileId}) is still used by an account pool. Take it out of the pools and remove it?`,
+                disconnectGroupCleanupRetryConfirm: 'Take out and remove',
             },
             profiles: {
                 empty: 'No profiles yet.',

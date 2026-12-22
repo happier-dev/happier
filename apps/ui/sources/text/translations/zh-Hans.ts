@@ -3252,9 +3252,9 @@ export const zhHans: TranslationStructure = {
       openGithubTokenTemplateTitle: "创建 GitHub 令牌",
       openGithubTokenTemplateSubtitle: "打开 GitHub，并预填 Happier 需要的权限",
       disconnectConfirmBody: ({ service, profileId }: { service: string; profileId: string }) =>
-        `断开 ${service}（${profileId}）？`,
+        `移除 ${service}（${profileId}）？`,
       disconnectGroupCleanupConfirmBody: ({ service, profileId, groups }: { service: string; profileId: string; groups: string }) =>
-        `断开 ${service}（${profileId}）并从 ${groups} 中移除？`,
+        `移除 ${service}（${profileId}）并将其从 ${groups} 中取出？`,
       prompts: {
         profileIdTitle: "配置 ID",
         profileIdBody: "使用 work、personal、alt 之类的短标签。",
@@ -3302,8 +3302,8 @@ export const zhHans: TranslationStructure = {
         runtimeCooldownOverrideConfirm: "仍然切换",
         disconnectGroupCleanupRetryTitle: "从池中移除？",
         disconnectGroupCleanupRetryBody: ({ service, profileId }: { service: string; profileId: string }) =>
-          `${service}（${profileId}）仍被账号池使用。要从池中移除并断开连接吗？`,
-        disconnectGroupCleanupRetryConfirm: "移除并断开",
+          `${service}（${profileId}）仍被账号池使用。要从池中取出并移除吗？`,
+        disconnectGroupCleanupRetryConfirm: "取出并移除",
       },
       profiles: {
         empty: "暂无配置。",

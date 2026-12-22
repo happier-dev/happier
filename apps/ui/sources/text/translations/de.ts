@@ -3095,9 +3095,9 @@ export const de: TranslationStructure = {
             openGithubTokenTemplateTitle: 'GitHub-Token erstellen',
             openGithubTokenTemplateSubtitle: 'GitHub mit den von Happier benötigten Berechtigungen vorausgefüllt öffnen',
             disconnectConfirmBody: ({ service, profileId }: { service: string; profileId: string }) =>
-                `Trennen ${service} (${profileId})?`,
+                `Entfernen ${service} (${profileId})?`,
             disconnectGroupCleanupConfirmBody: ({ service, profileId, groups }: { service: string; profileId: string; groups: string }) =>
-                `Trennen ${service} (${profileId}) und entfernen aus ${groups}?`,
+                `Entfernen ${service} (${profileId}) und aus ${groups} herausnehmen?`,
             prompts: {
                 profileIdTitle: 'Profil-ID',
                 profileIdBody: 'Nutze ein kurzes Label wie work, personal, alt.',
@@ -3145,8 +3145,8 @@ export const de: TranslationStructure = {
                 runtimeCooldownOverrideConfirm: 'Trotzdem wechseln',
                 disconnectGroupCleanupRetryTitle: 'Aus Pools entfernen?',
                 disconnectGroupCleanupRetryBody: ({ service, profileId }: { service: string; profileId: string }) =>
-                    `${service} (${profileId}) wird noch von einem Konto-Pool genutzt. Aus den Pools entfernen und trennen?`,
-                disconnectGroupCleanupRetryConfirm: 'Entfernen und trennen',
+                    `${service} (${profileId}) wird noch von einem Konto-Pool genutzt. Aus den Pools herausnehmen und entfernen?`,
+                disconnectGroupCleanupRetryConfirm: 'Herausnehmen und entfernen',
             },
             profiles: {
                 empty: 'Noch keine Profile.',
