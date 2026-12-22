@@ -510,9 +510,10 @@ describe('fetchAndApplySessionById locked continuity', () => {
         const read = { accountCurrentness, credentials, encryption, sessionDataKeys: new Map(), log: { log() {} } };
         for (const { ownerMetadata, availability, label } of cases) {
             const responseRow = { ...row, ownerMetadata };
+            const opened: Session[] = [];
             const detail = await fetchAndApplySessionById({
                 ...read, sessionId: 's_locked', request: async () => sessionResponse(responseRow),
-                applySessions: () => {}, includeTurnsProjection: false,
+                applySessions: sessions => opened.push(...sessions), includeTurnsProjection: false,
             });
             expect.soft(detail).toMatchObject({ ok: true, session: { encryptedContentAvailability: availability,
                 ownerMetadataView: availability === 'ready' ? expect.objectContaining({ name: 'Owner title' }) : null } });
@@ -532,7 +533,8 @@ describe('fetchAndApplySessionById locked continuity', () => {
 
             if (label === null) continue;
             const listRow = listed.at(-1);
-            if (!listRow || !detail.session) throw new Error('Expected the settled Session projections');
+            const [openedSession] = opened;
+            if (!listRow || !openedSession) throw new Error('Expected the settled Session projections');
             const serverId = 'home';
             const rowModel = buildSessionListRowViewModel({
                 item: { type: 'session', serverId, sessionId: listRow.id },
@@ -546,7 +548,7 @@ describe('fetchAndApplySessionById locked continuity', () => {
             expect.soft(rowModel.sessionStatus?.awareness?.workspace).toBeUndefined();
 
             const model = projectSessionSummaryCard({
-                awareness: projectUiSessionAwareness(detail.session, 10),
+                awareness: projectUiSessionAwareness(openedSession, 10),
                 agentLabel: null, activity: null, openApprovalCount: 0, scm: null, usage: null,
             });
             expect.soft(model.title).toBeNull();
@@ -555,7 +557,7 @@ describe('fetchAndApplySessionById locked continuity', () => {
             expect.soft(screen.findByTestId('session-companion-summary-availability')?.props.children).toBe(label);
             expect.soft(screen.getTextContent()).not.toContain('Owner title');
             // Action results publish the strict Protocol projection: the UI-only update reason must not leak into it.
-            for (const subject of [detail.session, listRow]) {
+            for (const subject of [openedSession, listRow]) {
                 expect.soft(projectUiSessionAwareness(subject, 10).contentReadFailure)
                     .toBe(availability === 'update_required' ? 'update_required' : undefined);
                 const published = projectProtocolSessionAwareness(subject, 10);
