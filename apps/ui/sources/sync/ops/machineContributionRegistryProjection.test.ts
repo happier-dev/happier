@@ -824,6 +824,38 @@ describe('machine contribution registry projection ops', () => {
         expect(network.requests).toHaveLength(2);
     });
 
+    it('reads the cold origin inventory in the initial describe frame', async () => {
+        const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema,
+            DaemonContributionRegistryProjectionDescribeRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
+        const pluginId = 'acme.origin-fixture';
+        const installed = { id: pluginId, displayName: 'Origin fixture', version: '0.0.0', enabled: true,
+            source: { kind: 'development', locator: '/qa/origin-fixture' } };
+        const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+                ...v2Projection(),
+                installedPackagesById: { [pluginId]: installed },
+                agentsById: { codex: { id: 'codex', title: 'Codex' } },
+            },
+        }));
+        machineRpcWithServerScopeMock.mockImplementation(async ({ payload }) => {
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+            if (request.deferredSections !== true) throw new Error('Expected a framed describe');
+            const read = request.sectionRead;
+            return read
+                ? snapshot.read(read.digest, read.offset, read.includeDigests)
+                : snapshot.describe(request.sectionDemand);
+        });
+
+        const result = await machineContributionRegistryProjectionDescribe('machine-1', { serverId: serverAId, sections: [] });
+
+        expect(result).toMatchObject({ supported: true, projection: {
+            installedPackagesById: { [pluginId]: installed }, agentsById: {},
+        } });
+        expect(network.requests.filter(request =>
+            request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)).toHaveLength(1);
+    });
+
     it('coalesces concurrent projection reads for the same current scope', async () => {
         let resolveRpc!: (value: unknown) => void;
         machineRpcWithServerScopeMock.mockImplementationOnce(async () => await new Promise((resolve) => {

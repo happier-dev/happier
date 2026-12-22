@@ -527,7 +527,7 @@ export async function machineContributionRegistryProjectionDescribe(
             });
             // Existing section bytes and in-flight pages can serve later reads by digest.
             const invokeDescribe = (request: typeof payload) => invoke(request.deferredSections === true && opts?.sections !== undefined
-                && opts.sections.length > 0 && !opts.deferredProjection && !opts.sectionBodies?.size
+                && !opts.deferredProjection && !opts.sectionBodies?.size
                 && !opts.sectionCache?.bodies.size && !opts.sectionCache?.pendingReads.size
                 ? { ...request, sectionDemand: [...opts.sections] }
                 : request);
