@@ -6,8 +6,10 @@ import tweetnacl from "tweetnacl";
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+    PluginManifestV2Schema,
     stringifyPluginInstallationManifestCanonicalJsonV1,
 } from "@happier-dev/protocol";
+import { computePluginManifestDigestV2 } from "@happier-dev/protocol/plugins/manifest/digest";
 
 const machineFindFirst = vi.hoisted(() => vi.fn());
 
@@ -257,11 +259,12 @@ describe("plugin installation publisher proof", () => {
         });
     });
 
-    it("refuses a mismatched wire manifest digest when modelPacks uses the canonical voiceModelPacks digest preimage", async () => {
+    it("reuses the signed body hash as the stored manifest digest for both modelPacks spellings", async () => {
         const path = "/v1/plugins/availability/collection-writers/claim-batch";
         const keyPair = tweetnacl.sign.keyPair();
         trustPublisher(keyPair);
-        const wireManifest = {
+        // A daemon sends its admitted manifest, which spells every contribution family.
+        const wireManifest = JSON.parse(JSON.stringify(PluginManifestV2Schema.parse({
             schemaVersion: 2,
             id: "happier.machine.vercel",
             version: "0.3.0",
@@ -269,11 +272,9 @@ describe("plugin installation publisher proof", () => {
             engines: { happier: "^1.0.0" },
             runtime: { apiVersion: 1 },
             contributes: { modelPacks: [] },
-        };
-        const legacyWireManifest = {
-            ...wireManifest,
-            contributes: { voiceModelPacks: [] },
-        };
+        })));
+        const { modelPacks, ...families } = wireManifest.contributes;
+        const legacyWireManifest = { ...wireManifest, contributes: { ...families, voiceModelPacks: modelPacks } };
         const verify = async (body: unknown) => verifyPluginInstallationPublisherHeader({
             accountId: ACCOUNT_ID,
             request: {
@@ -291,15 +292,11 @@ describe("plugin installation publisher proof", () => {
             cooperativeBodyBinding: "decoded-collection-claims",
         });
 
-        // Post-rename wire manifest carrying contributes.modelPacks: [] must NOT return
-        // the raw modelPacks hash (which diverges from computePluginManifestDigestV2's voiceModelPacks preimage).
+        const expected = computePluginManifestDigestV2(PluginManifestV2Schema.parse(wireManifest));
         const publisher = await verify({ claims: [{ manifest: wireManifest }] });
-        expect(publisher?.readClaimManifestDigest?.(wireManifest, structuredClone(wireManifest))).toBeUndefined();
+        expect(publisher?.readClaimManifestDigest?.(wireManifest, PluginManifestV2Schema.parse(wireManifest))).toBe(expected);
 
-        // Pre-rename wire manifest carrying contributes.voiceModelPacks: [] matches the
-        // canonical voiceModelPacks preimage and still reuses the precomputed wire digest.
-        const legacyExpected = `sha256:${createHash("sha256").update(stringifyPluginInstallationManifestCanonicalJsonV1(legacyWireManifest)).digest("hex")}`;
         const legacyPublisher = await verify({ claims: [{ manifest: legacyWireManifest }] });
-        expect(legacyPublisher?.readClaimManifestDigest?.(legacyWireManifest, structuredClone(wireManifest))).toBe(legacyExpected);
+        expect(legacyPublisher?.readClaimManifestDigest?.(legacyWireManifest, PluginManifestV2Schema.parse(wireManifest))).toBe(expected);
     });
 });

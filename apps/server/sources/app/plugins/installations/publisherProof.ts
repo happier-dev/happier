@@ -270,14 +270,15 @@ function bindPublisherBodyDigest(
     return proof.publisher;
 }
 
-function manifestDigestComparisonPreimage(admittedManifest: unknown): unknown {
-    if (admittedManifest === null || typeof admittedManifest !== "object" || Array.isArray(admittedManifest)) {
-        return admittedManifest;
+/** The value whose canonical JSON computePluginManifestDigestV2 hashes; its keys stay in canonical order. */
+function manifestDigestPreimage(value: unknown): unknown {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        return value;
     }
-    const manifest = admittedManifest as Readonly<Record<string, unknown>>;
+    const manifest = value as Readonly<Record<string, unknown>>;
     const contributes = manifest.contributes;
     if (contributes === null || typeof contributes !== "object" || Array.isArray(contributes)) {
-        return admittedManifest;
+        return value;
     }
     const contributions = contributes as Readonly<Record<string, unknown>>;
     const modelPacks = contributions.modelPacks;
@@ -286,10 +287,11 @@ function manifestDigestComparisonPreimage(admittedManifest: unknown): unknown {
         || !modelPacks.every(pack => pack !== null && typeof pack === "object"
             && (pack as Readonly<Record<string, unknown>>).task === undefined)
     ) {
-        return admittedManifest;
+        return value;
     }
     const { modelPacks: _ignored, ...otherContributions } = contributions;
-    return { ...manifest, contributes: { ...otherContributions, voiceModelPacks: modelPacks } };
+    const renamed = Object.entries({ ...otherContributions, voiceModelPacks: modelPacks });
+    return { ...manifest, contributes: Object.fromEntries(renamed.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) };
 }
 
 async function bindPublisherBodyCooperatively(
@@ -299,18 +301,19 @@ async function bindPublisherBodyCooperatively(
 ): Promise<VerifiedPluginInstallationPublisher> {
     const hash = createHash("sha256");
     const bindings = collectClaimManifestDigests
-        ? new WeakMap<object, { normalizedManifest: unknown; digest: PluginUiArtifactDigestV1 }>()
+        ? new WeakMap<object, { preimage: unknown; digest: PluginUiArtifactDigestV1 }>()
         : undefined;
     await writePluginInstallationManifestCanonicalJsonV1(body, chunk => { hash.update(chunk); }, yieldToEventLoop,
-        bindings ? manifest => {
-            const manifestHash = createHash("sha256");
-            return {
-                write(chunk) { manifestHash.update(chunk); },
-                finish(normalizedManifest) {
-                    bindings.set(manifest, { normalizedManifest, digest: `sha256:${manifestHash.digest("hex")}` });
-                },
-            };
-        } : undefined);
+        bindings ? manifest => ({
+            write() {},
+            finish(normalizedManifest) {
+                // Hash the stored identity's spelling, not the wire's: they differ in the legacy
+                // voiceModelPacks name, and a mismatch makes every claim canonicalize its body again.
+                const preimage = manifestDigestPreimage(normalizedManifest);
+                bindings.set(manifest, { preimage,
+                    digest: `sha256:${createHash("sha256").update(JSON.stringify(preimage)).digest("hex")}` });
+            },
+        }) : undefined);
     const publisher = bindPublisherBodyDigest(proof, hash.digest("base64url"));
     if (!bindings) return publisher;
     return {
@@ -319,14 +322,8 @@ async function bindPublisherBodyCooperatively(
             if (wireManifest === null || typeof wireManifest !== "object") return undefined;
             const binding = bindings.get(wireManifest);
             bindings.delete(wireManifest);
-            // Compare against the exact canonical digest preimage (matching
-            // computePluginManifestDigestV2's voiceModelPacks compatibility
-            // preimage) so stored claim digests never diverge from client
-            // manifest digests across restarts or second machines.
-            return binding && matchesDecodedJsonCanonicalSigningInput(
-                binding.normalizedManifest,
-                manifestDigestComparisonPreimage(admittedManifest),
-            )
+            // Admission may normalize the body further; reuse only an identical preimage.
+            return binding && matchesDecodedJsonCanonicalSigningInput(binding.preimage, manifestDigestPreimage(admittedManifest))
                 ? binding.digest : undefined;
         },
     };
