@@ -843,6 +843,30 @@ describe('MachineProcessesTab', () => {
     expect(focused).toEqual([processId]);
   });
 
+  it('returns from the phone owner page to the list row that opened it', async () => {
+    const focused: string[] = [];
+    device.type = 'phone';
+    try {
+      const { screen } = await mount({
+        followParams: true,
+        createNodeMock: ({ props }) => ({
+          scrollTo: () => {},
+          focus: () => { if (typeof props.testID === 'string') focused.push(props.testID); },
+        }),
+      });
+      const ownerId = 'machine-processes-row-o:session:refactor';
+      await screen.pressByTestIdAsync(ownerId);
+      expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull();
+      focused.length = 0;
+      await screen.pressByTestIdAsync('machine-processes-back');
+      await measureMountedCollections(screen, { width: 390 });
+      expect(screen.findHostByTestId('machine-processes-owner-page')).toBeNull();
+      await vi.waitFor(() => expect(focused).toContain(ownerId), { timeout: 5_000 });
+    } finally {
+      device.type = null;
+    }
+  });
+
   it.each([null, 0])('keeps unknown owner meters distinct from measured zero (%s)', async (value) => {
     await import('@/sync/ops/actions/defaultActionExecutor');
     const answer = createProcessesAnswer();

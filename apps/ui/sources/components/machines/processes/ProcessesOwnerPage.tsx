@@ -58,9 +58,13 @@ type ProcessesParams = Extract<MachinePageTabParams, { id: 'processes' }>;
  */
 export function ProcessesOwnerPage(
   props: Omit<MachinePageTabBodyProps, 'params'> &
-    Readonly<{ params: ProcessesParams }>,
+    Readonly<{
+      params: ProcessesParams;
+      /** Back is about to show the list: the row that stands for this page there. */
+      onReturnToList: (key: string) => void;
+    }>,
 ) {
-  const { serverId, machineId, machineName, online: pageOnline, setParams, params } = props;
+  const { serverId, machineId, machineName, online: pageOnline, setParams, params, onReturnToList } = props;
   // The read and its states follow presence, as the tree's do; stopping waits for the Machine to answer.
   const online = useMachinePagePresenceOnline(pageOnline);
   const { theme } = useUnistyles();
@@ -91,6 +95,9 @@ export function ProcessesOwnerPage(
   }, []);
   const back = React.useCallback(() => {
     returnFocus.current = params.page === 'process' && params.owner ? params.process ?? null : null;
+    if (params.page === 'owner') onReturnToList(`o:${params.owner}`);
+    else if (params.page === 'app') onReturnToList(`a:${params.app}`);
+    else if (!params.owner) onReturnToList(`l:${params.process}`);
     setParams(
       params.page === 'process' && params.owner
         ? { id: 'processes', page: 'owner', owner: params.owner }
@@ -98,7 +105,7 @@ export function ProcessesOwnerPage(
           ? { id: 'processes', scope: 'all', ...(params.sort ? { sort: params.sort } : {}) }
           : { id: 'processes' },
     );
-  }, [params.owner, params.page, params.process, params.sort, setParams]);
+  }, [onReturnToList, params.app, params.owner, params.page, params.process, params.sort, setParams]);
   const controller = useProcessesController({
     serverId,
     machineId,

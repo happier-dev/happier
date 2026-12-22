@@ -231,14 +231,17 @@ export const MachineProcessesTab = React.memo(function MachineProcessesTab(
 ) {
   const params: ProcessesParams =
     props.params.id === 'processes' ? props.params : { id: 'processes' };
+  // The pushed pages and the list replace each other, so this owner carries keyboard focus back to the row.
+  const returnTo = React.useRef<string | null>(null);
+  const onReturnToList = React.useCallback((key: string) => { returnTo.current = key; }, []);
   if (params.page === 'owner' || params.page === 'process' || params.page === 'app')
-    return <ProcessesOwnerPage {...props} params={params} />;
-  return <MachineProcessesTree {...props} params={params} />;
+    return <ProcessesOwnerPage {...props} params={params} onReturnToList={onReturnToList} />;
+  return <MachineProcessesTree {...props} params={params} returnTo={returnTo} />;
 });
 
 function MachineProcessesTree(
   props: Omit<MachinePageTabBodyProps, 'params'> &
-    Readonly<{ params: ProcessesParams }>,
+    Readonly<{ params: ProcessesParams; returnTo: React.RefObject<string | null> }>,
 ) {
   const language = usePreferredLanguage();
   const { serverId, machineId, machineName, online: pageOnline, setParams } = props;
@@ -261,9 +264,11 @@ function MachineProcessesTree(
     () => new Set(),
   );
   const [detailRef, setDetailRef] = React.useState<string | null>(null);
+  const { returnTo } = props;
   const [focusRequest, setFocusRequest] = React.useState<
     Readonly<{ key: string }> | undefined
-  >(undefined);
+  >(() => returnTo.current ? { key: returnTo.current } : undefined);
+  React.useEffect(() => { returnTo.current = null; }, [returnTo]);
   const sort: ProcessesSort = React.useMemo(
     () => ({ key: props.params.sort ?? 'memory', direction: 'descending' }),
     [props.params.sort],
