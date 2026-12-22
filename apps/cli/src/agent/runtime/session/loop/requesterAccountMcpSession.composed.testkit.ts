@@ -65,14 +65,14 @@ export async function createRequesterMcpSessionTransport(input: Readonly<{
 /** Home transport and vendor SDK boundaries retain the actual Session host and MCP Action invocation. */
 export async function startRequesterAccountMcpSession(input: Readonly<{
   credentials: StoredCredentials; snapshot: ActiveAccountSettingsSnapshot;
-  serverId: string; serverHttpBaseUrl: string; accountId: string; custodianAccountId?: string; machineId: string;
+  serverId: string; homeServerIdentityId: string; serverHttpBaseUrl: string; accountId: string; custodianAccountId?: string; machineId: string;
   installationId: string; sessionId: string; happyHomeDir: string;
   pluginRuntimeRegistryLease: PluginRuntimeRegistryLease;
 }>) {
   const sessionId = input.sessionId;
   const sessionCredentials = bindRequesterSessionCredentialScope({ ...input.credentials }, {
     serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
-    requesterSession: { sessionId,
+    requesterSession: { sessionId, homeServerIdentityId: input.homeServerIdentityId,
       attribution: { serverId: input.serverId, accountId: input.accountId, machineId: input.machineId, installationId: input.installationId },
       machineAdmission: { custodianAccountId: input.custodianAccountId ?? input.accountId, role: 'manage' },
     },
@@ -104,7 +104,7 @@ export async function startRequesterAccountMcpSession(input: Readonly<{
   } catch (error) { await parent.stop(); throw error; }
   const executeSourceReadAction: ExecuteScmSourceReadAction = async (action, actionInput) => {
     const result = await parent.mcpSession.rpcHandlerManager.invokeLocal(
-      SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, { toolName: 'action_execute', toolCallId: 'session-github-source-head',
+      SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, { toolName: 'action_execute', toolCallId: 'session-action.invoke',
         args: { actionId: 'action.invoke', input: { action, input: actionInput } } });
     const parsed = ActionExecuteResultSchema.safeParse(result);
     if (!parsed.success && result !== null && typeof result === 'object' && 'errorCode' in result) {

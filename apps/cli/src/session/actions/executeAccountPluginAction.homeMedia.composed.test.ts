@@ -51,6 +51,7 @@ it.each([
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     const app = fastify();
     const serverHttpBaseUrl = 'http://cli-media-custody.test';
+    const homeServerIdentityId = 'cli-media-home';
     const accountId = 'signed-in-requester';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
@@ -107,7 +108,7 @@ it.each([
         env.patch({ HAPPIER_HOME_DIR: happyHomeDir });
         reloadConfiguration();
         const cli = createCliActionExecutor({ token, credentials, happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null,
-            serverId: 'cli-media-home', serverIdentityId: 'cli-media-home', serverHttpBaseUrl });
+            serverId: homeServerIdentityId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl });
         const invoke = (surface: 'ui' | 'cli') => cli.execute('action.invoke', {
             action: { pluginId: manifest.id, localId: 'search' }, input: { kind: 'gif', query: 'hello' },
         }, { surface });
@@ -128,7 +129,7 @@ it.each([
             await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => ensureCliActionPolicySettings(credentials, serverHttpBaseUrl));
             const snapshot = getActiveAccountSettingsSnapshot();
             if (!snapshot) throw new Error('Requester policy was not admitted');
-            parent = await startRequesterAccountMcpSession({ credentials, snapshot, serverId: 'cli-media-home', serverHttpBaseUrl,
+            parent = await startRequesterAccountMcpSession({ credentials, snapshot, serverId: homeServerIdentityId, homeServerIdentityId, serverHttpBaseUrl,
                 accountId, custodianAccountId: 'machine-custodian', machineId: 'shared-machine', installationId: 'shared-installation',
                 sessionId: 'requester-gif-session', happyHomeDir, pluginRuntimeRegistryLease: runtime.lease });
             expect(getActiveAccountSettingsSnapshot()?.settings.askBeforeLoadingExternalGifs).toBe(ask);
@@ -144,14 +145,14 @@ it.each([
             const parentInput = { action: { pluginId: 'com.example.parent', localId: 'read' }, input: {} };
             const child = { action: { pluginId: manifest.id, localId: 'search' }, role: 'actions.execute', input: { kind: 'gif', query: 'hello' } };
             const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-parent-root', binding: {
-                serverIdentityId: 'cli-media-home', accountId, custodianAccountId: 'machine-custodian',
+                serverIdentityId: homeServerIdentityId, accountId, custodianAccountId: 'machine-custodian',
                 authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 machineId: target.machineId, installationId: 'shared-installation', actionId: 'action.invoke', requestId: 'parent-gif',
                 requestEnvelopeDigest: 'A'.repeat(43), target,
             } });
             const isCurrent = async () => true;
-            const projected = await projectRequesterAccountActionAuthorization({ authorization: signed, serverIdentityId: 'cli-media-home',
-                bootstrap: { credentials, serverHttpBaseUrl, isCurrent, attribution: { serverId: 'cli-media-home', accountId,
+            const projected = await projectRequesterAccountActionAuthorization({ authorization: signed, serverIdentityId: homeServerIdentityId,
+                bootstrap: { credentials, serverHttpBaseUrl, isCurrent, attribution: { serverId: homeServerIdentityId, accountId,
                     machineId: target.machineId, installationId: 'shared-installation' } } });
             if (!projected) throw new Error('Requester Account projection was not admitted');
             const admitted = rebindRequesterAccountActionContext(projected, projected, { authorization: projected, credentials,
@@ -162,19 +163,19 @@ it.each([
                 resolveEncryption: async () => null, refreshAccountSettings: isCurrent, subscribeEnvironmentAccess: () => () => undefined,
                 retain: () => async () => undefined, dispose: async () => undefined });
             const machineSigningKey = tweetnacl.sign.keyPair().secretKey;
-            const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted, serverId: 'cli-media-home',
-                serverIdentityId: 'cli-media-home', serverHttpBaseUrl, target, installationId: 'shared-installation',
+            const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted, serverId: homeServerIdentityId,
+                serverIdentityId: homeServerIdentityId, serverHttpBaseUrl, target, installationId: 'shared-installation',
                 privateKey: machineSigningKey, rootAdmitted: true, isCurrent });
             if (!authorization) throw new Error('Signed requester transport was not admitted');
             const installed = createCliActionExecutor({ token: custodianToken, credentials: custodianCredentials, happyHomeDir,
-                sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'cli-media-home', serverIdentityId: 'cli-media-home', serverHttpBaseUrl });
+                sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: homeServerIdentityId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl });
             requireChildPurpose = true;
             // The real issuer wraps the admitted parent's HTTP port. The child
             // must spend its own reviewed KLIPY purpose, not the parent's root.
             const port = createHostReviewedChildPortV1({ actionId: 'action.invoke', input: parentInput,
                 context: {
                     surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
-                    serverId: 'cli-media-home', serverIdentityId: 'cli-media-home', actionRequestId: authorization.binding.requestId,
+                    serverId: homeServerIdentityId, serverIdentityId: homeServerIdentityId, actionRequestId: authorization.binding.requestId,
                     externalActionTarget: target, externalActionExecutionAuthorization: authorization,
                     signExternalActionApprovalInput: ({ actionId, input, target, requesterConfirmation, sessionTargetsV1 }) =>
                         signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target,
@@ -194,7 +195,7 @@ it.each([
                     JSON.stringify({ action: { pluginId: manifest.id, localId: 'search' }, input: { kind: 'gif', query: 'hello' } })],
                     deps: { readCredentialsFn: async () => credentials, hasSessionMcpContextFn: () => false,
                         createExecutorFn: options => createCliActionExecutorFromCredentials({ ...options, happyHomeDir,
-                            serverId: 'cli-media-home', serverIdentityId: 'cli-media-home', serverApiUrl: serverHttpBaseUrl }) } });
+                            serverId: homeServerIdentityId, serverIdentityId: homeServerIdentityId, serverApiUrl: serverHttpBaseUrl }) } });
                 const envelope = output.json<{ ok: boolean; data?: unknown }>();
                 result = envelope.ok ? { ok: true, result: envelope.data } : envelope;
             } finally { output.restore(); }
@@ -207,13 +208,13 @@ it.each([
         if (ingress === 'cli' && !ask) {
             providerRequests.length = 0;
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'foreign-request', binding: {
-                serverIdentityId: 'cli-media-home', accountId: 'different-person', custodianAccountId: accountId,
+                serverIdentityId: homeServerIdentityId, accountId: 'different-person', custodianAccountId: accountId,
                 authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 machineId: 'shared-machine', installationId: 'shared-installation', actionId: 'action.invoke', requestId: 'foreign-gif',
                 requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'shared-machine' },
             } });
             const host = { token, credentials, happyHomeDir, sessionId: 'cli-global', mode: 'plain' as const, ctx: null,
-                serverId: 'cli-media-home', serverIdentityId: 'cli-media-home', serverHttpBaseUrl };
+                serverId: homeServerIdentityId, serverIdentityId: homeServerIdentityId, serverHttpBaseUrl };
             const { deps } = createCliActionExecutorHarness(host);
             // A signed foreign requester without its admitted private holder
             // cannot fall back to this installed Account's allowed preference.

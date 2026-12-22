@@ -1,9 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter } from 'node:path';
+import { delimiter, resolve } from 'node:path';
 import { PLUGIN_MANIFEST as githubManifest } from '../../../../packages/plugins/scm-github/src/manifest';
-import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
-import { stagePluginDaemonRuntime } from '@/plugins/authoring/bundleDaemonRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
@@ -12,7 +10,6 @@ import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliAction
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN, startRequesterAccountMcpSession } from '@/agent/runtime/session/loop/requesterAccountMcpSession.composed.testkit';
-import { resolve } from 'node:path';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -30,7 +27,7 @@ import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testki
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
-import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createResolvedContributionRegistry, resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader, listRuntimeContributedActionDefinitions }
     from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -60,7 +57,7 @@ vi.mock('socket.io-client', async importOriginal => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 // QA cli75: a rev2 running receipt must converge after finite provider observation.
-it.each([
+const receiptCases = [
     { scenario: 'READY', title: 'settles the retained Vercel receipt from READY' },
     { scenario: 'provider stopped', title: 'Stops the exact Vercel deployment and settles cancelled' },
     { scenario: 'provider already live', title: 'Reports the exact live Vercel deployment when Stop is too late' },
@@ -76,7 +73,9 @@ it.each([
     { scenario: 'concurrent observer', title: 'returns the settled Vercel receipt when another observer activates it during the provider read' },
     { scenario: 'exact SHA', title: 'prepares an exact-SHA Vercel deploy without Compose' },
     { scenario: 'Session GitHub HEAD', title: 'prepares Vercel from native GitHub HEAD through its retained Session MCP' },
-] as const)('$title through its real runtime', async ({ scenario }) => {
+] as const;
+
+async function runReceiptCase(scenario: typeof receiptCases[number]['scenario']) {
     const providerStop = scenario === 'provider stopped' || scenario === 'provider already live';
     const sessionHead = scenario === 'Session GitHub HEAD';
     const scopeRefusal = scenario === 'scope refusal';
@@ -288,29 +287,25 @@ it.each([
             githubHome = await mkdtemp(resolve(tmpdir(), 'vercel-session-github-'));
             sessionEnv.patch({ HAPPIER_HOME_DIR: githubHome });
             reloadConfiguration();
-            const declaration = normalizePluginManifestV2(githubManifest);
-            const stagedRoot = resolve(githubHome, 'github-daemon');
-            await mkdir(stagedRoot);
-            const staged = await stagePluginDaemonRuntime({
-                sourceRootPath: resolve(import.meta.dirname, '../../../../packages/plugins/scm-github'),
-                sourceEntryPath: resolve(import.meta.dirname, '../../../../packages/plugins/scm-github/src/index.ts'),
-                stagedRootPath: stagedRoot, daemonEntrypoint: declaration.entrypoints!.daemon!,
-            });
-            const files: Record<string, string | Uint8Array> = Object.fromEntries(declaration.contributes.resources.flatMap(resource =>
-                'path' in resource && typeof resource.path === 'string' ? [[resource.path, '{}']] : []));
-            for (const path of staged.outputRelativePaths) files[path] = await readFile(resolve(stagedRoot, path));
-            files['package.json'] = JSON.stringify({ type: 'module' });
             const executableDirectory = resolve(githubHome, 'bin');
             await writeExecutableShim({ dir: executableDirectory, fileName: process.platform === 'win32' ? 'gh.cmd' : 'gh',
                 contents: process.platform === 'win32' ? '@echo off\r\necho session-native-github-secret\r\n'
                     : '#!/bin/sh\nprintf \'%s\\n\' \'session-native-github-secret\'\n' });
             sessionEnv.patch({ PATH: `${executableDirectory}${delimiter}${process.env.PATH ?? ''}` });
-            githubRuntime = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: githubHome,
-                controller: pluginReloadController, plugins: [{ manifest: declaration, files }, REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN], coldStart: true });
+            githubRuntime = await createAuthoredAdmittedPluginRuntimeFixture({
+                happyHomeDir: githubHome,
+                controller: pluginReloadController,
+                plugins: [REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN],
+                coldStart: true,
+                resolveContributes: happyHomeDir => resolveMergedContributionRegistry({
+                    happyHomeDir,
+                    pluginIds: [REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN.manifest.id, githubManifest.id],
+                }),
+            });
             await runWithServerHttpBaseUrl(origin, () => ensureCliActionPolicySettings(credentials, origin));
             const snapshot = getActiveAccountSettingsSnapshot();
             if (!snapshot) throw new Error('Expected Vercel Session requester policy');
-            sourceSession = await startRequesterAccountMcpSession({ credentials, snapshot, serverId,
+            sourceSession = await startRequesterAccountMcpSession({ credentials, snapshot, serverId, homeServerIdentityId: serverIdentityId,
                 serverHttpBaseUrl: origin, accountId, machineId: 'machine-a', installationId: 'installation-a',
                 sessionId: 'vercel-github-head-session', happyHomeDir: githubHome, pluginRuntimeRegistryLease: githubRuntime.lease });
         }
@@ -463,4 +458,8 @@ it.each([
             if (githubHome) await rm(githubHome, { recursive: true, force: true });
         }
     }
-}, 60_000);
+}
+
+for (const { scenario, title } of receiptCases) {
+    it(`${title} through its real runtime`, () => runReceiptCase(scenario), 60_000);
+}
