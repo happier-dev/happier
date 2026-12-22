@@ -1,6 +1,7 @@
 import { SurfaceStateCard } from '@/components/ui/surfaces';
 import { describeWorkflowOperationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import type { InputFieldOptionsState } from './inputFieldOptionsStore';
@@ -10,7 +11,10 @@ export function ActionInputOptionsNotice(props: Readonly<{
     retry?: (() => void) | undefined;
 }>) {
     const code = props.state.errorCode ?? null;
-    const reason = isWorkflowOperationErrorCode(code) ? describeWorkflowOperationProblem(code).message : undefined;
+    // The options owner's typed refusal reads through the Action failure presenter's closed codes; anything it does not
+    // name keeps the title alone, with the code under Technical details.
+    const reason = isWorkflowOperationErrorCode(code) ? describeWorkflowOperationProblem(code).message
+        : resolveActionExecutionErrorMessage({ errorCode: code }, '', { closedCodesOnly: true }) || undefined;
     const diagnosticDetail = [props.state.diagnostic?.reason, props.state.requestId].filter(Boolean).join(' · ');
     return (
         <SurfaceStateCard

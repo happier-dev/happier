@@ -182,6 +182,20 @@ describe('ActionInputFields', () => {
         expect(retry).toHaveBeenCalledOnce();
     });
 
+    it('says why a choice could not load when its owner names the missing Machine', async () => {
+        // The walk-through's Narrator on an Account with no Machine: the options owner refuses with
+        // `machine_not_selected`, and the person reads that cause rather than only "couldn't load".
+        const field = effectiveField({ path: 'narrator.engineId', title: 'Narrator', widget: 'select',
+            optionsSourceId: 'review.engines.available' });
+        const resolveFieldOptions = Object.assign(() => [], {
+            state: () => ({ status: 'failed' as const, options: [], errorCode: 'machine_not_selected' }), retry: vi.fn(),
+        });
+        const screen = await renderScreen(<ActionInputFields fields={[field]} input={{}} editable
+            resolveFieldOptions={resolveFieldOptions} onPatch={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('workflows.start.choicesFailed');
+        expect(screen.getTextContent()).toContain('workflows.page.unavailable.machine_not_selected');
+    });
+
     it('opens an empty options destination through the enclosing surface without writing the draft', async () => {
         const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
         const field = effectiveField({ path: 'source', title: 'Source', widget: 'select',
