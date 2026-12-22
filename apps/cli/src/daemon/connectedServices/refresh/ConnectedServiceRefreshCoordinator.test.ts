@@ -1912,7 +1912,7 @@ afterEach(() => {
         canonicalActiveProfileId = activeProfileId;
         canonicalGeneration = generation;
       },
-      async rotateOnAnotherMachine(profileId: string, accessToken: string) {
+      async rotateOnAnotherMachine(profileId: string, accessToken: string, expiresAt = now + 60 * 60_000) {
         await api.registerConnectedServiceCredentialSealed({
           serviceId: 'claude-subscription',
           profileId,
@@ -1925,7 +1925,7 @@ afterEach(() => {
               randomBytes: (length) => randomBytes(length),
             }),
           },
-          metadata: { kind: 'oauth', expiresAt: now + 60 * 60_000 },
+          metadata: { kind: 'oauth', expiresAt },
         });
       },
     };
@@ -2071,6 +2071,59 @@ afterEach(() => {
         credential: { oauth: { accessToken: 'rotated-elsewhere' } },
         credentialRevision: stored?.credentialRevision,
       });
+    } finally {
+      releaseDistribution();
+      await distributionOwner;
+    }
+  });
+
+  it.each([
+    { change: 'deleted', status: 'credential_missing' },
+    { change: 'marked as needing a reconnect', status: 'blocked_by_credential_health' },
+    { change: 'already expired', status: 'lease_not_acquired' },
+  ] as const)('does not hand a joining spawn preflight a credential that was $change while distribution is still pending', async ({ change, status }) => {
+    const harness = await buildGroupHomeOwnershipHarness();
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ access_token: 'rotated-here', refresh_token: 'rotated-here-refresh', expires_in: 3600 }),
+    })) as unknown as typeof fetch);
+    let releaseDistribution!: () => void;
+    const distributionReleased = new Promise<void>((resolve) => {
+      releaseDistribution = resolve;
+    });
+    let observeDistributionStarted!: () => void;
+    const distributionStarted = new Promise<void>((resolve) => {
+      observeDistributionStarted = resolve;
+    });
+    harness.onAuthUpdated.mockImplementation(async () => {
+      observeDistributionStarted();
+      await distributionReleased;
+    });
+    const preflight = { serviceId: 'claude-subscription', profileId: 'workA', force: true } as const;
+    const distributionOwner = harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight(preflight);
+
+    try {
+      await distributionStarted;
+      if (change === 'deleted') {
+        vi.spyOn(harness.api, 'getConnectedServiceCredentialSealed').mockResolvedValueOnce(null);
+      } else {
+        await harness.rotateOnAnotherMachine(
+          'workA',
+          'rotated-elsewhere',
+          change === 'already expired' ? harness.now - 1 : undefined,
+        );
+      }
+      if (change === 'marked as needing a reconnect') {
+        Object.assign(harness.api, {
+          listConnectedServiceProfiles: vi.fn(async () => ({
+            serviceId: 'claude-subscription',
+            profiles: [{ profileId: 'workA', status: 'needs_reauth' as const }],
+          })),
+        });
+      }
+
+      await expect(harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight(preflight))
+        .resolves.toMatchObject({ status, credential: null });
     } finally {
       releaseDistribution();
       await distributionOwner;
