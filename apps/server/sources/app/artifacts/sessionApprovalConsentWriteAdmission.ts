@@ -27,7 +27,7 @@ export async function admitSessionApprovalConsentWriteInTx(
   tx: Tx,
   input: Readonly<{
     actorAccountId: string;
-    ownerAccountId: string;
+    ownerAccountId: string | null;
     writerAuthTokenKind: unknown;
     current: Readonly<{
       kind: string | null;
@@ -70,11 +70,11 @@ export async function deleteSessionApprovalConsentsInTx(tx: Tx, input: Readonly<
     const records = await tx.artifact.findMany({
         where: { accountId: session.accountId, approvalSessionId: input.sessionId,
             kind: { endsWith: `:${SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1}` } },
-        select: { id: true, accountId: true, kind: true },
+        select: { id: true, kind: true },
     });
     const matching = records.filter(record => isSessionApprovalConsentsStoredKind(record.kind));
     if (matching.length === 0) return;
-    await markAccountProjectionChanges(tx, "artifact", new Map(matching.map(record => [record.id, [record.accountId]])));
+    await markAccountProjectionChanges(tx, "artifact", new Map(matching.map(record => [record.id, [session.accountId]])));
     for (const ids of portableQueryChunks({ values: matching.map(record => record.id), bindingsPerValue: 1, fixedBindings: 1 })) {
         await tx.artifact.deleteMany({ where: { id: { in: [...ids] }, accountId: session.accountId } });
     }

@@ -1,0 +1,138 @@
+import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, type TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
+import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
+import { resolveTeamMembershipCapabilities } from '@/app/teams/memberships/capabilities';
+import { projectCurrentResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import type { TeamRole } from '@/storage/enums.generated';
+import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+
+type AccountCustodyTransition = Readonly<{
+    accountId: string;
+} & (
+    | { teamId: string; nextRole?: TeamRole }
+    | { fence: 'read' | 'account-mutation' }
+)>;
+
+type CustodyTransition = AccountCustodyTransition | Readonly<{ teamId: string; directorySourceId: string }>;
+
+/** Project the encrypted Team items whose last usable managing wrap this transition withdraws. */
+export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTransition): Promise<TeamArtifactCustodyLossV1[]> {
+    // Candidate departure wraps enter through the recipient index for Account
+    // transitions and the Team/source membership relation for directory removal.
+    const departing = await tx.artifactKeyEnvelope.findMany({
+        where: {
+            ...('accountId' in input ? { recipientAccountId: input.accountId } : {
+                recipient: { teamMemberships: { some: { teamId: input.teamId, status: 'active',
+                    provisionedIdentity: { is: { directorySourceId: input.directorySourceId } } } } },
+            }),
+            artifact: {
+                deletedAt: null,
+                teamEncryptionMode: 'e2ee',
+                ownerTeamId: 'teamId' in input ? input.teamId : { not: null },
+            },
+        },
+        select: { artifactId: true, recipientAccountId: true, artifact: { select: { ownerTeamId: true } } },
+    });
+    if (departing.length === 0) return [];
+    const departingByTeam = new Map<string, Set<string>>();
+    for (const { artifact, recipientAccountId } of departing) {
+        if (!artifact.ownerTeamId) continue;
+        const accounts = departingByTeam.get(artifact.ownerTeamId) ?? new Set<string>();
+        accounts.add(recipientAccountId);
+        departingByTeam.set(artifact.ownerTeamId, accounts);
+    }
+    const teamIds = [...departingByTeam.keys()].sort();
+    if ('fence' in input && input.fence === 'account-mutation') {
+        for (const teamId of teamIds) await acquireTeamMutationLockInTx(tx, teamId);
+    }
+
+    const memberships = (await Promise.all(portableQueryChunks({ values: teamIds, bindingsPerValue: 1 }).map(ids =>
+        tx.teamMembership.findMany({
+            where: { teamId: { in: [...ids] }, status: 'active', account: { status: 'active' } },
+            select: { teamId: true, status: true, role: true, team: { select: { archivedAt: true } },
+                account: { select: { ...RECIPIENT_READINESS_SELECT, status: true } } },
+        }),
+    ))).flat();
+    const managers = new Map<string, Map<string, typeof memberships[number]['account']>>();
+    for (const membership of memberships) {
+        const facts = { role: membership.role, membershipStatus: membership.status,
+            accountStatus: membership.account.status, teamArchivedAt: membership.team.archivedAt };
+        const capability = resolveTeamMembershipCapabilities(facts);
+        if (!capability.manageSettings && !capability.restoreTeam) continue;
+        if ('nextRole' in input && input.nextRole !== undefined && membership.account.id === input.accountId) {
+            const after = resolveTeamMembershipCapabilities({ ...facts, role: input.nextRole });
+            if (after.manageSettings || after.restoreTeam) return [];
+        }
+        const teamManagers = managers.get(membership.teamId) ?? new Map();
+        teamManagers.set(membership.account.id, membership.account);
+        managers.set(membership.teamId, teamManagers);
+    }
+    const affectedTeams = teamIds.filter(teamId =>
+        [...departingByTeam.get(teamId)!].some(accountId => managers.get(teamId)?.has(accountId)));
+    if (affectedTeams.length === 0) return [];
+
+    const current = await readCurrentAccountResourceRecipientsInTx(tx, [
+        ...new Set(affectedTeams.flatMap(teamId => [...managers.get(teamId)!.keys()])),
+    ]);
+    const activeTeams = new Set(affectedTeams);
+    const affectedIds = [...new Set(departing.flatMap(({ artifactId, artifact, recipientAccountId }) =>
+        artifact.ownerTeamId && activeTeams.has(artifact.ownerTeamId) && current.has(recipientAccountId) ? [artifactId] : []))];
+    const wraps = (await Promise.all(portableQueryChunks({
+        values: affectedIds, bindingsPerValue: 1,
+    }).map(ids => tx.artifact.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, kind: true, ownerTeamId: true, provenanceDataEncryptionKey: true,
+            keyEnvelopes: { select: { recipientAccountId: true, recipientContentPublicKeyFingerprint: true,
+                encryptedDataKey: true, encryptedProvenanceDataKey: true } } },
+    })))).flat();
+    const loss: TeamArtifactCustodyLossV1[] = [];
+    for (const artifact of wraps) {
+        if (!artifact.ownerTeamId) continue;
+        const teamManagers = managers.get(artifact.ownerTeamId);
+        const departingAccounts = departingByTeam.get(artifact.ownerTeamId);
+        let departingWrap = false;
+        let survivingWrap = false;
+        for (const wrap of artifact.keyEnvelopes) {
+            const account = teamManagers?.get(wrap.recipientAccountId);
+            const recipient = current.get(wrap.recipientAccountId);
+            if (!account || !recipient) continue;
+            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+            if (!projectCurrentResourceRecipientEnvelope(account, wrap, readiness, recipient)) continue;
+            if (artifact.provenanceDataEncryptionKey !== null && (!wrap.encryptedProvenanceDataKey
+                || !projectCurrentResourceRecipientEnvelope(account, {
+                    ...wrap, encryptedDataKey: wrap.encryptedProvenanceDataKey,
+                }, readiness, recipient))) continue;
+            if (departingAccounts?.has(wrap.recipientAccountId)) departingWrap = true;
+            else survivingWrap = true;
+            if (survivingWrap) break;
+        }
+        if (departingWrap && !survivingWrap) {
+            loss.push({ teamId: artifact.ownerTeamId, artifactId: artifact.id, kind: decodeArtifactKindV1(artifact.kind).kind });
+        }
+    }
+    return loss;
+}
+
+export async function readTeamArtifactCustodyRefusalInTx(tx: Tx, input: AccountCustodyTransition): Promise<typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1 | null> {
+    return (await readTeamArtifactCustodyLossInTx(tx, input)).length > 0 ? ARTIFACT_KEY_HANDOFF_REQUIRED_V1 : null;
+}
+export class TeamArtifactKeyHandoffRequiredError extends Error {
+    readonly code = ARTIFACT_KEY_HANDOFF_REQUIRED_V1;
+
+    constructor() {
+        super(ARTIFACT_KEY_HANDOFF_REQUIRED_V1);
+        this.name = 'TeamArtifactKeyHandoffRequiredError';
+    }
+}
+
+/** Withdraw only the transitioning Account's wraps in the admitted Account mutation. */
+export async function withdrawAccountTeamArtifactRecipientsInTx(tx: Tx, accountId: string): Promise<void> {
+    if (await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence: 'account-mutation' })) {
+        throw new TeamArtifactKeyHandoffRequiredError();
+    }
+    await tx.artifactKeyEnvelope.deleteMany({ where: { recipientAccountId: accountId, artifact: { ownerTeamId: { not: null } } } });
+}

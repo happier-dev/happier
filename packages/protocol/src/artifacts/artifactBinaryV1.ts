@@ -3,10 +3,12 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
+import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
+import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
 import { CanvasEditAcceptTransportInputV1Schema, CanvasEditPreparationV1Schema } from './artifactCollaborationV1.js';
 
@@ -104,6 +106,9 @@ const uploadIdentity = {
 /** Destination metadata stays small; file bytes use the finite-transfer chunk owner. */
 export const ArtifactBlobUploadInitV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('create'), ...uploadIdentity, artifactId: ArtifactCreateIdV1Schema,
+    /** Omitted keeps the authenticated Account as the owner. */
+    owner: z.optional(ArtifactOwnerV1Schema),
+    recipientKeyEnvelopes: z.optional(ArtifactRecipientKeyEnvelopesV1Schema),
     artifactKind: z.optional(ArtifactStoredKindV1Schema),
     header: z.string(), body: z.string(), dataEncryptionKey: z.string(),
     provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),

@@ -276,7 +276,7 @@ type StoredUiArtifactLinkRow = Readonly<{
 
 type StoredPackageAssetArtifactRow = Readonly<{
     id: string;
-    accountId: string;
+    accountId: string | null;
     header: Uint8Array;
     headerVersion: number;
     body: Uint8Array;

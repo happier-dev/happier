@@ -1,4 +1,4 @@
-import { HomeAccountDeleteResultV1Schema, HomeAccountDetailV1Schema, HomeAccountListInputV1Schema, HomeAccountListResultV1Schema, HomeAccountRoleSetInputV1Schema, HomeAccountRowV1Schema, HomeAccountSearchInputV1Schema, HomeAccountSearchResultV1Schema, HomeAccountTargetInputV1Schema, HomeGovernanceErrorV1Schema, HomeGovernancePolicySetInputV1Schema, homeGovernanceErrorHttpStatusV1, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
+import { HomeAccountDeleteResultV1Schema, HomeAccountDetailV1Schema, HomeAccountGetInputV1Schema, HomeAccountListInputV1Schema, HomeAccountListResultV1Schema, HomeAccountRoleSetInputV1Schema, HomeAccountRowV1Schema, HomeAccountSearchInputV1Schema, HomeAccountSearchResultV1Schema, HomeAccountTargetInputV1Schema, HomeGovernanceErrorV1Schema, HomeGovernancePolicySetInputV1Schema, homeGovernanceErrorHttpStatusV1, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { HomeGovernanceClaimInputV1Schema, HomeGovernanceClaimResultV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { HomeGovernanceEligibilityGetInputV1Schema, HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
 import { HomeGovernanceEligibilityV1Schema, HomeGovernancePolicyProjectionV1Schema, HomeGovernanceReadResultV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -213,7 +213,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
             preHandler: [app.authenticate],
             attachValidation: true,
             schema: {
-                body: HomeAccountTargetInputV1Schema,
+                body: HomeAccountGetInputV1Schema,
                 response: { 200: HomeAccountDetailV1Schema, ...ERROR_RESPONSES },
             },
             config: GOVERNANCE_RATE_LIMIT,
@@ -225,6 +225,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
             const outcome = await inReadSnapshot(async (tx) => await readHomeAccountDetailInTx(tx, {
                 actorAccountId: request.userId,
                 accountId: request.body.accountId,
+                includeDisableImpact: request.body.includeDisableImpact,
                 env: requestHomeEnv,
                 emailDeliveryReady,
             }));

@@ -9,6 +9,7 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCallerAccessV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
+import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 export { ArtifactLockedAvailabilityV1Schema, type ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { StoredContentPublicShareAccessLogResponseV1Schema, StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema, StoredContentPublicShareV1Schema, StoredContentPublicSharesListResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema, CloudDesignPreviewDestinationV1Schema, PublicShareCommentSettingsV1Schema,
@@ -92,9 +93,9 @@ export const ArtifactSignedInLinkJoinResultV1Schema = lazyZodSchema(() => z.stri
 }));
 const upload = { uploadPath: z.string().check(z.minLength(1)), mime: z.optional(z.string().check(z.minLength(1))) };
 export const ArtifactCreateInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), header: ArtifactHeaderMetadataV1Schema, body: z.string() }),
-  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), header: ArtifactHeaderMetadataV1Schema, ...upload }),
-  z.strictObject({ artifactId: ArtifactCreateIdV1Schema, header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid() }),
+  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, body: z.string() }),
+  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, ...upload }),
+  z.strictObject({ artifactId: ArtifactCreateIdV1Schema, owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid() }),
 ]));
 export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   /** Exact selected headers; cannot be combined with inventory selectors. */
@@ -155,7 +156,11 @@ export function artifactRestoreRequiresContentOwnerV1(kind: string | null | unde
   return kind === DESIGN_WORK_ARTIFACT_KIND_V1 || kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1;
 }
 export const ArtifactHeaderV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, {
-  ownerAccountId: z.string().check(z.minLength(1)), access: ArtifactCallerAccessV1Schema,
+  ownerAccountId: z.optional(z.string().check(z.minLength(1))),
+  owner: z.optional(ArtifactOwnerV1Schema),
+  access: ArtifactCallerAccessV1Schema,
+  canManageGrants: z.optional(z.boolean()),
+  canDelete: z.optional(z.boolean()),
   publicAudience: ArtifactPublicAudienceV1ReadSchema,
   availability: z.optional(ArtifactLockedAvailabilityV1Schema),
   storedSizeBytes: ArtifactStoredSizeBytesV1Schema,
@@ -165,9 +170,17 @@ export const ArtifactHeaderV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniO
   seq: z.number().check(z.int(), z.nonnegative()), createdAt: z.number().check(z.int(), z.nonnegative()), updatedAt: z.number().check(z.int(), z.nonnegative()),
 })));
 
+function projectArtifactActionOwner(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || !('ownerAccountId' in value) || value.ownerAccountId !== null
+    || !('owner' in value) || !value.owner || typeof value.owner !== 'object'
+    || !('kind' in value.owner) || value.owner.kind !== 'team') return value;
+  const { ownerAccountId: _ownerAccountId, ...projection } = value;
+  return projection;
+}
+
 /** Project admitted native document rows onto the ordinary Action's strict header DTO. */
 export function projectArtifactHeaderV1(value: unknown): z.output<typeof ArtifactHeaderV1Schema> {
-  return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactHeaderV1Schema).parse(value);
+  return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactHeaderV1Schema).parse(projectArtifactActionOwner(value));
 }
 export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactHeaderV1Schema, { headerVersion: true }), {
   body: z.nullable(ArtifactBodyV1Schema), revision: ArtifactRevisionV1Schema,
@@ -177,7 +190,7 @@ export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMin
 })));
 /** Project admitted native document rows onto the ordinary Action's strict document DTO. */
 export function projectArtifactDocumentV1(value: unknown): z.output<typeof ArtifactDocumentV1Schema> {
-  return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactDocumentV1Schema).parse(value);
+  return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactDocumentV1Schema).parse(projectArtifactActionOwner(value));
 }
 export const ArtifactQuotaExceededV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('quota_exceeded'), budget: z.enum(['document', 'account']),

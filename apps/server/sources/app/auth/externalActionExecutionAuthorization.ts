@@ -151,7 +151,7 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
 import { readDeploymentReferenceServiceListEnvironmentIdV1, readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -335,7 +335,8 @@ import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1, ARTIFACT_ACCESS_GRANTS_REMOVE_ACTION_ID_V1,
-    ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+    ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema,
+    TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1, TeamArtifactCreateRecipientsQueryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@/app/artifacts/artifactMutationHttpContract';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol';
@@ -5164,9 +5165,19 @@ function readTokenArtifactReadHttpPurpose(effectActionId: string): ((proof: Exte
     }
 }
 
+/** The request signs the exact Team. The Artifact route owns requester membership and create admission. */
+function isTeamArtifactCreateRecipientRead(proof: ExternalActionExecutionRequestProof): boolean {
+    if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined
+        || !proof.path.startsWith(`${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?`)) return false;
+    const target = new URL(proof.path, 'http://home.invalid');
+    const query = TeamArtifactCreateRecipientsQueryV1Schema.safeParse({ teamId: target.searchParams.get('teamId') });
+    return query.success && proof.path === `${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?${new URLSearchParams(query.data)}`
+        && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, query.data));
+}
+
 /** One ordinary Artifact create: never a Review round or an approval Ask. */
 function isOrdinaryArtifactCreateHttpPurpose(proof: ExternalActionExecutionRequestProof): boolean {
-    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    if (isAccountEncryptionCurrentnessHttpRead(proof) || isTeamArtifactCreateRecipientRead(proof)) return true;
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== '/v1/artifacts') return false;
     const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
     return create.success && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data))
@@ -5498,6 +5509,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     if (root === 'artifact.get' && verified.effectActionId === root) return isArtifactGetHttpPurpose(proof)
         || isArtifactRecipientKeyPreparationHttpPurpose(proof);
+    if (root === ARTIFACT_CREATE_ACTION_ID_V1 && verified.effectActionId === root && isTeamArtifactCreateRecipientRead(proof)) return true;
     if (root === 'action.operations.cancel') return verified.signedChildPurpose.requesterOperationRead === 'pendingDeploymentCancel'
         || isExternalActionDeploymentPendingCancelPurpose({
         actionId: root, effectActionId: verified.effectActionId, serverIdentityId: verified.binding.serverIdentityId,

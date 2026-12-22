@@ -12,6 +12,7 @@ import type { ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-d
 import type { ArtifactActionTriggerDefinitionsAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import type { Prisma } from '@prisma/client';
 import { artifactIdScopeMatchesAccountV1, type ArtifactIdScopeV1 } from '@happier-dev/protocol';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { buildUpdateArtifactUpdate } from '@/app/events/artifactEventPayloadBuilders';
@@ -37,7 +38,7 @@ import {
     readCurrentAccountResourceRecipientsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
-import { ArtifactRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactRecipientKeyEnvelopesV1Schema, canWriteArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -64,6 +65,7 @@ import {
     artifactVisibleWhere,
 } from "./artifactClassification";
 import {
+    readArtifactForCallerInTx,
     readArtifactRecipientCensusInTx,
     readArtifactRecipientPublicationsInTx,
     readArtifactHintPublicationsInTx,
@@ -80,6 +82,7 @@ import {
     applyArtifactPublicationGrantsInTx,
     resolveArtifactPublicationAdmissionIntent,
     applyArtifactRecipientKeyEnvelopesInTx,
+    applyInitialTeamArtifactRecipientEnvelopesInTx,
     projectArtifactPublicAudience,
     isArtifactAudienceContainedInTx,
     type ArtifactMutationAdmission,
@@ -90,8 +93,12 @@ import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContex
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
-import { mayManageResourceGrants, resourceGrantRelationsSelect, resolveResourceGrantTeamIdsFromFacts, validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
-import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, withArtifactAccessFactsInTx } from './artifactGrantStorageAdapter';
+import { resolveResourceGrantTeamIdsFromFacts, validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
+import { admitArtifactTeamCreationInTx, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, resolveArtifactAccessFromFacts, resolveArtifactOwnerFromFacts, withArtifactAccessFactsInTx } from './artifactGrantStorageAdapter';
+import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
+import { readTeamResourcePublicationAudienceInTx } from '@/app/teams/resourcePublicationAudience';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import type { ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { mayRestoreArtifactFolderInheritanceInTx } from './artifactSharedFolderService';
 import { artifactContextStorageAdapter, newArtifactContextStorageAdapter } from './artifactContextInjection';
@@ -160,7 +167,7 @@ function artifactWriteKind(header: Uint8Array, plain: boolean, kind?: string,
 }
 
 /** Metadata CAS opens the header only; content writes retain their complete conflict projection. */
-function openArtifactWriteRevision(input: Readonly<{ accountId: string; artifactId: string; mode: 'plain' | 'e2ee';
+function openArtifactWriteRevision(input: Readonly<{ owner: ArtifactOwnerV1; artifactId: string; mode: 'plain' | 'e2ee';
     dataEncryptionKey: Uint8Array; header: Uint8Array; body?: Uint8Array }>): { header: Uint8Array; body?: Uint8Array } | null {
     if (input.body !== undefined) return openArtifactStoredContentPair({ ...input, body: input.body });
     const header = openArtifactStoredContentBytes({ ...input, content: input.header, field: 'header' });
@@ -866,6 +873,9 @@ export type CreateArtifactResult =
             | "invalid-params"
             | "conflict"
             | "artifact_access_forbidden"
+            | "artifact_content_unavailable"
+            | "team_authentication_required"
+            | "team_authentication_unavailable"
             | MemoryDecisionAdmissionError
             | "internal";
       };
@@ -883,11 +893,18 @@ type ArtifactRow = {
     createdAt: Date;
     updatedAt: Date;
     publicAudience: 'retained' | 'none';
-} & Pick<ArtifactForCaller, 'kind' | 'kindHint' | 'ownerAccountId' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'encryptionMode'>;
+} & Pick<ArtifactForCaller, 'kind' | 'kindHint' | 'owner' | 'ownerAccountId' | 'ownerDisplayName' | 'access'
+    | 'canManageGrants' | 'canDelete' | 'sharedTeamIds' | 'encryptionMode'>;
+
+function artifactOwnerScope(owner: ArtifactOwnerV1): Prisma.ArtifactWhereInput {
+    return owner.kind === 'account' ? { accountId: owner.accountId } : { ownerTeamId: owner.teamId };
+}
 
 export async function createArtifact(params: {
     actorUserId: string;
     artifactId: string;
+    owner?: ArtifactOwnerV1;
+    recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[];
     idScope?: ArtifactIdScopeV1;
     mutationGuard?: ArtifactMutationTransactionGuard;
     kind?: string;
@@ -918,8 +935,8 @@ export async function createArtifact(params: {
         if (params.blob) {
             if (!params.blob.content) return { ok: false, error: 'invalid-params' };
             const { blobId, content } = params.blob;
-            const candidate = prepareArtifactBlobCandidate({ accountId: actorUserId, artifactId, blobId, content });
-            if (!params.mutationGuard) {
+            const candidate = prepareArtifactBlobCandidate({ accountId: actorUserId, owner: params.owner, artifactId, blobId, content });
+            if (!params.mutationGuard && (!params.owner || params.owner.kind === 'account' && params.owner.accountId === actorUserId)) {
                 const quota = await checkArtifactBlobUploadBudgetInSnapshot({ accountId: actorUserId, artifactId, header, body,
                     provenance: params.provenance, plain: content.t === 'plain', candidateBlobBytes: candidate.stored.byteLength,
                     nextKind: artifactWriteKind(header, content.t === 'plain', params.kind, params)?.kind });
@@ -931,6 +948,8 @@ export async function createArtifact(params: {
         const result = await inTx(async (tx) => await createArtifactTx(tx, {
             actorUserId,
             artifactId,
+            owner: params.owner,
+            recipientKeyEnvelopes: params.recipientKeyEnvelopes,
             ...(params.idScope === undefined ? {} : { idScope: params.idScope }),
             mutationGuard: params.mutationGuard,
             kind: params.kind,
@@ -953,7 +972,7 @@ export async function createArtifact(params: {
             // the incumbent through the same replay owner only after rollback.
             try {
                 return await inTx(async tx => {
-                    await acquireAccountChangePublicationLocksInTx(tx, [actorUserId], { includeSingleAccount: true, intent: "content" });
+                    await acquireArtifactCreatePublicationLocksInTx(tx, { ...params, actorUserId, artifactId, header, body, dataEncryptionKey });
                     const state = await readArtifactCreateStateInTx(tx, { ...params, actorUserId, artifactId, header, body, dataEncryptionKey });
                     return "ok" in state ? state : { ok: false as const, error: "internal" as const };
                 }, { transactionClass: "artifact-create-replay" });
@@ -981,6 +1000,8 @@ type CreateArtifactTxParams = {
     hostedDeploymentContent?: true;
     actorUserId: string;
     artifactId: string;
+    owner?: ArtifactOwnerV1;
+    recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[];
     idScope?: ArtifactIdScopeV1;
     mutationGuard?: ArtifactMutationTransactionGuard;
     kind?: string;
@@ -1003,8 +1024,16 @@ type CreateArtifactTxParams = {
 
 /** Creation and a rolled-back concurrent insert use one idempotent projection. */
 async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParams, knownAbsent = false): Promise<CreateArtifactResult | {
-    mode: 'plain' | 'e2ee'; ownerDisplayName: string | null;
+    mode: 'plain' | 'e2ee'; owner: ArtifactOwnerV1; ownerDisplayName: string | null;
 }> {
+    const owner = params.owner ?? { kind: 'account', accountId: params.actorUserId };
+    if (owner.kind === 'account' && owner.accountId !== params.actorUserId) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
+    const teamAdmission = owner.kind === 'team' ? await admitArtifactTeamCreationInTx(tx, {
+        teamId: owner.teamId, actorAccountId: params.actorUserId, authentication: params.authentication,
+    }) : null;
+    if (teamAdmission && !teamAdmission.ok) return teamAdmission;
     const account = await tx.account.findUnique({
         where: { id: params.actorUserId },
         select: {
@@ -1023,7 +1052,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
         return { ok: false, error: "invalid-params" };
     }
     const mode = currentness.currentness.encryptionMode;
-    const ownerDisplayName = resolveAccountDisplayLabelV1(account);
+    const ownerDisplayName = teamAdmission?.team.team.name ?? resolveAccountDisplayLabelV1(account);
     const stored = knownAbsent ? null : await tx.artifact.findUnique({
         where: { id: params.artifactId },
         select: {
@@ -1060,6 +1089,15 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
         },
     });
 
+    if (stored && owner.kind === 'team') {
+        const incumbent = resolveArtifactOwnerFromFacts(stored);
+        if (incumbent?.kind !== 'team' || incumbent.teamId !== owner.teamId || stored.deletedAt
+            || artifactClassificationFromRelations(stored).kind !== 'ordinary') return { ok: false, error: 'conflict' };
+        const result = await readArtifactForCallerInTx(tx, { actorAccountId: params.actorUserId, artifactId: params.artifactId,
+            authentication: params.authentication });
+        return result.ok ? { ok: true, didWrite: false, legacySocketPublication: false, artifact: result.artifact }
+            : { ok: false, error: 'artifact_content_unavailable' };
+    }
     const existing = stored ? (await withArtifactAccessFactsInTx(tx, [stored], params.actorUserId))[0]! : null;
     if (existing) {
         if (
@@ -1078,7 +1116,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
         if (decisionFailure) return { ok: false, error: decisionFailure };
 
         const opened = openArtifactStoredContentPair({
-            accountId: existing.accountId,
+            owner,
             artifactId: existing.id,
             mode: currentness.currentness.encryptionMode,
             dataEncryptionKey: existing.dataEncryptionKey,
@@ -1088,7 +1126,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
         if (!opened) {
             return { ok: false, error: "internal" };
         }
-        const openedProvenance = existing.provenance ? openArtifactProvenanceBytes({ accountId: existing.accountId,
+        const openedProvenance = existing.provenance ? openArtifactProvenanceBytes({ owner,
             artifactId: existing.id, bodyVersion: existing.bodyVersion, mode: currentness.currentness.encryptionMode,
             dataEncryptionKey: existing.dataEncryptionKey, provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
             content: existing.provenance }) : null;
@@ -1107,8 +1145,11 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
                 kind: kind.kind,
                 ...(kind.classified ? { kindHint: kind.kindHint } : {}),
                 ownerAccountId: params.actorUserId,
+                owner,
                 ownerDisplayName,
                 access: 'owner',
+                canManageGrants: true,
+                canDelete: true,
                 encryptionMode: mode,
                 sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(
                     artifactGrantFacts(existing), params.actorUserId),
@@ -1127,7 +1168,17 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
         };
     }
 
-    return { mode, ownerDisplayName };
+    return { mode, owner, ownerDisplayName };
+}
+
+async function acquireArtifactCreatePublicationLocksInTx(tx: Tx, params: CreateArtifactTxParams) {
+    const teamId = params.owner?.kind === 'team' ? params.owner.teamId : null;
+    const teamAudience = teamId ? await readTeamResourcePublicationAudienceInTx(tx, teamId) : [];
+    await acquireAccountChangePublicationLocksInTx(tx, [...teamAudience, params.actorUserId], {
+        includeSingleAccount: true,
+        intent: params.markChanged ? "content" : await resolveArtifactPublicationAdmissionIntent(tx),
+    });
+    if (teamId) await acquireTeamMutationLockInTx(tx, teamId);
 }
 
 export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): Promise<CreateArtifactResult> {
@@ -1154,14 +1205,15 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         actorAccountId: params.actorUserId, artifactId: params.artifactId,
     }, mutationGuard) : undefined;
     if (publication === null) return { ok: false, error: 'artifact_access_forbidden' };
-    await acquireAccountChangePublicationLocksInTx(tx, [params.actorUserId], {
-        includeSingleAccount: true,
-        intent: params.markChanged ? "content" : await resolveArtifactPublicationAdmissionIntent(tx),
-    });
+    await acquireArtifactCreatePublicationLocksInTx(tx, params);
     const state = await readArtifactCreateStateInTx(tx, params, knownAbsent);
     if ("ok" in state) return state;
     const mode = params.hostedDeploymentContent ? "plain" : state.mode;
-    const { ownerDisplayName } = state;
+    const { owner, ownerDisplayName } = state;
+    const teamOwned = owner.kind === 'team';
+    if (params.recipientKeyEnvelopes && (!teamOwned || mode !== 'e2ee')) return { ok: false, error: 'invalid-params' };
+    if (teamOwned && (params.idScope || params.homeSealedNotice || params.hostedDeploymentContent
+        || params.markChanged || params.memoryDecisionSource)) return { ok: false, error: 'artifact_access_forbidden' };
     // Existing owner rows above retain exact-id retry semantics. Only new
     // creates enter the reserved namespace, including opaque/ordinary kinds.
     if (!artifactIdScopeMatchesAccountV1({ artifactId: params.artifactId,
@@ -1173,6 +1225,12 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     if (decisionFailure) return { ok: false, error: decisionFailure };
 
     const requiresRecipient = mode === 'e2ee' && !params.homeSealedNotice;
+    const creatorFingerprint = params.expectedOwnerContentPublicKeyFingerprint;
+    const creatorProvenanceKey = params.provenanceDataEncryptionKey;
+    if (teamOwned && requiresRecipient && (!creatorFingerprint || !creatorProvenanceKey
+        || readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG)) {
+        return { ok: false, error: 'invalid-params' };
+    }
     const accountRecipientAdmitted = requiresRecipient
         && await admitArtifactOwnerRecipientInTx(tx, { ...params, ownerAccountId: params.actorUserId });
     if (requiresRecipient && !accountRecipientAdmitted) return { ok: false, error: 'invalid-params' };
@@ -1197,22 +1255,22 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         return { ok: false, error: 'invalid-params' };
     }
     if (params.hostedDeploymentContent && !isHostedDeploymentArtifactStoredKind(kind.kind)) return { ok: false, error: 'invalid-params' };
-    if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId: params.actorUserId,
+    if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId: teamOwned ? null : params.actorUserId,
         writerAuthTokenKind: params.writerAuthTokenKind, current: null, next: kind })) return { ok: false, error: 'artifact_access_forbidden' };
     const decodedKind = decodeArtifactKindV1(kind.kind);
     const isReview = decodedKind.kindHint === REVIEW_ARTIFACT_KIND_V1;
     if (isReview !== (params.reviewMetadata !== undefined) || (params.reviewMetadata && !('startedAt' in params.reviewMetadata))) return { ok: false, error: 'invalid-params' };
-    if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
+    if (!teamOwned && params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: params.artifactId, bodyVersion: 1, provenance: params.provenance,
         provenanceDataEncryptionKey: params.provenanceDataEncryptionKey, accountRecipientAdmitted })) return { ok: false, error: "invalid-params" };
     const storedProvenance = params.provenance == null ? null : plain
-        ? storePlainArtifactDbBytes({ accountId: params.actorUserId, artifactId: params.artifactId, field: "provenance", content: params.provenance })
+        ? storePlainArtifactDbBytes({ owner, artifactId: params.artifactId, field: "provenance", content: params.provenance })
         : params.provenance;
     if (params.provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
     const storedHeader = plain
         ? storePlainArtifactDbBytes({
-            accountId: params.actorUserId,
+            owner,
             artifactId: params.artifactId,
             field: "header",
             content: params.header,
@@ -1220,7 +1278,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         : params.header;
     const storedBody = plain
         ? storePlainArtifactDbBytes({
-            accountId: params.actorUserId,
+            owner,
             artifactId: params.artifactId,
             field: "body",
             content: params.body,
@@ -1238,7 +1296,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
 
     // Qualified plugin publication is governed by its own availability budgets.
     if (!params.markChanged) {
-        const quota = await checkArtifactStorageBudgetInTx(tx, { accountId: params.actorUserId, freshCreate: true,
+        const quota = await checkArtifactStorageBudgetInTx(tx, { owner, freshCreate: true,
             ...(params.allowAccountBudgetOverflow ? { allowAccountBudgetOverflow: true } : {}),
             nextKind: kind.kind, nextHeaderBytes: storedHeader.byteLength, nextBodyBytes: storedBody.byteLength,
             nextProvenanceBytes: storedProvenance?.byteLength ?? 0,
@@ -1249,7 +1307,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     const created = await tx.artifact.create({
         data: {
             id: params.artifactId,
-            accountId: params.actorUserId,
+            accountId: owner.kind === 'account' ? owner.accountId : null,
+            ...(owner.kind === 'team' ? { ownerTeamId: owner.teamId, teamEncryptionMode: mode } : {}),
             header: Buffer.from(storedHeader),
             kind: kind.kind,
             approvalState: kind.approvalState, approvalSessionId: kind.approvalSessionId,
@@ -1275,6 +1334,20 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         throw error;
     });
 
+    if (teamOwned && mode === 'e2ee' && creatorProvenanceKey && creatorFingerprint) {
+        await tx.artifactKeyEnvelope.create({ data: {
+            artifactId: created.id, recipientAccountId: params.actorUserId,
+            encryptedDataKey: Buffer.from(params.dataEncryptionKey),
+            encryptedProvenanceDataKey: Buffer.from(creatorProvenanceKey),
+            recipientContentPublicKeyFingerprint: creatorFingerprint,
+        } });
+    }
+
+    if (owner.kind === 'team' && params.recipientKeyEnvelopes?.length) {
+        await applyInitialTeamArtifactRecipientEnvelopesInTx(tx, { artifactId: created.id, teamId: owner.teamId,
+            actorAccountId: params.actorUserId, recipientKeyEnvelopes: params.recipientKeyEnvelopes });
+    }
+
     if (params.reviewMetadata) await writeReviewRoundState(tx, { isCreate: true, reviewId: params.artifactId, metadata: params.reviewMetadata,
         actorAccountId: params.actorUserId, authentication: params.authentication });
 
@@ -1296,28 +1369,29 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
                 entityId: artifactId,
             }))
     )(params.artifactId);
-    if (publication) await markAccountsChanged(tx, {
+    if (publication || teamOwned) await markAccountsChanged(tx, {
         accountIds: (await resolveArtifactAudienceInTx(tx, params.artifactId)).filter(id => id !== params.actorUserId),
         kind: 'artifact', entityId: params.artifactId,
     });
-    await markApprovalSessionsChangedInTx(tx, params.actorUserId, [kind.approvalSessionId]);
-    const teamFacts = publication?.publicationGrants.some(grant => grant.principal.kind === 'team')
-        ? await tx.artifact.findUniqueOrThrow({ where: { id: created.id }, select: {
-            id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(params.actorUserId),
-        } })
+    if (!teamOwned) await markApprovalSessionsChangedInTx(tx, params.actorUserId, [kind.approvalSessionId]);
+    const teamFacts = !teamOwned && publication?.publicationGrants.some(grant => grant.principal.kind === 'team')
+        ? await tx.artifact.findUniqueOrThrow({ where: { id: created.id }, select: artifactAccessFactsSelect(params.actorUserId) })
         : undefined;
     return {
         ok: true,
         didWrite: true,
-        legacySocketPublication: getArtifactContentDeliveryPolicyV1(decodedKind.kindHint).legacySocketPublication,
+        legacySocketPublication: !teamOwned && getArtifactContentDeliveryPolicyV1(decodedKind.kindHint).legacySocketPublication,
         cursor,
         artifact: {
             ...created,
             kind: decodedKind.kind,
             ...(decodedKind.classified ? { kindHint: decodedKind.kindHint } : {}),
-            ownerAccountId: params.actorUserId,
+            owner,
+            ownerAccountId: teamOwned ? null : params.actorUserId,
             ownerDisplayName,
-            access: 'owner',
+            access: teamOwned ? 'admin' : 'owner',
+            canManageGrants: true,
+            canDelete: true,
             encryptionMode: mode,
             sharedTeamIds: teamFacts ? resolveResourceGrantTeamIdsFromFacts(
                 artifactGrantFacts({ ...teamFacts, sourceReaderAccounts: [] }), params.actorUserId) : [],
@@ -1357,6 +1431,7 @@ export type UpdateArtifactResult =
             | "version-mismatch"
             | "artifact_binary_content_requires_explicit_update"
             | "artifact_access_forbidden"
+            | "artifact_content_unavailable"
             | MemoryDecisionAdmissionError
             | "internal";
         current?: {
@@ -1416,14 +1491,15 @@ export async function updateArtifact(params: {
     let admitted = false;
     try {
         if (params.blob) {
-            const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: actorUserId, artifactId }), {
+            const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: actorUserId, artifactId,
+                authentication: params.authentication }), {
                 transactionClass: "artifact-update-admission",
             });
             if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: 'not-found' };
-            const accountId = access.ownerAccountId;
+            const accountId = access.ownerAccountId ?? actorUserId;
             const content = params.blob.content;
             const candidate = content
-                ? prepareArtifactBlobCandidate({ accountId, artifactId, blobId: params.blob.blobId, content })
+                ? prepareArtifactBlobCandidate({ accountId, owner: access.owner, artifactId, blobId: params.blob.blobId, content })
                 : undefined;
             // Shared or guarded writes must reach their commit-time authorization before exposing quota details.
             if (candidate && content && body && access.level === 'owner' && !params.mutationGuard) {
@@ -1438,7 +1514,7 @@ export async function updateArtifact(params: {
             if (candidate) await cleanupArtifactOrphanBlobs(artifactId);
             await cleanupRejectedArtifactBlobUploads(accountId);
             preparedBlob = candidate ? await storeArtifactBlobCandidate(candidate)
-                : await prepareArtifactBlobWrite({ accountId, artifactId, blob: params.blob }) ?? undefined;
+                : await prepareArtifactBlobWrite({ accountId, owner: access.owner, artifactId, blob: params.blob }) ?? undefined;
         }
         const { result, obsolete } = await inTx(async tx => {
             const result = await updateArtifactTx(tx, {
@@ -1527,7 +1603,7 @@ type ArtifactUpdateRevision = Prisma.ArtifactGetPayload<{ select: ReturnType<typ
 type ArtifactEncryptionCurrentness = ReturnType<typeof deriveAccountEncryptionCurrentnessFromRow>;
 type AdmittedArtifactHint = Readonly<{
     artifactId: string;
-    ownerAccountId: string;
+    owner: ArtifactOwnerV1;
     headerVersion: number;
     currentKind: string | null;
     next: Readonly<{ kind: string | null } & ApprovalArtifactQueryHintsV1>;
@@ -1558,7 +1634,7 @@ export async function updateArtifactHintsBatch(params: Readonly<{
         const writeOneAtATime = homeMaySetArtifactAccountLimit(env);
         const readChunk = (chunk: readonly string[]) => tx.artifact.findMany({
             where: { id: { in: [...chunk] }, ...artifactVisibleWhere },
-            select: { ...artifactUpdateRevisionSelect(false), accountId: true, createdAt: true,
+            select: { ...artifactUpdateRevisionSelect(false), accountId: true, ownerTeamId: true, createdAt: true,
                 keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId),
                 account: { select: artifactUpdateEncryptionSelect }, _count: { select: { grants: true } } },
         });
@@ -1568,11 +1644,11 @@ export async function updateArtifactHintsBatch(params: Readonly<{
                 rows.push(...await readChunk(chunk));
             }
             return rows;
-        });
+        }, params.authentication);
         const revisions = new Map(admission.rows.map(row => [row.id, row]));
         const currentness = new Map<string, ArtifactEncryptionCurrentness>();
         for (const { account } of admission.rows) {
-            if (!currentness.has(account.id)) currentness.set(account.id, deriveAccountEncryptionCurrentnessFromRow(account));
+            if (account && !currentness.has(account.id)) currentness.set(account.id, deriveAccountEncryptionCurrentnessFromRow(account));
         }
         const editorHeaders = await readAdmittedArtifactEditorHeadersInTx(tx, params.actorUserId, admission.rows, admission.access);
         const batch: ArtifactHintBatchCapture = { access: admission.access, revisions, currentness, editorHeaders, env, writeOneAtATime, admitted: [] };
@@ -1596,20 +1672,25 @@ async function persistArtifactHintsInTx(tx: Tx, writes: readonly AdmittedArtifac
     const mysql = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'mysql';
     const column = (name: string) => raw(mysql ? '`' + name + '`' : '"' + name + '"');
     const id = column('id');
-    for (const chunk of portableQueryChunks({ values: writes, bindingsPerValue: 9 })) {
-        const setHintColumn = (key: keyof AdmittedArtifactHint['next']) => {
-            const target = column(key);
-            const cases = chunk.map(write => sql`WHEN ${write.artifactId} THEN ${write.next[key] ?? null}`);
-            return sql`${target} = CASE ${id} ${join(cases, ' ')} ELSE ${target} END`;
-        };
-        const rowKeys = chunk.map(write => sql`(${write.artifactId}, ${write.ownerAccountId}, ${write.headerVersion})`);
-        // Index-only point writes preserve the head, body, recency and Artifact seq.
-        const count = await tx.$executeRaw(sql`UPDATE ${column('Artifact')} AS a SET
-            ${setHintColumn('kind')}, ${setHintColumn('approvalState')}, ${setHintColumn('approvalSessionId')},
-            ${column('lastUpdateOperation')} = NULL
-            WHERE (${id}, ${column('accountId')}, ${column('headerVersion')}) IN (${join(rowKeys)})
-                AND a.${column('deletedAt')} IS NULL AND ${raw(artifactOrdinarySqlPredicate(mysql))}`);
-        if (count !== chunk.length) throw new TransactionReplayRequiredError('artifact-hint-revision-changed');
+    for (const ownerKind of ['account', 'team'] as const) {
+        const ownerColumn = column(ownerKind === 'account' ? 'accountId' : 'ownerTeamId');
+        const matchingWrites = writes.filter(write => write.owner.kind === ownerKind);
+        for (const chunk of portableQueryChunks({ values: matchingWrites, bindingsPerValue: 9 })) {
+            const setHintColumn = (key: keyof AdmittedArtifactHint['next']) => {
+                const target = column(key);
+                const cases = chunk.map(write => sql`WHEN ${write.artifactId} THEN ${write.next[key] ?? null}`);
+                return sql`${target} = CASE ${id} ${join(cases, ' ')} ELSE ${target} END`;
+            };
+            const rowKeys = chunk.map(({ artifactId, owner, headerVersion }) => sql`(${artifactId},
+                ${owner.kind === 'account' ? owner.accountId : owner.teamId}, ${headerVersion})`);
+            // Index-only point writes preserve the head, body, recency and Artifact seq.
+            const count = await tx.$executeRaw(sql`UPDATE ${column('Artifact')} AS a SET
+                ${setHintColumn('kind')}, ${setHintColumn('approvalState')}, ${setHintColumn('approvalSessionId')},
+                ${column('lastUpdateOperation')} = NULL
+                WHERE (${id}, ${ownerColumn}, ${column('headerVersion')}) IN (${join(rowKeys)})
+                    AND a.${column('deletedAt')} IS NULL AND ${raw(artifactOrdinarySqlPredicate(mysql))}`);
+            if (count !== chunk.length) throw new TransactionReplayRequiredError('artifact-hint-revision-changed');
+        }
     }
 }
 
@@ -1626,10 +1707,11 @@ async function publishArtifactHintBatchInTx(tx: Tx, actorAccountId: string, writ
     for (const write of classified) {
         const publication = legacy.get(write.artifactId);
         const accountIds = publication?.accountIds ?? audiences.get(write.artifactId) ?? [];
-        if (publication && !publication.publications.has(write.ownerAccountId)) {
+        const ownerAccountId = write.owner.kind === 'account' ? write.owner.accountId : null;
+        if (publication && ownerAccountId && !publication.publications.has(ownerAccountId)) {
             throw new Error('Artifact owner cannot read its committed update');
         }
-        if (!accountIds.includes(actorAccountId) || !accountIds.includes(write.ownerAccountId)) {
+        if (!accountIds.includes(actorAccountId) || (ownerAccountId && !accountIds.includes(ownerAccountId))) {
             throw new Error('Artifact writer or owner is missing from its authorized audience');
         }
         const hint = artifactKindChangeHint(write.currentKind, write.next.kind);
@@ -1645,7 +1727,7 @@ async function publishArtifactHintBatchInTx(tx: Tx, actorAccountId: string, writ
         await markAccountProjectionChanges(tx, 'artifact', recipients, hint);
     }
     for (const write of writes) {
-        await markApprovalSessionsChangedInTx(tx, write.ownerAccountId, [write.approvalSessionId, write.next.approvalSessionId]);
+        if (write.owner.kind === 'account') await markApprovalSessionsChangedInTx(tx, write.owner.accountId, [write.approvalSessionId, write.next.approvalSessionId]);
     }
     if (legacy.size === 0) return;
     afterAccountChangePublication(tx, async projectedTx => {
@@ -1693,13 +1775,18 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     const access = batch ? batch.access.get(params.artifactId) : await resolveArtifactAccessInTx(tx, {
         actorAccountId: params.actorUserId,
         artifactId: params.artifactId,
+        authentication: params.authentication,
     });
-    if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: "not-found" };
-    const ownerAccountId = access.ownerAccountId;
+    if (!access) return { ok: false, error: 'not-found' };
+    const { owner, ownerAccountId } = access;
+    if (!hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false,
+        error: owner.kind === 'team' ? 'artifact_access_forbidden' : 'not-found' };
     const isEditor = ownerAccountId !== params.actorUserId;
-    const account = batch ? null : await tx.account.findUnique({ where: { id: ownerAccountId }, select: artifactUpdateEncryptionSelect });
+    const account = batch || owner.kind !== 'account' ? null : await tx.account.findUnique({
+        where: { id: owner.accountId }, select: artifactUpdateEncryptionSelect,
+    });
     const stored = batch ? null : await tx.artifact.findFirst({
-        where: { id: params.artifactId, accountId: ownerAccountId, ...artifactVisibleWhere },
+        where: { id: params.artifactId, ...artifactOwnerScope(owner), ...artifactVisibleWhere },
         select: { ...artifactUpdateRevisionSelect(!contentless), accountId: true, createdAt: true,
             keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId) },
     });
@@ -1710,24 +1797,29 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         return { ok: false, error: 'artifact_access_forbidden' };
     }
 
+    let mode = access.encryptionMode;
+    if (owner.kind === 'account') {
+        const currentness = batch ? batch.currentness.get(owner.accountId)
+            : account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
+        if (currentness?.status !== 'ready') return { ok: false, error: 'invalid-params' };
+        mode = params.hostedDeploymentContent ? 'plain' : currentness.currentness.encryptionMode;
+    }
+    if (mode === null) return { ok: false, error: 'artifact_content_unavailable' };
+
     let admittedHeader: Uint8Array | undefined;
     let admittedBody: Uint8Array | undefined;
-    if (isEditor) {
+    if (isEditor && (owner.kind === 'account' || mode === 'e2ee')) {
+        const error = owner.kind === 'team' ? 'artifact_content_unavailable' : 'not-found';
         const headers = batch?.editorHeaders ?? await readAdmittedArtifactEditorHeadersInTx(tx, params.actorUserId,
             stored ? [stored] : [], new Map([[current.id, access]]));
         admittedHeader = headers.get(current.id);
-        if (!admittedHeader) return { ok: false, error: 'not-found' };
+        if (!admittedHeader) return { ok: false, error };
         if (!contentless) {
-            if (!access.encryptionMode) return { ok: false, error: 'not-found' };
-            admittedBody = openArtifactStoredContentBytes({ accountId: ownerAccountId, artifactId: current.id,
-                mode: access.encryptionMode, dataEncryptionKey: current.dataEncryptionKey, content: current.body, field: 'body' }) ?? undefined;
-            if (!admittedBody) return { ok: false, error: 'not-found' };
+            admittedBody = openArtifactStoredContentBytes({ owner, artifactId: current.id,
+                mode, dataEncryptionKey: current.dataEncryptionKey, content: current.body, field: 'body' }) ?? undefined;
+            if (!admittedBody) return { ok: false, error };
         }
     }
-    const currentness = batch ? batch.currentness.get(ownerAccountId)
-        : account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
-    if (currentness?.status !== 'ready') return { ok: false, error: 'invalid-params' };
-    const mode = params.hostedDeploymentContent ? 'plain' : currentness.currentness.encryptionMode;
     if (params.hostedDeploymentContent && (access.level !== 'owner'
         || !isHostedDeploymentArtifactStoredKind(current.kind)
         || !isPlainArtifactDataKeyBytes(current.dataEncryptionKey))) {
@@ -1747,7 +1839,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         return { ok: false, error: "invalid-params" };
     }
     const openedCurrent = admittedHeader ? { header: admittedHeader, body: admittedBody } : openArtifactWriteRevision({
-        accountId: ownerAccountId,
+        owner,
         artifactId: current.id,
         mode,
         dataEncryptionKey: current.dataEncryptionKey,
@@ -1774,7 +1866,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         (params.authentication?.authority !== 'present_user' || params.authentication.sessionRuntimePrincipal
             || params.authentication.contentDisclosureSessionId || params.authentication.apiTokenGrant)) {
         const facts = await artifactGrantStorageAdapter.readAccessFactsInTx(tx, params.artifactId);
-        const sharedWithTeam = publication.publicationGrants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')
+        const sharedWithTeam = owner.kind === 'team' || publication.publicationGrants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')
             || !!facts && (facts.teamGrants.length !== 0 || facts.groupGrants.length !== 0);
         if (sharedWithTeam) return { ok: false, error: 'artifact_access_forbidden' };
     }
@@ -1814,8 +1906,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     const inheritanceChanged = nextKind !== undefined && current.sharedFolderId !== null
         && artifactKindAllowsFolderInheritance(current.kind) !== artifactKindAllowsFolderInheritance(nextKind.kind);
     if (inheritanceChanged && artifactKindAllowsFolderInheritance(nextKind.kind)) {
-        if (!mayManageResourceGrants(access) || !await mayRestoreArtifactFolderInheritanceInTx(tx, {
-            actorAccountId: params.actorUserId, artifactId: current.id, ownerAccountId,
+        if (owner.kind !== 'account' || !access.canManageGrants || !await mayRestoreArtifactFolderInheritanceInTx(tx, {
+            actorAccountId: params.actorUserId, artifactId: current.id, ownerAccountId: owner.accountId,
             authentication: params.authentication, folderId: current.sharedFolderId!, kind: nextKind.kind,
         })) return { ok: false, error: 'artifact_access_forbidden' };
         if (params.mutationGuard && !await isArtifactAudienceContainedInTx(tx, { actorAccountId: params.actorUserId,
@@ -1829,7 +1921,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         return { ok: false, error: 'artifact_access_forbidden' };
     }
     if (params.reviewMetadata && (!params.header || !params.body || decodeArtifactKindV1(nextKind?.kind ?? current.kind).kindHint !== REVIEW_ARTIFACT_KIND_V1)) return { ok: false, error: 'invalid-params' };
-    const legacySocketPublication = getArtifactContentDeliveryPolicyV1(
+    const legacySocketPublication = owner.kind === 'account' && getArtifactContentDeliveryPolicyV1(
         decodeArtifactKindV1(nextKind?.kind ?? current.kind).kindHint).legacySocketPublication;
     if (params.transcriptVisualPublication) {
         if (!params.header || !params.body
@@ -1855,16 +1947,21 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (params.body && current.currentBlobId && params.blob === undefined && params.restoredBlobId === undefined) {
         return { ok: false, error: "artifact_binary_content_requires_explicit_update" };
     }
+    if ((params.provenance !== undefined || params.provenanceDataEncryptionKey !== undefined)
+        && !canWriteArtifactRevisionProvenanceV1({ owner, mode, canManageGrants: access.canManageGrants })) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
     const provenanceDataEncryptionKey = params.provenanceDataEncryptionKey ?? current.provenanceDataEncryptionKey;
     if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (params.provenanceDataEncryptionKey && current.provenanceDataEncryptionKey
         && !artifactBytesEqual(params.provenanceDataEncryptionKey, current.provenanceDataEncryptionKey)) return { ok: false, error: "invalid-params" };
     const initializesProtectedProvenance = mode === 'e2ee'
         && !current.provenanceDataEncryptionKey && params.provenanceDataEncryptionKey !== undefined;
-    if (initializesProtectedProvenance && params.provenanceDataEncryptionKey && !await admitArtifactOwnerRecipientInTx(tx, {
-        ownerAccountId, expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
-        provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
-    })) return { ok: false, error: 'invalid-params' };
+    if (initializesProtectedProvenance && params.provenanceDataEncryptionKey && (!ownerAccountId
+        || !await admitArtifactOwnerRecipientInTx(tx, {
+            ownerAccountId, expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
+            provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
+        }))) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
         provenance: params.body ? params.provenance : null, provenanceDataEncryptionKey,
@@ -1909,7 +2006,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (params.header) {
         const storedHeader = isPlainArtifactDataKeyBytes(current.dataEncryptionKey)
             ? storePlainArtifactDbBytes({
-                accountId: ownerAccountId,
+                owner,
                 artifactId: current.id,
                 field: "header",
                 content: params.header.bytes,
@@ -1922,7 +2019,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     }
     if (params.body) {
         const storedProvenance = params.provenance == null ? null : mode === "plain"
-            ? storePlainArtifactDbBytes({ accountId: ownerAccountId, artifactId: current.id, field: "provenance", content: params.provenance })
+            ? storePlainArtifactDbBytes({ owner, artifactId: current.id, field: "provenance", content: params.provenance })
             : params.provenance;
         if (params.provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
         updateData.provenance = storedProvenance ? Buffer.from(storedProvenance) : null;
@@ -1935,7 +2032,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             artifactId: current.id, encryptionMode: mode } })) return { ok: false, error: 'invalid-params' };
         const storedBody = isPlainArtifactDataKeyBytes(current.dataEncryptionKey)
             ? storePlainArtifactDbBytes({
-                accountId: ownerAccountId,
+                owner,
                 artifactId: current.id,
                 field: "body",
                 content: params.body.bytes,
@@ -1953,12 +2050,12 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     // Only the owner's own write may shorten the owner's history; another person's write never does.
     // Someone besides the owner changing the content marks it for good: a later grant change must not
     // turn their HTML into the owner's own (hosted HTML audience, S5 F1).
-    if (params.actorUserId !== ownerAccountId && (updateData.header || updateData.body)) updateData.writtenByOthers = true;
+    if (ownerAccountId && params.actorUserId !== ownerAccountId && (updateData.header || updateData.body)) updateData.writtenByOthers = true;
     const nextApprovalState = params.actorUserId !== ownerAccountId ? null
         : nextKind ? nextKind.approvalState : current.approvalState;
     const pinnedBodyVersions = params.body ? await readProjectPinnedArtifactBodyVersionsInTx(tx, current.id, currentKind) : [];
     // Linking the Workflow preserves stored content, history and billing.
-    const quota = params.reviewWorkflowLink ? undefined : await checkArtifactStorageBudgetInTx(tx, { accountId: ownerAccountId, artifactId: current.id,
+    const quota = params.reviewWorkflowLink ? undefined : await checkArtifactStorageBudgetInTx(tx, { owner, artifactId: current.id,
         currentKind: current.kind, nextKind: nextKind === undefined ? current.kind : nextKind.kind, approvalState: nextApprovalState,
         ...(kindOnly ? { kindOnly: true } : {
             nextHeaderBytes: (updateData.header ?? current.header).byteLength,
@@ -1974,14 +2071,14 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     const previousFolderAudience = inheritanceChanged ? await resolveArtifactAudienceInTx(tx, params.artifactId) : undefined;
 
     const admittedHint = batch && nextKind ? {
-        artifactId: current.id, ownerAccountId, headerVersion: current.headerVersion, currentKind: current.kind, next: nextKind,
+        artifactId: current.id, owner, headerVersion: current.headerVersion, currentKind: current.kind, next: nextKind,
         approvalSessionId: current.approvalSessionId, legacySocketPublication,
     } : undefined;
     // A relabelled Artifact is no longer a profile, so nothing could ever update the keys bound to it.
     const leavingProfileKind = currentKind === APPROVAL_PROFILE_ARTIFACT_KIND_V1 && nextKind !== undefined
         && decodeArtifactKindV1(nextKind.kind).kindHint !== currentKind;
     if (batch && admittedHint && !batch.writeOneAtATime) {
-        if (leavingProfileKind) {
+        if (ownerAccountId !== null && leavingProfileKind) {
             await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, cause: 'deleted', now: new Date() });
         }
         batch.admitted.push(admittedHint);
@@ -1991,7 +2088,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     const { count } = await tx.artifact.updateMany({
         where: {
             id: params.artifactId,
-            accountId: ownerAccountId,
+            ...artifactOwnerScope(owner),
             ...(params.header && { headerVersion: params.header.expectedVersion }),
             ...(params.expectedHeaderVersion !== undefined ? { headerVersion: params.expectedHeaderVersion } : {}),
             ...(params.body && { bodyVersion: params.body.expectedVersion }),
@@ -2009,7 +2106,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         const fresh = await tx.artifact.findFirst({
             where: {
                 id: params.artifactId,
-                accountId: ownerAccountId,
+                ...artifactOwnerScope(owner),
                 ...artifactOrdinaryWhere,
             },
             select: {
@@ -2026,7 +2123,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         }
 
         const openedFresh = openArtifactWriteRevision({
-            accountId: ownerAccountId,
+            owner,
             artifactId: fresh.id,
             mode,
             dataEncryptionKey: fresh.dataEncryptionKey,
@@ -2049,9 +2146,9 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     }
 
     let approvalProfileConnectionsNeedUpdate: boolean | undefined;
-    if (leavingProfileKind) {
+    if (ownerAccountId !== null && leavingProfileKind) {
         await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, cause: 'deleted', now: new Date() });
-    } else if (currentKind === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
+    } else if (ownerAccountId !== null && currentKind === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
         // A signed-in owner can classify only the exact header and body write it compared.
         const rulesUnchanged = params.approvalProfileRulesUnchanged && access.level === 'owner'
             && params.authentication?.verifiedPresentAccountCredential && params.header && params.body;
@@ -2089,7 +2186,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     // result changes: there is nothing to publish to the Artifact's audience. Only the approval
     // hint's own Session facts move.
     if (kindOnly && !inheritanceChanged && !decodeArtifactKindV1(current.kind).classified) {
-        await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId, nextKind?.approvalSessionId ?? null]);
+        if (ownerAccountId) await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId, nextKind?.approvalSessionId ?? null]);
         return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };
     }
     // After applying grants, the legacy socket audience and its envelopes can
@@ -2116,7 +2213,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         workflowRevision: bodyUpdate?.version ?? current.bodyVersion,
         ...(bodyUpdate ? {} : { previousAccountIds: previousFolderAudience ?? previousActionAudience }),
     });
-    await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId,
+    if (ownerAccountId) await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId,
         nextKind === undefined ? current.approvalSessionId : nextKind.approvalSessionId]);
     // Preserve the incumbent private-approval wake, then let the same-row transcript
     // change retain its typed row hint in the existing coalesced Session changefeed.
@@ -2126,15 +2223,16 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         accountId: ownerAccountId, artifactId: params.artifactId, publication: params.transcriptVisualPublication,
     });
     const publications = recipientPublication?.publications;
-    if (publications && !publications.has(ownerAccountId)) throw new Error("Artifact owner cannot read its committed update");
+    if (publications && ownerAccountId && !publications.has(ownerAccountId)) throw new Error("Artifact owner cannot read its committed update");
     const recipientUpdates = publications ? recipientCursors.flatMap(cursor => {
         const publication = publications.get(cursor.accountId);
         return publication ? [{ accountId: cursor.accountId, cursor, ...publication }] : [];
     }) : [];
     const cursor = recipientCursors.find((recipient) => recipient.accountId === params.actorUserId);
     if (cursor === undefined) throw new Error("Artifact writer is missing from its authorized audience");
-    const ownerCursor = recipientCursors.find((recipient) => recipient.accountId === ownerAccountId);
-    if (ownerCursor === undefined) throw new Error("Artifact owner is missing from its authorized audience");
+    if (ownerAccountId && !recipientCursors.some(recipient => recipient.accountId === ownerAccountId)) {
+        throw new Error("Artifact owner is missing from its authorized audience");
+    }
     return { ok: true, didWrite: true, legacySocketPublication, cursor, recipientUpdates,
         persisted: { seq: updateData.seq, updatedAt: updateData.updatedAt.getTime() },
         ...(approvalProfileConnectionsNeedUpdate === undefined ? {} : { approvalProfileConnectionsNeedUpdate }),
@@ -2151,12 +2249,14 @@ export type DeleteArtifactResult =
             | "invalid-params"
             | "not-found"
             | "version-mismatch"
+            | "artifact_access_forbidden"
             | "internal";
       };
 
 export async function deleteArtifact(params: {
     actorUserId: string;
     artifactId: string;
+    authentication?: SessionAccessAuthentication;
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     /** The calling lifecycle owner's condition, enforced atomically when the Artifact retires. */
     artifactWhereGuard?: Prisma.ArtifactWhereInput;
@@ -2174,12 +2274,11 @@ export async function deleteArtifact(params: {
             const artifact = await tx.artifact.findFirst({
                 where: {
                     id: artifactId,
-                    accountId: actorUserId,
                     ...artifactOrdinaryWhere,
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 },
                 select: {
-                    id: true,
+                    ...artifactAccessFactsSelect(actorUserId),
                     dataEncryptionKey: true,
                     deletedAt: true,
                     kind: true,
@@ -2192,26 +2291,22 @@ export async function deleteArtifact(params: {
             if (!artifact) {
                 return { ok: false, error: "not-found" } as const;
             }
-            const account = await tx.account.findUnique({
-                where: { id: actorUserId },
-                select: {
-                    encryptionMode: true,
-                    publicKey: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                },
-            });
-            const currentness = account
-                ? deriveAccountEncryptionCurrentnessFromRow(account)
-                : null;
-            if (
-                currentness?.status !== "ready"
-                || !artifactDataKeyMatchesAccountMode({
-                    mode: currentness.currentness.encryptionMode,
-                    dataEncryptionKey: artifact.dataEncryptionKey,
-                })
-            ) {
-                return { ok: false, error: "internal" } as const;
+            const [facts] = await withArtifactAccessFactsInTx(tx, [artifact], actorUserId, undefined, undefined, params.authentication);
+            const access = facts && resolveArtifactAccessFromFacts(facts, actorUserId);
+            if (!access || (access.owner.kind === 'account' && !access.canDelete)) {
+                return { ok: false, error: 'not-found' } as const;
+            }
+            if (!access.canDelete) return { ok: false, error: 'artifact_access_forbidden' } as const;
+            const { owner } = access;
+            if (owner.kind === 'account') {
+                const account = await tx.account.findUnique({
+                    where: { id: owner.accountId },
+                    select: artifactUpdateEncryptionSelect,
+                });
+                const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
+                if (currentness?.status !== 'ready' || !artifactDataKeyMatchesAccountMode({
+                    mode: currentness.currentness.encryptionMode, dataEncryptionKey: artifact.dataEncryptionKey,
+                })) return { ok: false, error: 'internal' } as const;
             }
 
             if (params.expectedRevision && (artifact.headerVersion !== params.expectedRevision.headerVersion
@@ -2231,7 +2326,7 @@ export async function deleteArtifact(params: {
             const deletedAt = artifact.deletedAt ?? new Date();
             if (!artifact.deletedAt) {
                 const retired = await tx.artifact.updateMany({ where: {
-                    id: artifactId, accountId: actorUserId, deletedAt: null, ...artifactOrdinaryWhere,
+                    id: artifactId, ...artifactOwnerScope(owner), deletedAt: null, ...artifactOrdinaryWhere,
                     headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
@@ -2239,16 +2334,18 @@ export async function deleteArtifact(params: {
                 await tx.publicSessionShare.deleteMany({ where: {
                     workflowSourceArtifactId: artifactId, createdByUserId: actorUserId,
                 } });
-                if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
-                    await withdrawBoundApiTokenGrantsInTx(tx, { accountId: actorUserId, profileId: artifactId, cause: 'deleted', now: deletedAt });
+                if (owner.kind === 'account') {
+                    if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
+                        await withdrawBoundApiTokenGrantsInTx(tx, { accountId: owner.accountId, profileId: artifactId, cause: 'deleted', now: deletedAt });
+                    }
+                    await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: owner.accountId });
                 }
-                await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: actorUserId });
                 afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId }));
                 await publishWorkflowActionIndexChangedInTx(tx, { workflowId: artifactId,
                     recipients: recipientCursors, admittedAccountIds: [], workflowRevision: artifact.bodyVersion, removed: true });
-                await markApprovalSessionsChangedInTx(tx, actorUserId, [artifact.approvalSessionId]);
+                if (owner.kind === 'account') await markApprovalSessionsChangedInTx(tx, owner.accountId, [artifact.approvalSessionId]);
             }
-            return { ok: true as const, cursor, deletedAt, artifact };
+            return { ok: true as const, cursor, deletedAt, artifact, owner };
         }, { transactionClass: "artifact-delete" });
         if (!retirement.ok) return retirement;
         // Retired rows keep exact custody until every idempotent physical delete succeeds.
@@ -2278,7 +2375,7 @@ export async function deleteArtifact(params: {
         }
         return await inTx(async tx => {
             const current = await tx.artifact.findFirst({ where: {
-                id: artifactId, accountId: actorUserId, deletedAt: retirement.deletedAt, ...artifactOrdinaryWhere,
+                id: artifactId, ...artifactOwnerScope(retirement.owner), deletedAt: retirement.deletedAt, ...artifactOrdinaryWhere,
                 headerVersion: retirement.artifact.headerVersion, bodyVersion: retirement.artifact.bodyVersion,
             }, select: { blobs: { select: { id: true, storageKey: true }, orderBy: { id: 'asc' } } } });
             if (!current) {
@@ -2297,7 +2394,7 @@ export async function deleteArtifact(params: {
                 return { ok: false as const, error: 'internal' as const };
             }
             const removed = await tx.artifact.deleteMany({ where: {
-                id: artifactId, accountId: actorUserId, deletedAt: retirement.deletedAt,
+                id: artifactId, ...artifactOwnerScope(retirement.owner), deletedAt: retirement.deletedAt,
                 headerVersion: retirement.artifact.headerVersion, bodyVersion: retirement.artifact.bodyVersion,
             } });
             return removed.count === 1 ? { ok: true as const, cursor: retirement.cursor }

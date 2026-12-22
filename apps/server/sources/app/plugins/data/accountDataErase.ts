@@ -3,6 +3,8 @@ import { eraseProjectSourceAccountReferencesInTx } from '@/app/projects/sources/
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { readTeamArtifactCustodyRefusalInTx } from '@/app/artifacts/artifactTeamCustody';
 import { z } from 'zod';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
@@ -540,6 +542,7 @@ export type DeleteAccountForErasureResult =
             // A live, staffed Team would lose its last owner. Team ownership is
             // decided by its own owner; this composition only refuses to erase.
             | "team_owner_transfer_required"
+            | typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1
             | "home_governance_forbidden"
             | "home_account_not_found";
     }>;
@@ -833,7 +836,7 @@ export async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, a
 }
 
 /** The read-only deterministic refusal checks used by both preview and retirement. */
-export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, accountId: string) {
+export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, accountId: string, fence: 'read' | 'account-mutation' = 'read') {
     const ownership = await assertHomeOwnershipSurvivesTransitionInTx(tx, {
         targetAccountId: accountId, removesAccount: true,
     });
@@ -842,6 +845,8 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
         accountId, includeSoleOwnerTeams: true,
     });
     if (teamOwnership.status === "rejected") return { status: "rejected" as const, code: teamOwnership.code };
+    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence });
+    if (custodyRefusal) return { status: 'rejected' as const, code: custodyRefusal };
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
         accountId, preflight: true,
     });
@@ -926,7 +931,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             ? await admitAccountErasureActorInTx(tx, { actor, accountId: input.accountId }) : null;
         if (actorRejection) return { status: "rejected" as const, code: actorRejection };
         // The preview and retirement consume the same canonical ownership and deployment checks.
-        const precondition = await readAccountErasureBlockingPreconditionInTx(tx, input.accountId);
+        const precondition = await readAccountErasureBlockingPreconditionInTx(tx, input.accountId, 'account-mutation');
         if (precondition.status === "rejected") return precondition;
 
         const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
@@ -1239,6 +1244,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 { targetKind: "account", targetId: deletedAccountId },
                 ...(machineAuditTargetIds.length ? [{ targetKind: "machine", targetId: { in: machineAuditTargetIds } }] : []),
             ] } });
+            // Team grants retain their authority and anonymize their author through the FK.
+            // Account-owned grants keep the original author-erasure withdrawal.
+            await publicationTx.artifactGrant.deleteMany({
+                where: { createdByAccountId: deletedAccountId, artifact: { accountId: { not: null } } },
+            });
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

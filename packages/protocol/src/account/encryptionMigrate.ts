@@ -3,6 +3,7 @@ import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
 import { ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
 import { ArtifactActionTriggerDefinitionsAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
+import { ArtifactKeyHandoffRequiredResponseV1Schema } from '../artifacts/artifactOwnerV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
@@ -2365,6 +2366,7 @@ export type AccountEncryptionMigrateInternalResponse = z.infer<
 
 export const AccountEncryptionMigrateAnyErrorResponseSchema = lazyZodSchema(() => z.union([
   ArtifactQuotaExceededV1Schema,
+  ArtifactKeyHandoffRequiredResponseV1Schema,
   AccountEncryptionMigrateBadRequestResponseSchema,
   AccountEncryptionMigrateForbiddenResponseSchema,
   AccountEncryptionMigrateNotFoundResponseSchema,

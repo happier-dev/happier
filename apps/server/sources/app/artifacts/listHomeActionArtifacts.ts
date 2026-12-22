@@ -4,14 +4,17 @@ import { ArtifactActionInputSchemasV1, ArtifactHeaderMetadataV1Schema, projectAr
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, artifactActionListSelectionV1, listArtifactHeadersV1 } from "@happier-dev/protocol/artifacts/artifactListSelectionV1";
 import { decodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { listArtifactHeaderPageForCaller, readArtifactBatchForCaller, type ArtifactInventoryItemForCaller } from "./artifactAccessService";
+import { projectArtifactHttpAuthority } from "./artifactHttpRead";
 import { encodeArtifactListCursor, parseArtifactListCursor } from "./artifactListCursor";
 
 function projectHeader(row: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }) {
     const stored = "header" in row && row.encryptionMode === "plain" ? decodePlainArtifactStoredContent(row.header) : null;
     const header = ArtifactHeaderMetadataV1Schema.safeParse(stored);
-    return projectArtifactHeaderV1({ ...row, artifactId: row.id, createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime(),
+    const { ownerAccountId: _accountId, owner: _owner, canManageGrants: _manage, canDelete: _delete, ...inventory } = row;
+    return projectArtifactHeaderV1({ ...inventory, ...projectArtifactHttpAuthority(row), artifactId: row.id, createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime(),
         header: header.success ? header.data : {},
         ...(header.success ? {} : { availability: { kind: "locked", reason: "encryption_material_unavailable" } }),
     });
@@ -20,8 +23,9 @@ function projectHeader(row: ArtifactInventoryItemForCaller & { storedSizeBytes?:
 export async function listHomeActionArtifacts(request: FastifyRequest, rawInput: unknown, signal?: AbortSignal): Promise<ActionExecuteResult> {
     const input = ArtifactActionInputSchemasV1["artifact.list"].parse(rawInput);
     const actorAccountId = request.userId;
+    const credential = readSessionAccessAuthenticationFromRequest(request);
     if (input.artifactIds !== undefined) {
-        const rows = await readArtifactBatchForCaller({ actorAccountId, artifactIds: input.artifactIds, projection: "headers" });
+        const rows = await readArtifactBatchForCaller({ actorAccountId, artifactIds: input.artifactIds, projection: "headers", authentication: credential });
         return { ok: true, result: { items: rows.flatMap(row => row.read.ok ? [projectHeader(row.read.artifact)] : []) } };
     }
     if (input.cursor && !parseArtifactListCursor(input.cursor)) {
@@ -36,7 +40,7 @@ export async function listHomeActionArtifacts(request: FastifyRequest, rawInput:
             signal?.throwIfAborted();
             const page = await listArtifactHeaderPageForCaller({ ...selection, actorAccountId, limit,
                 cursor: parseArtifactListCursor(cursor), kinds: indexedKinds ?? kinds, kind: coarseKind,
-                authentication: readTeamOperationAuthenticationFromRequest(request), includeStoredSize,
+                authentication: readTeamOperationAuthenticationFromRequest(request), credential, includeStoredSize,
             });
             signal?.throwIfAborted();
             const last = page.items.length === limit ? page.items.at(-1) : undefined;

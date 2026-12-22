@@ -18,6 +18,7 @@ export function createReviewRetentionRule(): RetentionRule {
             // resets it for a new round. No run reads or second lifecycle classification belong here.
             const candidates = await db.reviewMetadata.findMany({
                 where: {
+                    artifact: { accountId: { not: null } },
                     finishedAt: { lt: cutoff },
                     ...(after ? { OR: [
                         { finishedAt: { gt: after.finishedAt } },
@@ -38,12 +39,14 @@ export function createReviewRetentionRule(): RetentionRule {
                 candidatesExamined += 1;
                 // The SQL age predicate excludes null, while Prisma retains the nullable field type.
                 after = { finishedAt: candidate.finishedAt!, artifactId: candidate.artifactId };
+                const ownerAccountId = candidate.artifact.accountId;
+                if (ownerAccountId === null) continue;
                 if (dryRun) {
                     deleted += 1;
                     continue;
                 }
                 const result = await deleteArtifact({
-                    actorUserId: candidate.artifact.accountId,
+                    actorUserId: ownerAccountId,
                     artifactId: candidate.artifactId,
                     artifactWhereGuard: { reviewMetadata: { finishedAt: { lt: cutoff } } },
                 });

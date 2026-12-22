@@ -35,10 +35,11 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   replaceExisting?: boolean;
 }>): ArtifactRecipientKeyEnvelopeInputV1[] {
   return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, current, seal) => {
-    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient, { provenance: !!params.provenanceDataKey })) return null;
+    const needsProvenance = params.provenanceDataKey != null;
+    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient, { provenance: needsProvenance })) return null;
     return {
       encryptedDataKey: current && recipient.encryptedDataKey ? recipient.encryptedDataKey : seal(params.dataKey, 'artifact'),
-      ...(params.provenanceDataKey ? { encryptedProvenanceDataKey: current && recipient.encryptedProvenanceDataKey
+      ...(params.provenanceDataKey && recipient.canReadProvenance !== false ? { encryptedProvenanceDataKey: current && recipient.encryptedProvenanceDataKey
         ? recipient.encryptedProvenanceDataKey : seal(params.provenanceDataKey, 'artifact-provenance') } : {}),
     };
   });
@@ -64,7 +65,7 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
     const current = !params.replaceExisting && row.recipientContentPublicKeyFingerprint === recipient.bindingFingerprint;
     const encryptedDataKey = current && row.encryptedDataKey ? row.encryptedDataKey : (await seal(params.dataKey, params.contentPurpose ?? 'artifact')).encryptedDataKey;
     prepared.push({ recipientAccountId: recipient.recipientAccountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint, encryptedDataKey,
-      ...(params.provenanceDataKey ? { encryptedProvenanceDataKey: current && row.encryptedProvenanceDataKey
+      ...(params.provenanceDataKey && row.canReadProvenance !== false ? { encryptedProvenanceDataKey: current && row.encryptedProvenanceDataKey
         ? row.encryptedProvenanceDataKey : (await seal(params.provenanceDataKey, 'artifact-provenance')).encryptedDataKey } : {}),
     });
   }

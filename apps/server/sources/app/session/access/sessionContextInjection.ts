@@ -15,18 +15,20 @@ import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "./session
 import type { SessionAccessAuthentication } from "./sessionAccessAuthentication";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { readRunnerActivationAuthenticationInTx } from "@/app/ephemeralRunner/activationAuthentication";
-import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts,
-    type ResourceGrantStorageAdapter, type ResourceGrantAccess, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
+import { resolveResourceGrantAudienceFromFacts, type ResourceGrantStorageAdapter,
+    type ResourceGrantAccess, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 
 /** Structural audience and credential-qualified caller access have separate owners. */
 export interface ResourceContextStorageAdapter extends ResourceGrantStorageAdapter {
     resolveConfigurerAccessInTx(tx: Tx, input: Readonly<{
         resourceId: string; actorAccountId: string; authentication: SessionAccessAuthentication;
-    }>): Promise<ResourceGrantAccess | null>;
+    }>): Promise<Pick<ResourceGrantAccess, 'level'> | null>;
     resolveConfigurerAccessBatchInTx?(tx: Tx, input: Readonly<{
         resourceIds: readonly string[]; actorAccountId: string; authentication: SessionAccessAuthentication;
         factsById?: ReadonlyMap<string, ResourceGrantAccessFacts>;
-    }>): Promise<ReadonlyMap<string, ResourceGrantAccess | null>>;
+    }>): Promise<ReadonlyMap<string, Pick<ResourceGrantAccess, 'level'> | null>>;
+    /** A resource owner with other ownership arms supplies its own structural audiences; absent ids are unavailable. */
+    readStructuralAudiencesInTx?(tx: Tx, resourceIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>>;
     /** Resources without public publication (such as Discussion) omit this port. */
     hasPublicAudienceInTx?(tx: Tx, resourceId: string): Promise<boolean>;
 }
@@ -35,6 +37,23 @@ export type ContextDisclosureResource =
     | Readonly<{ kind: 'session'; sessionId: string }>
     | Readonly<{ kind: 'resource'; resourceId: string; adapter: ResourceContextStorageAdapter }>;
 export type ResourceContextInjectionDecision = Readonly<{ ok: true }> | Extract<SessionContextInjectionDecision, { ok: false }>;
+
+/** Structural audiences by resource id; facts are returned only when the generic grant owner supplied them. */
+async function readResourceAudiencesInTx(tx: Tx, adapter: ResourceContextStorageAdapter, resourceIds: readonly string[]): Promise<Readonly<{
+    audiences: ReadonlyMap<string, readonly string[]>; factsById?: ReadonlyMap<string, ResourceGrantAccessFacts>;
+}>> {
+    if (adapter.readStructuralAudiencesInTx) return { audiences: await adapter.readStructuralAudiencesInTx(tx, resourceIds) };
+    const factsById = await adapter.readAccessFactsBatchInTx(tx, resourceIds);
+    return { audiences: new Map([...factsById].map(([id, facts]) => [id, resolveResourceGrantAudienceFromFacts(facts)] as const)), factsById };
+}
+
+async function readResourceAudienceInTx(tx: Tx, resource: Extract<ContextDisclosureResource, { kind: 'resource' }>) {
+    if (resource.adapter.readStructuralAudiencesInTx) {
+        return (await resource.adapter.readStructuralAudiencesInTx(tx, [resource.resourceId])).get(resource.resourceId) ?? null;
+    }
+    const facts = await resource.adapter.readAccessFactsInTx(tx, resource.resourceId);
+    return facts ? resolveResourceGrantAudienceFromFacts(facts) : null;
+}
 
 /** Content disclosure shares Session Follow's custody, public-link and audience policy. */
 export async function mayInjectResourceContextInTx(tx: Tx, input: Readonly<{
@@ -63,8 +82,8 @@ export async function mayInjectResourceContextForSourcesInTx(tx: Tx, input: Read
     const decisions = new Map<string, ResourceContextInjectionDecision>();
     const sourceIds = [...new Set(input.source.resourceIds)];
     if (sourceIds.length === 0) return decisions;
-    const [sourceFacts, sessions] = await Promise.all([
-        input.source.adapter.readAccessFactsBatchInTx(tx, sourceIds),
+    const [{ audiences: sourceAudiences, factsById }, sessions] = await Promise.all([
+        readResourceAudiencesInTx(tx, input.source.adapter, sourceIds),
         readContextSessionsByIdsInTx(tx, [input.destinationSessionId]),
     ]);
     const destination = sessions.get(input.destinationSessionId);
@@ -74,7 +93,7 @@ export async function mayInjectResourceContextForSourcesInTx(tx: Tx, input: Read
     }
     const existingIds: string[] = [];
     for (const id of sourceIds) {
-        if (!sourceFacts.has(id)) decisions.set(id, { ok: false, reason: 'unavailable' });
+        if (!sourceAudiences.has(id)) decisions.set(id, { ok: false, reason: 'unavailable' });
         else existingIds.push(id);
     }
     if (existingIds.length === 0) return decisions;
@@ -90,7 +109,7 @@ export async function mayInjectResourceContextForSourcesInTx(tx: Tx, input: Read
                 resourceIds: existingIds,
                 actorAccountId: input.configuringAccountId,
                 authentication: input.authentication,
-                factsById: sourceFacts,
+                ...(factsById ? { factsById } : {}),
             })
             : Promise.all(existingIds.map(async resourceId => [resourceId, await input.source.adapter.resolveConfigurerAccessInTx(tx, {
                 resourceId, actorAccountId: input.configuringAccountId, authentication: input.authentication,
@@ -113,7 +132,7 @@ export async function mayInjectResourceContextForSourcesInTx(tx: Tx, input: Read
     const destinationPublic = isPublicSessionShareActive(destination.publicShare);
     for (const id of admittedIds) {
         decisions.set(id, evaluateResourceSourceDisclosure(
-            sourceFacts.get(id)!, audience, destinationPublic, destination.accountId,
+            sourceAudiences.get(id)!, audience, destinationPublic, destination.accountId,
         ));
     }
     return decisions;
@@ -126,7 +145,7 @@ export async function evaluateCurrentResourceContextForSessionsInTx(tx: Tx, inpu
 }>): Promise<ResourceContextInjectionDecision> {
     const sessionIds = [...new Set(input.destinationSessionIds)];
     if (!sessionIds.length) return { ok: true };
-    const source = await input.source.adapter.readAccessFactsInTx(tx, input.source.resourceId);
+    const source = await readResourceAudienceInTx(tx, input.source);
     if (!source) return { ok: false, reason: 'unavailable' };
 
     const destinations = [];
@@ -155,8 +174,8 @@ async function evaluateResourceDestinationInTx(tx: Tx, input: Readonly<{
 }>): Promise<ResourceContextInjectionDecision> {
     const { source, destination, authentication, configuringAccountId: accountId } = input;
     const [sourceResource, destinationResource, sourceSession] = await Promise.all([
-        source.kind === 'resource' ? source.adapter.readAccessFactsInTx(tx, source.resourceId) : null,
-        destination.adapter.readAccessFactsInTx(tx, destination.resourceId),
+        source.kind === 'resource' ? readResourceAudienceInTx(tx, source) : null,
+        readResourceAudienceInTx(tx, destination),
         source.kind === 'session' ? tx.session.findUnique({ where: { id: source.sessionId }, select: { id: true } }) : null,
     ]);
     if (!destinationResource || (!sourceResource && !sourceSession)) return { ok: false, reason: 'unavailable' };
@@ -178,7 +197,7 @@ async function evaluateResourceDestinationInTx(tx: Tx, input: Readonly<{
         return { ok: false, reason: 'configurer_not_allowed' };
     }
 
-    const audience = resolveResourceGrantAudienceFromFacts(destinationResource);
+    const audience = destinationResource;
     const destinationPublic = await destination.adapter.hasPublicAudienceInTx?.(tx, destination.resourceId) ?? false;
     if (sourceResource) return evaluateResourceSourceDisclosure(sourceResource, audience, destinationPublic);
     if (!sourceSession) return { ok: false, reason: 'unavailable' };
@@ -187,9 +206,10 @@ async function evaluateResourceDestinationInTx(tx: Tx, input: Readonly<{
         audienceMayReadSource: audience.every(accountId => structural.get(accountId)?.capabilities.readTranscript === true) });
 }
 
-function evaluateResourceSourceDisclosure(source: ResourceGrantAccessFacts, audience: readonly string[],
+function evaluateResourceSourceDisclosure(source: readonly string[], audience: readonly string[],
     destinationPublic: boolean, runtimeAccountId?: string): ResourceContextInjectionDecision {
-    const canReadSource = (accountId: string) => resolveResourceGrantAccessFromFacts(source, accountId) !== null;
+    const sourceAudience = new Set(source);
+    const canReadSource = (accountId: string) => sourceAudience.has(accountId);
     return evaluateContextDisclosurePair({ runtimeMayReadSource: runtimeAccountId === undefined || canReadSource(runtimeAccountId),
         destinationPublic, audienceMayReadSource: audience.every(canReadSource) });
 }
@@ -535,7 +555,7 @@ export async function mayInjectContextForSessionDestinationsInTx(tx: Tx, input: 
     const [sessions, sourceResources] = await Promise.all([
         readContextSessionsByIdsInTx(tx, [...sourceSessionIds, ...destinationIds]),
         Promise.all(input.sources.map(source => source.kind === 'resource'
-            ? source.adapter.readAccessFactsInTx(tx, source.resourceId) : null)),
+            ? readResourceAudienceInTx(tx, source) : null)),
     ]);
     const pending = new Map<string, DestinationSession>();
     for (const id of destinationIds) {

@@ -60,7 +60,7 @@ function principalKey(principal: PrincipalRefV1): string {
  */
 export async function mayAdmitReviewExternalGrantsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
-    items: readonly Readonly<{ id: string; accountId?: string }>[];
+    items: readonly Readonly<{ id: string; accountId?: string | null }>[];
     principals: readonly PrincipalRefV1[];
     authentication?: SessionAccessAuthentication;
 }>): Promise<boolean> {

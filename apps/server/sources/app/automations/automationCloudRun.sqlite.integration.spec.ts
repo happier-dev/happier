@@ -913,18 +913,18 @@ describe('Cloud Automation occurrence', () => {
                     evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() - 1_000 } }),
                 scheduledAt: new Date(now.getTime() - 1_000), dueAt: new Date(now.getTime() - 1_000),
             } });
-            return { artifact, run };
+            return { artifact, run, accountId: account.id };
         };
 
         const renamed = await createRun();
-        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: renamed.artifact.accountId,
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: renamed.accountId,
             artifactId: renamed.artifact.id, header: {
                 bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'data-view.v1', title: 'Renamed' })),
                 expectedVersion: 1 } }))).toMatchObject({ ok: true });
         expect((await claimNextCloudAutomationRun({ workerId: randomUUID() }))?.runId).toBe(renamed.run.id);
 
         const edited = await createRun();
-        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: edited.artifact.accountId,
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: edited.accountId,
             artifactId: edited.artifact.id, body: {
                 bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Edited query' })),
                 expectedVersion: 1 } }))).toMatchObject({ ok: true });
@@ -944,7 +944,7 @@ describe('Cloud Automation occurrence', () => {
             scheduledAt: now, dueAt: now, state: 'succeeded',
             dataViewResultCiphertext: Buffer.from('retained-projection'), dataViewResultRowCount: 1,
         } });
-        expect(await deleteArtifact({ actorUserId: deleted.artifact.accountId,
+        expect(await deleteArtifact({ actorUserId: deleted.accountId,
             artifactId: deleted.artifact.id })).toMatchObject({ ok: true });
         expect(await db.dataView.count({ where: { viewArtifactId: deleted.artifact.id } })).toBe(0);
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: completed.id }, select: {
@@ -964,7 +964,7 @@ describe('Cloud Automation occurrence', () => {
             expect(denied.json()).toEqual({ ok: false, code: 'data_view_not_found' });
 
             for (const _ of [1, 2]) {
-                const response = await remove(withdrawn.artifact.accountId);
+                const response = await remove(withdrawn.accountId);
                 expect(response.statusCode).toBe(200);
                 expect(response.json()).toEqual({ ok: true });
             }
@@ -979,7 +979,7 @@ describe('Cloud Automation occurrence', () => {
         const claim = await claimNextCloudAutomationRun({ workerId });
         expect(claim?.runId).toBe(running.run.id);
         expect(await startCloudAutomationRun({ runId: running.run.id, workerId, attempt: claim!.attempt })).toBe(true);
-        expect(await deleteArtifact({ actorUserId: running.artifact.accountId,
+        expect(await deleteArtifact({ actorUserId: running.accountId,
             artifactId: running.artifact.id })).toMatchObject({ ok: true });
         expect(await settleCloudAutomationRun({ runId: running.run.id, workerId, attempt: claim!.attempt,
             outcome: { kind: 'succeeded' }, projection: { ciphertext: Buffer.from('late-projection'), rowCount: 1 } })).toBe(true);

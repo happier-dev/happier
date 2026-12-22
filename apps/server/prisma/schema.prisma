@@ -395,6 +395,7 @@ model Team {
     machinePools MachinePool[]
     managedMachinePresets ManagedMachinePreset[]
     machineGrants MachineGrant[]
+    ownedArtifacts Artifact[]
     artifactGrants ArtifactGrant[]
     artifactSharedFolderGrants ArtifactSharedFolderGrant[]
     taskGrants TaskGrant[]
@@ -4574,13 +4575,17 @@ model Artifact {
     grants ArtifactGrant[]
     keyEnvelopes ArtifactKeyEnvelope[]
     id                String   @id // UUID provided by client
-    accountId         String
+    /// Exactly one owner is selected. Team mode belongs to the item for its lifetime.
+    accountId         String?
+    ownerTeamId       String?
+    teamEncryptionMode String?
     kind              String?
     approvalState     String?
     approvalSessionId String?
     /// Native receipt correspondence and applied visual association; never approval decision authority.
     transcriptVisualPublication Json?
-    account           Account  @relation(fields: [accountId], references: [id])
+    account           Account? @relation(fields: [accountId], references: [id], onDelete: Restrict)
+    ownerTeam         Team?    @relation(fields: [ownerTeamId], references: [id], onDelete: Restrict)
     header            Bytes // Encrypted header (can contain JSON)
     headerVersion     Int      @default(0)
     lastUpdateOperation String?
@@ -4605,6 +4610,7 @@ model Artifact {
     @@index([accountId, kind])
     @@index([accountId, kind, approvalState, updatedAt(sort: Desc), id])
     @@index([accountId, approvalSessionId, updatedAt(sort: Desc), id])
+    @@index([ownerTeamId, kind, updatedAt(sort: Desc), id])
     @@index([sharedFolderId])
 }
 
@@ -5006,14 +5012,14 @@ model ArtifactGrant {
     teamId             String?
     teamGroupId        String?
     accessLevel        ShareAccessLevel
-    createdByAccountId String
+    createdByAccountId String?
     createdAt          DateTime @default(now())
 
     artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
     account   Account? @relation("ArtifactGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
     team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
     teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("ArtifactGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+    createdBy Account? @relation("ArtifactGrantCreator", fields: [createdByAccountId], references: [id], onDelete: SetNull)
 
     @@unique([artifactId, accountId])
     @@unique([artifactId, teamId])

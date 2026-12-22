@@ -520,8 +520,9 @@ const artifactAuthorityProjectionSchema = z.pick(ArtifactAccessRecipientCensusRe
 function readStoredAccess(value: Record<string, unknown>): Pick<StoredArtifact, 'ownerAccountId' | 'access' | 'encryptionMode'> {
   const projection = artifactAuthorityProjectionSchema
     .safeParse({ ownerAccountId: value.ownerAccountId, access: value.access, encryptionMode: value.encryptionMode });
-  if (!projection.success) throw new ArtifactEncryptionMaterialUnavailableError();
-  return projection.data;
+  // This reader opens Account-owned rows only; a Team-owned row carries no owner Account.
+  if (!projection.success || projection.data.ownerAccountId === null) throw new ArtifactEncryptionMaterialUnavailableError();
+  return { ...projection.data, ownerAccountId: projection.data.ownerAccountId };
 }
 
 type RetainedNoticeScanResult = Readonly<{
@@ -1345,6 +1346,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const value = raw as Record<string, unknown>;
       if ('availability' in value) {
         const row = ArtifactHttpLockedListItemV1Schema.parse(value);
+        if (row.ownerAccountId === undefined) throw new ArtifactEncryptionMaterialUnavailableError();
         items.push({ artifactId: row.id, ownerAccountId: row.ownerAccountId,
           ownerDisplayName: row.ownerDisplayName, access: row.access, sharedTeamIds: row.sharedTeamIds,
           publicAudience: row.publicAudience, availability: row.availability, sharedWithTeamScope: row.sharedWithTeamScope, header: {},

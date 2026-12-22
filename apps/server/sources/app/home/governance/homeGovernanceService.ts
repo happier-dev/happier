@@ -55,6 +55,7 @@ import {
     recordHomeAdministrationEventInTx,
 } from "@/app/home/audit/homeAdministrationEvents";
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
+import { readTeamArtifactCustodyLossInTx } from "@/app/artifacts/artifactTeamCustody";
 import { listTeamMembershipsForAccountInTx } from "@/app/teams/memberships/memberAdministration";
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "./governanceChanges";
 import {
@@ -1490,6 +1491,7 @@ export async function readHomeAccountDetailInTx(tx: Tx, input: Readonly<{
     accountId: string;
     env: NodeJS.ProcessEnv;
     emailDeliveryReady: boolean;
+    includeDisableImpact?: true;
 }>): Promise<HomeGovernanceResult<HomeAccountDetailV1>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).viewAdministration) {
@@ -1547,6 +1549,9 @@ export async function readHomeAccountDetailInTx(tx: Tx, input: Readonly<{
                 linkedProviderIds: [...authentication.linkedProviderIds],
             },
             teams: teams.value.map((team) => ({ ...team })),
+            ...(input.includeDisableImpact && account.mutationCapabilities.disable.status === "available" ? {
+                teamArtifactCustodyLoss: await readTeamArtifactCustodyLossInTx(tx, { accountId: row.id, fence: "read" }),
+            } : {}),
             machines: { count: machineCount },
             apiTokens: {
                 count: apiTokens._count._all,

@@ -1,10 +1,9 @@
 import type { ArtifactAccessGrantRowV1, ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { Tx } from '@/storage/inTx';
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
 
 /** The access owner has admitted this authenticated recipient before this write. */
 export async function writeAdmittedTemplateAcceptedVersionInTx(tx: Tx,
-    input: ArtifactTemplateAcceptedVersionInputV1 & { actorAccountId: string; ownerAccountId: string },
+    input: ArtifactTemplateAcceptedVersionInputV1 & { actorAccountId: string },
 ): Promise<{ changed: boolean }> {
     const identity = { artifactId: input.artifactId, recipientAccountId: input.actorAccountId, copyId: input.copyId };
     const where = { artifactId_recipientAccountId_copyId: identity };
@@ -12,7 +11,6 @@ export async function writeAdmittedTemplateAcceptedVersionInTx(tx: Tx,
     if (previous?.acceptedVersion === input.acceptedVersion) return { changed: false };
     const data = { acceptedVersion: input.acceptedVersion, reportedAt: new Date() };
     await tx.artifactTemplateAcceptedVersion.upsert({ where, create: { ...identity, ...data }, update: data });
-    await markAccountChanged(tx, { accountId: input.ownerAccountId, kind: 'artifact', entityId: input.artifactId });
     return { changed: true };
 }
 

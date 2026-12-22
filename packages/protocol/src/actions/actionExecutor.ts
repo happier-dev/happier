@@ -6635,7 +6635,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // admission. Scoped API/plugin callers use their approval owner.
           if (requestedApprovalKinds.size > 0 && !noticeAccountId) return internalKindRefusal;
         }
-        const readOwnedNotice = (artifact: Readonly<{ ownerAccountId: string; access: string;
+        const readOwnedNotice = (artifact: Readonly<{ ownerAccountId?: string; access: string;
           publicAudience?: string; header: unknown; body: unknown }>) => {
           return readOwnedNoticeArtifactV1(artifact, noticeReadAccountId);
         };

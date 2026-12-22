@@ -11,7 +11,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { artifactAccessSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
-import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewDetailAdmission } from './reviewAccess';
+import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewAccessCapability, type ReviewDetailAdmission } from './reviewAccess';
 import { openRequestedReviewIdsSql, readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
@@ -255,7 +255,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
         : await resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: sharedIds });
     const needsYou = await readAdmittedReviewNeedsYouInTx(tx, { actorAccountId,
         currentRequests,
-        reviews: page.flatMap(row => {
+        reviews: page.flatMap<ReviewAccessCapability>(row => {
             if (row.ownerAccountId === actorAccountId) {
                 return [{ reviewId: row.reviewId, ownerAccountId: row.ownerAccountId, level: 'owner' as const, encryptionMode: null }];
             }

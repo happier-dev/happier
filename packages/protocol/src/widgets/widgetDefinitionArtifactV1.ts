@@ -9,11 +9,11 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { applyWidgetDefinitionPatchV1, readWidgetDefinitionResourcesV1, WidgetDefinitionAuthorV1Schema, WidgetInstalledDefinitionBodyV1Schema, WidgetDefinitionDraftV1Schema, WidgetDefinitionV1Schema, WidgetDefinitionV1StoredSchema, type WidgetDefinitionPatchV1, type WidgetDefinitionV1 } from './widgetDefinitionV1.js';
 
 export const WIDGET_DEFINITION_ARTIFACT_KIND_V1 = 'widget-definition.v1';
-export type WidgetDefinitionArtifactV1 = WorkBoardArtifactV1 & Readonly<{ ownerAccountId: string }>;
+export type WidgetDefinitionArtifactV1 = WorkBoardArtifactV1;
 export type WidgetDefinitionArtifactTransportV1 = Pick<WorkBoardArtifactTransportV1, 'create' | 'update' | 'delete'> & Readonly<{
     read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<WidgetDefinitionArtifactV1 | null>;
     list(options: Readonly<{ limit: number; cursor?: string; coarseKind?: ArtifactCoarseKindV1; signal?: AbortSignal }>): Promise<Readonly<{
-        items: readonly Readonly<{ artifactId: string; ownerAccountId: string; header: Readonly<Record<string, unknown>>; headerVersion: number }>[];
+        items: readonly Readonly<{ artifactId: string; ownerAccountId?: string; header: Readonly<Record<string, unknown>>; headerVersion: number }>[];
         nextCursor?: string;
     }>>;
 }>;
@@ -85,7 +85,7 @@ export function createWidgetDefinitionArtifactPortV1(transport: WidgetDefinition
         return artifact;
     };
     // One admission for every header-only summary: this Account's readable definition headers, nothing else.
-    const readOwnedSummary = (artifactId: string, ownerAccountId: string, header: Readonly<Record<string, unknown>>) =>
+    const readOwnedSummary = (artifactId: string, ownerAccountId: string | undefined, header: Readonly<Record<string, unknown>>) =>
         header.kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1 && ownerAccountId === options.accountId
             && header.v === 1 && typeof header.title === 'string' && header.title.trim()
             ? readWidgetDefinitionArtifactSummaryV1(artifactId, header) : null;

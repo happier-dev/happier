@@ -537,7 +537,7 @@ function exactRef(a: SourceAttachmentV1, b: SourceAttachmentV1, serverId: string
 }
 
 async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerId: string, attachment: SourceAttachmentV1,
-    publicationSources: readonly ProjectSourceV1[]): Promise<ProjectSourcesFailureV1 | null> {
+    publicationSources: readonly ProjectSourceV1[], authentication: Authentication): Promise<ProjectSourcesFailureV1 | null> {
     if (attachment.purpose === 'context' && attachment.entry.placement !== 'system_append') return invalid();
     const ref = attachment.purpose === 'context' ? attachment.entry.ref : attachment.ref;
     // Qualified foreign refs are admitted by the canonical Account-side Artifact reader, like opaque E2EE kind semantics.
@@ -551,6 +551,10 @@ async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerI
         await acquireArtifactPublicationLocksInTx(tx, ref.artifactId, [actorAccountId, ...recipients]);
     }
     const opened = await readArtifactHeaderForCallerInTx(tx, { actorAccountId, artifactId: ref.artifactId,
+        ...(authentication.authenticationAuthority ? { authentication: {
+            env: authentication.env ?? process.env, authority: authentication.authenticationAuthority,
+            authenticationEvidence: authentication.authenticationEvidence, tokenEpoch: authentication.authenticatedTokenEpoch,
+        } } : {}),
         ...(attachment.purpose === 'design_system' ? { bodyVersion: attachment.revision.bodyVersion } : {}) });
     if (!opened.ok) return { ok: false, error: 'artifact_unavailable' };
     // Read custody cannot widen another person's executable content through a Source.
@@ -565,10 +569,10 @@ async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerI
 }
 
 async function applyAttachmentInTx(tx: Tx, actorAccountId: string, serverId: string, source: ProjectSourceV1,
-    next: ProjectSourceV1, intent: ProjectSourceAttachmentIntentV1) {
+    next: ProjectSourceV1, intent: ProjectSourceAttachmentIntentV1, authentication: Authentication) {
     const attachments = [...(source.attachments ?? [])];
     if (intent.kind === 'attach') {
-        const failure = await attachAdmissionInTx(tx, actorAccountId, serverId, intent.attachment, [source, next]);
+        const failure = await attachAdmissionInTx(tx, actorAccountId, serverId, intent.attachment, [source, next], authentication);
         if (failure) return { ok: false as const, failure };
         const existing = attachments.find(attachment => exactRef(attachment, intent.attachment, serverId));
         if (existing?.purpose === 'context' && !isDeepStrictEqual(existing, intent.attachment)) return { ok: false as const, failure: invalid() };
@@ -771,7 +775,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         }
     }
     if (patch.attachment) {
-        const applied = await applyAttachmentInTx(tx, actorAccountId, parsed.data.serverId, source, next, patch.attachment);
+        const applied = await applyAttachmentInTx(tx, actorAccountId, parsed.data.serverId, source, next, patch.attachment, authentication);
         if (!applied.ok) return applied.failure;
         next.attachments = applied.attachments;
     }

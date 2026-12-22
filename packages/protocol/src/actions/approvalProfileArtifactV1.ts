@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ArtifactCallerAccessV1Schema, ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
+import { ArtifactOwnerV1Schema, type ArtifactOwnerV1 } from '../artifacts/artifactOwnerV1.js';
 import type { ArtifactListSelectionOptionsV1 } from '../artifacts/artifactListSelectionV1.js';
 import type { ArtifactSharingKindAdapterV1, ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
@@ -25,11 +26,15 @@ export const ApprovalProfileArtifactV1Schema = lazyZodSchema(() => z.strictObjec
 export type ApprovalProfileArtifactV1 = z.infer<typeof ApprovalProfileArtifactV1Schema>;
 export const ReadableApprovalProfileV1Schema = lazyZodSchema(() => z.strictObject({
   id: ApprovalProfileIdV1Schema, profile: ApprovalProfileV1Schema, access: ArtifactCallerAccessV1Schema,
-  ownerAccountId: z.optional(z.string()), ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName,
+  ownerAccountId: ArtifactHttpReadV1Schema.shape.ownerAccountId,
+  owner: ArtifactHttpReadV1Schema.shape.owner,
+  canManageGrants: ArtifactHttpReadV1Schema.shape.canManageGrants,
+  canDelete: ArtifactHttpReadV1Schema.shape.canDelete,
+  ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName,
   revision: ArtifactRevisionV1Schema,
 }));
 export const ApprovalProfileArtifactChangeV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ kind: z.literal('create'), profile: ApprovalProfileContentV1Schema }),
+  z.strictObject({ kind: z.literal('create'), owner: z.optional(ArtifactOwnerV1Schema), profile: ApprovalProfileContentV1Schema }),
   z.strictObject({ kind: z.literal('update'), id: ApprovalProfileIdV1Schema,
     expectedRevision: ArtifactRevisionV1Schema, profile: ApprovalProfileContentV1Schema }),
   z.strictObject({ kind: z.literal('delete'), id: ApprovalProfileIdV1Schema, expectedRevision: ArtifactRevisionV1Schema }),
@@ -92,11 +97,20 @@ export function listReadableApprovalProfilesV1(resources: readonly ArtifactShari
   return resources.flatMap(resource => {
     const content = readApprovalProfileArtifactV1(resource);
     if (!content || !resource.revision || !resource.access) return [];
-    return [{ id: resource.artifactId, profile: { ...content.profile, id: resource.artifactId },
-      access: resource.access, revision: resource.revision,
-      ...(resource.ownerAccountId ? { ownerAccountId: resource.ownerAccountId } : {}),
-      ...(resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: resource.ownerDisplayName }) }];
+    return [projectReadableApprovalProfile(resource, content.profile, resource.revision, resource.access)];
   });
+}
+
+function projectReadableApprovalProfile(
+  resource: Pick<ArtifactSharingResourceV1, 'artifactId' | 'owner' | 'ownerAccountId' | 'ownerDisplayName' | 'canManageGrants' | 'canDelete'>,
+  profile: ApprovalProfileContentV1, revision: Revision, access: ArtifactCallerAccessV1,
+): ReadableApprovalProfileV1 {
+  return { id: resource.artifactId, profile: { ...profile, id: resource.artifactId }, access, revision,
+    ...(resource.ownerAccountId ? { ownerAccountId: resource.ownerAccountId } : {}),
+    ...(resource.owner === undefined ? {} : { owner: resource.owner }),
+    ...(resource.canManageGrants === undefined ? {} : { canManageGrants: resource.canManageGrants }),
+    ...(resource.canDelete === undefined ? {} : { canDelete: resource.canDelete }),
+    ...(resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: resource.ownerDisplayName }) };
 }
 
 export function bindApprovalProfileV1(rows: readonly ReadableApprovalProfileV1[], requestedId: string): BoundApprovalProfileV1 {
@@ -125,7 +139,9 @@ type Revision = ReadableApprovalProfileV1['revision'];
 type Failure = Readonly<{ ok: false; errorCode: string; error: string }>;
 export type ApprovalProfileArtifactStoreV1 = Readonly<{
   read: (id: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<(ArtifactSharingResourceV1 & { revision: Revision; access: ArtifactCallerAccessV1 }) | null>;
-  create: (input: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; signal?: AbortSignal }>) => Promise<Readonly<{ artifactId: string; revision: Revision }>>;
+  create: (input: Readonly<{ owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; signal?: AbortSignal }>) =>
+    Promise<Pick<ArtifactSharingResourceV1, 'artifactId' | 'owner' | 'ownerAccountId' | 'ownerDisplayName' | 'canManageGrants' | 'canDelete' | 'access'>
+    & Readonly<{ revision: Revision }>>;
   update: (input: Readonly<{
     artifactId: string;
     expectedRevision: Revision;
@@ -146,13 +162,20 @@ export async function executeApprovalProfileArtifactChangeV1(store: ApprovalProf
   const fail = (errorCode: string): Failure => ({ ok: false, errorCode, error: errorCode });
   if (change.kind === 'create') {
     const content: ApprovalProfileArtifactV1 = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: change.profile };
-    const created = await store.create({ header: buildApprovalProfileArtifactHeaderV1(content), body: JSON.stringify(content), signal });
+    const created = await store.create({
+      ...(change.owner === undefined ? {} : { owner: change.owner }),
+      header: buildApprovalProfileArtifactHeaderV1(content), body: JSON.stringify(content), signal,
+    });
+    if (change.owner?.kind === 'team' && (!sameStrictJsonValue(created.owner, change.owner) || created.access === undefined)) {
+      return fail('artifact_content_unavailable');
+    }
     return { ok: true, result: { profileChange: { kind: change.kind, id: created.artifactId, revision: created.revision } },
-      profile: { id: created.artifactId, profile: { ...change.profile, id: created.artifactId }, access: 'owner', revision: created.revision } };
+      profile: projectReadableApprovalProfile(created, change.profile, created.revision, created.access ?? 'owner') };
   }
   const current = await store.read(change.id, { signal });
   if (!current || current.header.kind !== APPROVAL_PROFILE_ARTIFACT_KIND_V1) return fail('not_found');
-  if (current.access === 'view' || change.kind === 'delete' && current.access !== 'owner') return fail('forbidden');
+  if (current.access === 'view' || (change.kind === 'delete'
+    && !(current.owner?.kind === 'team' ? current.canDelete === true : current.access === 'owner'))) return fail('forbidden');
   if (!sameStrictJsonValue(current.revision, change.expectedRevision)) return fail('currentness_conflict');
   if (change.kind === 'delete') {
     const deleted = await store.delete(change.id, { expectedRevision: change.expectedRevision, signal });

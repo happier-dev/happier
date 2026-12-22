@@ -90,7 +90,7 @@ export function registerArtifactSharedFolderRoutes(app: Fastify): void {
         preHandler, schema: { params: artifactParams, response: { 200: ArtifactSharedFolderPlacementV1Schema, 304: z.undefined(), 404: ArtifactSharedFolderFailureV1Schema } },
     }, async (request, reply) => {
         const result = await inReadSnapshot(tx => readArtifactSharedFolderPlacementInTx(tx,
-            { actorAccountId: request.userId, artifactId: request.params.artifactId }));
+            { actorAccountId: request.userId, artifactId: request.params.artifactId, authentication: readSessionAccessAuthenticationFromRequest(request) }));
         return result ? sendJsonWithHttpEntityTag(request, reply, result) : reply.code(404).send({ error: 'artifact_folder_not_found' });
     });
 

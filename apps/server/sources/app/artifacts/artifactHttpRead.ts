@@ -3,6 +3,12 @@ import type { ArtifactForCaller } from './artifactAccessService';
 
 type ArtifactHttpByteField = 'header' | 'body' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey';
 
+export function projectArtifactHttpAuthority(artifact: Pick<ArtifactForCaller, 'owner' | 'access' | 'canManageGrants' | 'canDelete'>) {
+    return artifact.owner.kind === 'team' ? { owner: artifact.owner, access: artifact.access,
+        canManageGrants: artifact.canManageGrants, canDelete: artifact.canDelete }
+        : { ownerAccountId: artifact.owner.accountId, access: artifact.access };
+}
+
 type ArtifactHttpReadInput = Omit<ArtifactForCaller, ArtifactHttpByteField>
     & Record<Exclude<ArtifactHttpByteField, 'provenance' | 'provenanceDataEncryptionKey'>, Uint8Array>
     & Record<'provenance' | 'provenanceDataEncryptionKey', Uint8Array | null>
@@ -16,7 +22,7 @@ export function projectArtifactHttpRead(artifact: ArtifactHttpReadInput) {
 export function projectArtifactHttpHeaderRead(artifact: Omit<ArtifactHttpReadInput, 'body'>) {
     return {
         ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
-        id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ownerAccountId: artifact.ownerAccountId, access: artifact.access, encryptionMode: artifact.encryptionMode,
+        id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ...projectArtifactHttpAuthority(artifact), encryptionMode: artifact.encryptionMode,
         header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion, publicAudience: artifact.publicAudience,
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),

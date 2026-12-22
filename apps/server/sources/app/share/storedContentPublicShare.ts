@@ -407,13 +407,13 @@ function writeArtifactPublicShareTransaction(input: ArtifactPublicShareWrite) {
                 account: { select: { encryptionMode: true } },
             },
         });
-        if (!artifact)
+        if (!artifact?.account)
             return { type: "forbidden" as const };
         const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
         if (mode.status !== "ready") {
             return { type: "error" as const, error: "account_content_encryption_mismatch" as const };
         }
-        const opened = openArtifactStoredContentPair({ ...artifact, artifactId: artifact.id, mode: mode.mode });
+        const opened = openArtifactStoredContentPair({ ...artifact, accountId: input.userId, artifactId: artifact.id, mode: mode.mode });
         if (!opened) {
             return { type: "error" as const, error: "account_content_encryption_mismatch" as const };
         }

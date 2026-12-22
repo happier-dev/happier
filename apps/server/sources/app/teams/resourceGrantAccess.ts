@@ -157,7 +157,7 @@ function hasEffectiveTeamGrant(grant: ResourceGrantAccessFacts['teamGrants'][num
 }
 
 /** The caller's direct Team audience, using the same membership policy as access admission. */
-export function resolveResourceGrantTeamIdsFromFacts(row: ResourceGrantAccessFacts, actorAccountId: string): string[] {
+export function resolveResourceGrantTeamIdsFromFacts(row: Pick<ResourceGrantAccessFacts, 'teamGrants'>, actorAccountId: string): string[] {
     return row.teamGrants.flatMap(grant => grant.teamId !== undefined && hasEffectiveTeamGrant(grant, actorAccountId) ? [grant.teamId] : []);
 }
 
@@ -315,7 +315,9 @@ export function resourceGrantSharedPageSqlPredicate(input: ResourceGrantSqlScope
         : prismaRuntime.sql`${resourceId} IN (${teamScope(input.sharedWithTeamId)}) AND (${owned} OR ${granted})`;
 }
 
-function resourceGrantPrincipalContributionsFromFacts(row: ResourceGrantAccessFacts): Readonly<{
+type ResourceGrantContributionFacts = Pick<ResourceGrantAccessFacts, 'accountGrants' | 'teamGrants' | 'groupGrants'>;
+
+function resourceGrantPrincipalContributionsFromFacts(row: ResourceGrantContributionFacts): Readonly<{
     principal: ResourceGrantPrincipalFacts; contribution: ResourceGrantContribution;
 }>[] {
     return [
@@ -333,21 +335,29 @@ function resourceGrantPrincipalContributionsFromFacts(row: ResourceGrantAccessFa
     ];
 }
 
-/** Ownership or the highest live direct/Team/Group grant, independent of key readiness. */
-export function resolveResourceGrantAccessFromFacts(row: ResourceGrantAccessFacts, actorAccountId: string): ResourceGrantAccessDecision | null {
-    const access = { ownerAccountId: row.ownerAccountId, encryptionMode: row.encryptionMode };
-    if (row.ownerAccountId === actorAccountId) return { ...access, level: 'owner', matchedGrants: [] };
+/** Highest live direct/Team/Group grant, independent of a resource's ownership model. */
+export function resolveResourceGrantContributedAccessFromFacts(row: ResourceGrantContributionFacts, actorAccountId: string):
+    Readonly<{ level: ResourceCallerAccessV1; matchedGrants: readonly ResourceGrantContribution[] }> | null {
     let level: ResourceCallerAccessV1 | null = null;
     const include = (candidate: ResourceContributedAccessLevelV1) => {
         if (isResourceAccessLevelIncrease(level, candidate)) level = candidate;
     };
     const matchedGrants = resolveResourceGrantMatchedContributionsFromFacts(resourceGrantPrincipalContributionsFromFacts(row), actorAccountId);
     for (const candidate of matchedGrants) include(candidate.accessLevel);
-    return level === null ? null : { ...access, level, matchedGrants };
+    return level === null ? null : { level, matchedGrants };
 }
 
-export function resolveResourceGrantAudienceLevelsFromFacts(row: ResourceGrantAccessFacts): ReadonlyMap<string, ResourceCallerAccessV1> {
-    const audience = new Map<string, ResourceCallerAccessV1>([[row.ownerAccountId, 'owner']]);
+/** Ownership or the highest live direct/Team/Group grant, independent of key readiness. */
+export function resolveResourceGrantAccessFromFacts(row: ResourceGrantAccessFacts, actorAccountId: string): ResourceGrantAccessDecision | null {
+    const access = { ownerAccountId: row.ownerAccountId, encryptionMode: row.encryptionMode };
+    if (row.ownerAccountId === actorAccountId) return { ...access, level: 'owner', matchedGrants: [] };
+    const contributed = resolveResourceGrantContributedAccessFromFacts(row, actorAccountId);
+    return contributed ? { ...access, ...contributed } : null;
+}
+
+/** Live recipients contributed by grants alone; ownership stays with the resource domain. */
+export function resolveResourceGrantContributedAudienceLevelsFromFacts(row: ResourceGrantContributionFacts): ReadonlyMap<string, ResourceCallerAccessV1> {
+    const audience = new Map<string, ResourceCallerAccessV1>();
     for (const { principal, contribution } of resourceGrantPrincipalContributionsFromFacts(row)) {
         for (const accountId of iterateResourceGrantPrincipalAccountIdsFromFacts(principal)) {
             if (isResourceAccessLevelIncrease(audience.get(accountId) ?? null, contribution.accessLevel)) {
@@ -358,12 +368,20 @@ export function resolveResourceGrantAudienceLevelsFromFacts(row: ResourceGrantAc
     return audience;
 }
 
+export function resolveResourceGrantAudienceLevelsFromFacts(row: ResourceGrantAccessFacts): ReadonlyMap<string, ResourceCallerAccessV1> {
+    const audience = new Map<string, ResourceCallerAccessV1>([[row.ownerAccountId, 'owner']]);
+    for (const [accountId, level] of resolveResourceGrantContributedAudienceLevelsFromFacts(row)) {
+        if (isResourceAccessLevelIncrease(audience.get(accountId) ?? null, level)) audience.set(accountId, level);
+    }
+    return audience;
+}
+
 export function resolveResourceGrantAudienceFromFacts(row: ResourceGrantAccessFacts): string[] {
     return [...resolveResourceGrantAudienceLevelsFromFacts(row).keys()].sort();
 }
 
 /** One membership census for requested Principals; resource ownership is not membership. */
-export function resolveResourceGrantPrincipalAudiencesFromFacts(row: ResourceGrantAccessFacts, principals: readonly PrincipalRefV1[]): readonly string[][] {
+export function resolveResourceGrantPrincipalAudiencesFromFacts(row: ResourceGrantContributionFacts, principals: readonly PrincipalRefV1[]): readonly string[][] {
     const audiences = new Map<string, string[]>();
     for (const grant of resourceGrantPrincipalContributionsFromFacts(row)) {
         const contribution = grant.contribution;
@@ -405,6 +423,13 @@ export async function resolveResourceGrantAudienceInTx(tx: Tx, adapter: Resource
 export async function readResourceGrantPrincipalFactsInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; principals: readonly PrincipalRefV1[]; actorAccountId?: string;
 }>): Promise<ResourceGrantAccessFacts> {
+    const grants = await readResourceGrantPrincipalContributionsInTx(tx, input);
+    return { ...grants, ownerAccountId: input.ownerAccountId, encryptionMode: null };
+}
+
+export async function readResourceGrantPrincipalContributionsInTx(tx: Tx, input: Readonly<{
+    principals: readonly PrincipalRefV1[]; actorAccountId?: string;
+}>): Promise<ResourceGrantContributionFacts> {
     const relations = resourceGrantRelationsSelect(input.actorAccountId);
     const accountGrants: ResourceGrantAccessFacts['accountGrants'][number][] = [];
     const teamGrants: ResourceGrantAccessFacts['teamGrants'][number][] = [];
@@ -437,46 +462,33 @@ export async function readResourceGrantPrincipalFactsInTx(tx: Tx, input: Readonl
             if (group?.teamId === principal.teamId) groupGrants.push({ teamGroupId: principal.groupId, accessLevel: 'view', teamGroup: group });
         }
     }
-    return { ownerAccountId: input.ownerAccountId, encryptionMode: null, accountGrants, teamGrants, groupGrants };
+    return { accountGrants, teamGrants, groupGrants };
 }
 
 /** For an admitted review, compare audiences through the same effective-membership owner as access. */
 export async function resolveResourceGrantMissingAudienceInTx(tx: Tx,
-    input: Readonly<{ facts: ResourceGrantAccessFacts; requestedAudience: readonly PrincipalRefV1[] }>,
+    input: Readonly<{ coveredAccountIds: readonly string[]; requestedAudience: readonly PrincipalRefV1[] }>,
 ): Promise<PrincipalRefV1[]> {
-    const covered = new Set(resolveResourceGrantAudienceFromFacts(input.facts));
-    const requested = await readResourceGrantPrincipalFactsInTx(tx, {
-        ownerAccountId: input.facts.ownerAccountId, principals: input.requestedAudience,
-    });
-    const accounts = new Map(requested.accountGrants.map(row => [row.accountId, row]));
-    const teams = new Map(requested.teamGrants.map(row => [row.teamId, row]));
-    const groups = new Map(requested.groupGrants.map(row => [row.teamGroupId, row]));
-    return input.requestedAudience.filter(principal => {
-        const account = principal.kind === 'account' ? accounts.get(principal.accountId) : undefined;
-        const team = principal.kind === 'team' ? teams.get(principal.teamId) : undefined;
-        const group = principal.kind === 'group' ? groups.get(principal.groupId) : undefined;
-        const facts = { ...requested,
-            accountGrants: account ? [account] : [],
-            teamGrants: team ? [team] : [],
-            groupGrants: group ? [group] : [],
-        };
-        return resolveResourceGrantAudienceFromFacts(facts).some(accountId => !covered.has(accountId));
-    });
+    const covered = new Set(input.coveredAccountIds);
+    const requested = await readResourceGrantPrincipalContributionsInTx(tx, { principals: input.requestedAudience });
+    const audiences = resolveResourceGrantPrincipalAudiencesFromFacts(requested, input.requestedAudience);
+    return input.requestedAudience.filter((_principal, index) => audiences[index]!.some(accountId => !covered.has(accountId)));
 }
 
 /** Read prospective grants as one batched audience through the same live membership policy as a stored resource. */
 export async function readResourceGrantPrincipalsAudienceInTx(tx: Tx, input: Readonly<{
-    ownerAccountId: string; principals: readonly PrincipalRefV1[];
+    ownerAccountId: string | null; principals: readonly PrincipalRefV1[];
 }>): Promise<string[]> {
-    if (input.principals.length === 0) return [input.ownerAccountId];
-    return resolveResourceGrantAudienceFromFacts(await readResourceGrantPrincipalFactsInTx(tx, {
-        ownerAccountId: input.ownerAccountId, principals: input.principals,
-    }));
+    if (input.principals.length === 0) return input.ownerAccountId === null ? [] : [input.ownerAccountId];
+    const facts = await readResourceGrantPrincipalContributionsInTx(tx, input);
+    const audience = new Set(resolveResourceGrantContributedAudienceLevelsFromFacts(facts).keys());
+    if (input.ownerAccountId !== null) audience.add(input.ownerAccountId);
+    return [...audience].sort();
 }
 
 /** Read a prospective grant through the same live membership policy as a stored resource. */
 export async function readResourceGrantPrincipalAudienceInTx(tx: Tx, input: Readonly<{
-    ownerAccountId: string; principal: PrincipalRefV1;
+    ownerAccountId: string | null; principal: PrincipalRefV1;
 }>): Promise<string[]> {
     return readResourceGrantPrincipalsAudienceInTx(tx, {
         ownerAccountId: input.ownerAccountId, principals: [input.principal],
@@ -484,7 +496,7 @@ export async function readResourceGrantPrincipalAudienceInTx(tx: Tx, input: Read
 }
 
 /** Admins manage ordinary grants; assigning admin remains an owner operation. */
-export function mayManageResourceGrants(access: ResourceGrantAccess, nextLevel?: ResourceContributedAccessLevelV1): boolean {
+export function mayManageResourceGrants(access: Pick<ResourceGrantAccess, 'level'>, nextLevel?: ResourceContributedAccessLevelV1): boolean {
     return access.level === 'owner' || (access.level === 'admin' && nextLevel !== 'admin');
 }
 
@@ -497,7 +509,7 @@ function resourceGrantPrincipalError(error: ShareSubjectError): ResourceGrantPri
 
 /** Prospective principals are admitted in a batch before private membership facts are inspected. */
 export async function validateResourceGrantPrincipalsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; ownerAccountId: string; principals: readonly PrincipalRefV1[]; hasExistingGrant: boolean;
+    actorAccountId: string; ownerAccountId: string | null; principals: readonly PrincipalRefV1[]; hasExistingGrant: boolean;
 }>): Promise<ResourceGrantPrincipalError | null> {
     const resolutions = await resolveShareSubjectsInTx(tx, { actorAccountId: input.actorAccountId,
         resourceOwnerAccountId: input.ownerAccountId, subjects: input.principals, hasExistingGrant: input.hasExistingGrant });
@@ -521,7 +533,7 @@ export async function validateResourceGrantAccountPrincipalsInTx(tx: Tx, input: 
 
 /** A resource grant writer's subject admission: the one share-eligibility rule; an existing grant stays editable. */
 export async function validateResourceGrantPrincipalInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; ownerAccountId: string; principal: PrincipalRefV1; hasExistingGrant: boolean;
+    actorAccountId: string; ownerAccountId: string | null; principal: PrincipalRefV1; hasExistingGrant: boolean;
 }>): Promise<ResourceGrantPrincipalError | null> {
     const resolution = await resolveShareSubjectInTx(tx, { actorAccountId: input.actorAccountId,
         resourceOwnerAccountId: input.ownerAccountId, subject: input.principal, hasExistingGrant: input.hasExistingGrant });
@@ -605,9 +617,12 @@ export function projectResourceCensusContentKey(input: ResourceCensusAccount) {
 }
 
 /** Shared content census; optional resource-specific key channels compose this projection. */
+type ResourceCensusAccess<OwnerAccountId extends string | null> =
+    Pick<ResourceGrantAccess, 'encryptionMode' | 'level'> & Readonly<{ ownerAccountId: OwnerAccountId }>;
+
 export function projectResourceRecipientCensusRow(input: ResourceCensusAccount & Readonly<{
-    access: ResourceGrantAccess;
-    ownerDataEncryptionKey: Uint8Array;
+    access: ResourceCensusAccess<string | null>;
+    ownerDataEncryptionKey: Uint8Array | null;
     envelope?: ResourceStoredRecipientEnvelope;
 }>): ResourceRecipientCensusRowV1 {
     const { access, account, readiness, envelope } = input;
@@ -615,14 +630,15 @@ export function projectResourceRecipientCensusRow(input: ResourceCensusAccount &
     const currentRecipient = admittedOtherRecipient(account, input.currentRecipient) ? input.currentRecipient : undefined;
     const classicalFingerprint = readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null;
     const fingerprint = currentRecipient?.recipient.bindingFingerprint ?? (null);
-    const ownerTag = account.id === access.ownerAccountId && e2ee ? readEncryptedDataKeyEnvelopeV1Tag(input.ownerDataEncryptionKey) : null;
+    const ownerEnvelope = account.id === access.ownerAccountId && e2ee ? input.ownerDataEncryptionKey : null;
+    const ownerTag = ownerEnvelope && readEncryptedDataKeyEnvelopeV1Tag(ownerEnvelope);
     const prepared = e2ee && envelope ? projectCurrentResourceRecipientEnvelope(account, envelope, readiness, currentRecipient) : null;
     return {
         recipientAccountId: account.id, contentKey: projectResourceCensusContentKey(input),
         ...(currentRecipient ? { signedXWingRecipient: currentRecipient.signedXWingRecipient,
             recipientEd25519Pk: currentRecipient.recipientEd25519Pk } : {}),
         contentPublicKeyFingerprint: fingerprint,
-        encryptedDataKey: ownerTag !== null ? privacyKit.encodeBase64(new Uint8Array(input.ownerDataEncryptionKey))
+        encryptedDataKey: ownerTag !== null && ownerEnvelope ? privacyKit.encodeBase64(new Uint8Array(ownerEnvelope))
             : prepared ? privacyKit.encodeBase64(prepared) : null,
         // The owner slot has no persisted tuple fingerprint. Do not assign a new binding to old bytes.
         recipientContentPublicKeyFingerprint: ownerTag !== null
@@ -633,8 +649,8 @@ export function projectResourceRecipientCensusRow(input: ResourceCensusAccount &
 
 /** Project counts for grants already visible to the caller, without returning recipient keys. */
 export async function projectResourceGrantRecipientReadiness<Grant extends Readonly<{ principal: PrincipalRefV1 }>>(
-    access: ResourceGrantAccess,
-    facts: ResourceGrantAccessFacts,
+    access: ResourceCensusAccess<string | null>,
+    facts: ResourceGrantContributionFacts,
     grants: readonly Grant[],
     readRecipientFacts: (accountIds: readonly string[]) => Promise<Readonly<{
         projectedAccounts: readonly ResourceCensusAccount[];
@@ -664,8 +680,8 @@ export async function projectResourceGrantRecipientReadiness<Grant extends Reado
 }
 
 /** Address-free census policy shared by resource-specific response adapters. */
-export function projectResourceRecipientCensus(input: Readonly<{
-    access: ResourceGrantAccess;
+export function projectResourceRecipientCensus<OwnerAccountId extends string | null>(input: Readonly<{
+    access: ResourceCensusAccess<OwnerAccountId>;
     ownerDataEncryptionKey: Uint8Array;
     callerDataEncryptionKey: Uint8Array | null;
     accounts: readonly ResourceCensusAccount[];
@@ -674,16 +690,17 @@ export function projectResourceRecipientCensus(input: Readonly<{
     const { access } = input;
     if (!access.encryptionMode) return { ok: false, error: 'content_unavailable' } as const;
     const plain = access.encryptionMode === 'plain';
-    const callerKey = plain ? null : access.level === 'owner' ? input.ownerDataEncryptionKey : input.callerDataEncryptionKey;
+    const sharedKeyBasis = access.ownerAccountId === null ? input.callerDataEncryptionKey : input.ownerDataEncryptionKey;
+    const callerKey = plain ? null : access.level === 'owner' ? sharedKeyBasis : input.callerDataEncryptionKey;
     // Historic writes could store opaque bytes. A census can only publish framed key envelopes.
-    if (!plain && (readEncryptedDataKeyEnvelopeV1Tag(input.ownerDataEncryptionKey) === null
+    if (!plain && (!sharedKeyBasis || readEncryptedDataKeyEnvelopeV1Tag(sharedKeyBasis) === null
         || !callerKey || (access.level !== 'owner' && readEncryptedDataKeyEnvelopeV1Tag(callerKey) === null))) {
         return { ok: false, error: 'content_unavailable' } as const;
     }
     const byAccount = new Map(input.envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
     return { ok: true, value: {
         ownerAccountId: access.ownerAccountId, access: access.level, encryptionMode: access.encryptionMode,
-        dataEncryptionKey: plain ? null : privacyKit.encodeBase64(new Uint8Array(input.ownerDataEncryptionKey)),
+        dataEncryptionKey: !plain && sharedKeyBasis ? privacyKit.encodeBase64(new Uint8Array(sharedKeyBasis)) : null,
         callerDataEncryptionKey: callerKey ? privacyKit.encodeBase64(new Uint8Array(callerKey)) : null,
         recipients: input.accounts.map(recipient => projectResourceRecipientCensusRow({
             ...recipient, access, ownerDataEncryptionKey: input.ownerDataEncryptionKey, envelope: byAccount.get(recipient.account.id),
@@ -752,15 +769,29 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
     tx: Tx, adapter: ResourceRecipientEnvelopeStorageAdapter<Envelope>,
     input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[] }>,
 ): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
+    const facts = input.recipientKeyEnvelopes.length ? await adapter.readAccessFactsInTx(tx, input.resourceId) : null;
+    return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
+        ...input,
+        admittedRecipientAccountIds: new Set(input.recipientKeyEnvelopes.flatMap(({ recipientAccountId }) =>
+            facts?.encryptionMode === 'e2ee' && facts.ownerAccountId !== recipientAccountId
+                && resolveResourceGrantAccessFromFacts(facts, recipientAccountId) !== null ? [recipientAccountId] : [])),
+    });
+}
+
+/** Revalidate the exact current recipient binding for the resource owner's admitted audience. */
+export async function applyAdmittedResourceRecipientKeyEnvelopesInTx<Envelope extends ResourceRecipientKeyEnvelopeInputV1>(
+    tx: Tx, adapter: Pick<ResourceRecipientEnvelopeStorageAdapter<Envelope>, 'writeRecipientEnvelopeInTx'>
+        & Partial<Pick<ResourceRecipientEnvelopeStorageAdapter<Envelope>, 'publishRecipientsChangedInTx'>>,
+    input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[]; admittedRecipientAccountIds: ReadonlySet<string> }>,
+): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
     const appliedRecipientAccountIds: string[] = [];
     const skippedRecipientAccountIds: string[] = [];
-    // Read signed bindings only for admitted recipients supplied with structurally valid OTHER wraps.
-    const facts = input.recipientKeyEnvelopes.length ? await adapter.readAccessFactsInTx(tx, input.resourceId) : null;
-    const tags = new Map(input.recipientKeyEnvelopes.map(envelope => {
-        const admitted = facts?.encryptionMode === 'e2ee' && facts.ownerAccountId !== envelope.recipientAccountId
-            && resolveResourceGrantAccessFromFacts(facts, envelope.recipientAccountId) !== null;
-        return [envelope, admitted ? readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey) : null] as const;
-    }));
+    // Check signed bindings only for the admitted recipients with structurally valid OTHER wraps.
+    const tags = new Map(input.recipientKeyEnvelopes.map(envelope => [
+        envelope,
+        input.admittedRecipientAccountIds.has(envelope.recipientAccountId)
+            ? readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.encryptedDataKey) : null,
+    ] as const));
     const current = await readCurrentAccountResourceRecipientsInTx(tx, input.recipientKeyEnvelopes
         .filter(envelope => tags.get(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG)
         .map(envelope => envelope.recipientAccountId));
@@ -776,6 +807,6 @@ export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends Re
         await adapter.writeRecipientEnvelopeInTx(tx, input.resourceId, envelope);
         appliedRecipientAccountIds.push(envelope.recipientAccountId);
     }
-    await adapter.publishRecipientsChangedInTx(tx, input.resourceId, appliedRecipientAccountIds);
+    await adapter.publishRecipientsChangedInTx?.(tx, input.resourceId, appliedRecipientAccountIds);
     return { appliedRecipientAccountIds, skippedRecipientAccountIds };
 }

@@ -244,6 +244,56 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         });
     });
 
+    it('writes and edits a plain Team Artifact under its stable owner', async () => {
+        process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = 'server_sealed';
+        const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Artifact collaborators' } });
+        await db.teamMembership.createMany({ data: [creator, editor].map(account => ({
+            teamId: team.id, accountId: account.id, role: 'admin',
+        })) });
+        const id = crypto.randomUUID();
+        const owner = { kind: 'team', teamId: team.id };
+        const header = encodePlainArtifactStoredContent({ title: 'Team note' });
+        const body = encodePlainArtifactStoredContent({ body: 'Original' });
+        const nextBody = encodePlainArtifactStoredContent({ body: 'Updated' });
+        const auth = (accountId: string) => ({ 'x-test-user-id': accountId, ...currentStoredContentHeaders });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const create = (accountId: string, artifactId: string, ownership: typeof owner | undefined) => app.inject({
+                method: 'POST', url: '/v1/artifacts', headers: auth(accountId),
+                payload: { id: artifactId, ...(ownership && { owner: ownership }), header, body,
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER },
+            });
+            const personal = await create(editor.id, crypto.randomUUID(), undefined);
+            expect(personal.statusCode, personal.body).toBe(200);
+            const forbidden = await create(outsider.id, crypto.randomUUID(), owner);
+            expect(forbidden.statusCode, forbidden.body).toBe(403);
+            const written = await create(creator.id, id, owner);
+            expect(written.statusCode, written.body).toBe(200);
+            expect(written.json()).toMatchObject({ id, owner, body });
+            const persisted = await db.artifact.findUniqueOrThrow({ where: { id },
+                select: { accountId: true, ownerTeamId: true, teamEncryptionMode: true, body: true },
+            });
+            expect(persisted).toMatchObject({ accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'plain' });
+            expect(JSON.parse(Buffer.from(persisted.body).toString('utf8'))).toMatchObject({ t: 'sealed_v1' });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: creator.id } });
+            await db.account.delete({ where: { id: creator.id } });
+            const read = () => app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: auth(editor.id) });
+            expect((await read()).json()).toMatchObject({ id, owner, body, bodyVersion: 1 });
+            const update = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: auth(editor.id),
+                payload: { body: nextBody, expectedBodyVersion: 1 } });
+            expect(update.statusCode, update.body).toBe(200);
+            expect((await read()).json()).toMatchObject({ id, owner, body: nextBody, bodyVersion: 2 });
+            const history = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/revisions/1`, headers: auth(editor.id) });
+            expect(history.statusCode, history.body).toBe(200);
+            expect(history.json()).toMatchObject({ bodyVersion: 1, body });
+            const removed = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${id}`, headers: auth(editor.id) });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(await db.artifact.findUnique({ where: { id } })).toBeNull();
+        });
+    });
+
     it('preserves exact-read refusal status and retry classification for owners and granted callers', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });

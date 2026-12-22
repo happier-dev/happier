@@ -39,7 +39,7 @@ export type ShareSubjectDetailedResolution =
 export function validateShareAccountSubjectIdentity(
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subjectAccountId: string;
   }>,
 ): Extract<
@@ -62,7 +62,7 @@ export async function resolveShareAccountSubjectsInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subjectAccountIds: readonly string[];
     hasExistingGrant: boolean;
     removingExistingGrant?: boolean;
@@ -299,7 +299,7 @@ export async function resolveShareSubjectInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subject: ShareSubject;
     /** An existing grant may be edited or downgraded after discovery eligibility ends. */
     hasExistingGrant: boolean;
@@ -322,7 +322,7 @@ export async function resolveShareSubjectWithDetailsInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subject: ShareSubject;
     hasExistingGrant: boolean;
     removingExistingGrant?: boolean;
@@ -444,7 +444,7 @@ export async function resolveShareSubjectsInTx(
   tx: Tx,
   params: Readonly<{
     actorAccountId: string;
-    resourceOwnerAccountId: string;
+    resourceOwnerAccountId: string | null;
     subjects: readonly ShareSubject[];
     hasExistingGrant: boolean;
     removingExistingGrant?: boolean;

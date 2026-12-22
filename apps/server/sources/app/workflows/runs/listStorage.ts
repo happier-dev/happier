@@ -3,6 +3,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from "@happier-dev/prot
 import { WorkflowRunTriageSubjectIndexV1Schema } from "@happier-dev/protocol/automations/automationSubjectV1";
 import { WorkflowRunListRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
 
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { listMachineControlWorkflowRuns, listWorkflowRuns, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 
 export const WorkflowRunPageByteLimitSchema = z.number().check(z.int(), z.positive(),
@@ -21,6 +22,7 @@ export const WorkflowRunListStorageOperationSchema = z.strictObject({
 export async function listStoredWorkflowRuns(
     accountId: string,
     operation: z.infer<typeof WorkflowRunListStorageOperationSchema>,
+    authentication?: SessionAccessAuthentication,
 ) {
     const { request, subjectIndex, includeSubjectActiveWaits, activeOrPendingCustody, pageByteLimit } = operation;
     if (request.subject !== undefined || subjectIndex && (request.projection !== undefined || request.includeTriggerDispositions)
@@ -33,6 +35,6 @@ export async function listStoredWorkflowRuns(
         includeActiveWaits: includeSubjectActiveWaits ?? request.includeActiveWaits,
     };
     if (request.projection === "machine_control") return await listMachineControlWorkflowRuns(input);
-    return await listWorkflowRuns({ ...input, projection: request.projection,
+    return await listWorkflowRuns({ ...input, projection: request.projection, authentication,
         ...(activeOrPendingCustody ? { activeOrPendingCustody } : {}) });
 }

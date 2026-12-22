@@ -13,7 +13,7 @@ import { mayAdmitReviewExternalGrantsInTx } from '@/app/reviews/reviewCreationPo
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
-import { mayManageResourceGrants, projectResourceGrantRows, resolveResourceGrantAccessFromFacts,
+import { mayManageResourceGrants, projectResourceGrantRows,
     resolveResourceGrantAudienceFromFacts, resolveResourceGrantAudienceLevelsFromFacts, validateResourceGrantPrincipalInTx, type ResourceGrantAccess } from '@/app/teams/resourceGrantAccess';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -21,8 +21,7 @@ import { storageSql } from '@/storage/storageSql';
 import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
-import { artifactAccessFactsSelect, artifactAccessSqlPredicate, artifactFactsAllowForeignWrites, artifactGrantFacts, resolveArtifactInheritedAudienceAccessFromFacts,
-    withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
+import { artifactAccessFactsSelect, artifactAccessSqlPredicate, artifactFactsAllowForeignWrites, artifactGrantFacts, qualifyArtifactTeamOwnerRowsInTx, resolveArtifactAccessFromFacts, resolveArtifactInheritedAudienceAccessFromFacts, withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { artifactFolderDescendantIdsSql, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess,
     type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 
@@ -30,7 +29,7 @@ type FolderResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; 
 type FolderActor = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
 type KeyPreparation = ArtifactSharedFolderKeyPreparationV1;
 /** Folder changes also decide whether a profile is open to someone else's writes, so they carry who has written it. */
-type FolderItemFacts = ArtifactAccessFacts & Readonly<{ writtenByOthers: boolean }>;
+type FolderItemFacts = ArtifactAccessFacts & Readonly<{ accountId: string; writtenByOthers: boolean }>;
 
 function projectFolder(path: ArtifactSharedFolderPath, access: ResourceGrantAccess, actorAccountId: string): ArtifactSharedFolderV1 {
     const [folder, parent, ...ancestors] = path;
@@ -197,7 +196,9 @@ async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<Folde
     for (const ids of portableQueryChunks({ values: identities.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
         rows.push(...await tx.artifact.findMany({ where: { ...artifactVisibleWhere, id: { in: [...ids] } }, select: { ...artifactAccessFactsSelect(), writtenByOthers: true } }));
     }
-    return withArtifactAccessFactsInTx(tx, rows.filter(row => artifactKindAllowsFolderInheritance(row.kind)));
+    const folderItems = rows.filter((row): row is typeof row & { accountId: string } =>
+        row.accountId !== null && artifactKindAllowsFolderInheritance(row.kind));
+    return withArtifactAccessFactsInTx(tx, folderItems);
 }
 
 function pathPrincipals(path: readonly ArtifactSharedFolderPath[number][]): PrincipalRefV1[] {
@@ -371,9 +372,12 @@ export async function mutateArtifactSharedFolderGrantInTx(tx: Tx, input: FolderA
     return { ok: true, value: { ...(snapshot.ok ? snapshot.value : { folder: null, grants: [] }), prepare } };
 }
 
-async function readPlacementArtifactInTx(tx: Tx, artifactId: string) {
-    const row = await tx.artifact.findFirst({ where: { ...artifactVisibleWhere, id: artifactId }, select: { ...artifactAccessFactsSelect(), writtenByOthers: true } });
-    return row ? (await withArtifactAccessFactsInTx(tx, [row]))[0]! : null;
+async function readPlacementArtifactInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string }>) {
+    const row = await tx.artifact.findFirst({ where: { ...artifactVisibleWhere, id: input.artifactId }, select: { ...artifactAccessFactsSelect(), writtenByOthers: true } });
+    if (!row) return null;
+    const fullAudience = await withArtifactAccessFactsInTx(tx, [row]);
+    const [facts] = await qualifyArtifactTeamOwnerRowsInTx(tx, fullAudience, input.actorAccountId, input.authentication);
+    return facts ?? null;
 }
 
 function projectPlacement(row: ArtifactAccessFacts, actorAccountId: string) {
@@ -382,17 +386,17 @@ function projectPlacement(row: ArtifactAccessFacts, actorAccountId: string) {
 }
 
 export async function readArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string }>) {
-    const row = await readPlacementArtifactInTx(tx, input.artifactId);
-    return row && resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.actorAccountId) ? projectPlacement(row, input.actorAccountId) : null;
+    const row = await readPlacementArtifactInTx(tx, input);
+    return row && resolveArtifactAccessFromFacts(row, input.actorAccountId) ? projectPlacement(row, input.actorAccountId) : null;
 }
 
 async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null }>): Promise<FolderResult<{
     before: FolderItemFacts; after: FolderItemFacts;
 }>> {
-    const row = await readPlacementArtifactInTx(tx, input.artifactId);
-    const access = row && resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.actorAccountId);
+    const row = await readPlacementArtifactInTx(tx, input);
+    const access = row && resolveArtifactAccessFromFacts(row, input.actorAccountId);
     if (!row || !access) return { ok: false, error: 'artifact_folder_not_found' };
-    if (!mayManageResourceGrants(access)) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    if (row.accountId === null || access.owner.kind === 'team' || !mayManageResourceGrants(access)) return { ok: false, error: 'artifact_folder_access_forbidden' };
     const folderPath = input.folderId === null ? undefined : (await readArtifactSharedFolderPathsInTx(tx, [input.folderId])).get(input.folderId);
     if (input.folderId !== null) {
         const destination = folderPath && resolveArtifactSharedFolderAccess(folderPath, input.actorAccountId);
@@ -403,7 +407,8 @@ async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<
     if (row.sharedFolderId !== input.folderId && !await mayChangeFolderItemGrantsInTx(tx, { ...input, items: [row], principals })) {
         return { ok: false, error: 'artifact_folder_access_forbidden' };
     }
-    return { ok: true, value: { before: row, after: { ...row, sharedFolderId: input.folderId, folderPath } } };
+    const before: FolderItemFacts = { ...row, accountId: row.accountId };
+    return { ok: true, value: { before, after: { ...before, sharedFolderId: input.folderId, folderPath } } };
 }
 
 export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null; includeAccessDowngrade?: boolean }>) {

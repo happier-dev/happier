@@ -15,6 +15,7 @@ import {
 } from "@happier-dev/protocol/teams";
 
 import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
+import { readTeamArtifactCustodyRefusalInTx } from "@/app/artifacts/artifactTeamCustody";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -90,6 +91,7 @@ export type TeamMemberServiceError = Extract<TeamErrorCodeV1,
     | "managed_by_directory"
     | "management_conflict"
     | "team_owner_transfer_required"
+    | "artifact_key_handoff_required"
     | "account_not_found"
     | "account_ineligible"
     | "team_seat_request_conflict"
@@ -680,6 +682,10 @@ export async function setTeamMemberRoleForActorInTx(
     }
 
     if (target.role !== input.role) {
+        const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+            teamId: input.teamId, accountId: target.accountId, nextRole: input.role,
+        });
+        if (custodyRefusal) return denied(custodyRefusal);
         if (target.role === TeamRole.guest && target.status === TeamMembershipStatus.active
             && isSeatedTeamRole(input.role)
             && hasActiveTeamPlan(context.team, await readTransactionDatabaseTime(tx))) {
@@ -797,6 +803,12 @@ async function setTeamMemberStatusForActorInTx(
             && await wouldStrandTeamInTx(tx, { target, activeOwnerCount: context.activeOwnerCount })) {
             return denied("team_owner_transfer_required");
         }
+        if (input.status === TeamMembershipStatus.suspended) {
+            const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+                teamId: input.teamId, accountId: target.accountId,
+            });
+            if (custodyRefusal) return denied(custodyRefusal);
+        }
         await setTeamMembershipStatusInTx(tx, {
             teamId: input.teamId,
             membershipId: target.id,
@@ -886,6 +898,10 @@ export async function removeTeamMemberForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
     if (!selfRemoval && await wouldStrandTeamInTx(tx, { target, activeOwnerCount: context.activeOwnerCount })) return denied("team_owner_transfer_required");
+    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+        teamId: input.teamId, accountId: target.accountId,
+    });
+    if (custodyRefusal) return denied(custodyRefusal);
 
     await withTeamSessionAccessEffectsInTx(tx, {
         teamId: input.teamId, accountIds: [target.accountId],

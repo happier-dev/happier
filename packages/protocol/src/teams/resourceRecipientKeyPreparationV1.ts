@@ -189,18 +189,18 @@ export function summarizeResourceRecipientReadinessV1(encryptionMode: ResourceAc
 export function isResourceRecipientEnvelopeOwedV1(
   recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'signedXWingRecipient'>
     & Readonly<{ contentKey: Pick<ResourceRecipientCensusRowV1['contentKey'], 'status'>;
-      encryptedDataKey: Uint8Array | string | null; encryptedProvenanceDataKey?: string | null }>,
+      encryptedDataKey: Uint8Array | string | null; encryptedProvenanceDataKey?: string | null; canReadProvenance?: boolean }>,
   channels: Readonly<{ provenance?: boolean }> = {},
 ): boolean {
   if (!recipient.contentPublicKeyFingerprint
     || (recipient.contentKey.status !== 'available' && !recipient.signedXWingRecipient)) return false;
   return recipient.recipientContentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint || !recipient.encryptedDataKey?.length
-    || (channels.provenance === true && !recipient.encryptedProvenanceDataKey);
+    || (channels.provenance === true && recipient.canReadProvenance !== false && !recipient.encryptedProvenanceDataKey);
 }
 
 /** A census owes envelopes only for a keyed E2EE resource, and never to its owner. */
 export function listOwedResourceRecipientsV1<Recipient extends ResourceRecipientCensusRowV1 & Readonly<{ encryptedProvenanceDataKey?: string | null }>>(
-  census: Readonly<{ ownerAccountId: string; encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'];
+  census: Readonly<{ ownerAccountId: string | null; encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'];
     dataEncryptionKey: string | null; recipients: readonly Recipient[] }>,
   channels: Readonly<{ provenance?: boolean }> = {},
 ): Recipient[] {
@@ -316,7 +316,7 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
 }
 
 /** Resource address validation and additional key channels remain in the resource adapter. */
-export async function runResourceRecipientKeyPreparationV1<Census extends ResourceAccessRecipientCensusV1>(params: Readonly<{
+export async function runResourceRecipientKeyPreparationV1<Census extends Omit<ResourceAccessRecipientCensusV1, 'ownerAccountId'> & Readonly<{ ownerAccountId: string | null }>>(params: Readonly<{
   dataKey: Uint8Array | null;
   openedDataEncryptionKey: string | null;
   purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;

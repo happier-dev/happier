@@ -1,10 +1,9 @@
 import type { Prisma } from '@prisma/client';
-import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx, type ArtifactFullReadResult, type ArtifactListReadResult } from '@/app/artifacts/artifactAccessService';
-import type { ResourceGrantAccess } from '@/app/teams/resourceGrantAccess';
+import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx, type ArtifactAccess, type ArtifactFullReadResult, type ArtifactListReadResult } from '@/app/artifacts/artifactAccessService';
 import type { Tx } from '@/storage/inTx';
 
 /** One request's admitted Artifact authority for a durable Review. */
-export type ReviewAccessCapability = Readonly<ResourceGrantAccess & { reviewId: string; currentRoundOrdinal?: number }>;
+export type ReviewAccessCapability = Readonly<Pick<ArtifactAccess, 'ownerAccountId' | 'level' | 'encryptionMode'> & { reviewId: string; currentRoundOrdinal?: number }>;
 
 export const FIRST_REVIEW_WORKFLOW_RUN = { roundOrdinal: 1 } as const;
 

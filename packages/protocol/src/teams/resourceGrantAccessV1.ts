@@ -99,6 +99,15 @@ export const ResourceAccessRecipientCensusV1Schema = lazyZodSchema(() => z.stric
   recipients: z.array(ResourceRecipientCensusRowV1Schema),
 }));
 export type ResourceAccessRecipientCensusV1 = z.infer<typeof ResourceAccessRecipientCensusV1Schema>;
+
+export const ResourceRecipientCensusWithProvenanceRowV1Schema = lazyZodSchema(() => z.extend(ResourceRecipientCensusRowV1Schema, {
+  encryptedProvenanceDataKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
+}));
+export const ResourceAccessRecipientCensusWithProvenanceV1Schema = lazyZodSchema(() => z.extend(ResourceAccessRecipientCensusV1Schema, {
+  provenanceDataEncryptionKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
+  callerProvenanceDataEncryptionKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
+  recipients: z.array(ResourceRecipientCensusWithProvenanceRowV1Schema),
+}));
 /** Owed census pages resume after the last candidate the server walked; the cursor is opaque to clients. */
 export const ResourceOwedRecipientCensusQueryV1Schema = lazyZodSchema(() => z.strictObject({
   cursor: z.optional(z.string().check(z.minLength(1))),

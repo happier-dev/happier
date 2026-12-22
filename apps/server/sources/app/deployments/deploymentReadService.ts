@@ -243,7 +243,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
         });
         const uncachedPlainDomains: Array<{ domain: typeof active[number]; cacheKey: string }> = [];
         for (const domain of active) {
-            if (domain.contentArtifact.account.encryptionMode === 'plain') {
+            if (domain.contentArtifact.account?.encryptionMode === 'plain') {
                 const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
                 if (legacy.length) {
                     addOrigins(domain.environmentId, legacy);
@@ -259,7 +259,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                         uncachedPlainDomains.push({ domain, cacheKey });
                     }
                 }
-            } else if (domain.contentArtifact.account.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
+            } else if (domain.contentArtifact.account?.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
                 const refs = encryptedDomains.get(domain.environmentId) ?? [];
                 refs.push(deploymentContentReference(domain));
                 encryptedDomains.set(domain.environmentId, refs);
@@ -275,7 +275,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
             const artifactsById = new Map(artifacts.map(artifact => [artifact.id, artifact]));
             for (const { domain, cacheKey } of uncachedPlainDomains) {
                 const artifact = artifactsById.get(domain.contentArtifact.id);
-                if (!artifact || artifact.headerVersion !== domain.contentHeaderVersion
+                if (!artifact || artifact.accountId === null || artifact.headerVersion !== domain.contentHeaderVersion
                     || artifact.bodyVersion !== domain.contentBodyVersion) continue;
                 const mode = 'plain' as const;
                 const address = { accountId: artifact.accountId, artifactId: artifact.id, mode, dataEncryptionKey: artifact.dataEncryptionKey };

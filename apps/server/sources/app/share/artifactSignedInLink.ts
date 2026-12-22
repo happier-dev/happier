@@ -33,10 +33,10 @@ export async function writeArtifactSignedInLink(input: Readonly<{
         await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.actorAccountId]);
         const artifact = await tx.artifact.findFirst({ where: { id: input.artifactId, accountId: input.actorAccountId, ...artifactVisibleWhere },
             include: { account: { select: { encryptionMode: true } } } });
-        if (!artifact) return { ok: false, error: 'artifact_access_forbidden' } as const;
+        if (!artifact?.account) return { ok: false, error: 'artifact_access_forbidden' } as const;
         const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
         if (mode.status !== 'ready') return { ok: false, error: 'account_content_encryption_mismatch' } as const;
-        const opened = openArtifactStoredContentPair({ ...artifact, artifactId: artifact.id, mode: mode.mode });
+        const opened = openArtifactStoredContentPair({ ...artifact, accountId: input.actorAccountId, artifactId: artifact.id, mode: mode.mode });
         if (!opened) return { ok: false, error: 'account_content_encryption_mismatch' } as const;
         if (!getArtifactKindPolicyV1(decodeArtifactKindV1(artifact.kind).kindHint, 'signed_in').publicLinkAllowed) {
             return { ok: false, error: 'artifact_kind_not_shareable' } as const;
@@ -88,12 +88,13 @@ async function readLinkContentInTx(tx: Tx, lookupId: string) {
     const link = await tx.artifactSignedInLink.findUnique({ where: { tokenHash: lookupHash(lookupId), artifact: artifactVisibleWhere }, include: {
         artifact: { include: { account: { select: { encryptionMode: true } } } },
     } });
-    if (!link) return null;
+    const ownerAccountId = link?.artifact.accountId;
+    if (!link?.artifact.account || ownerAccountId == null) return null;
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(link.artifact.account);
     if (mode.status !== 'ready') return null;
-    const opened = openArtifactStoredContentPair({ ...link.artifact, artifactId: link.artifactId, mode: mode.mode });
+    const opened = openArtifactStoredContentPair({ ...link.artifact, accountId: ownerAccountId, artifactId: link.artifactId, mode: mode.mode });
     if (!opened || (mode.mode === 'e2ee' ? tryParseEncryptedDataKeyV0Bytes(link.encryptedDataKey).type !== 'ok' : link.encryptedDataKey !== null)) return null;
-    return { link, opened, mode: mode.mode };
+    return { link, opened, mode: mode.mode, ownerAccountId };
 }
 
 /** Only authenticated callers receive release content and their own key-binding projection. */
@@ -103,10 +104,10 @@ export async function prepareArtifactSignedInLinkJoin(input: Readonly<{ actorAcc
         if (!current) return null;
         const recipient = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT });
         if (!recipient) return null;
-        const { link, opened, mode } = current;
+        const { link, opened, mode, ownerAccountId } = current;
         const currentRecipient = mode === 'e2ee'
             ? (await readCurrentAccountResourceRecipientsInTx(tx, [recipient.id])).get(recipient.id) : undefined;
-        const value: ArtifactSignedInLinkJoinReadV1 = { artifactId: link.artifactId, authorAccountId: link.artifact.accountId,
+        const value: ArtifactSignedInLinkJoinReadV1 = { artifactId: link.artifactId, authorAccountId: ownerAccountId,
             recipientAccountId: input.actorAccountId, recipientContentKey: projectRecipientContentKey(recipient, deriveAccountRecipientEnvelopeReadinessFromRow(recipient)),
             ...(currentRecipient ? { signedXWingRecipient: currentRecipient.signedXWingRecipient,
                 recipientEd25519Pk: currentRecipient.recipientEd25519Pk } : {}),
@@ -129,7 +130,7 @@ export async function commitArtifactSignedInLinkJoin(input: Readonly<{
         await acquireArtifactPublicationLocksInTx(tx, addressed.artifactId, [input.actorAccountId]);
         const current = await tx.artifactSignedInLink.findUnique({ where: { tokenHash: lookupHash(input.lookupId), artifact: artifactVisibleWhere },
             select: { artifactId: true, artifact: { select: { accountId: true, account: { select: { encryptionMode: true } } } } } });
-        if (!current) return { ok: false, error: 'artifact_not_found' } as const;
+        if (!current?.artifact.account || current.artifact.accountId === null) return { ok: false, error: 'artifact_not_found' } as const;
         const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(current.artifact.account);
         if (mode.status !== 'ready') return { ok: false, error: 'artifact_not_found' } as const;
         return joinArtifactSignedInLinkAccessInTx(tx, { artifactId: current.artifactId, authorAccountId: current.artifact.accountId,

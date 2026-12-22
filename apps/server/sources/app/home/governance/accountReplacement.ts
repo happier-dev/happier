@@ -1,3 +1,5 @@
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { readTeamArtifactCustodyRefusalInTx } from '@/app/artifacts/artifactTeamCustody';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
 import type { Tx } from "@/storage/inTx";
@@ -50,7 +52,7 @@ export type ProviderResetAccountReplacementResult =
     | Readonly<{ status: "replaced"; replacementAccountId: string; transferredTeamMembershipCount: number }>
     | Readonly<{
         status: "rejected";
-        code: "home_account_not_found" | "home_account_inactive" | "team_membership_transfer_conflict";
+        code: "home_account_not_found" | "home_account_inactive" | "team_membership_transfer_conflict" | typeof ARTIFACT_KEY_HANDOFF_REQUIRED_V1;
         details?: Readonly<{ teamIds: readonly string[] }>;
     }>;
 
@@ -148,6 +150,11 @@ export async function replaceAccountForProviderResetInTx(
     if (identityRebind.status !== "ready") {
         throw new Error("Provider Account replacement conflict preflight returned no conflicting Team");
     }
+
+    const custodyRefusal = await readTeamArtifactCustodyRefusalInTx(tx, {
+        accountId: replaced.id, fence: "account-mutation",
+    });
+    if (custodyRefusal) return { status: "rejected", code: custodyRefusal };
 
     await tx.account.create({
         data: {

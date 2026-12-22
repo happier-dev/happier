@@ -51,7 +51,7 @@ export async function readDiscussionStorageInventoryInTx(tx: Tx, input: Readonly
         });
         return quotes.ok ? new Set(quotes.value.failures.keys()) : null;
     };
-    if (rowsOnly) return readStorageInventoryInTx(tx, accountId, selection, true, readWithheld);
+    if (rowsOnly) return readStorageInventoryInTx(tx, accountId, selection, true, undefined, readWithheld);
     const withheld = await readWithheld();
     if (!withheld) return null;
     return readStorageInventoryInTx(tx, accountId, { ...selection, discussion: { id: discussionId, withheldMessageIds: [...withheld] } });

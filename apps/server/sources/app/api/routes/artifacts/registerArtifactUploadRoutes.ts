@@ -12,7 +12,7 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { createArtifactHttpMutation, readArtifactPrivateStorageHttpRefusal, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
 import { log } from '@/utils/logging/log';
-import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
@@ -26,7 +26,8 @@ class UploadRefusal extends Error {
     constructor(readonly response: ArtifactUploadHttpResult) { super('Artifact upload refused'); }
 }
 
-async function admitDestination(accountId: string, metadata: ArtifactBlobUploadInitV1): Promise<void> {
+async function admitDestination(accountId: string, metadata: ArtifactBlobUploadInitV1,
+    authentication: SessionAccessAuthentication): Promise<void> {
     const refusal = await inReadSnapshot(async tx => {
         if (metadata.kind === 'create') {
             const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
@@ -36,7 +37,7 @@ async function admitDestination(accountId: string, metadata: ArtifactBlobUploadI
             return (mode.mode === 'plain') === (metadata.t === 'plain') ? null
                 : { statusCode: 400, body: { error: 'artifact_account_mode_mismatch' } };
         }
-        const access = await resolveArtifactAccessInTx(tx, { actorAccountId: accountId, artifactId: metadata.artifactId });
+        const access = await resolveArtifactAccessInTx(tx, { actorAccountId: accountId, artifactId: metadata.artifactId, authentication });
         if (!access || !hasResourceAccessLevelV1(access.level, 'edit') || (metadata.kind === 'encryption-conversion' && access.level !== 'owner')) {
             return { statusCode: 404, body: { error: 'Artifact not found' } };
         }
@@ -98,7 +99,7 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                 throw new UploadRefusal({ statusCode: 403, body: { error: PRESENT_USER_REQUIRED_ERROR } });
                             }
                         }
-                        await admitDestination(request.userId, metadata);
+                        await admitDestination(request.userId, metadata, authentication);
                         assertPrivateStorageAvailable();
                         const destination = metadata;
                         const session = await lifecycle.openUploadTransferSession({ target: {
@@ -124,6 +125,8 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                         const blob = { blobId: destination.blobId, content };
                                         result = destination.kind === 'create'
                                             ? await createArtifactHttpMutation(request.userId, { id: destination.artifactId,
+                                                owner: destination.owner,
+                                                recipientKeyEnvelopes: destination.recipientKeyEnvelopes,
                                                 kind: destination.artifactKind,
                                                 header: destination.header, body: destination.body, dataEncryptionKey: destination.dataEncryptionKey, blob,
                                                 provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey,

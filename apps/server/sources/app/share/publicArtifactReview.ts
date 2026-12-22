@@ -153,7 +153,7 @@ export async function readGuestArtifactReviewInTx(tx: Tx, share: FullReviewShare
     if (!guestGrantId) return null;
     const artifact = await tx.artifact.findFirst({ where: { id: share.artifactId, accountId: share.createdByUserId, ...artifactVisibleWhere },
         select: { account: { select: { encryptionMode: true } } } });
-    if (!artifact) return null;
+    if (!artifact?.account) return null;
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
     if (mode.status !== 'ready') return null;
     const review = await projectPublicArtifactReview(tx, share, mode.mode, includeEmail);

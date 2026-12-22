@@ -25,7 +25,7 @@ export interface ProjectSourceContentReference {
 const contentSelect = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
 
 /** Read access never permits widening another person's private content through a Source. */
-export function mayPublishProjectSourceDirectArtifact(actorAccountId: string, artifactOwnerAccountId: string): boolean {
+export function mayPublishProjectSourceDirectArtifact(actorAccountId: string, artifactOwnerAccountId: string | null): boolean {
     return actorAccountId === artifactOwnerAccountId;
 }
 

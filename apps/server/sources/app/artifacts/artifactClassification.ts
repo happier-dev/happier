@@ -1,4 +1,3 @@
-import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { ArtifactCoarseKindV1Schema, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -41,8 +40,8 @@ export const artifactOrdinaryWhere = Object.freeze({
 export const artifactVisibleWhere = Object.freeze({ ...artifactOrdinaryWhere, deletedAt: null });
 
 /** Revision trimming is available for the owner of an admitted, ordinary browser Artifact. */
-export function viewerMayTrimArtifactRevisions(access: ArtifactCallerAccessV1, kindHint: string | null | undefined): boolean {
-    return access === 'owner' && getArtifactKindPolicyV1(kindHint).browserListed;
+export function viewerMayTrimArtifactRevisions(canDelete: boolean, kindHint: string | null | undefined): boolean {
+    return canDelete && getArtifactKindPolicyV1(kindHint).browserListed;
 }
 
 /** SQL projection of the same classification for byte aggregates that cannot hydrate content. */

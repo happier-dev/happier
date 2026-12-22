@@ -138,13 +138,14 @@ function readArtifactResponse(value: unknown): Artifact {
         access: Reflect.get(value, 'access'),
         encryptionMode: Reflect.get(value, 'encryptionMode'),
     });
-    if (!projection.success) {
+    // This reader opens Account-owned rows only; a Team-owned row carries no owner Account.
+    if (!projection.success || projection.data.ownerAccountId === null) {
         throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
     }
     if ((projection.data.encryptionMode === 'plain') !== isPlainArtifactDataKeyMarker(Reflect.get(value, 'dataEncryptionKey'))) {
         throw new HappyError('Artifact content does not match its owner Account mode', false, { code: 'artifact_account_mode_mismatch' });
     }
-    return { ...value as Artifact, ...projection.data,
+    return { ...value as Artifact, ...projection.data, ownerAccountId: projection.data.ownerAccountId,
         ...(Object.hasOwn(value, 'storedSizeBytes') ? { storedSizeBytes: ArtifactStoredSizeBytesV1Schema.parse(Reflect.get(value, 'storedSizeBytes')) } : {}),
         ...(Object.hasOwn(value, 'hasBinaryBody') ? { hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema.parse(Reflect.get(value, 'hasBinaryBody')) } : {}),
         ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')),

@@ -15,7 +15,7 @@ import { acquireDiscussionMutationAccountsInTx, resolveDiscussionAudienceInTx, r
 import { discoverArtifactEditProposalSourceInTx, readArtifactEditProposalInTx, setDocEditProposalDispositionInTx, type StoredArtifactEditProposal, type StoredDocEditProposal } from '@/app/discussions/docEditProposals';
 import type { DiscussionFailureCode } from '@/app/discussions/serviceTypes';
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
-import { acquireArtifactPublicationLocksInTx, projectPlainArtifactSharingResourceV1, readArtifactForCallerInTx, resolveArtifactAccessInTx, type ArtifactForCaller } from './artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, projectPlainArtifactContent, readArtifactForCallerInTx, resolveArtifactAccessInTx, type ArtifactForCaller } from './artifactAccessService';
 import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, discardArtifactBlobCandidate,
     prepareArtifactBlobWrite, type ArtifactBlobWriteInput, type PreparedArtifactBlobWrite } from './artifactBlobService';
 import { updateArtifactTx, type UpdateArtifactResult } from './artifactWriteService';
@@ -71,7 +71,8 @@ export async function admitArtifactEditProposalDecisionInTx(tx: Tx, input: Reado
     const context = await resolveDiscussionContextInTx(tx, { accountId: input.actorAccountId,
         authentication: input.authentication, discussionId: input.discussionId });
     if (!context?.keyReadiness) return { ok: false, error: 'discussion_not_found' } as const;
-    const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactId: source.ref.artifactId });
+    const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId,
+        authentication: input.authentication, artifactId: source.ref.artifactId });
     if (!read.ok) return read;
     if (!hasResourceAccessLevelV1(read.artifact.access, 'edit')) return { ok: false, error: 'doc_edit_proposal_edit_access_required' } as const;
     if (source.kind === 'canvas' && read.artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1) {
@@ -139,7 +140,7 @@ function plainPreparationMatches(prepared: PreparedArtifactEditProposalDecision,
 function prepareCandidate(candidate: Extract<ReturnType<typeof parsePlainCandidate>, { ok: true }>, expectedRevision: ArtifactRevisionV1): PreparedArtifactEditProposalDecision | ProposalFailure {
     if (expectedRevision.headerVersion !== candidate.proposal.baseRevision.headerVersion
         || expectedRevision.bodyVersion !== candidate.proposal.baseRevision.bodyVersion) return { ok: false, error: 'version-mismatch' };
-    const resource = projectPlainArtifactSharingResourceV1(candidate.artifact);
+    const resource = projectPlainArtifactContent(candidate.artifact);
     if (!resource || !artifactSupportsProseCollaborationV1(resource) || typeof resource.body !== 'string') {
         return { ok: false, error: 'doc_edit_proposal_prose_required' };
     }
@@ -173,13 +174,15 @@ export async function decideArtifactEditProposal(input: ArtifactEditProposalDeci
     }
     if (!input.preparation) return { ok: false, error: 'doc_edit_proposal_preparation_required' };
     const { ref } = input.preparation.canvas;
-    const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: input.actorAccountId, artifactId: ref.artifactId }));
+    const access = await inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId: input.actorAccountId,
+        authentication: input.authentication, artifactId: ref.artifactId }));
     if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: 'doc_edit_proposal_edit_access_required' };
+    const accountId = access.ownerAccountId ?? input.actorAccountId;
     let preparedBlob: PreparedArtifactBlobWrite | undefined;
     let committed = false;
     try {
-        await cleanupRejectedArtifactBlobUploads(access.ownerAccountId);
-        preparedBlob = await prepareArtifactBlobWrite({ accountId: access.ownerAccountId, artifactId: ref.artifactId, blob: input.blob }) ?? undefined;
+        await cleanupRejectedArtifactBlobUploads(accountId);
+        preparedBlob = await prepareArtifactBlobWrite({ accountId, owner: access.owner, artifactId: ref.artifactId, blob: input.blob }) ?? undefined;
         if (!preparedBlob) return { ok: false, error: 'doc_edit_proposal_invalid' };
         const { result, obsolete } = await inTx(async tx => {
             const result = await decideArtifactEditProposalInTx(tx, input, preparedBlob);

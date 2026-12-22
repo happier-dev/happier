@@ -42,10 +42,13 @@ import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 export { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
 
 export type ArtifactSharingResourceV1 = Readonly<{
+  owner?: import('./artifactOwnerV1.js').ArtifactOwnerV1;
+  canManageGrants?: boolean;
+  canDelete?: boolean;
   artifactId: string;
   header: Readonly<Record<string, unknown>>;
   body?: ArtifactBodyV1 | null;
-  ownerAccountId?: string;
+  ownerAccountId?: string | null;
   ownerDisplayName?: string | null;
   access?: ArtifactCallerAccessV1;
   publicAudience?: ArtifactPublicAudienceV1;
@@ -121,7 +124,7 @@ async function readAdmittedArtifactRoster(params: Readonly<{
   const audience = await params.readGrants();
   params.signal?.throwIfAborted();
   if (audience.artifactId !== params.current.artifactId
-    || params.current.ownerAccountId !== undefined && audience.ownerAccountId !== params.current.ownerAccountId) {
+    || params.current.ownerAccountId !== undefined && (audience.ownerAccountId ?? null) !== params.current.ownerAccountId) {
     throw artifactContentUnavailable();
   }
   return audience;
@@ -498,7 +501,7 @@ export function artifactKindIsTextDocumentV1(kind: unknown): boolean {
 }
 
 /** Collaboration edits ordinary prose only; structured content retains its existing kind-owned writer. */
-export function artifactSupportsProseCollaborationV1(resource: ArtifactSharingResourceV1): boolean {
+export function artifactSupportsProseCollaborationV1(resource: Pick<ArtifactSharingResourceV1, 'header' | 'body'>): boolean {
   const policy = kindPolicies.find(policy => policy.kind === resource.header.kind);
   return !isDesignArtifactKindV1(resource.header.kind) && (policy?.browserListed ?? true) && (policy?.useKind ?? 'open') === 'open'
     && !isArtifactHtmlHeaderV1(resource.header) && typeof resource.body === 'string';

@@ -82,7 +82,7 @@ export type AccountSettingsSnapshotInput = Readonly<{
 type HistorySnapshotRow = NonNullable<Awaited<ReturnType<TransactionClient["accountSettingsSnapshot"]["findUnique"]>>>;
 type RoleArtifactRow = Readonly<{
     id: string;
-    accountId: string;
+    accountId: string | null;
     headerVersion: number;
     bodyVersion: number;
     deletedAt: Date | null;

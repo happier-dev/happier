@@ -26,6 +26,7 @@ import {
     readTeamKeysetTimeV1,
 } from "@happier-dev/protocol/teams";
 
+import { readTeamArtifactCustodyLossInTx } from "@/app/artifacts/artifactTeamCustody";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveTeamWorkosConnectionRuntimeInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
@@ -933,6 +934,9 @@ export async function preflightDirectorySourceRemovalForActor(input: Partial<Tea
                 impact: await readDirectorySourceRemovalImpactInTx(tx, {
                     teamId: input.teamId,
                     sourceId: source.id,
+                }),
+                teamArtifactCustodyLoss: await readTeamArtifactCustodyLossInTx(tx, {
+                    teamId: input.teamId, directorySourceId: source.id,
                 }),
             },
         };

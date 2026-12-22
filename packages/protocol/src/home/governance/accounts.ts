@@ -7,6 +7,7 @@ import { PluginContributionIdentityV1Schema } from '../../plugins/contributionId
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
 import { AccountPlanQuotaV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamRoleV1Schema } from '../../teams/team.js';
+import { TeamArtifactCustodyLossV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { HomeAdministrationEventV1Schema } from './audit.js';
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
 
@@ -418,6 +419,12 @@ export const HomeAccountTargetInputV1Schema = lazyZodSchema(() => z.strictObject
 }));
 
 export type HomeAccountTargetInputV1 = z.infer<typeof HomeAccountTargetInputV1Schema>;
+export const HomeAccountGetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...HomeAccountTargetInputV1Schema.shape,
+  includeDisableImpact: z.optional(z.literal(true)),
+}));
+export type HomeAccountGetInputV1 = z.infer<typeof HomeAccountGetInputV1Schema>;
+
 export const HomeAccountDeleteInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(HomeAccountTargetInputV1Schema, {
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 })));
@@ -487,6 +494,8 @@ export const HomeAccountDetailV1Schema = lazyZodSchema(() => (<T extends z.ZodMi
     linkedProviderIds: z.array(z.string().check(z.minLength(1))),
   })),
   teams: z.array(HomeAccountTeamMembershipV1Schema),
+  /** Returned for an explicit suspension preview when the viewer may suspend this Account. */
+  teamArtifactCustodyLoss: z.optional(z.array(TeamArtifactCustodyLossV1Schema)),
   machines: z.strictObject({ count: z.number().check(z.int(), z.minimum(0)) }),
   apiTokens: z.strictObject({
     count: z.number().check(z.int(), z.minimum(0)),

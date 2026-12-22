@@ -16,6 +16,8 @@ import { afterTx, inReadSnapshot, inTx, transactionResult, type Tx } from "@/sto
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { AccountEncryptionMigrateRequestSchema, AccountEncryptionMigrateSuccessResponseSchema, AccountEncryptionMigrateBadRequestResponseSchema, AccountEncryptionMigrateForbiddenResponseSchema, AccountEncryptionMigrateNotFoundResponseSchema, AccountEncryptionMigrateConflictResponseSchema, AccountEncryptionMigrateInternalResponseSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema, AccountEncryptionMigrateInvalidParamsReasonSchema, AccountEncryptionMigrateTransitionPrepareRequestSchema, AccountEncryptionMigrateTransitionPrepareResponseSchema, AccountEncryptionMigrateTransitionAuthorizeRequestSchema, AccountEncryptionMigrateTransitionAuthorizeResponseSchema, AccountEncryptionMigrateCollectionInventoryPageRequestSchema, AccountEncryptionMigrateCollectionInventoryPageSchema, AccountEncryptionMigrateCollectionStageBatchRequestSchema, AccountEncryptionMigrateCollectionStageBatchResponseSchema, AccountEncryptionMigrateTransitionCancelRequestSchema, AccountEncryptionMigrateTransitionCancelResponseSchema, AccountEncryptionMigrateTransitionActivateRequestSchema, AccountEncryptionMigrateTransitionActivateResponseSchema, ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES, createAccountEncryptionMigrationContinuationV1, createAccountEncryptionMigrateProofSigningInputV1, createAccountEncryptionMigrateRequestBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1, createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1, type AccountEncryptionMigrateKeyProof, type AccountEncryptionMigrateRequest, type AccountEncryptionMigrateTransitionAuthorizeRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactKeyHandoffRequiredResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { TeamArtifactKeyHandoffRequiredError } from '@/app/artifacts/artifactTeamCustody';
 import { ReviewCommentAccountEncryptionMigrationInventoryResponseV1Schema } from '@happier-dev/protocol/reviews/comments/content';
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -925,6 +927,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     400: AccountEncryptionMigrateBadRequestResponseSchema,
                     403: PresentUserRequiredResponseSchema,
                     404: AccountEncryptionMigrateNotFoundResponseSchema,
+                    409: ArtifactKeyHandoffRequiredResponseV1Schema,
                     500: AccountEncryptionMigrateInternalResponseSchema,
                 },
             },
@@ -951,6 +954,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     updatedAt: result.updatedAt,
                 });
             } catch (error) {
+                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code });
                 if (error instanceof InactiveAccountError) throw error;
                 return reply.code(500).send({ error: "internal" });
             }
@@ -969,7 +973,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     PresentUserRequiredResponseSchema,
                 ]),
                 404: AccountEncryptionMigrateNotFoundResponseSchema,
-                409: AccountEncryptionMigrateConflictResponseSchema,
+                409: z.union([AccountEncryptionMigrateConflictResponseSchema, ArtifactKeyHandoffRequiredResponseV1Schema]),
                 413: ArtifactQuotaExceededV1Schema,
                 500: AccountEncryptionMigrateInternalResponseSchema,
             },
@@ -2254,6 +2258,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     : {}),
             }));
         } catch (error) {
+            if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code });
             if (error instanceof MigrationAccountProofRejected) {
                 return reply.code(400).send({ error: "invalid-params", ...(error.reason ? { reason: error.reason } : {}) });
             }

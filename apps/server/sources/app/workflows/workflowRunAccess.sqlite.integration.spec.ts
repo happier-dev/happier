@@ -3,7 +3,6 @@ import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V
 import { sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
-import { auth } from '@/app/auth/auth';
 import { registerAccountEncryptionMigrateRoutes } from '@/app/api/routes/account/registerAccountEncryptionMigrateRoutes';
 import { admitAccountWritePolicy, buildAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -11,6 +10,13 @@ import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1 } from '@happier
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { migrateAutomationAccountEncryptionInTx } from '@/app/automations/automationCrudService';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
+import Fastify from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
@@ -33,13 +39,16 @@ import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAc
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { inTx } from "@/storage/inTx";
-import { readWorkflowRunKeyProjectionsInTx, readWorkflowRunRecipientCensusInTx, resolveWorkflowRunAdmissionVisibilityInTx } from "./workflowRunAccess";
+import { readWorkflowRunKeyProjectionsInTx, readWorkflowRunRecipientCensusInTx, resolveWorkflowRunAdmissionVisibilityInTx,
+    resolveWorkflowRunRecipientAccountIdsInTx } from "./workflowRunAccess";
 import { readTeamSummaryForActorInTx } from "@/app/teams/lifecycle";
+import { auth } from '@/app/auth/auth';
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { createDiscussion } from '@/app/discussions/mutations';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { canReadFollowSourceInTx, canReadFollowSourcesInTx } from '@/app/session/follow/followSourceAdmission';
 import { inviteDiscussionParticipant } from '@/app/discussions/accessService';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -62,16 +71,23 @@ describe("Workflow Run live Team access (real SQLite)", () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    async function fixture(withApprovedOperation = false, subjectIndex?: ReturnType<typeof projectTriageEntryAutomationSubjectV1>) {
+    async function fixture(withApprovedOperation = false, subjectIndex?: ReturnType<typeof projectTriageEntryAutomationSubjectV1>,
+        sourceOwner: "account" | "team" = "account") {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const viewer = await db.account.create({ data: { encryptionMode: "plain" } });
         const team = await db.team.create({ data: { name: "Workflow viewers" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: "member" } });
-        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+        if (sourceOwner === "team") {
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "admin" } });
+        }
+        const artifactOwner = sourceOwner === "team" ? { ownerTeamId: team.id, teamEncryptionMode: "plain" } : { accountId: owner.id };
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), ...artifactOwner,
             header: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }))),
             body: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({}))),
             dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)) } });
-        await db.artifactGrant.create({ data: { principalKind: 'team' as const, artifactId: artifact.id, teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
+        if (sourceOwner === "account") {
+            await db.artifactGrant.create({ data: { principalKind: 'team' as const, artifactId: artifact.id, teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
+        }
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(),
             metadata: encodePlainMachineStoredContent({ host: 'workflow-test', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }), metadataVersion: 1,
@@ -300,8 +316,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             const membership = await listWorkflowRuns({ ...query, projection: "membership" });
             expect(membership.displayEnvelopesByRunId).toBeUndefined();
             expect(membership.acceptedEnvelopesByRunId).toEqual({});
-            expect(JSON.stringify(selects)).not.toContain('"workflowDisplaySummaryEnvelope":true');
-            expect(JSON.stringify(selects)).not.toContain('"workflowAcceptedSnapshotEnvelope":true');
+            const membershipSelects = JSON.stringify(selects, (_key, value: unknown) => typeof value === 'bigint' ? value.toString() : value);
+            expect(membershipSelects).not.toContain('"workflowDisplaySummaryEnvelope":true');
+            expect(membershipSelects).not.toContain('"workflowAcceptedSnapshotEnvelope":true');
             await db.automationRun.update({ where: { id: f.runId }, data: { workflowDisplaySummaryEnvelope: null } });
             const legacy = await listWorkflowRuns({ ...query, projection: "activity" });
             expect(legacy.acceptedEnvelopesByRunId).toEqual({ [f.runId]: f.acceptedEnvelope });
@@ -684,6 +701,78 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(getWorkflowRun({ accountId: f.viewer.id, runId: f.runId })).rejects.toMatchObject({ code: "run_not_found" });
     });
 
+    it("uses native Team ownership as the exact frozen source audience without a self-grant", async () => {
+        const f = await fixture(false, undefined, "team");
+        const audience = await inTx(tx => resolveWorkflowRunAdmissionVisibilityInTx(tx, {
+            actorAccountId: f.owner.id, sourceArtifactId: f.artifact.id, visibleTeamId: f.team.id,
+        }));
+        expect(audience).toBe(f.team.id);
+        expect(await getWorkflowRun({ accountId: f.viewer.id, runId: f.runId })).toMatchObject({
+            run: { id: f.runId, ownerAccountId: f.owner.id, visibleTeamId: f.team.id },
+            keyCensus: { ownerAccountId: f.owner.id, access: "view" },
+        });
+        expect((await listWorkflowRuns({ accountId: f.viewer.id, pageByteLimit: 1_000_000 })).runs.map(run => run.id)).toEqual([f.runId]);
+        expect((await listWorkflowRuns({ accountId: f.viewer.id, sourceArtifactId: f.artifact.id, pageByteLimit: 1_000_000 })).runs.map(run => run.id))
+            .toEqual([f.runId]);
+        expect(await inTx(tx => resolveWorkflowRunRecipientAccountIdsInTx(tx, f.runId))).toEqual(expect.arrayContaining([f.owner.id, f.viewer.id]));
+
+        const unrelatedTeam = await db.team.create({ data: { name: "Unrelated audience" } });
+        await db.teamMembership.create({ data: { teamId: unrelatedTeam.id, accountId: f.viewer.id, role: "member" } });
+        await expect(inTx(tx => resolveWorkflowRunAdmissionVisibilityInTx(tx, {
+            actorAccountId: f.viewer.id, sourceArtifactId: f.artifact.id, visibleTeamId: unrelatedTeam.id,
+        }))).rejects.toMatchObject({ code: "visible_team_not_granted" });
+
+        await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: "suspended" } });
+        await expect(getWorkflowRun({ accountId: f.viewer.id, runId: f.runId })).rejects.toMatchObject({ code: "run_not_found" });
+        expect((await listWorkflowRuns({ accountId: f.viewer.id, pageByteLimit: 1_000_000 })).runs).toEqual([]);
+        expect(await inTx(tx => resolveWorkflowRunRecipientAccountIdsInTx(tx, f.runId))).toEqual([f.owner.id]);
+
+        await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: "active" } });
+        await db.team.update({ where: { id: f.team.id }, data: {
+            authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "email_password" }] },
+        } });
+        await db.accountIdentity.create({ data: { accountId: f.viewer.id, provider: "email", providerUserId: "native-workflow-viewer@example.test", profile: {} } });
+        await db.accountPasswordCredential.create({ data: { accountId: f.viewer.id, credential: {
+            v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("native workflow test factor")),
+        } } });
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        try {
+            await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+                const authenticationEvidence = [{ kind: "home_method", methodId: "email_password" }] as const;
+                const read = (payload: object, qualifies: boolean) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", payload,
+                    headers: { "x-test-user-id": f.viewer.id, ...(qualifies ? { "x-test-authentication-evidence":
+                        JSON.stringify(authenticationEvidence) } : {}) } });
+                const get = { operation: "get", runId: f.runId };
+                const list = { operation: "list", request: { sourceArtifactId: f.artifact.id }, pageByteLimit: 1_000_000 };
+                expect((await read(get, true)).json()).toMatchObject({ run: { id: f.runId, ownerAccountId: f.owner.id } });
+                expect((await read(list, true)).json()).toMatchObject({ runs: [{ id: f.runId }] });
+                const source = { kind: "workflow_run", runId: f.runId } as const;
+                const credential = createPresentUserSessionAccessAuthentication({ authenticationEvidence });
+                expect(await inTx(tx => canReadFollowSourceInTx(tx, { accountId: f.viewer.id, source, authentication: credential }))).toBe(true);
+                expect((await inTx(tx => canReadFollowSourcesInTx(tx, { accountId: f.viewer.id, sources: [source], authentication: credential }))).size).toBe(1);
+                const pause = { operation: "pause", runId: f.runId, expectedRevision: 0 };
+                const restrictedViewer = await read(pause, true);
+                expect(restrictedViewer.statusCode).toBe(403);
+                expect(restrictedViewer.json()).toEqual({ error: "run_access_denied" });
+                const unqualifiedCaller = await read(pause, false);
+                expect(unqualifiedCaller.statusCode).toBe(404);
+                expect(unqualifiedCaller.json()).toEqual({ error: "run_not_found" });
+                expect((await read(get, false)).statusCode).toBe(404);
+                expect((await read(list, false)).json()).toMatchObject({ runs: [] });
+
+                await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: f.artifact.id,
+                    accountId: f.viewer.id, accessLevel: 'view', createdByAccountId: f.owner.id } });
+                const unqualified = createPresentUserSessionAccessAuthentication();
+                expect(await inTx(tx => canReadFollowSourceInTx(tx, { accountId: f.viewer.id, source, authentication: unqualified }))).toBe(false);
+                expect((await inTx(tx => canReadFollowSourcesInTx(tx, { accountId: f.viewer.id, sources: [source], authentication: unqualified }))).size).toBe(0);
+                expect((await read(get, false)).statusCode).toBe(404);
+                expect((await read(list, false)).json()).toMatchObject({ runs: [] });
+            });
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it("projects attention membership through real HTTP and Protocol without private content, preserving locked Team rows and revocation", async () => {
         const f = await fixture();
         const automation = await db.automation.create({ data: { accountId: f.owner.id, name: "Public trigger status", targetType: null, templateCiphertext: "{}" } });
@@ -1054,6 +1143,97 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             run: { visibleTeamId } });
         await expect(resolveAutomationWorkflowAcceptedSnapshot({ ...request, visibleTeamId: otherTeam.id }))
             .rejects.toMatchObject({ code: "currentness_conflict" });
+    });
+
+    it('opens a Team Workflow snapshot and key census for its signed requester beside a split-role Machine presence owner', async () => {
+        const f = await fixture();
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const keyPair = tweetnacl.sign.keyPair();
+        const installationId = f.machine.installationId!;
+        await db.machine.update({ where: { id: f.machine.id }, data: { accountId: custodian.id,
+            installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: f.owner.id, role: 'owner' } });
+        await db.team.update({ where: { id: f.team.id }, data: {
+            authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'email_password' }] },
+        } });
+        const hash = await hashPasswordMaterial(new TextEncoder().encode('workflow test password factor'));
+        for (const { id } of [f.owner, f.viewer]) {
+            await db.accountIdentity.create({ data: { accountId: id, provider: 'email',
+                providerUserId: `${id}@workflow.test`, profile: {} } });
+            await db.accountPasswordCredential.create({ data: { accountId: id, credential: {
+                v: 1, kind: 'plain_password_hash', hash,
+            } } });
+        }
+        await db.artifactGrant.deleteMany({ where: { artifactId: f.artifact.id } });
+        await db.artifact.update({ where: { id: f.artifact.id }, data: {
+            accountId: null, ownerTeamId: f.team.id, teamEncryptionMode: 'plain', kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+        } });
+        const automation = await db.automation.create({ data: { accountId: f.owner.id, name: 'Team Workflow start',
+            targetType: null, templateCiphertext: '{}' } });
+        const definitionEnvelope = JSON.stringify({ t: 'plain', v: { definition: { version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'wait', id: 'answer', document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } },
+        ] }, source: { definitionId: f.artifact.id, revision: '1' } } });
+        await db.automationRun.delete({ where: { id: f.runId } });
+        await db.automationRun.create({ data: { id: f.runId, accountId: f.owner.id, originKind: 'automation',
+            automationId: automation.id, state: 'claimed', causeKind: 'manual', causeOccurredAt: new Date(),
+            scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: f.machine.id,
+            executionInputEnvelope: definitionEnvelope, workflowCustodyState: 'pending',
+            assignments: { create: { machineId: f.machine.id, priority: 0, admittedMachineInstallationId: installationId } } } });
+        vi.stubEnv('HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        // Socket room discovery is the only Machine presence dependency of this worker role.
+        app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => [] }) });
+        enableSchemaValidation(app);
+        enableErrorHandlers(app);
+        enableAuthentication(app);
+        registerWorkflowRunStorageRoutes(app);
+        try {
+            const issueSignedPasswordBearer = (accountId: string) => auth.createToken(accountId, undefined, {
+                kind: 'account', authority: 'present_user', signIn: { none: 'readiness' },
+                authenticationEvidence: [{ kind: 'home_method', methodId: 'email_password' }],
+            });
+            const requesterToken = await issueSignedPasswordBearer(f.owner.id);
+            const viewerToken = await issueSignedPasswordBearer(f.viewer.id);
+            const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user',
+                signIn: { none: 'readiness' } });
+            const witness = await db.account.findUniqueOrThrow({ where: { id: f.owner.id }, select: { seq: true } });
+            const operation = { operation: 'accepted-snapshot.resolve', publisherMachineId: f.machine.id, runId: f.runId,
+                automationId: automation.id, expectedAttempt: 0, expectedRevision: 0, definitionEnvelope,
+                acceptedEnvelope: f.acceptedEnvelope, sourceArtifactId: f.artifact.id, visibleTeamId: f.team.id,
+                accountCurrentness: { mode: 'plain', version: witness.seq, contentKeyFingerprint: null } };
+            const path = WORKFLOW_RUN_STORAGE_HTTP_PATH;
+            const post = (token: string, payload: Record<string, unknown>, publisher = false) => app.inject({ method: 'POST', url: path,
+                headers: { authorization: `Bearer ${token}`, ...(publisher ? {
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId: f.machine.id, installationId, path, body: payload, nonce: crypto.randomUUID(),
+                    }),
+                } : {}) }, payload,
+            });
+            const refused = await post(outsiderToken, operation, true);
+            expect(refused.statusCode, refused.body).toBe(401);
+            const census = { operation: 'run-key.census', runId: f.runId };
+            const refusedCensus = await post(outsiderToken, census);
+            expect(refusedCensus.statusCode, refusedCensus.body).toBe(404);
+            await expect(db.automationRun.findUnique({ where: { id: f.runId }, select: { revision: true, workflowAcceptedSnapshotEnvelope: true } }))
+                .resolves.toEqual({ revision: 0, workflowAcceptedSnapshotEnvelope: null });
+            await expect(db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId } })).resolves.toBe(0);
+            const admissionCensus = await post(requesterToken, { ...census, sourceArtifactId: f.artifact.id, visibleTeamId: f.team.id });
+            expect.soft(admissionCensus.statusCode, admissionCensus.body).toBe(200);
+            const accepted = await post(requesterToken, operation, true);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toMatchObject({ disposition: 'created', run: { id: f.runId, visibleTeamId: f.team.id } });
+            const keys = await post(viewerToken, census);
+            expect(keys.statusCode, keys.body).toBe(200);
+            expect(keys.json()).toMatchObject({ runId: f.runId, ownerAccountId: f.owner.id,
+                visibleTeamId: f.team.id, encryptionMode: 'plain', callerDataEncryptionKey: null });
+        } finally {
+            await app.close();
+            keyPair.secretKey.fill(0);
+            vi.unstubAllEnvs();
+        }
     });
 
     it("Account key census keeps Plain Runs keyless and includes only the current live audience", async () => {

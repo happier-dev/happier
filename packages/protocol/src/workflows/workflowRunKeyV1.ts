@@ -1,10 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
-  ArtifactAccessRecipientCensusResponseV1Schema,
   ArtifactRecipientKeyEnvelopeInputV1Schema,
   ArtifactRecipientKeyEnvelopeCommitResponseV1Schema,
 } from '../artifacts/artifactAccessV1.js';
+import { ResourceAccessRecipientCensusWithProvenanceV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -30,7 +30,7 @@ export const WorkflowRunRecipientCensusInputV1Schema = lazyZodSchema(() => z.str
   executionAdmission: z.optional(WorkflowRunExecutionAdmissionV1Schema),
 }));
 export type WorkflowRunRecipientCensusInputV1 = z.infer<typeof WorkflowRunRecipientCensusInputV1Schema>;
-export const WorkflowRunRecipientCensusResponseV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactAccessRecipientCensusResponseV1Schema, { artifactId: true }), {
+export const WorkflowRunRecipientCensusResponseV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ResourceAccessRecipientCensusWithProvenanceV1Schema, {
   runId: WorkflowRunIdV1Schema,
   visibleTeamId: z.nullable(z.string().check(z.minLength(1))),
   ownerAccountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
