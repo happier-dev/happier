@@ -21,6 +21,7 @@ import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomShee
 import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
 import { useBottomFooterReport } from './bottomFooterExtent';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -29,6 +30,8 @@ import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
+
+const MENU_FOOTER_EDGE = Object.freeze({ paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx });
 
 /** A flow sheet's one gutter, footer padding and phone body room: the geometry a hosted guest's sheet reads too. */
 function resolveFlowSheetGeometry(theme: Readonly<{ space: Readonly<{ s12: number; s16: number; s20: number; s24: number }> }>, bottomSheet: boolean) {
@@ -86,7 +89,7 @@ type ModalCardFrameProps = Readonly<{
     headerTop?: React.ReactNode;
     /**
      * `wide`: the band's text and close stand on the content's 24 edge (a phone keeps the page gutter).
-     * `menu`: the band stands on the menu text edge, with the menu's group titles and rows below it (a popover's sheet).
+     * `menu`: the band and the footer stand on the menu text edge, with the menu's group titles and rows (a popover's sheet).
      */
     headerInset?: 'wide' | 'menu';
     leading?: React.ReactNode;
@@ -591,7 +594,9 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     // the home-indicator strip added under it by `SheetSafeAreaFoot`.
                     // Any phone sheet's footer keeps the flow footer's room under its actions (header or not).
                     <View testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question' ? flowSheetGeometry.footerPadding
-                        : sheet ? { paddingBottom: flowSheetGeometry.footerPadding.paddingBottom } : null, props.footerStyle]}>
+                        : sheet ? { paddingBottom: flowSheetGeometry.footerPadding.paddingBottom } : null,
+                        // A menu sheet's footer stands on the menu text edge with its band and rows (Visual Check p323).
+                        props.headerInset === 'menu' ? MENU_FOOTER_EDGE : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <ModalCardFlowBackContext.Provider value={headBack === null ? props.back ?? null : null}>
