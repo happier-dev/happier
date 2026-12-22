@@ -6,8 +6,8 @@ import { PrivateGscOAuthEnrollmentSchema } from '../../growth/privateGscOAuth.js
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
-import { DeploymentEnvironmentRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
-import { isCloudDeploymentReceiptTriggerV1 } from '../../deployments/deploymentReceiptEventsV1.js';
+import { DeploymentEnvironmentRefV1Schema, DeploymentPreviewTemplateRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
+import { isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { WorkflowDefinitionSavedByV1Schema } from '../workflowDefinitionV1.js';
 import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.js';
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
@@ -258,6 +258,7 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
   }),
   z.strictObject({ workflow: WorkflowAutomationDefinitionRefV1StringSchema }),
   z.strictObject({ managedTarget: AutomationManagedTargetV1Schema }),
+  z.strictObject({ deploymentPreviewEnrollment: DeploymentPreviewTemplateRefV1Schema }),
   z.strictObject({ deploymentBackup: WorkflowDeploymentBackupTargetV1Schema }),
   z.strictObject({ backupFreshness: z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema) }) }),
   z.strictObject({ deploymentBackupEnvironment: z.strictObject({
@@ -314,7 +315,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     trigger: typeof SessionTriggerDefinitionInputV1Schema;
     managedGithubRepositoryId: z.ZodMiniOptional<typeof ManagedGithubRepositoryIdV1Schema>;
     deployment: z.ZodMiniOptional<typeof AutomationDeploymentTriggerFilterV1Schema>;
-    deploymentEnvironment: z.ZodMiniOptional<z.ZodMiniObject<Omit<(typeof DeploymentEnvironmentRefV1Schema)['shape'], 'previewRole'>, z.core.$strict>>;
+    deploymentEnvironment: z.ZodMiniOptional<typeof DeploymentEnvironmentRefV1Schema>;
     actionApproval: z.ZodMiniOptional<z.ZodMiniEnum<{ automatic: 'automatic'; ask: 'ask' }>>;
   } & ReturnType<typeof zMini.partial<typeof ContextFields>>['shape'] & {
     workflow: zMini.ZodMiniOptional<typeof WorkflowAutomationDefinitionRefV1StringSchema>;
@@ -344,8 +345,8 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   trigger: SessionTriggerDefinitionInputV1Schema,
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
   deployment: z.optional(AutomationDeploymentTriggerFilterV1Schema),
-  /** Scope of the Environment schedule or deployment receipt trigger. */
-  deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
+  /** Scope of an Environment schedule, deployment receipt or preview registration. */
+  deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
@@ -367,12 +368,20 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule or eligible deployment receipt and an authoring project' });
   }
   if (environment) {
-    const environmentSchedule = value.trigger.kind === 'schedule' && value.deployment === undefined;
+    const environmentSchedule = value.trigger.kind === 'schedule' && value.deployment === undefined && environment.previewRole === undefined;
+    const inlinePreview = value.trigger.kind === 'pluginEvent' && value.target?.kind === 'inline'
+      && value.executionTarget?.kind === 'detached_run' && value.deployment === undefined;
+    const previewReceipt = value.trigger.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(value.trigger);
+    const previewReceiptAddress = inlinePreview && previewReceipt && 'sourceConfig' in value.trigger
+      ? readDeploymentPreviewReceiptTemplateV1(value.trigger.sourceConfig) : null;
+    const previewEnrollment = inlinePreview && (environment.previewRole === 'preview_admission' && !previewReceipt
+      || environment.previewRole === undefined && previewReceiptAddress?.serverId === environment.serverId
+        && previewReceiptAddress.environmentId === environment.environmentId);
     const environmentReceipt = value.trigger.kind === 'pluginEvent' && value.target?.kind === 'inline'
-      && (hostedDeployment || value.deployment !== undefined)
+      && environment.previewRole === undefined && (hostedDeployment || value.deployment !== undefined)
       && value.inputs?.serverId === environment.serverId
       && value.inputs?.environmentId === environment.environmentId;
-    if ((!environmentSchedule && !environmentReceipt) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined) {
+    if ((!environmentSchedule && !environmentReceipt && !previewEnrollment) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined) {
       ctx.addIssue({ code: 'custom', path: ['deploymentEnvironment'],
         message: 'Choose the Environment used by this trigger' });
     }

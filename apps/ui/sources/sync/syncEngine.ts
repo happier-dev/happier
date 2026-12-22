@@ -736,7 +736,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ExternalSessionsRpcErrorCode } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
 import type { SessionMetadataInactiveModelIntentExpectationV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { AutomationDefinitionDetail, AutomationV3ClearRunHistoryResponse, AutomationV3RunListResponse, AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
+import { mayHaveRetainedPreviewEnrollmentV1, type AutomationDefinitionDetail, type AutomationV3ClearRunHistoryResponse, type AutomationV3RunListResponse, type AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { abortServerFetches, createServerFetchAtEndpoint, createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions, type ServerResponseRequest } from './http/client';
@@ -11682,8 +11682,9 @@ class Sync {
                 shouldContinue,
                 onDefinitionsRead: backfillLifetime ? page => {
                     if (!backfillLifetime.isCurrent()) return;
-                    // A complete, indexed page proves there is no retained work.
-                    if (page.nextCursor === null && page.automations.every(row => row.managedTarget !== undefined)) return;
+                    // Both kinds of retained Account definitions can require repair on a complete page.
+                    if (page.nextCursor === null && page.automations.every(row => row.managedTarget !== undefined
+                        && !mayHaveRetainedPreviewEnrollmentV1(row))) return;
                     fireAndForget(import('@/sync/engine/automations/backfillAutomationManagedTargets')
                         .then(({ backfillAutomationManagedTargetsForAccount }) => backfillAutomationManagedTargetsForAccount(backfillLifetime)), {
                         tag: 'Sync.automationManagedTargetBackfill',

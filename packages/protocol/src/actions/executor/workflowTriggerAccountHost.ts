@@ -39,6 +39,7 @@ import {
   type AutomationTriggerDefinition,
   type AutomationTriggerDefinitionInput,
 } from '../../automations/automationTriggerDefinition.js';
+import { isDeploymentReceiptChangedEventV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import type { AutomationPluginEventTrigger } from '../../automations/automationTriggerProjectionV1.js';
 import { automationScheduleFields } from '../../automations/automationSchedule.js';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '../../automations/pullRequestTrigger.js';
@@ -218,9 +219,9 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   caller?: ActionExecutorContext;
   deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
 }>) {
-  const payload = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
+  // An older authoring client can still submit the old operand. Only the Home attachment is written.
+  const { deploymentPreview: preview, ...payload } = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
   let deploymentEnvironment = input.deploymentEnvironment;
-  const preview = payload.deploymentPreview;
   if (preview && (!deploymentEnvironment || deploymentEnvironment.serverId !== preview.serverId
     || deploymentEnvironment.environmentId !== preview.environmentId || deploymentEnvironment.previewRole !== 'preview_admission')) {
     if (!input.caller || !params.deploymentAction) unavailable('target_unavailable');
@@ -315,6 +316,50 @@ export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecPa
     }
     legacyCursor = page.nextCursor ?? undefined;
   } while (legacyCursor);
+  let previewCursor: string | undefined;
+  do {
+    assertCurrent();
+    const page = await params.automations.listDetails({ retainedPreviewEnrollments: true, ...(previewCursor ? { cursor: previewCursor } : {}) });
+    for (const row of page.automations) {
+      assertCurrent();
+      const recipe = row.executionRecipe;
+      if (row.deploymentEnvironment || recipe?.v !== 2 || row.triggers.length !== 1) continue;
+      const [trigger] = row.triggers;
+      if (!trigger || trigger.kind !== 'pluginEvent') continue;
+      try {
+        const encryption = await params.resolveEncryption();
+        const reference = await withRetainedAccountHistory(async readHistory => {
+          const context = await openRetainedAccountDefinition(readHistory, encryption,
+            history => AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(recipe.workflow, encryption, history)));
+          if (context.deploymentPreview) return { ...context.deploymentPreview, kind: 'admission' as const };
+          if (!isDeploymentReceiptChangedEventV1(trigger) || context.inlineDefinition?.blocks.length !== 1) return null;
+          const block = context.inlineDefinition.blocks[0];
+          if (block?.kind !== 'action' || block.id !== 'preview-status') return null;
+          const definition = await openRetainedAccountDefinition(readHistory, encryption,
+            history => readAccountStoredPluginEventTriggerV1(row, trigger.id, encryption, history));
+          const address = readDeploymentPreviewReceiptTemplateV1(definition.definition.sourceConfig);
+          const server = block.input.serverId;
+          const template = block.input.templateEnvironmentId;
+          return address && server?.kind === 'literal' && server.value === address.serverId
+            && template?.kind === 'literal' && template.value === address.environmentId ? { ...address, kind: 'receipt' as const } : null;
+        });
+        if (!reference) continue;
+        const beforeWrite = async () => {
+          assertCurrent();
+          assertSameAccountEncryption(encryption, await params.resolveEncryption());
+          assertCurrent();
+        };
+        await params.automations.patch(row.id, { expectedTemplateVersion: row.templateVersion,
+          retainedPreviewEnrollment: { ...reference, triggerId: trigger.id, expectedRevision: trigger.revision },
+        }, beforeWrite);
+        updated++;
+      } catch {
+        assertCurrent();
+        unresolved++;
+      }
+    }
+    previewCursor = page.nextCursor ?? undefined;
+  } while (previewCursor);
   let cursor: string | undefined;
   do {
     assertCurrent();

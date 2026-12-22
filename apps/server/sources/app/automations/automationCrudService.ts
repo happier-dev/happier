@@ -2,7 +2,7 @@ import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/tea
 import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { isCloudDeploymentReceiptTriggerV1, isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
 import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -5200,6 +5200,8 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     includeUnindexedManagedTargets?: true;
     managedTargetUnindexed?: true;
     healthCheckSources?: AutomationDefinitionListRequest['healthCheckSources'];
+    deploymentPreviewEnrollment?: AutomationDefinitionListRequest['deploymentPreviewEnrollment'];
+    retainedPreviewEnrollments?: true;
     hostedDataViewArtifactId?: string;
     /** The explicit private-detail query uses the canonical full definition selection. */
     details?: true;
@@ -5216,6 +5218,10 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     }
     if (params.actionId !== undefined) {
         return { automations: [], ...await listAutomationAttachedTriggers({ ...params, actionId: params.actionId, phase: params.phase }) };
+    }
+    const previewEnrollment = params.deploymentPreviewEnrollment;
+    if (previewEnrollment && previewEnrollment.serverId !== await getOrCreateServerIdentityId()) {
+        return { automations: [], nextCursor: null };
     }
     const limit = Math.min(
         Math.max(Math.floor(params.limit ?? AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS), 1),
@@ -5266,7 +5272,15 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
             ...(params.scopeSessionId !== undefined ? { scopeSessionId: params.scopeSessionId } : {}),
             ...(params.scope === "account_inline" ? { workflowDefinitionId: null, scopeSessionId: null } : {}),
             ...(healthEnvironmentId === undefined ? {} : { deploymentEnvironmentId: healthEnvironmentId }),
+            ...(previewEnrollment ? { deploymentEnvironmentId: previewEnrollment.environmentId } : {}),
             AND: [
+                ...(previewEnrollment ? [{ OR: [
+                    { deploymentPreviewRole: 'preview_admission' },
+                    { deploymentPreviewRole: null, triggers: { some: { deletedAt: null, kind: 'pluginEvent',
+                        eventPluginId: DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.pluginId,
+                        eventLocalId: DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, sourceContractVersion: 1 } } },
+                ] }] : []),
+                ...(params.retainedPreviewEnrollments ? [retainedPreviewEnrollmentCandidates] : []),
                 ...(healthTriggers ? [{ triggers: { some: healthTriggers } }] : []),
                 ...(exactHealthSources ? [{ OR: exactHealthSources.map(source => ({
                     id: source.automationId, triggers: { some: { id: source.triggerId } },
@@ -5298,8 +5312,13 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     };
 }
 
+const retainedPreviewEnrollmentCandidates = {
+    deploymentEnvironmentId: null, workflowDefinitionId: null, scopeSessionId: null, targetType: null,
+    triggers: { some: { kind: 'pluginEvent', observationTransport: { in: ['checkpointedPull', 'durablePush'] }, deletedAt: null } },
+} as const satisfies Prisma.AutomationWhereInput;
+
 export async function hasPendingAutomationBackfill(accountId: string): Promise<boolean> {
-    const [unindexedManagedTarget, legacySessionSelection] = await Promise.all([
+    const [unindexedManagedTarget, legacySessionSelection, retainedPreview] = await Promise.all([
         db.automation.findFirst({
             where: { accountId, deletedAt: null, managedTargetIndexed: false },
             select: { id: true },
@@ -5312,8 +5331,9 @@ export async function hasPendingAutomationBackfill(accountId: string): Promise<b
             },
             select: { id: true },
         }),
+        db.automation.findFirst({ where: { accountId, deletedAt: null, ...retainedPreviewEnrollmentCandidates }, select: { id: true } }),
     ]);
-    return unindexedManagedTarget !== null || legacySessionSelection !== null;
+    return unindexedManagedTarget !== null || legacySessionSelection !== null || retainedPreview !== null;
 }
 
 export async function getAutomation(params: {
@@ -5926,6 +5946,65 @@ function assertRetainedLegacyAutomationTemplateForAccountMode(
     );
 }
 
+async function attachRetainedPreviewEnrollmentTx(tx: Tx, input: Readonly<{
+    row: AutomationListItem;
+    attachment: NonNullable<AutomationDefinitionPatchRequest['retainedPreviewEnrollment']>;
+    authentication?: DeploymentAuthentication;
+    mode: 'plain' | 'e2ee';
+}>): Promise<AutomationListItem> {
+    const { row, attachment } = input;
+    const receipt = attachment.kind === 'receipt';
+    const role = receipt ? null : 'preview_admission';
+    const retained = parseAutomationStoredWorkflowDefinitionRecipeV2(row.templateCiphertext);
+    const trigger = row.triggers.find(item => item.id === attachment.triggerId);
+    if (retained.kind !== 'available' || row.workflowDefinitionId !== null || row.scopeSessionId !== null
+        || !trigger || trigger.revision !== attachment.expectedRevision || trigger.kind !== 'pluginEvent'
+        || (trigger.observationTransport !== 'checkpointedPull' && (receipt || trigger.observationTransport !== 'durablePush'))
+        || !trigger.eventPluginId || !trigger.eventLocalId
+        || trigger.sourceContractVersion === null || receipt !== isDeploymentReceiptChangedEventV1({
+            eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
+            sourceContractVersion: trigger.sourceContractVersion,
+        })) {
+        throw new AutomationValidationError('Preview attachment requires its retained registration');
+    }
+    if (row.deploymentEnvironmentId === attachment.environmentId && row.deploymentPreviewRole === role
+        && retained.recipe.deploymentEnvironment?.serverId === attachment.serverId) return row;
+    if (row.deploymentEnvironmentId !== null || retained.recipe.deploymentEnvironment !== undefined) {
+        throw new AutomationValidationError('An Automation Environment relationship cannot be changed');
+    }
+    if (input.mode === 'plain') {
+        if (retained.recipe.workflow.t !== 'plain') throw new AutomationValidationError('Retained preview content is unavailable');
+        const address = receipt ? readDeploymentPreviewReceiptTemplateV1(readPlainAutomationPluginEventDefinition(row, trigger).sourceConfig)
+            : retained.recipe.workflow.v.deploymentPreview;
+        if (address?.serverId !== attachment.serverId || address.environmentId !== attachment.environmentId) {
+            throw new AutomationValidationError('Preview attachment must preserve the retained Environment');
+        }
+    }
+    const admitted = await admitAutomationDeploymentEnvironmentInTx(tx, {
+        accountId: row.accountId, authentication: input.authentication,
+        retainedPreviewEnvironment: { serverId: attachment.serverId, environmentId: attachment.environmentId,
+            ...(role ? { previewRole: role } : {}) },
+    });
+    if (!admitted) throw new AutomationValidationError('Preview Environment is unavailable');
+    await assertEnvironmentTriggerPlacementChangeInTx(tx, admitted.controller, row);
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+        ...retained.recipe, deploymentEnvironment: admitted.reference,
+    });
+    if (serialized.kind !== 'available') throw new AutomationValidationError('Retained preview recipe is unavailable');
+    // The existing recipe payload, trigger registration, queued Runs and checkpoint remain byte-for-byte intact.
+    const changed = await tx.automation.update({ where: { id: row.id }, data: {
+        deploymentEnvironmentId: admitted.reference.environmentId, deploymentPreviewRole: role,
+        templateCiphertext: serialized.serialized,
+    }, select: { updatedAt: true } });
+    const updated = { ...row, ...changed, deploymentEnvironmentId: admitted.reference.environmentId,
+        deploymentPreviewRole: role, templateCiphertext: serialized.serialized };
+    if (row.enabled && trigger.enabled && !receipt) {
+        await ensureAutomationEventCatalogStateTx({ tx, accountId: row.accountId, projectionChanged: true });
+    }
+    await markAutomationChangedTx(tx, { accountId: row.accountId, automationId: row.id, publication: { previous: row, current: updated } });
+    return updated;
+}
+
 export async function updateAutomation(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
@@ -5934,9 +6013,10 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
 
     expectedTemplateVersion?: number;
     retainedLegacyTemplateRecovery?: boolean;
+    retainedPreviewEnrollment?: AutomationDefinitionPatchRequest['retainedPreviewEnrollment'];
     sessionLifecycleMigrations?: AutomationDefinitionPatchRequest['sessionLifecycleMigrations'];
 }): Promise<AutomationListItem | null> {
-    const skipPresetPoolPreflight = params.input.enabled === false
+    const skipPresetPoolPreflight = params.retainedPreviewEnrollment !== undefined || params.input.enabled === false
         || params.input.observationOnly !== undefined
         || params.input.executionRecipe?.v === 1
         || (params.input.executionRecipe?.v === 2 && params.input.executionRecipe.presetTarget === undefined);
@@ -5946,7 +6026,8 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             ...(params.input.executionRecipe?.v === 2 ? { executionRecipe: params.input.executionRecipe } : {}),
         });
     return await inTx(async (tx) => {
-        await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
+        await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId,
+            deploymentEnvironment: params.retainedPreviewEnrollment });
         const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
             runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
@@ -5973,6 +6054,11 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             && existing.templateVersion !== params.expectedTemplateVersion
         ) {
             throw new AutomationTemplateMutationConflictError();
+        }
+        if (params.retainedPreviewEnrollment !== undefined) {
+            if (params.expectedTemplateVersion === undefined) throw new AutomationTemplateMutationConflictError();
+            return attachRetainedPreviewEnrollmentTx(tx, { row: existing, attachment: params.retainedPreviewEnrollment,
+                authentication: params.authentication, mode: accountFence.account.currentness.encryptionMode });
         }
         if (params.sessionLifecycleMigrations !== undefined) {
             const serverId = await readCurrentServerIdentityId(process.env, tx);

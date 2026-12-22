@@ -10,7 +10,8 @@ import type {
 import { AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
-import { isDeploymentReceiptEventSourceV1, readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
+import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, readDeploymentPreviewReceiptTemplateV1,
+  readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { HealthCheckSourceConfigV1Schema, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
 import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
 import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '../../automations/automationEventV1.js';
@@ -1591,6 +1592,24 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const value = await projectedDefinition(row, undefined, undefined, { missedSchedules });
         if (value.set.health !== 'available') refuse('source_unavailable');
         return { sets: [value.set], backupEnvironments: backupTargets(value).environments };
+      }
+      if ('deploymentPreviewEnrollment' in input) {
+        const selection = input.deploymentPreviewEnrollment;
+        const rows = await automationRows(deps.automations.listDetails, { deploymentPreviewEnrollment: selection });
+        const uniqueRows = [...new Map(rows.map(row => [row.id, row])).values()];
+        const sets = await Promise.all(uniqueRows.map(async row => {
+          if (row.deploymentEnvironment?.previewRole === 'preview_admission') {
+            return projection(row, undefined, undefined, { caller });
+          }
+          const trigger = row.triggers.find(item => item.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(item));
+          if (!trigger) return null;
+          // The same plugin Event can watch an ordinary Environment. Only the Account opens the source selection.
+          const event = await eventDefinition(row, trigger.id);
+          const template = readDeploymentPreviewReceiptTemplateV1(event.definition.sourceConfig);
+          if (!template || template.serverId !== selection.serverId || template.environmentId !== selection.environmentId) return null;
+          return projection(row, undefined, undefined, { caller, openedEvent: { triggerId: trigger.id, read: async () => event } });
+        }));
+        return { sets: sets.filter(set => set !== null) };
       }
       if ('healthSource' in input) {
         const selection = input.healthSource;

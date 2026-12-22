@@ -51,7 +51,6 @@ import { subjectStarterEventSeed } from '@/components/workflows/triggers/subject
 import { AddCheckSetup } from './AddCheckSetup';
 import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
@@ -224,12 +223,9 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const previewsSupported = !detail.runtimeTargetLink || isOwnServerPreviewTargetV1(detail.runtimeTargetLink);
     const previewEnrollmentEnabled = previewsSupported && previewAvailability === 'on';
     const previewEnrollment = useWorkflowTriggerSets(previewEnrollmentEnabled && props.lifetime
-      ? { scope: 'account_inline' } : null, props.lifetime ?? null);
-    const enrolledPreview = previewEnrollment.sets.find(set => {
-      const target = set.context?.deploymentPreview;
-      return target?.environmentId === detail.environment.id
-        && areServerProfileIdentifiersEquivalent(target.serverId, detail.environment.serverId);
-    });
+      ? { deploymentPreviewEnrollment: { serverId: detail.environment.serverId, environmentId: detail.environment.id } }
+      : null, props.lifetime ?? null);
+    const enrolledPreview = previewEnrollment.sets.find(set => set.deploymentEnvironment?.previewRole === 'preview_admission');
     const previewEnrollmentUnavailable = previewEnrollmentEnabled && previewEnrollment.status !== 'loading'
       && (previewEnrollment.status === 'failed' || !enrolledPreview?.enabled || enrolledPreview.health === 'source_unavailable');
     const runtimeMachines = detail.runtimeTargetLink?.machines ?? [];

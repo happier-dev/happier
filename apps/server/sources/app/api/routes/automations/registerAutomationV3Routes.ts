@@ -317,6 +317,8 @@ export function registerAutomationV3Routes(
                 ...(query.includeUnindexedManagedTargets !== undefined ? { includeUnindexedManagedTargets: query.includeUnindexedManagedTargets } : {}),
                 ...(query.managedTargetUnindexed !== undefined ? { managedTargetUnindexed: query.managedTargetUnindexed } : {}),
                 ...(query.healthCheckSources !== undefined ? { healthCheckSources: query.healthCheckSources } : {}),
+                ...(query.deploymentPreviewEnrollment === undefined ? {} : { deploymentPreviewEnrollment: query.deploymentPreviewEnrollment }),
+                ...(query.retainedPreviewEnrollments === undefined ? {} : { retainedPreviewEnrollments: query.retainedPreviewEnrollments }),
                 ...(query.hostedDataViewArtifactId !== undefined ? { hostedDataViewArtifactId: query.hostedDataViewArtifactId } : {}),
                 ...('details' in query ? { details: true as const } : {}),
                 ...(query.legacySessionLifecycleSelections ? { legacySessionLifecycleSelections: true as const } : {}),
@@ -604,6 +606,7 @@ export function registerAutomationV3Routes(
                 input,
                 expectedTemplateVersion: body.expectedTemplateVersion,
                 ...(body.sessionLifecycleMigrations !== undefined ? { sessionLifecycleMigrations: body.sessionLifecycleMigrations } : {}),
+                ...(body.retainedPreviewEnrollment === undefined ? {} : { retainedPreviewEnrollment: body.retainedPreviewEnrollment }),
                 ...(body.templateCiphertext !== undefined ? { retainedLegacyTemplateRecovery: true } : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });

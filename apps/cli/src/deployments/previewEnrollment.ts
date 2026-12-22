@@ -12,7 +12,7 @@ import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/j
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isDeploymentReceiptChangedEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { z } from 'zod/mini';
@@ -30,7 +30,7 @@ type UpdateInput = Pick<DeploymentEnvironmentUpdateInputV1, 'environmentId' | 'm
 type UpdateSuccess = Extract<z.infer<typeof DeploymentEnvironmentUpdateResultV1Schema>, { ok: true }>;
 const preparedEdit = Symbol('previewEnrollmentEdit');
 type PreparedContext = ActionExecutorContext & { [preparedEdit]?: Readonly<{
-    environmentId: string; policy: DeploymentPreviewTemplateV1;
+    environmentId: string; projectSourceId: string; policy: DeploymentPreviewTemplateV1;
     controllerMachineId: DeploymentEnvironmentDetailV1['environment']['controllerMachineId'];
 }> };
 type WatcherOptions = NonNullable<UpdateSuccess['previewWatcher']>;
@@ -135,7 +135,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
             // when Artifact preparation removes it from the later storage operand.
             const prepareExecutionContext = async (context: ActionExecutorContext): Promise<ActionExecutorContext> => {
                 const prepared: PreparedContext = { ...context, [preparedEdit]: { environmentId: input.environmentId, policy,
-                    controllerMachineId: environment.environment.controllerMachineId } };
+                    projectSourceId: environment.environment.projectSourceId, controllerMachineId: environment.environment.controllerMachineId } };
                 return forkEligibility ? withAdmittedPreviewForkEligibilityForHost(prepared, environment.environment, forkEligibility) : prepared;
             };
             let projectName: string | undefined;
@@ -201,13 +201,14 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                     // Existing listeners keep receiving PR-close events for already-created children.
                     if (!context.hostReviewedChild) return unavailable('credential_scope_denied');
                     const invoke = context.hostReviewedChild.invoke;
-                    const listed = await invoke({ action: 'workflow.trigger.list', role: TRIGGER_ROLE, input: { scope: 'account_inline' } });
+                    const address = { serverId: host.serverId, environmentId: edit.environmentId };
+                    const deploymentEnvironment = { ...address, projectSourceId: edit.projectSourceId };
+                    const listed = await invoke({ action: 'workflow.trigger.list', role: TRIGGER_ROLE,
+                        input: { deploymentPreviewEnrollment: address } });
                     if (!listed.ok) return refused(listed);
-                    const allSets = WorkflowTriggerListResultV1Schema.parse(listed.result).sets;
-                    const sets = allSets.filter(set =>
-                        set.context?.deploymentPreview?.serverId === host.serverId
-                        && set.context.deploymentPreview.environmentId === input.environmentId);
-                    if (!policy.enabled && sets.length === 0) return { status: 'disabled' };
+                    const sets = WorkflowTriggerListResultV1Schema.parse(listed.result).sets;
+                    const existing = sets.find(set => set.deploymentEnvironment?.previewRole === 'preview_admission');
+                    if (!policy.enabled && !existing) return { status: 'disabled' };
                     if (edit.controllerMachineId !== host.machineId) return unavailable('machine_unavailable');
                     return await withEvents(policy.repository.kind, async (events, lease): Promise<DeploymentPreviewEnrollmentV1> => {
                         const event = events[0];
@@ -234,7 +235,6 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                             && readManagedGithubRepositoryEventV1(trigger.eventRef) === 'pull_request'
                             ? readGithubRepositoryIdFromEventSourceV1(configured.sourceInstanceId) : undefined;
                         const managedWebhook = managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId };
-                        const existing = sets[0];
                         const current = existing?.triggers.find(item => item.kind === 'pluginEvent');
                         if (existing && !current) return unavailable();
                         const written = existing && current
@@ -243,7 +243,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                                 patch: { enabled: true, trigger, ...managedWebhook } }) })
                             : await invoke({ action: 'workflow.trigger.add', role: TRIGGER_ROLE, input: normalizeStrictJsonValue({
                                 project: { machineId: host.machineId, directory: '~' }, executionTarget: { kind: 'detached_run' },
-                                deploymentPreview: { serverId: host.serverId, environmentId: input.environmentId },
+                                deploymentEnvironment: { ...deploymentEnvironment, previewRole: 'preview_admission' },
                                 // Claim substitutes the current preview program. This released read-only
                                 // Action keeps the stored source parseable across development reloads.
                                 target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
@@ -282,19 +282,10 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                                 environmentId: eventField('environmentId'),
                                 deploymentId: eventField('deploymentId'),
                             } }] } };
-                            const statusSet = allSets.find(set => set.target?.kind === 'inline'
-                                && set.target.definition.blocks.length === 1
-                                && set.target.definition.blocks.some(block => {
-                                    if (block.kind !== 'action' || block.actionId !== statusActionId) return false;
-                                    const server = block.input.serverId;
-                                    const template = block.input.templateEnvironmentId;
-                                    return server?.kind === 'literal' && server.value === host.serverId
-                                        && template?.kind === 'literal' && template.value === input.environmentId;
-                                }));
-                            const statusTrigger = statusSet?.triggers.find(item => item.kind === 'pluginEvent'
-                                && item.eventRef.pluginId === receiptEvent.event.identity.pluginId
-                                && item.eventRef.localId === receiptEvent.event.identity.localId);
-                            if (statusSet && !statusTrigger) return unavailable();
+                            const statusSet = sets.find(set => set.deploymentEnvironment
+                                && set.deploymentEnvironment.previewRole === undefined
+                                && set.triggers.some(item => item.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(item)));
+                            const statusTrigger = statusSet?.triggers.find(item => item.kind === 'pluginEvent' && isDeploymentReceiptChangedEventV1(item));
                             const receiptTrigger = { kind: 'pluginEvent' as const, eventRef: receiptEvent.event.identity,
                                 sourceInstanceId: receiptConfigured.sourceInstanceId,
                                 sourceContractVersion: receiptConfigured.sourceContractVersion,
@@ -307,7 +298,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                                     patch: { enabled: true, target, trigger: receiptTrigger, actionApproval: 'automatic' } }) })
                                 : await invoke({ action: 'workflow.trigger.add', role: TRIGGER_ROLE, input: normalizeStrictJsonValue({
                                     project: { machineId: host.machineId, directory: '~' }, executionTarget: { kind: 'detached_run' },
-                                    target, actionApproval: 'automatic', trigger: { ...receiptTrigger, enabled: true } }) });
+                                    deploymentEnvironment, target, actionApproval: 'automatic', trigger: { ...receiptTrigger, enabled: true } }) });
                             if (!statusWritten.ok) return refused(statusWritten);
                         }
                         return { status: policy.enabled ? 'enrolled' : 'disabled' };

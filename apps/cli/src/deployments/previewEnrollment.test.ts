@@ -111,7 +111,12 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
     app.post<{ Body: { actionId: string; input: unknown } }>('/child', request => {
         const { actionId, input } = request.body;
         calls.push({ actionId, input });
-        if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: saved } };
+        if (actionId === 'workflow.trigger.list') {
+            const scope = readRecord(readRecord(input)?.deploymentPreviewEnrollment);
+            return { ok: true, result: { sets: saved.filter(set => scope
+                && set.deploymentEnvironment?.serverId === scope.serverId
+                && set.deploymentEnvironment?.environmentId === scope.environmentId) } };
+        }
         if (actionId === 'action.invoke' && readRecord(readRecord(input)?.action)?.pluginId === machineManifest.id) {
             const scope = readRecord(readRecord(input)?.input);
             return { ok: true, result: { v: 1, sourceInstanceId: 'preview-receipts', sourceContractVersion: 1,
@@ -130,8 +135,8 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
             saved.push(WorkflowTriggerSetV1Schema.parse({ automationId: saved.length === 0
                 ? '11111111-1111-4111-8111-111111111111' : '44444444-4444-4444-8444-444444444444',
                 revision: 1, enabled: true, health: 'available', project: authored.project, target: authored.target,
-                context: { workspace: { directory: authored.project.directory }, executionTarget: authored.executionTarget,
-                    deploymentPreview: authored.deploymentPreview }, triggers: [{ kind: 'pluginEvent', id: 'preview', revision: 0,
+                deploymentEnvironment: authored.deploymentEnvironment,
+                context: { workspace: { directory: authored.project.directory }, executionTarget: authored.executionTarget }, triggers: [{ kind: 'pluginEvent', id: 'preview', revision: 0,
                     enabled: true, createdAt: 1, updatedAt: 1, eventRef: authored.trigger.eventRef,
                     sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
                     observation: { kind: 'checkpointedPull', watcher: { pluginId: manifest.id, machineId: 'controller', materializationId: 'installed',
@@ -192,6 +197,7 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
                     id: request.automationId, name: request.name, description: null, enabled: request.enabled,
                     targetType: null, existingSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1,
                     templateVersion: 1, workflowDefinitionId: null, scopeSessionId: null, executionRecipe: request.executionRecipe,
+                    deploymentEnvironment: request.executionRecipe?.v === 2 ? request.executionRecipe.deploymentEnvironment : undefined,
                     assignments: request.assignments?.map(assignment => ({ ...assignment,
                         enabled: assignment.enabled ?? true, priority: assignment.priority ?? 0, updatedAt: 1 })),
                     triggers: [{ kind: 'pluginEvent', id: selected.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
@@ -321,12 +327,19 @@ it('enrolls from the saved template, reuses its exact trigger, and retains PR-cl
         expect(await f.save(true)).toMatchObject({ ok: true, previewEnrollment: { status: 'enrolled' } });
         expect(f.calls.filter(call => call.actionId === 'workflow.trigger.add')).toHaveLength(2);
         expect(f.saved).toHaveLength(2);
-        expect(f.saved[0]?.context).toMatchObject({ deploymentPreview: { serverId: 'home', environmentId: f.environment.environment.id } });
+        const reference = { serverId: 'home', environmentId: f.environment.environment.id,
+            projectSourceId: f.environment.environment.projectSourceId };
+        expect(f.calls.filter(call => call.actionId === 'workflow.trigger.add').map(call => call.input))
+            .toMatchObject([{ deploymentEnvironment: { ...reference, previewRole: 'preview_admission' } },
+                { deploymentEnvironment: reference }]);
+        expect(f.saved[0]?.context?.deploymentPreview).toBeUndefined();
+        expect(f.calls.find(call => call.actionId === 'workflow.trigger.list')?.input)
+            .toEqual({ deploymentPreviewEnrollment: { serverId: reference.serverId, environmentId: reference.environmentId } });
         const setup = f.calls.find(call => call.actionId === 'action.invoke');
         expect(setup?.input).toMatchObject({ input: { repository: 'owner/app',
             credentialRef: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'account' } } });
         f.saved.push(WorkflowTriggerSetV1Schema.parse({ ...f.saved[0], automationId: '33333333-3333-4333-8333-333333333333',
-            context: { ...f.saved[0]?.context, deploymentPreview: { serverId: 'home', environmentId: 'other-environment' } } }));
+            deploymentEnvironment: { ...reference, environmentId: 'other-environment', previewRole: 'preview_admission' } }));
         expect(await f.save(false)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
         expect(f.saved[0]?.enabled).toBe(true);
         expect(f.saved[1]?.enabled).toBe(true);
@@ -337,7 +350,8 @@ it.each([false, null])('detaches the managed hook, retains the terminal listener
     const f = await fixture();
     try {
         expect(await f.save(true)).toMatchObject({ ok: true, previewEnrollment: { status: 'enrolled' } });
-        const set = f.saved.find(candidate => candidate.context?.deploymentPreview?.environmentId === f.environment.environment.id);
+        const set = f.saved.find(candidate => candidate.deploymentEnvironment?.previewRole === 'preview_admission'
+            && candidate.deploymentEnvironment.environmentId === f.environment.environment.id);
         if (!set) throw new Error('Expected the enrolled Preview Workflow');
         f.calls.length = 0;
         expect(await f.save(disabled)).toMatchObject({ ok: true, previewEnrollment: { status: 'disabled' } });
@@ -479,7 +493,7 @@ it('preserves an unrelated multi-action Workflow while refreshing the exact stat
         const first = status.target.definition.blocks[0];
         if (!first) throw new Error('Expected the enrolled status Action');
         const unrelated = WorkflowTriggerSetV1Schema.parse({ ...status,
-            automationId: '55555555-5555-4555-8555-555555555555', target: { ...status.target,
+            automationId: '55555555-5555-4555-8555-555555555555', deploymentEnvironment: undefined, target: { ...status.target,
                 definition: { ...status.target.definition, blocks: [first, { ...first, id: 'custom-followup' }] } } });
         const retainedTarget = structuredClone(unrelated.target);
         f.saved.unshift(unrelated);

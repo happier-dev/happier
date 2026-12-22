@@ -240,7 +240,7 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
 
 /** The immutable Environment relationship is locked before the existing Automation publication locks. */
 export async function lockAutomationDeploymentEnvironmentInTx(tx: Tx,
-    input: Readonly<{ automationId?: string; deploymentEnvironment?: DeploymentEnvironmentRefV1 }>,
+    input: Readonly<{ automationId?: string; deploymentEnvironment?: Pick<DeploymentEnvironmentRefV1, 'environmentId'> }>,
 ): Promise<void> {
     const existing = input.automationId ? await tx.automation.findUnique({ where: { id: input.automationId },
         select: { deploymentEnvironmentId: true } }) : null;
@@ -309,6 +309,7 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     accountId: string;
     authentication?: DeploymentAuthentication;
     deploymentEnvironment?: DeploymentEnvironmentRefV1;
+    retainedPreviewEnvironment?: Omit<DeploymentEnvironmentRefV1, 'projectSourceId'>;
     existing?: Readonly<{ deploymentEnvironmentId?: string | null; deploymentPreviewRole?: string | null }>;
     /** Pure removal or pause uses the Automation owner's Account custody, without Source admission. */
     removal?: true;
@@ -318,7 +319,7 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     if (input.removal) return null;
     const existingId = input.existing?.deploymentEnvironmentId ?? null;
     const existingRole = input.existing?.deploymentPreviewRole ?? null;
-    const requested = input.deploymentEnvironment;
+    const requested = input.deploymentEnvironment ?? input.retainedPreviewEnvironment;
     if (input.existing && requested && requested.environmentId !== existingId) {
         throw new AutomationValidationError('An Automation Environment relationship cannot be changed');
     }
@@ -337,8 +338,8 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     }
     const loaded = await loadDeploymentEnvironmentInTx(tx, input.accountId, serverId, environmentId, input.authentication);
     if (!loaded.ok || loaded.row.deletedAt || !loaded.admission.canManage
-        || previewRole && loaded.row.purpose !== 'standard'
-        || requested && requested.projectSourceId !== loaded.row.projectSourceId) {
+        || (previewRole || input.retainedPreviewEnvironment) && loaded.row.purpose !== 'standard'
+        || input.deploymentEnvironment && input.deploymentEnvironment.projectSourceId !== loaded.row.projectSourceId) {
         throw new AutomationValidationError('Automation Environment management is unavailable');
     }
     return {

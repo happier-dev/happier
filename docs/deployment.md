@@ -1323,6 +1323,13 @@ the Project's repository through Settings → Previews → Connect GitHub. The
 editor uses the same eligible Connected Account inventory as Deploy on push.
 It uses a sole connection automatically and lets you choose among several.
 The reviewed update binds the exact chosen account to the watcher setup Action.
+The Home attaches the PR admission listener and the receipt watcher to the
+template Environment. Settings reads the attachment for the selected Environment.
+Turning previews off keeps the listeners for existing previews. Removing the
+template withdraws both through the Environment's Automation lifecycle. Retained
+inline enrollments acquire the same attachment when the Account opens their
+existing definitions. Their trigger identities, source checkpoints and private
+Workflow content remain intact.
 Account labels and references are available during setup. Credential material
 stays with the Connected Account owner. The review explains that a reachable Home
 also receives pull request events for the selected repository. The next reviewed

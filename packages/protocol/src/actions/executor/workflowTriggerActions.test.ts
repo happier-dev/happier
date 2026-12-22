@@ -2489,18 +2489,20 @@ describe('Account source watcher assignment', () => {
     } });
     expect(environmentReads).toBe(1);
     const reloaded = createAccountWorkflowTriggerActions(previewParams);
-    const listed = WorkflowTriggerListResultV1Schema.parse(await reloaded.list({ scope: 'account_inline' }));
-    const incumbent = listed.sets.find(set => set.context?.deploymentPreview?.serverId === deploymentPreview.serverId
-      && set.context.deploymentPreview.environmentId === deploymentPreview.environmentId);
-    expect(incumbent).toMatchObject({ automationId: saved.set.automationId, context: { deploymentPreview } });
+    const selector = { deploymentPreviewEnrollment: deploymentPreview };
+    const listed = WorkflowTriggerListResultV1Schema.parse(await reloaded.list(selector));
+    const incumbent = listed.sets[0];
+    const reference = { ...deploymentPreview, projectSourceId: 'preview-source', previewRole: 'preview_admission' };
+    expect(incumbent).toMatchObject({ automationId: saved.set.automationId, deploymentEnvironment: reference });
+    expect(incumbent?.context?.deploymentPreview).toBeUndefined();
     if (!incumbent) throw new Error('Preview enrollment must find its saved Environment');
     await reloaded.update({ automationId: incumbent.automationId, expectedRevision: incumbent.revision,
       triggerId: saved.triggerId, patch: { project: { ...project, directory: '/changed' } } });
     expect(f.rows.get(saved.set.automationId)?.executionRecipe).toMatchObject({ deploymentEnvironment: {
       ...deploymentPreview, projectSourceId: 'preview-source', previewRole: 'preview_admission',
     } });
-    expect(await createAccountWorkflowTriggerActions(previewParams).list({ scope: 'account_inline' }))
-      .toMatchObject({ sets: [{ automationId: incumbent.automationId, context: { deploymentPreview } }] });
+    expect(await createAccountWorkflowTriggerActions(previewParams).list(selector))
+      .toMatchObject({ sets: [{ automationId: incumbent.automationId, deploymentEnvironment: reference }] });
     expect(environmentReads).toBe(1);
     expect(f.rows.size).toBe(1);
   });

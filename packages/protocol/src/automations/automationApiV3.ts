@@ -13,7 +13,7 @@ import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResul
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
 import { AutomationActionTriggerDefinitionEnvelopeV1Schema } from './automationActionTriggerV1.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
-import { DeploymentEnvironmentRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
+import { DeploymentEnvironmentRefV1Schema, DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -542,12 +542,20 @@ export const AutomationDefinitionPatchRequestSchema = lazyZodSchema(() => z.stri
     triggerId: AutomationTriggerIdSchema, expectedRevision: AutomationTriggerRevisionSchema,
     triggerDefinitionEnvelope: AutomationStoredContentEnvelopeV1Schema,
   })).check(z.minLength(1))),
+  /** Attach an admitted retained preview registration without replacing its trigger or recipe content. */
+  retainedPreviewEnrollment: z.optional(z.extend(DeploymentPreviewTemplateRefV1Schema, {
+    kind: z.enum(['admission', 'receipt']), triggerId: AutomationTriggerIdSchema,
+    expectedRevision: AutomationTriggerRevisionSchema,
+  })),
   /** CAS recovery of an already-stored predecessor template; never a current recipe writer. */
   templateCiphertext: z.optional(z.string().check(z.minLength(1), z.maxLength(AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS))),
   assignments: z.optional(z.array(AutomationAssignmentInputSchema)),
 }).check(z.superRefine((value, context) => {
   if (value.sessionLifecycleMigrations !== undefined && Object.keys(value).some(key => key !== 'expectedTemplateVersion' && key !== 'sessionLifecycleMigrations')) {
     context.addIssue({ code: 'custom', path: ['sessionLifecycleMigrations'], message: 'Session selection repair cannot edit a definition' });
+  }
+  if (value.retainedPreviewEnrollment !== undefined && Object.keys(value).some(key => key !== 'expectedTemplateVersion' && key !== 'retainedPreviewEnrollment')) {
+    context.addIssue({ code: 'custom', path: ['retainedPreviewEnrollment'], message: 'A retained preview attachment cannot edit its definition' });
   }
   if ([value.executionRecipe, value.observationOnly, value.templateCiphertext].filter(item => item !== undefined).length > 1) {
     context.addIssue({ code: "custom", message: 'Choose a current recipe or retained template recovery, not both' });
@@ -934,6 +942,8 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   managedTargetUnindexed: z.optional(z.literal(true)),
   legacySessionLifecycleSelections: z.optional(z.literal(true)),
   healthCheckSources: z.optional(AutomationHealthCheckSourcesSelectionSchema),
+  deploymentPreviewEnrollment: z.optional(DeploymentPreviewTemplateRefV1Schema),
+  retainedPreviewEnrollments: z.optional(z.literal(true)),
 }).check(z.superRefine((value, context) => {
   if (value.automationIds !== undefined && Object.keys(value).some(key => !['automationIds', 'limit', 'cursor', 'details'].includes(key))) {
     context.addIssue({ code: 'custom', path: ['automationIds'], message: 'Automation ID selection cannot be combined with another definition selection' });
@@ -949,6 +959,11 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   }
   if (value.legacySessionLifecycleSelections !== undefined && Object.keys(value).some(key => key !== 'limit' && key !== 'cursor' && key !== 'details' && key !== 'legacySessionLifecycleSelections')) {
     context.addIssue({ code: 'custom', path: ['legacySessionLifecycleSelections'], message: 'Session selection repair requires its own inventory' });
+  }
+  const previewSelection = value.deploymentPreviewEnrollment !== undefined ? 'deploymentPreviewEnrollment'
+    : value.retainedPreviewEnrollments !== undefined ? 'retainedPreviewEnrollments' : null;
+  if (previewSelection && Object.keys(value).some(key => key !== previewSelection && key !== 'limit' && key !== 'cursor' && key !== 'details')) {
+    context.addIssue({ code: 'custom', path: [previewSelection], message: 'Choose one preview enrollment selection' });
   }
   const managedSelection = value.managedTarget !== undefined || value.managedTargetUnindexed !== undefined;
   if (value.healthCheckSources && (managedSelection || value.includeUnindexedManagedTargets !== undefined
@@ -989,6 +1004,14 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   }
 })));
 export type AutomationDefinitionListRequest = z.infer<typeof AutomationDefinitionListRequestSchema>;
+
+/** A list-safe signal to open retained Event definitions at Account startup. The attachment owner verifies each repair. */
+export function mayHaveRetainedPreviewEnrollmentV1(row: Pick<AutomationDefinitionListItem,
+  'deploymentEnvironment' | 'workflowDefinitionId' | 'scopeSessionId' | 'targetType' | 'triggers'>): boolean {
+  return row.deploymentEnvironment === undefined && row.workflowDefinitionId == null && row.scopeSessionId == null
+    && row.targetType === null && row.triggers.some(trigger => trigger.kind === 'pluginEvent'
+      && (trigger.observation.kind === 'checkpointedPull' || trigger.observation.kind === 'durablePush'));
+}
 
 /** Environment discovery exposes only the operands required for the saved watcher read. */
 export const AutomationSavedHealthWatchersRequestV1Schema = lazyZodSchema(() => z.strictObject({

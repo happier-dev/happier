@@ -181,6 +181,18 @@ export function isDeploymentReceiptEventSourceV1(source: Pick<AutomationPluginEv
     ref.pluginId === source.eventRef.pluginId && ref.localId === source.eventRef.localId);
 }
 
+/** Identify the receipt-change Event. Its source config selects ordinary or preview-child observation. */
+export function isDeploymentReceiptChangedEventV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
+  const ref = DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1;
+  return source.sourceContractVersion === 1 && source.eventRef.pluginId === ref.pluginId && source.eventRef.localId === ref.localId;
+}
+
+export function readDeploymentPreviewReceiptTemplateV1(sourceConfig: unknown) {
+  const source = DeploymentReceiptEventSourceConfigV1Schema.safeParse(sourceConfig);
+  return source.success && source.data.previewChildren === true && source.data.environmentId !== undefined
+    ? { serverId: source.data.serverId, environmentId: source.data.environmentId } : null;
+}
+
 export function isSuccessfulDeploymentReceiptEventV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
   const { succeeded } = DEPLOYMENT_RECEIPT_EVENT_REFS_V1;
   return source.sourceContractVersion === 1 && source.eventRef.pluginId === succeeded.pluginId
