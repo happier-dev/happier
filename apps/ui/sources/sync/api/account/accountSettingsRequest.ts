@@ -5,9 +5,11 @@ import {
     type AccountEncryptionMigrationScope,
     type AccountSettingsScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createServerFetchAtEndpoint, isIdempotentServerRead, type ServerFetch } from '@/sync/http/client';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { isCapturedActiveServerCredentialAdmitted } from '@/sync/runtime/orchestration/connectionManager';
 
 export type CapturedAccountSettingsRequest = AccountEncryptionMigrationScope & Readonly<{
@@ -19,6 +21,7 @@ export type CapturedAccountSettingsRequest = AccountEncryptionMigrationScope & R
         serverId: string;
         runtimeOrigin?: string | null;
         homeCarrier?: HomeCarrier;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
     }>;
     prepareCredentialAdoption(credentials: AuthCredentials): void;
     isCurrent(): boolean;
@@ -54,7 +57,9 @@ export async function captureAccountSettingsRequest(params: Readonly<{
     });
     params.signal?.addEventListener('abort', abort, { once: true });
     const homeCarrier = getActiveServerHomeCarrier();
-    const isCurrent = (): boolean => lifetime.isCurrent() && !abortController.signal.aborted;
+    const certificateEndpoint = getActiveServerCertificateEndpoint();
+    const isCurrent = (): boolean => lifetime.isCurrent() && !abortController.signal.aborted
+        && getActiveServerCertificateEndpoint() === certificateEndpoint;
     const dispose = (): void => {
         retirement.dispose();
         credentialMutation();
@@ -71,19 +76,20 @@ export async function captureAccountSettingsRequest(params: Readonly<{
         dispose();
         return null;
     }
-    const request: ServerFetch = async (path, init, options) => {
+    const transport = {
+        ...(activeServer.runtimeOrigin ? { runtimeOrigin: activeServer.runtimeOrigin } : {}),
+        ...(homeCarrier ? { homeCarrier } : {}),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
+    };
+    const target = { serverUrl: activeServer.serverUrl, serverId: params.settingsScope.serverId, ...transport };
+    const endpoint = { endpointUrl: target.serverUrl, serverId: target.serverId, credentials: endpointCredentials, ...transport };
+    const read = createServerFetchAtEndpoint({ ...endpoint, signal: abortController.signal, isCurrent });
+    const request = lendHttpConditionalTransportScope<ServerFetch>(async (path, init, options) => {
         if (!isCurrent()) throw new Error('Account Settings request scope changed');
         const readOnly = isIdempotentServerRead(init?.method ?? 'GET', path);
-        const capturedRequest = createServerFetchAtEndpoint({
-            endpointUrl: activeServer.serverUrl,
-            ...(activeServer.runtimeOrigin ? { runtimeOrigin: activeServer.runtimeOrigin } : {}),
-            ...(homeCarrier ? { homeCarrier } : {}),
-            credentials: endpointCredentials,
-            serverId: params.settingsScope.serverId,
-            ...(readOnly ? { signal: abortController.signal } : {}),
-        });
         // Retirement cancels reads, but an admitted write may already have committed.
         // Keep its acknowledgement observable on the original endpoint and bearer.
+        const capturedRequest = readOnly ? read : createServerFetchAtEndpoint(endpoint);
         const response = await capturedRequest(path, init, options);
         // A received mutation acknowledgement remains an external fact after
         // retirement. The one-shot writer parses it and keeps projection scoped;
@@ -92,18 +98,13 @@ export async function captureAccountSettingsRequest(params: Readonly<{
             throw new Error('Account Settings request scope changed');
         }
         return response;
-    };
+    }, read);
     return {
         scope: params.settingsScope,
         endpointUrl: activeServer.serverUrl,
         request,
         signal: abortController.signal,
-        target: {
-            serverUrl: activeServer.serverUrl,
-            serverId: params.settingsScope.serverId,
-            ...(activeServer.runtimeOrigin ? { runtimeOrigin: activeServer.runtimeOrigin } : {}),
-            ...(homeCarrier ? { homeCarrier } : {}),
-        },
+        target,
         prepareCredentialAdoption(credentials: AuthCredentials): void {
             adoptionCredentials = credentials;
         },

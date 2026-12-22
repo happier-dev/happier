@@ -1896,6 +1896,7 @@ function createUsageQueryAccountContext(credentials: AuthCredentials, accountLif
                 serverId: accountLifetime.scope.serverId, credentials,
                 isCurrent: accountLifetime.isCurrent,
                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
             })(path, init, options);
             if (!accountLifetime.isCurrent()) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
             return response;

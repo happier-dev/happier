@@ -146,6 +146,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             serverId: target.serverId, credentials,
             ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
             ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+            ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
         });
         cancelStagedArtifactUploads = async () => {
             await Promise.allSettled([
