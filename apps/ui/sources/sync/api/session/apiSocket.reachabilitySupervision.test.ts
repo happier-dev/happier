@@ -307,6 +307,12 @@ describe('apiSocket reachability supervision', () => {
             subscribeHomeAccountChange(() => { heard.failedRead += 1; }, { reconnect: { readNotCurrent: () => true } }),
             subscribeHomeAccountChange(() => { heard.currentRead += 1; }, { reconnect: { readNotCurrent: () => false } }),
         ];
+        // The features answer that failed before this connect must not be what the woken reader reuses.
+        const features = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const serverId = getActiveServerSnapshot().serverId;
+        features.primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'error', reason: 'home_unreachable' } });
+        expect(features.readKnownServerFeaturesSnapshot({ serverId })).toMatchObject({ status: 'error' });
 
         reachability.listener({ phase: 'connecting', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
             lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
@@ -316,6 +322,7 @@ describe('apiSocket reachability supervision', () => {
         await vi.waitFor(() => expect(fakeSocket.connected).toBe(true));
         expect(reconnectedSpy).not.toHaveBeenCalled();
         expect(heard).toEqual({ refresh: 0, failedRead: 1, currentRead: 0 });
+        expect(features.readKnownServerFeaturesSnapshot({ serverId })).toBeNull();
         for (const release of releases) release();
     });
 

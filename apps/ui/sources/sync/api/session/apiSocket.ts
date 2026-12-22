@@ -10,6 +10,7 @@ import { clearMachineRpcDirectRouteGrants } from '@/sync/domains/machines/peer/m
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
 import { notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { expireFailedServerFeaturesSnapshotForConnect } from '@/sync/api/capabilities/serverFeaturesClient';
 import { applyUiActionAutomationUpdateV1, reconnectUiActionAutomationsV1 } from '@/sync/ops/actions/actionAutomations';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { Socket } from 'socket.io-client';
@@ -2195,7 +2196,9 @@ class ApiSocket {
                 this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));
             } else if (accountScoped) {
                 // A baseline connect (cold open, or a Retry that re-initialized the socket) has nothing to
-                // catch up, but a read that failed before it has no other retry.
+                // catch up, but a read that failed before it has no other retry. It must not reuse the
+                // features answer that failed while the Home was unreachable.
+                expireFailedServerFeaturesSnapshotForConnect({ serverId: consumptionServerId });
                 publishHomeAccountChange(consumptionServerId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
             }
             this.hasConnectedOnce = true;

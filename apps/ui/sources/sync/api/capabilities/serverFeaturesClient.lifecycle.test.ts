@@ -26,8 +26,10 @@ import {
     useServerFeaturesSnapshotForServerId,
 } from '@/sync/domains/features/featureDecisionRuntime';
 import {
+    expireFailedServerFeaturesSnapshotForConnect,
     expireServerFeaturesSnapshotForReconnect,
     getCachedServerFeaturesSnapshot,
+    readKnownServerFeaturesSnapshot,
     getServerFeaturesSnapshot,
     resetServerFeaturesClientForTests,
     refreshAuthenticatedServerFeaturesSnapshot,
@@ -909,4 +911,23 @@ it('projects the exact canonical Services cache on the first reopen and Home-swi
     } finally {
         await hook.unmount();
     }
+});
+
+it('lets a Home connect end a features answer that failed while it was unreachable, and keeps a ready one (J07)', async () => {
+    const failed = await upsertAndActivateServer({ serverUrl: 'https://feature-connect-failed.example.test' });
+    // The cold open read failed: that answer stays fresh by its TTL, so a read woken by the connect would reuse it.
+    primeServerFeaturesSnapshot({ serverId: failed.id, snapshot: { status: 'error', reason: 'home_unreachable' } });
+    expect(readKnownServerFeaturesSnapshot({ serverId: failed.id })).toMatchObject({ status: 'error' });
+    expireFailedServerFeaturesSnapshotForConnect({ serverId: failed.id });
+    expect(readKnownServerFeaturesSnapshot({ serverId: failed.id })).toBeNull();
+
+    const ready = await upsertAndActivateServer({ serverUrl: 'https://feature-connect-ready.example.test' });
+    boundary.fetch.mockImplementation(async (input) => Response.json(new URL(String(input)).pathname.startsWith('/v1/features')
+        ? createRootLayoutFeaturesResponse() : { ok: true }));
+    const answer = await getServerFeaturesSnapshot({ serverId: ready.id });
+    expect(answer).toMatchObject({ status: 'ready' });
+    const reads = boundary.fetch.mock.calls.length;
+    expireFailedServerFeaturesSnapshotForConnect({ serverId: ready.id });
+    expect(readKnownServerFeaturesSnapshot({ serverId: ready.id })).toBe(answer);
+    expect(boundary.fetch.mock.calls.length).toBe(reads);
 });

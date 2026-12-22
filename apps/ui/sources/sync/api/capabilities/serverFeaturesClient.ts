@@ -1194,6 +1194,18 @@ export function expireServerFeaturesSnapshotForReconnect(params: { serverId: str
 }
 
 /**
+ * The Home's socket connected: an answer that failed while it was unreachable no longer stands, so
+ * the next read goes to the Home instead of reusing it for its TTL. A ready answer is untouched; a
+ * reconnect expires that through {@link expireServerFeaturesSnapshotForReconnect}.
+ */
+export function expireFailedServerFeaturesSnapshotForConnect(params: { serverId: string }): void {
+    const cacheKey = getCacheKey(params.serverId);
+    const entry = cache.get(cacheKey);
+    if (entry?.kind !== 'success' || entry.value.status !== 'error') return;
+    cache.setSuccess(cacheKey, entry.value, { nowMs: entry.updatedAt, ttlMs: 0 });
+}
+
+/**
  * A person's Retry of feature discovery: re-reads only an answer that is not ready (failed,
  * unsupported, transitional). A ready answer holds for the connection.
  */
