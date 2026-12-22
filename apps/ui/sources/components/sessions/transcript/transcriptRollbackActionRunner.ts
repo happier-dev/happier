@@ -52,7 +52,7 @@ function isApprovalRequestCreated(value: unknown): boolean {
     return asRecord(value)?.kind === 'approval_request_created';
 }
 
-function readCheckpointRollbackFailure(value: unknown): string | null {
+function readCheckpointRollbackFailure(value: unknown): Readonly<{ status: string; message: string }> | null {
     const record = asRecord(value);
     const status = record?.status;
     if (status !== 'conflict' && status !== 'aborted' && status !== 'unavailable') return null;
@@ -60,7 +60,7 @@ function readCheckpointRollbackFailure(value: unknown): string | null {
     const message = Array.isArray(diagnostics)
         ? diagnostics.find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
         : undefined;
-    return message ?? t('errors.unknownError');
+    return { status, message: message ?? t('errors.unknownError') };
 }
 
 function toCodeOnlyCheckpointRollbackMode(mode: string): 'code_only_with_stash' | 'code_only_without_stash' | null {
@@ -157,7 +157,7 @@ export async function runTranscriptRewind(
         });
         const failure = result.ok !== true ? null : readCheckpointRollbackFailure(result.result);
         const codeOutcome: TranscriptRewindOutcome = result.ok !== true ? { kind: 'failed', failure: result }
-            : failure ? (rewindsConversation ? { kind: 'partial', message: failure } : { kind: 'refused', message: failure })
+            : failure ? (rewindsConversation ? { kind: 'partial', filesFailureCode: failure.status } : { kind: 'refused', message: failure.message })
                 : { kind: 'done' };
         if (!rewindsConversation) return codeOutcome;
         // The conversation already went back: a code failure leaves it there and says the files did not follow.

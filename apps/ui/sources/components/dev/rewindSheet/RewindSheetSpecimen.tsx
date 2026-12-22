@@ -30,6 +30,8 @@ const MODES: Readonly<
 
 // What the daemon reports when the rewind ran but its range was not recorded: a code, never a message.
 const NOT_RECORDED = { code: 'session_rollback_range_not_recorded' } as const;
+// What OpenCode reports when it kept no file snapshot for the turn: a typed code, never prose.
+const OPENCODE_NO_SNAPSHOT = { scope: 'workspace', code: 'opencode_rollback_snapshot_unavailable' } as const;
 
 /** What pressing the primary returns in each state; `inflight` never settles. */
 function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
@@ -42,10 +44,7 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
         message: 'The exact provider rewind point is unavailable.',
       });
     case 'partial':
-      return Promise.resolve({
-        kind: 'partial',
-        message: 'OpenCode kept no file snapshot for that turn.',
-      });
+      return Promise.resolve({ kind: 'partial', workspaceFailure: OPENCODE_NO_SNAPSHOT });
     case 'unrecorded':
     case 'unrecorded-files-restored':
       return Promise.resolve({
@@ -57,7 +56,7 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
       return Promise.resolve({
         kind: 'partial',
         rangePublicationFailure: NOT_RECORDED,
-        message: 'OpenCode kept no file snapshot for that turn.',
+        workspaceFailure: OPENCODE_NO_SNAPSHOT,
       });
     case 'unreachable':
       return Promise.resolve({

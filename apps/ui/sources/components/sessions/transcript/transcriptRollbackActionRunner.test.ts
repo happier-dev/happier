@@ -301,8 +301,9 @@ describe('executeTranscriptRollbackAction', () => {
     });
     if (seen.outcome?.kind !== 'partial') throw new Error('expected a partial rewind');
     const { presentUnsettledTranscriptRewind } = await import('./transcriptRewindOutcome');
+    // The owner's prose is never the reason: it is not localized. Its typed code stays in Technical details.
     expect(presentUnsettledTranscriptRewind(seen.outcome)).toEqual([
-      expect.objectContaining({ reason: 'OpenCode kept no snapshot for that turn.' }),
+      expect.objectContaining({ reason: 'session.rollback.rewind.partialFallback', code: 'snapshot_missing' }),
     ]);
   });
 
@@ -581,9 +582,10 @@ describe('executeTranscriptRollbackAction', () => {
       expect.objectContaining({ codeMode: 'code_only_without_stash' }),
       UI,
     );
+    // The checkpoint's status is the typed fact; its English diagnostic is not the person's reason.
     expect(seen.outcome).toEqual({
       kind: 'partial',
-      message: 'reverse patch did not apply cleanly',
+      filesFailureCode: 'conflict',
     });
   });
 });

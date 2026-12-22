@@ -7,9 +7,10 @@ import { t } from '@/text';
 
 /** The conversation went back, but something beside it did not settle. */
 export type PartialTranscriptRewind =
-    /** The native workspace did not go back, for the provider's reason. */
+    /** The native workspace did not go back, for the provider's typed reason. */
     | Readonly<{ kind: 'partial'; workspaceFailure: CheckpointFailedScopeV1; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
-    | Readonly<{ kind: 'partial'; message: string; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
+    /** The Git checkpoint did not put the files back; `filesFailureCode` is its status. */
+    | Readonly<{ kind: 'partial'; filesFailureCode: string; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     | Readonly<{ kind: 'partial'; failure: ActionExecuteFailure; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     /** Only the transcript record is missing; `filesRestored` says whether the files went back too. */
     | Readonly<{ kind: 'partial'; rangePublicationFailure: SessionRollbackRangePublicationFailure; filesRestored: boolean }>;
@@ -31,15 +32,15 @@ export type TranscriptRewindNotice = Readonly<{
 
 function presentFilesNotRestored(outcome: PartialTranscriptRewind): TranscriptRewindNotice | null {
     if ('filesRestored' in outcome) return null;
-    const workspaceFailure = 'workspaceFailure' in outcome ? outcome.workspaceFailure : null;
-    const message = 'message' in outcome ? outcome.message : workspaceFailure?.message;
+    // An owner's own prose (an Agent's or the checkpoint's) is not localized: the reason is ours, its code stays.
     return {
         id: 'files',
         title: t('session.rollback.rewind.partialTitle'),
         reason: 'failure' in outcome
             ? presentActionExecutionFailure(outcome.failure).reason
-            : message ?? t('session.rollback.rewind.partialFallback'),
-        code: 'failure' in outcome ? outcome.failure.errorCode : workspaceFailure?.code ?? null,
+            : t('session.rollback.rewind.partialFallback'),
+        code: 'failure' in outcome ? outcome.failure.errorCode
+            : 'workspaceFailure' in outcome ? outcome.workspaceFailure.code : outcome.filesFailureCode,
     };
 }
 
