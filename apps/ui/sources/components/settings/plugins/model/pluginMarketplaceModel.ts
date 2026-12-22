@@ -308,6 +308,14 @@ export function resolvePluginChipPageNotice(
 }
 
 /**
+ * Whether a plugin page shows its Machine chip. With no Machine in the Home the chip has nothing to open and would ask
+ * for a choice that cannot be made, so it is left out and the page's notice leads to adding one.
+ */
+export function pluginPageShowsMachineChip(notice: PluginReadOnlySnapshotNoticeState | null): boolean {
+    return readPluginNoTargetNeed(notice)?.kind !== 'noMachine';
+}
+
+/**
  * UI-local decision projection over the protocol-owned serialized review.
  *
  * The wire schema for the review facts themselves is

@@ -43,6 +43,7 @@ import {
 import { buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
+    pluginPageShowsMachineChip,
     projectInstalledPluginLifecycleCapabilities,
     resolveInstalledPluginEnablementToggle,
     resolvePluginSettingsTitle,
@@ -142,7 +143,7 @@ function PluginDetailCurrentContent(props: Readonly<{
               * lifecycle operations are ADMINISTERED on the machine named here.
               * Beside the Plugins page the page's own chip names that machine.
               */}
-            {props.presentation === 'page' ? (
+            {props.presentation === 'page' && pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                 <MachineAdministrationContextBar
                     label={t('settingsPlugins.administrationMachineTitle')}
                     selection={state.administrationTargetSelection}
@@ -364,13 +365,13 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     if (!installed && !projection && !accountRecoveryPluginId) {
         if (state.readOnlySnapshotNotice && state.readOnlySnapshotNotice.reason !== 'refreshing') return (
             <ItemList style={{ paddingTop: 0 }}>
-                {/* The page still names its plugin, and the chip that answers "which Machine" stays on it. */}
+                {/* The page still names its plugin, and the chip that answers "which Machine" stays on it while there is one to choose. */}
                 {props.presentation === 'page' ? <>
-                    <MachineAdministrationContextBar
+                    {pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? <MachineAdministrationContextBar
                         label={t('settingsPlugins.administrationMachineTitle')}
                         selection={state.administrationTargetSelection}
                         testIDPrefix="settings.plugins.detail.administration.target"
-                    />
+                    /> : null}
                     <PluginDetailRecoveryHeader pluginId={props.pluginId} title={headerTitle}
                         unavailable={state.readOnlySnapshotNotice.reason !== 'noTarget'} />
                 </> : null}
@@ -407,7 +408,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
          */
         return (
             <ItemList style={{ paddingTop: 0 }}>
-                {props.presentation === 'page' ? (
+                {props.presentation === 'page' && pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                     <MachineAdministrationContextBar
                         label={t('settingsPlugins.administrationMachineTitle')}
                         selection={state.administrationTargetSelection}

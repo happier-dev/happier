@@ -19,7 +19,7 @@ import { resolveDevelopmentStartUnavailableReason } from './developmentStartAvai
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
 import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
-import { readPluginNoTargetNeed, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
+import { pluginPageShowsMachineChip, readPluginNoTargetNeed, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
 import {
     createPluginScaffoldUiModeOptions,
     DEFAULT_PLUGIN_SCAFFOLD_UI_MODE,
@@ -221,7 +221,7 @@ export const PluginDevelopmentScreen = React.memo(function PluginDevelopmentScre
         <ItemList style={{ paddingTop: 0 }} keyboardShouldPersistTaps="handled">
             <SettingsPageHeader
                 description={t('settingsPlugins.developerDevelopmentSubtitle')}
-                actions={(
+                actions={pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                     /* Every action below builds and runs code on exactly this target. */
                     <MachineAdministrationTargetSelector
                         selection={state.administrationTargetSelection}
@@ -229,7 +229,7 @@ export const PluginDevelopmentScreen = React.memo(function PluginDevelopmentScre
                         groupTitle={t('settingsPlugins.administrationMachineTitle')}
                         presentation="chip"
                     />
-                )}
+                ) : undefined}
             />
             {/* No machine chosen is not a disconnect: the chip above asks for one, unless the Home has none to choose. */}
             {pageNotice ? (

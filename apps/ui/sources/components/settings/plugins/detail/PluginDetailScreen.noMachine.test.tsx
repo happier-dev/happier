@@ -12,22 +12,37 @@ afterEach(standardCleanup);
 
 const { PluginDetailView } = await import('./PluginDetailScreen');
 
+function unselectedState(need: Readonly<{ kind: 'choose' | 'noMachine' }>): PluginSettingsScreenState {
+    const unselected = {
+        installedPluginById: new Map(),
+        installedPlugins: [],
+        pluginProjectionById: {},
+        readOnlySnapshotNotice: { reason: 'noTarget', need },
+        pluginTruthSettled: true,
+        refreshPluginTruth: vi.fn(async () => {}),
+        administrationTargetSelection: createMachineAdministrationTargetSelectionFixture({
+            machines: need.kind === 'choose' ? [{ machineId: 'studio', displayName: 'Studio' }] : [], selectedMachineId: null,
+        }),
+    } satisfies Pick<PluginSettingsScreenState, 'installedPluginById' | 'installedPlugins' | 'pluginProjectionById'
+        | 'readOnlySnapshotNotice' | 'pluginTruthSettled' | 'refreshPluginTruth' | 'administrationTargetSelection'>;
+    // Boundary fixture: this no-target arm reads only the typed fields above.
+    return unselected as unknown as PluginSettingsScreenState;
+}
+
 describe('plugin detail with no Machine chosen', () => {
+    it('leaves out the Machine chip when the Home has no Machine to choose', async () => {
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page" pageNoticeActive={false}>
+                <PluginDetailView pluginId="happier.channels" state={unselectedState({ kind: 'noMachine' })} presentation="page" />
+            </ListPresentationProvider>,
+        );
+        expect(screen.findByTestId('settings.plugins.detail.happier.channels.recoveryHeader')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.detail.readOnlySnapshot')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.detail.administration.target.chip')).toBeNull();
+    });
+
     it('keeps the plugin named and the Machine choice on the page that asks for it', async () => {
-        const unselected = {
-            installedPluginById: new Map(),
-            installedPlugins: [],
-            pluginProjectionById: {},
-            readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'choose' } },
-            pluginTruthSettled: true,
-            refreshPluginTruth: vi.fn(async () => {}),
-            administrationTargetSelection: createMachineAdministrationTargetSelectionFixture({
-                machines: [{ machineId: 'studio', displayName: 'Studio' }], selectedMachineId: null,
-            }),
-        } satisfies Pick<PluginSettingsScreenState, 'installedPluginById' | 'installedPlugins' | 'pluginProjectionById'
-            | 'readOnlySnapshotNotice' | 'pluginTruthSettled' | 'refreshPluginTruth' | 'administrationTargetSelection'>;
-        // Boundary fixture: this no-target arm reads only the typed fields above.
-        const state = unselected as unknown as PluginSettingsScreenState;
+        const state = unselectedState({ kind: 'choose' });
         const screen = await renderScreen(
             <ListPresentationProvider value="page" pageNoticeActive={false}>
                 <PluginDetailView pluginId="happier.channels" state={state} presentation="page" />

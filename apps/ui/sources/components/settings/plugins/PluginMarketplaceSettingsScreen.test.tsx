@@ -3320,6 +3320,7 @@ describe('plugin pages with no Machine chosen', () => {
         ['development', 'settings.plugins.development.readOnlySnapshot', 'settings.plugins.management.development.noTarget',
             'settings.plugins.management.development.action.create'],
     ] as const)('%s leads to adding a Machine only when the Home has none to choose', async (page, noticeID, chooseID, anchorID) => {
+        const chipID = `settings.plugins.${page}.target.chip`;
         machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
         const render = () => renderInAppPanes(React.createElement(page === 'diagnostics' ? PluginDiagnosticsScreen : PluginDevelopmentScreen));
 
@@ -3328,8 +3329,9 @@ describe('plugin pages with no Machine chosen', () => {
         await act(async () => { await flushAsync(); await flushAsync(); });
         await waitForHomeGovernance(() => expect(empty.findRow(anchorID)).toBeTruthy());
         expect(empty.findRow(noticeID)?.props.action?.onPress).toBeTypeOf('function');
-        // The empty chooser is not asked to choose: the notice names the need once.
+        // The empty chooser is not asked to choose: the notice names the need once, and no chip offers a choice it can't open.
         expect(empty.findRow(chooseID)).toBeFalsy();
+        expect(empty.findByTestId(chipID)).toBeNull();
         await act(async () => { empty.findRow(noticeID)?.props.action.onPress(); });
         expect(routerPushSpy).toHaveBeenCalledWith('/settings/machines/add');
         await empty.unmount();
@@ -3339,6 +3341,7 @@ describe('plugin pages with no Machine chosen', () => {
         await act(async () => { await flushAsync(); await flushAsync(); });
         await waitForHomeGovernance(() => expect(loading.findRow(anchorID)).toBeTruthy());
         expect(loading.findRow(noticeID)?.props.action ?? null).toBeNull();
+        expect(loading.findByTestId(chipID)).not.toBeNull();
         await loading.unmount();
         releaseMachineList();
 
@@ -3347,6 +3350,7 @@ describe('plugin pages with no Machine chosen', () => {
         await act(async () => { await flushAsync(); await flushAsync(); });
         await waitForHomeGovernance(() => expect(choosable.findRow(chooseID)).toBeTruthy());
         expect(choosable.findRow(noticeID)).toBeFalsy();
+        expect(choosable.findByTestId(chipID)).not.toBeNull();
         await choosable.unmount();
     });
 });

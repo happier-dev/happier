@@ -12,7 +12,7 @@ import { PluginAccountDataEraseRecoverySection } from '../PluginAccountDataErase
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
 import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
-import { readPluginNoTargetNeed, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
+import { pluginPageShowsMachineChip, readPluginNoTargetNeed, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 
 /**
@@ -33,7 +33,7 @@ export const PluginDiagnosticsScreen = React.memo(function PluginDiagnosticsScre
         <ItemList style={{ paddingTop: 0 }}>
             <SettingsPageHeader
                 description={t('settingsPlugins.developerDiagnosticsSubtitle')}
-                actions={(
+                actions={pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                     /* Diagnostics are a property of one machine, so it is named first. */
                     <MachineAdministrationTargetSelector
                         selection={state.administrationTargetSelection}
@@ -41,7 +41,7 @@ export const PluginDiagnosticsScreen = React.memo(function PluginDiagnosticsScre
                         groupTitle={t('settingsPlugins.administrationMachineTitle')}
                         presentation="chip"
                     />
-                )}
+                ) : undefined}
             />
             {notice ? (
                 <PluginReadOnlySnapshotNotice

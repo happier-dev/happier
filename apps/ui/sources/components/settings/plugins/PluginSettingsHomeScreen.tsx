@@ -61,6 +61,7 @@ import {
     createPluginSettingsViews,
     filterInstalledPlugins,
     installedPluginFilterStatus,
+    pluginPageShowsMachineChip,
     type InstalledPluginStatusFilter,
     type PluginSettingsViewId,
 } from './model/pluginMarketplaceModel';
@@ -161,7 +162,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const targetSelection = state.administrationTargetSelection;
     const targetNeed = readMachineAdministrationTargetNeed(targetSelection).kind;
     const noTarget = targetNeed !== 'selected';
-    const needsMachine = activeView === 'installed' && targetNeed === 'noMachine';
+    const needsMachine = activeView === 'installed' && !pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
 
     // `?view=browse` (the listing page's breadcrumb, a deep link, the Plugins column) opens the Browse
     // view, and `?view=installed` (the Plugins column) the Installed one.
