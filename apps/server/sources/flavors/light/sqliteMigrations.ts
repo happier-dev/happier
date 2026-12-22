@@ -427,15 +427,18 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
     busyTimeoutMs: resolveSqliteMigrationBusyTimeoutMs(databaseUrl),
   });
   try {
-    if (RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.some(({ name }) => existsSync(join(migrationsDir, name)))) {
+    const irreversibleMigrations = RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.filter(({ name }) => existsSync(join(migrationsDir, name)));
+    if (irreversibleMigrations.length > 0) {
       // Admission describes the database before the entire staged deployment.
       // Bootstrap has no prior runtime/data to restore; legacy schemas without
       // a ledger are still existing databases and must remain protected.
       const tables = await executor.queryTableNames();
-      const hasAppliedMigrations = tables.has('_prisma_migrations')
-        && (await executor.queryAppliedMigrations()).length > 0;
+      const appliedMigrations = mapAppliedMigrations(tables.has('_prisma_migrations')
+        ? await executor.queryAppliedMigrations()
+        : []);
+      const hasPendingIrreversibleMigration = irreversibleMigrations.some(({ name }) => !appliedMigrations.has(name));
       const hasExistingSchema = [...tables].some((name) => name !== '_prisma_migrations' && !name.startsWith('sqlite_'));
-      if (hasAppliedMigrations || hasExistingSchema) {
+      if (hasPendingIrreversibleMigration && (appliedMigrations.size > 0 || hasExistingSchema)) {
         assertForwardRecoveryCapableUpdater(params.env);
       }
     }

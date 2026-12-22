@@ -1545,12 +1545,13 @@ this Account authentication boundary, and no client update floor follows.
 The managed installer shares the existing irreversible-migration admission and
 rollback path for both boundaries. In current development source, SQLite
 migration admission inspects the existing schema and finished migration ledger
-before migration writes. A fresh database (including an empty ledger with no
-application tables) needs no updater handoff; an existing database, including a
-legacy schema without a ledger, still requires the managed installer's forward
-recovery capability. Stack server startup does not supply that contract: migrate
-existing data through the updated managed Personal Home installer with all other
-server processes stopped. Shared-DB QA consumers set
+before migration writes. The managed installer's forward-recovery capability is
+required when an irreversible migration is pending on an existing database,
+including a legacy schema without a ledger. A fresh database can bootstrap
+directly. A completed irreversible migration remains subject to checksum
+verification during deployment. Stack server startup lacks the updater's
+recovery contract. Migrate existing data through the updated managed Personal
+Home installer with all other server processes stopped. Shared-DB QA consumers set
 `HAPPIER_SQLITE_AUTO_MIGRATE=0` and `HAPPIER_STACK_MIGRATE_MODE=skip` after the
 database owner has migrated it. Do not manually declare
 `HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY` to bypass admission.

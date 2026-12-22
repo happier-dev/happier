@@ -369,7 +369,7 @@ describe('light sqlite migrations (unit)', () => {
     expect(state.applied.size).toBe(0);
   });
 
-  it('admits an existing database with the genuine updater capability', async () => {
+  it('starts an existing database after the capable updater has recorded the irreversible migration', async () => {
     vi.stubGlobal('Bun', {});
     const dir = await mkdtemp(join(tmpdir(), 'happier-sqlite-capable-admission-'));
     const boundary = '20260905220000_add_team_home_governance';
@@ -380,16 +380,22 @@ describe('light sqlite migrations (unit)', () => {
     state.tables.add('_prisma_migrations');
     state.applied.set('20260101000000_existing', 'existing-checksum');
 
+    const startupEnv = {
+      DATABASE_URL: `file:${dbPath}`,
+      HAPPIER_SQLITE_MIGRATIONS_DIR: dir,
+      HAPPIER_SQLITE_AUTO_MIGRATE: '1',
+    };
+    await expect(applySqliteMigrationsFromEnvironment({ env: startupEnv, dataDir: dir }))
+      .rejects.toThrow(/forward-recovery-capable updater/u);
     await expect(applySqliteMigrationsFromEnvironment({
-      env: {
-        DATABASE_URL: `file:${dbPath}`,
-        HAPPIER_SQLITE_MIGRATIONS_DIR: dir,
-        HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1',
-      },
+      env: { ...startupEnv, HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1' },
       dataDir: dir,
     })).resolves.toMatchObject({ applied: [boundary] });
     expect(state.tables.has('Widget')).toBe(true);
     expect(state.applied.get('20260101000000_existing')).toBe('existing-checksum');
+
+    await expect(applySqliteMigrationsIfNeeded({ env: startupEnv, dataDir: dir })).resolves.toMatchObject({ applied: [] });
+    expect(state.tables.has('Widget')).toBe(true);
   });
 
   it('applySqliteMigrationsIfNeeded rejects checksum drift for already-applied migrations', async () => {
