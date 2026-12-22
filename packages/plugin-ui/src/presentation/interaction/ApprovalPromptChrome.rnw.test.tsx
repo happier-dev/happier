@@ -1,4 +1,4 @@
-import { View } from 'react-native';
+import { TextInput, View } from 'react-native';
 import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
@@ -236,6 +236,37 @@ describe('HappierApprovalPromptChrome', () => {
       expect(card.style.maxHeight).toBe('');
       expect(mounted.container.querySelector('[data-testid="card-facts"]')).toBeNull();
     } finally { mounted.unmount(); }
+  });
+
+  it('reveals a focused input again when the keyboard shrinks the facts window', async () => {
+    const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" maxHeight={220}
+      footer={<View testID="decision" />} renderFactsEdgeFade={() => null}>
+      <View style={{ height: 180 }} /><TextInput testID="field" />
+    </HappierApprovalPromptChrome>);
+    try {
+      const scroller = view.container.querySelector<HTMLElement & { __reactLayoutHandler?: (event: unknown) => void }>('[data-testid="card-facts"]')!;
+      const field = view.container.querySelector<HTMLInputElement>('[data-testid="field"]')!;
+      const scrolls: Array<number | undefined> = [];
+      scroller.scroll = (options?: ScrollToOptions) => { scrolls.push(options?.top); };
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 390, 120);
+      field.getBoundingClientRect = () => new DOMRect(0, 180, 300, 64);
+      const measure = (node: typeof scroller, height: number) => node.__reactLayoutHandler?.({
+        nativeEvent: { layout: { x: 0, y: 0, width: 390, height } },
+      });
+      const content = scroller.firstElementChild as typeof scroller;
+      const card = view.container.querySelector<HTMLElement>('[data-testid="card"]')!;
+      Object.defineProperty(scroller, 'scrollHeight', { value: 300, configurable: true });
+      await act(async () => {
+        measure(content, 300);
+        measure(scroller, 120);
+        field.focus();
+      });
+      expect(scrolls.at(-1)).toBe(136);
+      await act(async () => { measure(scroller, 88); });
+      expect(scrolls.at(-1)).toBe(168);
+      expect(document.activeElement).toBe(field);
+      expect(card.style.minHeight).toBe('88px');
+    } finally { view.unmount(); }
   });
 
   it('brings an opened Technical details body into view instead of leaving it under the decision', async () => {

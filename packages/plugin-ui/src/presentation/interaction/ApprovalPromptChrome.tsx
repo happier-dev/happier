@@ -1,5 +1,5 @@
 import { Children, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, TextInput, View, type ViewProps } from 'react-native';
 
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchTargetSize } from '../../environment/interactiveTarget.js';
@@ -108,6 +108,8 @@ const renderDefaultText: HappierApprovalPromptTextRender = (input) => (
   <HappierText style={input.style} numberOfLines={input.numberOfLines}>{input.text}</HappierText>
 );
 
+type FocusedFact = HTMLElement | NonNullable<ReturnType<typeof TextInput.State.currentlyFocusedInput>>;
+
 /** One decision-request anatomy. Facts, consent and the decision lifecycle belong to the caller. */
 export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromeProps) {
   const renderText = props.renderText ?? renderDefaultText;
@@ -135,6 +137,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // against are read when it asks, so they live in refs rather than re-rendering the card on every scroll.
   const factsScrollRef = useRef<ScrollView>(null);
   const factsWindow = useRef({ viewport: 0, content: 0, offset: 0 });
+  const focusedFact = useRef<FocusedFact | null>(null);
+  const [focusedFactHeight, setFocusedFactHeight] = useState(0);
   const publishedFactsEdges = useRef(NO_FACTS_EDGES);
   const renderFade = props.renderFactsEdgeFade;
   const updateFactsEdges = useCallback(() => {
@@ -149,15 +153,51 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // out the first and last lines at rest). A revealed body rests clear of it.
   const fadeDepth = inset;
   const revealClearance = renderFade ? fadeDepth : 0;
+  const revealFactsPosition = useCallback((top: number, height: number, offset = factsWindow.current.offset) => {
+    const next = resolveHappierFactsRevealOffset({ top, height, viewport: factsWindow.current.viewport, offset, clearance: revealClearance });
+    if (next !== null) factsScrollRef.current?.scrollTo({ y: next, animated: true });
+  }, [revealClearance]);
   const revealFact = useCallback((target: HappierFactsRevealTarget | null) => {
     const scroll = factsScrollRef.current;
-    const content = scroll?.getInnerViewNode?.();
-    if (!scroll || !content || !target?.measureLayout) return;
-    target.measureLayout(content, (_x, top, _width, height) => {
-      const next = resolveHappierFactsRevealOffset({ top, height, ...factsWindow.current, clearance: revealClearance });
-      if (next !== null) scroll.scrollTo({ y: next, animated: true });
+    const content = scroll?.getInnerViewRef?.() ?? scroll?.getInnerViewNode?.();
+    if (content) target?.measureLayout?.(content, (_x, top, _width, height) => revealFactsPosition(top, height), () => {});
+  }, [revealFactsPosition]);
+  const revealFocusedFact = useCallback(() => {
+    const target = focusedFact.current;
+    const scroll = factsScrollRef.current;
+    if (!target || !scroll) return;
+    if (Platform.OS === 'web') {
+      const scroller = scroll.getNativeScrollRef?.();
+      if (!(target instanceof HTMLElement) || !(scroller instanceof HTMLElement) || target.ownerDocument.activeElement !== target) return;
+      const field = target.getBoundingClientRect();
+      setFocusedFactHeight(field.height);
+      revealFactsPosition(field.top - scroller.getBoundingClientRect().top + scroller.scrollTop, field.height, scroller.scrollTop);
+      return;
+    }
+    const focused = TextInput.State.currentlyFocusedInput();
+    const content = scroll.getInnerViewRef();
+    if (target !== focused || !content) return;
+    focused.measureLayout(content, (_x, top, _width, height) => {
+      if (focusedFact.current !== focused) return;
+      setFocusedFactHeight(height);
+      revealFactsPosition(top, height);
     }, () => {});
-  }, [revealClearance]);
+  }, [revealFactsPosition]);
+  const onFactFocus = useCallback<NonNullable<ViewProps['onFocus']>>((event) => {
+    const target: unknown = event.target;
+    if (Platform.OS === 'web') {
+      if (!(target instanceof HTMLElement) || !target.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]')) return;
+      focusedFact.current = target;
+    } else {
+      focusedFact.current = TextInput.State.currentlyFocusedInput();
+    }
+    revealFocusedFact();
+  }, [revealFocusedFact]);
+  const onFactBlur = useCallback<NonNullable<ViewProps['onBlur']>>((event) => {
+    if (Platform.OS === 'web' && focusedFact.current !== event.target) return;
+    focusedFact.current = null;
+    setFocusedFactHeight(0);
+  }, []);
   // Only real facts count as hidden; a few pixels of the body's own bottom inset do not.
   const factsClipped = pinned && factsContent - factsViewport > step;
   // With a fade the hidden facts say so themselves; the hairline marks the cut only when there is none.
@@ -175,8 +215,10 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   const reportFirstFact = useCallback((bottomPx: number) => setFirstFactBottom((current) => current === bottomPx ? current : bottomPx), []);
   // Custom facts have no reported first row. Keep a window that can scroll to one usable control.
   const targetHeight = useHappierTouchTargetSize() ?? HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
+  // The focused control can use the minimum window even when both edge fades are present.
+  const focusWindow = focusedFactHeight > 0 ? focusedFactHeight + revealClearance * 2 : 0;
   const minimumFactsHeight = factsContent > 0
-    ? Math.min(factsContent, firstFactBottom || targetHeight)
+    ? Math.min(factsContent, Math.max(firstFactBottom || targetHeight, focusWindow))
     : firstFactBottom;
   const boundedMinHeight = headHeight + minimumFactsHeight + decisionHeight;
   const onMeasure = props.onMeasure;
@@ -219,9 +261,9 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
         {props.headerAccessory}
       </View>
       {!hasBody ? null : pinned ? (
-        <View style={{ flexShrink: 1, minHeight: 0 }}>
+        <View style={{ flexShrink: 1, minHeight: 0 }} onFocus={onFactFocus} onBlur={onFactBlur}>
           <ScrollView testID={props.testID ? `${props.testID}-facts` : undefined} style={{ flexShrink: 1, minHeight: 0 }}
-            contentContainerStyle={bodyStyle} nestedScrollEnabled
+            contentContainerStyle={bodyStyle} nestedScrollEnabled keyboardShouldPersistTaps="handled"
             // Facts that fit draw no track: a few pixels of inset past the bound are not hidden facts.
             showsVerticalScrollIndicator={factsClipped}
             scrollEventThrottle={renderFade ? 16 : undefined}
@@ -234,6 +276,7 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
               factsWindow.current.viewport = event.nativeEvent.layout.height;
               setFactsViewport(event.nativeEvent.layout.height);
               if (renderFade) updateFactsEdges();
+              revealFocusedFact();
             }}
             onContentSizeChange={(_width, height) => {
               factsWindow.current.content = height;
