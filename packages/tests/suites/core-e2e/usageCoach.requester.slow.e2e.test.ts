@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/actionSchemasV1';
 import { formatMcpToolWireNameV1, normalizeMcpServerWireKeyV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { UsageCoachApplyResultSchema } from '@happier-dev/protocol/usage/coach/coachActions';
+import { UsageCoachApplyResultSchema, UsageCoachUndoResultSchema } from '@happier-dev/protocol/usage/coach/coachActions';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 
 import { createCliAccountKvJsonTransport } from '../../../../apps/cli/src/api/client/accountKvJsonTransport';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -21,7 +24,7 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'usage-coach-requester' });
 
-it.each(['sqlite', 'postgres'] as const)('uses the requester’s Coach evidence and MCP catalog on another Account’s Machine (%s)', async dbProvider => {
+it.each(['sqlite', 'postgres'] as const)('reopens the requester’s approved Coach remedy and undoes it on another Account’s Machine (%s)', async dbProvider => {
   const testDir = run.testDir(dbProvider);
   const postgres = dbProvider === 'postgres' ? await startDatabaseWorkbenchPostgres({ preloadStatistics: false }) : undefined;
   if (postgres) onTestFinished(() => postgres.stop());
@@ -119,7 +122,10 @@ it.each(['sqlite', 'postgres'] as const)('uses the requester’s Coach evidence 
 
   // The fake emits vendor init/result messages. The Agent supplies the binding
   // witness and Coach supplies the evidence key, target, and reversal.
-  const query = { session: sessionId, includeComparison: false, includeQuota: false, includeQuotaHistory: false, includeWorkEvidence: false };
+  // Later Session turns propose or reopen an approval. Keep the evidence range
+  // on the completed turns the requester originally reviewed.
+  const query = { session: sessionId, period: { endMs: Date.now() },
+    includeComparison: false, includeQuota: false, includeQuotaHistory: false, includeWorkEvidence: false };
   const read = async () => UsageQueryBatchResultSchema.parse(await act(requester, 'usage.query', { queries: [query] }))
     .results[0]?.coach?.findings.find(row => row.detectorId === 'mcp_overhead');
   let finding: Awaited<ReturnType<typeof read>>;
@@ -130,12 +136,32 @@ it.each(['sqlite', 'postgres'] as const)('uses the requester’s Coach evidence 
   if (!finding || finding.remedy?.kind !== 'mcp_binding') throw new Error('Coach did not offer an MCP binding remedy');
   expect(finding.remedy).toMatchObject({ serverId: mcpServerId, bindingId: binding.id, enabled: false });
   const apply = { query, evidenceKey: finding.evidenceKey };
-  const refusal = await installed.executeAsPerson('usage.coach.apply', apply);
+  const refusal = await installed.executeAsPerson(USAGE_COACH_APPLY_ACTION_ID, apply);
   expect(refusal, 'installed Account cannot act on requester Coach evidence').toMatchObject({ ok: false, errorCode: 'coach_evidence_not_current' });
   expect(await readBinding()).toEqual(binding);
-  const receipt = UsageCoachApplyResultSchema.parse(await act(requester, 'usage.coach.apply', apply));
-  if (receipt.kind !== 'applied' || !receipt.reversal) throw new Error('Coach Apply did not return its reversal');
+
+  const caller = { sessionId, logPath: vendor.logPath };
+  async function approveAndReopen(actionId: typeof USAGE_COACH_APPLY_ACTION_ID | typeof USAGE_COACH_UNDO_ACTION_ID,
+    input: unknown, enabledBeforeApproval: boolean) {
+    const proposed = await fixture.executeSessionMcpAction(requester, caller, actionId, input);
+    if (!proposed.ok) throw new Error(`Coach Session Action ${actionId} refused (${proposed.errorCode})`);
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposed.result);
+    expect(await readBinding()).toMatchObject({ id: binding.id, enabled: enabledBeforeApproval });
+    await act(requester, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' });
+
+    // A separate native turn reopens the retained result as the original Session.
+    const reopened = await fixture.executeSessionMcpAction(requester, caller, APPROVAL_REQUEST_GET_ACTION_ID_V1, { artifactId });
+    if (!reopened.ok) throw new Error(`Coach Session could not reopen its approval (${reopened.errorCode})`);
+    const receipt = ApprovalRequestGetResultV1Schema.parse(reopened.result);
+    expect(receipt).toMatchObject({ artifactId, request: { actionId, status: 'executed' } });
+    return receipt.request.execution?.result;
+  }
+
+  const applied = UsageCoachApplyResultSchema.parse(await approveAndReopen(USAGE_COACH_APPLY_ACTION_ID, apply, true));
+  if (!applied.reversal) throw new Error('Reopened Coach Apply did not retain its reversal');
   expect(await readBinding()).toMatchObject({ id: binding.id, enabled: false });
-  await act(requester, 'usage.coach.undo', { ...apply, reversal: receipt.reversal });
+  const undone = UsageCoachUndoResultSchema.parse(await approveAndReopen(USAGE_COACH_UNDO_ACTION_ID,
+    { ...apply, reversal: applied.reversal }, false));
+  expect(undone.evidenceKey).toBe(finding.evidenceKey);
   expect(await readBinding()).toMatchObject({ id: binding.id, target: binding.target, enabled: true });
 });
