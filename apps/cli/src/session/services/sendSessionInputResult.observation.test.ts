@@ -172,11 +172,13 @@ it.each(failedOriginalReplyScenarios)(
     code: providerRateLimit ? 'provider_endpoint_rate_limited' : 'session_input_failed',
     runtimeIssueV1: {
       code: issue.code, source: issue.source,
-      ...(!providerRateLimit ? { sanitizedPreview: issue.sanitizedPreview } : {}),
       ...(attentionRequired ? { usageLimit: issue.usageLimit } : {}),
       ...(providerRateLimit ? { failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } } : {}),
     },
   });
+  if (scenario === 'ordinary-failure' || scenario === 'legacy-bare') {
+    expect(JSON.stringify(progress.reason)).not.toContain(issue.sanitizedPreview);
+  }
 });
 
 it.each(['weekly', 'stored-provider-rate-limit'] as const)(
@@ -344,7 +346,7 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
   let discussionWorkflow = false;
   let invocation = workflowInvocation;
   let answerVisible = true;
-  let onNativeTranscriptRead: (() => void) | undefined;
+  let onReplyRead: (() => void) | undefined;
   const socket = Object.assign(new EventEmitter(), {
     connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn(),
   });
@@ -371,7 +373,7 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
     if (url.endsWith('/reply') && !hasReplyObligation) return { status: 200, data: { v: 1, status: 'none' } };
     if (url.endsWith('/reply')) {
-      onNativeTranscriptRead?.();
+      onReplyRead?.();
       return { status: 200, data: { v: 1, status: 'available', progress: {
       v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId, ...(outcome ? { outcome } : {}),
       ...(discussionWorkflow ? { workflow: { purpose: 'invocation', ...workflowInvocation }, discussion: {
@@ -390,14 +392,15 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
       transcriptAnchors: { startUserMessageSeq: 10, userMessageSeqs: [10], finalAssistantMessageSeq: 12 },
     }] } };
     if (url.includes('/messages?')) {
-      onNativeTranscriptRead?.();
-      return { status: 200, data: { hasMore: false, messages: [input,
-      ...(answerVisible ? [assistant(5, 'QA-FIN80 CHILD DONE', turnId)] : []),
-      assistant(6, 'Other child', turnId, {}, 'sidechain'),
-      assistant(7, 'Unfinished checkpoint', turnId, { runtimeEventKind: 'streaming',
-        happierStreamSegmentV1: { segmentKind: 'assistant', segmentState: 'streaming' } }),
-      assistant(12, 'Wrong later answer', 'later-turn'),
-      ] } };
+      const messages = [input,
+        ...(answerVisible ? [assistant(5, 'QA-FIN80 CHILD DONE', turnId)] : []),
+        assistant(6, 'Other child', turnId, {}, 'sidechain'),
+        assistant(7, 'Unfinished checkpoint', turnId, { runtimeEventKind: 'streaming',
+          happierStreamSegmentV1: { segmentKind: 'assistant', segmentState: 'streaming' } }),
+        assistant(12, 'Wrong later answer', 'later-turn'),
+      ];
+      const messageId = new URL(url).searchParams.get('messageId');
+      return { status: 200, data: { hasMore: false, messages: messageId ? messages.filter(row => row.id === messageId) : messages } };
     }
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
       createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: false }) } };
@@ -417,16 +420,13 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
   // row. Native prose alone may still recover the ordinary retained turn above.
   discussionWorkflow = true;
   await expect(observe()).resolves.toEqual({ ok: false, code: 'session_reply_timeout' });
-  let nativeTranscriptReads = 0;
-  let nativeTranscriptRead = () => {};
-  const nativeRead = new Promise<void>(resolve => { nativeTranscriptRead = resolve; });
-  onNativeTranscriptRead = () => { if (++nativeTranscriptReads >= 2) nativeTranscriptRead(); };
+  const unsettledReplyRead = new Promise<void>(resolve => { onReplyRead = resolve; });
   const waitingForCustody = observeWorkflowSessionInputResult({ credentials: { token: 'token', encryption: null }, sessionId, localId });
-  await nativeRead;
+  await unsettledReplyRead;
+  onReplyRead = undefined;
   outcome = { kind: 'answer', result: { sessionId, messageId: 'retained-row-5' } };
   socket.emit('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
   await expect(waitingForCustody).resolves.toMatchObject({ ok: true, result: { kind: 'final_text', text: 'QA-FIN80 CHILD DONE' }, replyOutcome: outcome });
-  onNativeTranscriptRead = undefined;
   // A reclaimed observer may first see C2 after C3 has replaced the native
   // result reference with its committed Discussion publication reference.
   outcome = { kind: 'answer', publicationRef: { kind: 'discussion',
@@ -536,12 +536,16 @@ it.each(['pass', 'answer'] as const)('settles an explicit pass or answer (%s) fr
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Anything to add?' } } },
     } } };
     if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 7, turns: [] } };
-    if (url.includes('/messages?')) return { status: 200, data: { hasMore: false, messages: [
-      { id: 'committed-explicit-answer', seq: 8, createdAt: 8, content: { t: 'plain', v: {
-        role: 'agent', content: { type: 'text', text: 'Use revision abc123' } } } },
-      { id: 'unrelated-final', seq: 9, createdAt: 9, content: { t: 'plain', v: {
-        role: 'agent', content: { type: 'text', text: 'Wrong later answer' } } } },
-    ] } };
+    if (url.includes('/messages?')) {
+      const messages = [
+        { id: 'committed-explicit-answer', seq: 8, createdAt: 8, content: { t: 'plain', v: {
+          role: 'agent', content: { type: 'text', text: 'Use revision abc123' } } } },
+        { id: 'unrelated-final', seq: 9, createdAt: 9, content: { t: 'plain', v: {
+          role: 'agent', content: { type: 'text', text: 'Wrong later answer' } } } },
+      ];
+      const messageId = new URL(url).searchParams.get('messageId');
+      return { status: 200, data: { hasMore: false, messages: messageId ? messages.filter(row => row.id === messageId) : messages } };
+    }
     if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
       createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
     throw new Error(`unexpected_reply_read:${url}`);
