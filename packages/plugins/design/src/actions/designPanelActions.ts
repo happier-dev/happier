@@ -77,5 +77,6 @@ export const designPanelStartAction = {
                 ...(session ? { sessionAddress: session } : {}),
             });
         }),
+    description: 'Before starting a panel, use the Session’s Ask the user Action to ask one decision question and wait if the audience, desired feeling, or trade-off is still open and would change the design. Start directly for a clear request, including Styles of the same approach, or for a sent Explore badge.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
 };

@@ -85,13 +85,22 @@ export const plugin = definePlugin({
         [DESIGN_ACTION_IDS.panelStart]: designPanelStartAction,
         [DESIGN_ACTION_IDS.guide]: {
             title: 'Read the Design guide',
-            description: 'Find social and Open Graph frame presets and learn how to create, edit, and capture Design work.',
+            description: 'Ask one Needs You decision question before designing if an open choice about the audience, desired feeling, or trade-off would change the design. Read the guide for Design work and branded social or Open Graph presets and capture.',
             surfaces: ['cli', 'mcp', 'agent', 'plugin'],
             cli: { path: ['design', 'guide'] },
             dangerLevel: 'safe',
             inputSchema: { type: 'object', additionalProperties: false },
             run: () => ({
-                guide: 'Open or create a Design work. Read a frame before editing. Send its frame revision with the Artifact revision or repository save basis. '
+                guide: 'Before creating a Design work or starting a panel, decide whether an open product choice would change the design. '
+                    + 'For example, if the layout depends on whom a home page should help first, ask about the audience. Use the Session’s Ask the user Action for one Needs You decision in wait mode. '
+                    + 'Offer concrete choices and room for another approach. Wait for the reply, then use it in the brief. Start directly for a clear request or a sent Explore badge. '
+                    + 'Use Approaches to try different structures or interactions. Use Styles to vary the visual treatment of the same approach. '
+                    + 'When someone picks a design, refine it with a proposal. If none of the designs work and no direction was given, ask what felt wrong or ask for a reference, then try a different idea. '
+                    + 'For a sent Explore badge, use the previous round when Panel Start accepts a previous input. Omit the brief, target, system, evidence, engines and judge engine unless the person explicitly changes one. '
+                    + 'If wording is the open choice, offer two or three versions in the question. '
+                    + 'Start implementation when the person presses Implement or asks to build. Treat preferences and comments as feedback. '
+                    + 'Describe relevant details from references in the brief because generators cannot open the attachments. Quote any wording the person wants kept.\n\n'
+                    + 'Open or create a Design work. Read a frame before editing. Send its frame revision with the Artifact revision or repository save basis. '
                     + 'After a conflict, reopen the work. Use the export Actions to get frame code or design tokens. '
                     + 'For branded social and Open Graph visuals, follow the project\'s DESIGN.md. '
                     + `Use the preset's id, name, width and height in work.viewports in ${DESIGN_ACTION_IDS.create} or ${DESIGN_ACTION_IDS.viewports}. `
