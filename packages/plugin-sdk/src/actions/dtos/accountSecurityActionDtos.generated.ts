@@ -73,6 +73,10 @@ export type AccountSecurityActionInputById = {
     };
     readonly "account.terminals.approve": ActionDtoShape_68e32215229391a8;
     readonly "account.devices.approve": ActionDtoShape_68e32215229391a8;
+    readonly "account.password.request": {
+        v: 1;
+        operation: 'change' | 'enroll' | 'remove';
+    };
 };
 export type AccountSecurityActionResultById = {
     readonly "account.encryption.automationTemplates.recover": {
@@ -115,5 +119,8 @@ export type AccountSecurityActionResultById = {
     };
     readonly "account.devices.approve": {
         approved: boolean;
+    };
+    readonly "account.password.request": {
+        status: 'enrolled' | 'removed' | 'updated' | 'verification_sent';
     };
 };
