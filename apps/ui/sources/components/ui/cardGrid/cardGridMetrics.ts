@@ -3,7 +3,8 @@ import { resolveHappierColumnCountForWidth } from '@happier-dev/plugin-ui/presen
 /**
  * The one card-grid rhythm (lab `.hi-tiles`: three columns, 10 px apart): Home's setup, usage, machines
  * and widgets, and set-up blocks wherever they appear, share edges, widths and gaps. A cell never gets
- * narrower than `minColumnWidthPx`; below that the grid drops a column, down to one on a phone.
+ * narrower than `minColumnWidthPx`; below that the grid drops a column, down to one on a phone. The minimums are room
+ * for a card's words at the standard text size, so they grow with the size text is drawn at.
  */
 export const CARD_GRID = Object.freeze({
     columns: 3,
@@ -13,12 +14,15 @@ export const CARD_GRID = Object.freeze({
     compactMinColumnWidthPx: 150,
 });
 
-/** How many columns a card grid of this width shows. */
-export function resolveCardGridColumns(widthPx: number, requestedColumns: number = CARD_GRID.columns, compact = false): number {
+/**
+ * How many columns a card grid of this width shows. `textScale` is the size its text is drawn at
+ * (`useResolvedUiTextScale`), required so no grid lays out for standard text while drawing larger.
+ */
+export function resolveCardGridColumns(widthPx: number, options: Readonly<{ textScale: number; columns?: number; compact?: boolean }>): number {
     return resolveHappierColumnCountForWidth({
         availableWidthPx: widthPx,
-        requestedColumns,
-        minColumnWidthPx: compact ? CARD_GRID.compactMinColumnWidthPx : CARD_GRID.minColumnWidthPx,
+        requestedColumns: options.columns ?? CARD_GRID.columns,
+        minColumnWidthPx: (options.compact === true ? CARD_GRID.compactMinColumnWidthPx : CARD_GRID.minColumnWidthPx) * options.textScale,
         columnGapPx: CARD_GRID.gapPx,
     });
 }

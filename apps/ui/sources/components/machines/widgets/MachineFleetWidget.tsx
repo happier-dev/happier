@@ -49,6 +49,7 @@ import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { CARD_GRID, resolveCardGridColumns } from '@/components/ui/cardGrid/cardGridMetrics';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -790,6 +791,7 @@ const FleetCards = React.memo(function FleetCards(
   }>,
 ) {
   const [width, setWidth] = React.useState<number | null>(null);
+  const textScale = useResolvedUiTextScale();
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     const next = event.nativeEvent.layout.width;
     if (next > 0) setWidth(next);
@@ -802,8 +804,8 @@ const FleetCards = React.memo(function FleetCards(
   const geometry = React.useMemo<PageCollectionGeometry>(() => {
     const height = PAGE_ROW_TOUCH_MIN_HEIGHT_PX + (hasMetrics ? MACHINE_CARD_METRICS_HEIGHT_PX : 0);
     return { width, headerHeight: 0, defaultRowHeight: height, rowHeight: () => height, rowGapPx: CARD_GRID.gapPx,
-      directory: { columns: width === null ? 1 : resolveCardGridColumns(width), columnGapPx: CARD_GRID.gapPx, flatItems: true } };
-  }, [hasMetrics, width]);
+      directory: { columns: width === null ? 1 : resolveCardGridColumns(width, { textScale }), columnGapPx: CARD_GRID.gapPx, flatItems: true } };
+  }, [hasMetrics, textScale, width]);
   const thisComputerId = thisComputer.machineId;
   const columns = geometry.directory?.columns ?? 1;
   const cards = React.useMemo(() => {

@@ -4,6 +4,7 @@ import { View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 're
 import { packWidgetGroupBands, type WidgetGroupBand } from '@happier-dev/plugin-ui/presentation';
 
 import { ItemGroupColumn, ItemGroupColumns } from '@/components/ui/lists/ItemGroupColumns';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ResponsiveCardLayout } from './ResponsiveCardLayout';
@@ -40,12 +41,23 @@ export const CardGrid = React.memo(function CardGrid(props: Readonly<{
     const requested = props.columns ?? CARD_GRID.columns;
     const [columns, setColumns] = React.useState(1);
     const onColumnCountChange = props.onColumnCountChange;
+    const textScale = useResolvedUiTextScale();
+    const compact = props.compact === true;
+    // The last measured width; a text-size change re-resolves against it without waiting for a new layout.
+    const widthRef = React.useRef(0);
+    const resolveColumns = React.useCallback((width: number) => {
+        const next = resolveCardGridColumns(width, { columns: requested, compact, textScale });
+        setColumns((current) => (current === next ? current : next));
+    }, [requested, compact, textScale]);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
         const width = event.nativeEvent.layout.width;
         if (!Number.isFinite(width) || width <= 0) return;
-        const next = resolveCardGridColumns(width, requested, props.compact === true);
-        setColumns((current) => (current === next ? current : next));
-    }, [requested, props.compact]);
+        widthRef.current = width;
+        resolveColumns(width);
+    }, [resolveColumns]);
+    React.useEffect(() => {
+        if (widthRef.current > 0) resolveColumns(widthRef.current);
+    }, [resolveColumns]);
     React.useEffect(() => { onColumnCountChange?.(columns); }, [columns, onColumnCountChange]);
 
     const phone = useDeviceType() === 'phone';

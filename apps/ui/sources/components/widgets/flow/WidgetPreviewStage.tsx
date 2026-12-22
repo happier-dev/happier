@@ -12,6 +12,7 @@ import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Text } from '@/components/ui/text/Text';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Typography } from '@/constants/Typography';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -55,6 +56,7 @@ export function WidgetPreviewStage(props: Readonly<{
 }>): React.ReactElement {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const textScale = useResolvedUiTextScale();
     const [room, setRoom] = React.useState(0);
     const [roomHeight, setRoomHeight] = React.useState(0);
     const [height, setHeight] = React.useState(0);
@@ -72,7 +74,7 @@ export function WidgetPreviewStage(props: Readonly<{
     // A stage narrower than the surface's columns (the Add surface in a Session's pane) is that surface
     // as it really lays out at this width: the grid drops columns, so the card is drawn at real size across
     // the room it will have, never a scaled thumbnail of a wider page beside an empty cell.
-    const fitColumns = declared && room > 0 ? resolveCardGridColumns(room, declared.columns) : declared?.columns;
+    const fitColumns = declared && room > 0 ? resolveCardGridColumns(room, { columns: declared.columns, textScale }) : declared?.columns;
     const collapsed = declared !== undefined && fitColumns !== undefined && fitColumns < declared.columns;
     const footprint = collapsed ? { ...declared, columns: fitColumns, columnSpan: Math.max(1, Math.round(declared.columnSpan * fitColumns / declared.columns)) } : declared;
     const surfaceWidth = collapsed ? room : footprint ? referenceSurfaceWidthPx() : Math.max(room, 1);
