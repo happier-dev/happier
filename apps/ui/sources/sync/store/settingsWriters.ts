@@ -228,7 +228,7 @@ export function useProfileActionExecute(options?: ProfileActionExecutionOptions)
   const { execute } = useMountedActionExecution(scope, options);
   return React.useCallback(async (request: ProfileActionRequestV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
     const result = await execute(request.actionId, request.input, operation);
-    if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode, result });
+    if (!result.ok) throw createActionExecuteFailureError(result);
     return result.result;
   }, [execute]);
 }

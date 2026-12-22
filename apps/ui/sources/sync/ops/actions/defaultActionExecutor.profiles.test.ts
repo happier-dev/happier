@@ -227,9 +227,9 @@ async function fixture() {
         if (target.pathname === PROFILE_RECORD_READ_ROUTE_V1 && init?.method === 'POST') {
             const { id } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
             const current = rows.find(row => row.id === id);
-            return Response.json(current ? current.content
+            return Response.json({ row: current ? current.content
                 ? { status: 'present', revision: current.revision, content: current.content }
-                : { status: 'deleted', revision: current.revision } : { status: 'absent' });
+                : { status: 'deleted', revision: current.revision } : { status: 'absent' }, transferControl: transferControl() });
         }
         if (target.pathname === PROFILE_RECORDS_ROUTE_V1 && init?.method === 'POST') {
             const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init.body)));
@@ -540,6 +540,24 @@ describe('UI Profile Action front door', () => {
             f.catalogAfterWrite.release?.();
             await running;
         }
+    });
+
+    it('returns the canonical revision refusal to an inline Preset editor so the person can retry', async () => {
+        const f = await fixture();
+        f.setProfile();
+        await f.mountHome();
+        const onRefusal = vi.fn();
+        const hook = await renderHook(() => ({ save: useSaveLaunchProfile({ onRefusal }), collection: useProfilesCollection() }));
+        const profile = hook.getCurrent().collection.resolveProfile('editable');
+        if (!profile) throw new Error('Fixture Preset unavailable');
+        f.advanceProfileRevision();
+        vi.mocked(Modal.alert).mockClear();
+        const draft = { ...profile, name: 'Keep my draft' };
+        await act(async () => { expect(await hook.getCurrent().save(draft)).toBeNull(); });
+        expect(onRefusal).toHaveBeenCalledWith({ status: 'conflict', id: 'editable', revision: 5 });
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(f.profileMutations).toEqual([]);
+        await hook.unmount();
     });
 
     it.each([false, true])('settles mounted save approval with its original revision (concurrent edit: %s)', async concurrentEdit => {
@@ -1182,7 +1200,7 @@ describe('UI Profile Action front door', () => {
         expect(nameField()?.props.value).toBe('Awaiting ACK');
         await act(async () => { screen.unmount(); });
     });
-    it('keeps the mounted save draft until its in-place confirmation settles', async () => {
+    it('shows a canceled Preset save inline and lets the person retry the same draft', async () => {
         const f = await fixture();
         f.setProfile();
         f.requireUiApproval('launch_profiles.save');
@@ -1190,22 +1208,34 @@ describe('UI Profile Action front door', () => {
         const screen = await renderScreen(React.createElement(ProfileDetailScreen, { target: { kind: 'profile', profileId: 'editable' } }));
         const nameField = () => screen.root.findAll(node => node.props.testID === 'profile-slim-name'
             && typeof node.props.onChangeText === 'function')[0];
+        const saveButton = () => screen.root.findAll(node => node.props.testID === 'settings.profiles.detail.save'
+            && typeof node.props.onPress === 'function')[0];
         await act(async () => { nameField()!.props.onChangeText('Reviewed draft'); });
         const confirmation = holdConfirmation();
         let saving: Promise<unknown> | undefined;
-        await act(async () => {
-            const save = screen.root.findAll(node => node.props.testID === 'settings.profiles.detail.save'
-                && typeof node.props.onPress === 'function')[0];
-            saving = Promise.resolve(save!.props.onPress());
-        });
+        await act(async () => { saving = Promise.resolve(saveButton()!.props.onPress()); });
         await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
         expect(f.approvalArtifacts.list()).toEqual([]);
         expect(nameField()?.props.value).toBe('Reviewed draft');
         expect(f.profileMutations).toEqual([]);
-        confirmation.settle(true);
+        vi.mocked(Modal.alert).mockClear();
+        confirmation.settle(false);
         await act(async () => { await saving; });
+        expect(screen.findByTestId('settings.profiles.detail.saveRefusal-diagnostic-approval_canceled')).not.toBeNull();
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(f.profileMutations).toEqual([]);
+        expect(nameField()?.props.value).toBe('Reviewed draft');
+        expect(saveButton()?.props.disabled).toBe(false);
+
+        const retry = holdConfirmation();
+        await act(async () => { saving = Promise.resolve(saveButton()!.props.onPress()); });
+        await vi.waitFor(() => expect(retry.presented).toHaveLength(1));
+        retry.settle(true);
+        await act(async () => { await saving; });
+        expect(f.profileMutations).toHaveLength(1);
         expect(f.profileRows()[0]?.content).toMatchObject({ t: 'plain', v: { definition: { profile: { name: 'Reviewed draft' } } } });
-        await act(async () => { screen.unmount(); });
+        expect(screen.findAllByProps({ testID: 'settings.profiles.detail.saveRefusal' })).toHaveLength(0);
+        await screen.unmount();
     });
     it('routes legacy preview through the captured-Account Machine transport and reports Home\'s withdrawn-access outcome as a typed grant refusal', async () => {
         const f = await fixture();

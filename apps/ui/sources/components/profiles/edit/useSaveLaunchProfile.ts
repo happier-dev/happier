@@ -1,6 +1,8 @@
 import * as React from 'react';
+import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import type { ProfileOperationResult } from '@happier-dev/protocol/profiles/profileOperations';
 
 import { Modal } from '@/modal';
 import { DEFAULT_PROFILES, getBuiltInProfileNameKey } from '@/sync/domains/profiles/profileUtils';
@@ -21,18 +23,30 @@ function readBuiltInProfileNames(): string[] {
 }
 
 export type SavedLaunchProfile = Readonly<{ profile: AiLaunchProfile; created: boolean }>;
+export type LaunchProfileSaveRefusal = Exclude<ProfileOperationResult, { status: 'updated' }> | ActionExecuteFailure;
+
+export function describeLaunchProfileSaveRefusal(refusal: LaunchProfileSaveRefusal): string {
+    if (isActionExecuteFailure(refusal)) return refusal.errorCode;
+    if (refusal.status === 'conflict') return 'profile_revision_conflict';
+    return refusal.status === 'invalid' && refusal.reason === 'duplicate-name'
+        ? t('profiles.duplicateName')
+        : refusal.reason;
+}
 
 /**
  * Saves a launch profile through the canonical entity operation and its acknowledged row writer. A refusal
  * is explained to the user and returns `null`, so the editor stays open with its changes.
  */
-export function useSaveLaunchProfile(options?: ProfileActionExecutionOptions): (
+export function useSaveLaunchProfile(options?: ProfileActionExecutionOptions & Readonly<{
+    onRefusal?: (refusal: LaunchProfileSaveRefusal) => void;
+}>): (
     profile: AiLaunchProfile,
     secretBindings?: Readonly<ProfileRecordV1['secretBindings']>,
     legacyCloneSource?: ProfileLegacyCloneSourceV1,
 ) => Promise<SavedLaunchProfile | null> {
     const profiles = useAiLaunchProfiles();
     const applyProfileSave = useApplyProfileSave(options);
+    const onRefusal = options?.onRefusal;
     return React.useCallback(async (profile, secretBindings, legacyCloneSource) => {
         const currentProfile = profiles.find(entry => entry.id === profile.id);
         const exists = currentProfile !== undefined;
@@ -55,16 +69,21 @@ export function useSaveLaunchProfile(options?: ProfileActionExecutionOptions): (
                 expectedRevision: resolution.created || profile.profileRecordRevision === undefined ? 'absent' : profile.profileRecordRevision,
                 builtinNames: readBuiltInProfileNames() });
             if (result.status !== 'updated') {
-                Modal.alert(t('common.error'), result.status === 'invalid' && result.reason === 'duplicate-name'
-                    ? t('profiles.duplicateName') : result.status === 'conflict' ? 'profile_revision_conflict' : result.reason);
+                if (onRefusal) onRefusal(result);
+                else Modal.alert(t('common.error'), describeLaunchProfileSaveRefusal(result));
                 return null;
             }
             return { profile: { ...resolution.profile, profileRecordRevision: result.revision }, created: resolution.created };
         } catch (error) {
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
+            if (isActionExecuteFailure(error)) {
+                if (onRefusal) onRefusal(error);
+                else Modal.alert(t('common.error'), describeLaunchProfileSaveRefusal(error));
+            } else {
+                Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
+            }
             return null;
         }
-    }, [applyProfileSave, profiles]);
+    }, [applyProfileSave, onRefusal, profiles]);
 }
 
 /** Leaving a profile editor with unsaved changes: a built-in profile offers "Save as" and says why. */

@@ -9,7 +9,12 @@ import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/p
 
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
-import { promptLaunchProfileUnsavedChanges, useSaveLaunchProfile } from '@/components/profiles/edit/useSaveLaunchProfile';
+import {
+    describeLaunchProfileSaveRefusal,
+    promptLaunchProfileUnsavedChanges,
+    useSaveLaunchProfile,
+    type LaunchProfileSaveRefusal,
+} from '@/components/profiles/edit/useSaveLaunchProfile';
 import { useLaunchProfileEditorDraft } from '@/components/profiles/edit/useLaunchProfileEditorDraft';
 import { LaunchProfileEditorMigration } from '@/components/profiles/migration/LaunchProfileEditorMigration';
 import { LegacyProfileMigrationConflictFlow } from '@/components/profiles/migration/LegacyProfileMigrationConflictFlow';
@@ -216,7 +221,8 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const onApprovalPending = React.useCallback((registration: ActionApprovalContinuation) => {
         setPendingApproval({ artifactId: registration.artifactId, serverId: registration.scope?.serverId ?? null });
     }, []);
-    const saveOptions = React.useMemo(() => ({ onApprovalPending }), [onApprovalPending]);
+    const [saveRefusal, setSaveRefusal] = React.useState<LaunchProfileSaveRefusal | null>(null);
+    const saveOptions = React.useMemo(() => ({ onApprovalPending, onRefusal: setSaveRefusal }), [onApprovalPending]);
     const saveLaunchProfile = useSaveLaunchProfile(saveOptions);
     const [isDirty, setIsDirty] = React.useState(false);
     const isDirtyRef = React.useRef(false);
@@ -252,6 +258,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     }, [router]);
 
     const discardEditorDraft = React.useCallback(() => {
+        setSaveRefusal(null);
         isDirtyRef.current = false;
         setIsDirty(false);
         nameStore.publish(profile.name);
@@ -296,6 +303,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             ...secretBindings,
         };
         let result: Awaited<ReturnType<typeof saveLaunchProfile>>;
+        setSaveRefusal(null);
         try {
             result = await saveLaunchProfile(next, bindings, props.legacyCloneSource);
         } finally {
@@ -486,6 +494,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         {openApproval ? (
             <ActionApprovalPendingNotice testID="settings.profiles.detail.approval"
                 message={t('secrets.catalog.approvalPending')} onOpenApproval={openApproval} />
+        ) : null}
+        {saveRefusal ? (
+            <SurfaceStateCard testID="settings.profiles.detail.saveRefusal" kind="error" title={t('common.error')}
+                diagnosticCode={describeLaunchProfileSaveRefusal(saveRefusal)} />
         ) : null}
         </>
     );
