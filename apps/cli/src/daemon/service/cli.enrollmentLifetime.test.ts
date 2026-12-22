@@ -9,7 +9,7 @@ import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/ca
 import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
 import { formatSshCommandFailure, readGuestCliFailureOutput, readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { sshCommandFailure } from '@/capabilities/systemTasks/ssh/sshCommandFailure';
-import { buildWindowsScheduledTaskLauncherAction, splitQualifiedWindowsScheduledTaskName } from '@happier-dev/cli-common/service';
+import { buildWindowsScheduledTaskLauncherAction, splitQualifiedWindowsScheduledTaskName, WINDOWS_SERVICE_LAUNCHER_FILE_NAME } from '@happier-dev/cli-common/service';
 import { createWindowsServiceLauncherPeFixture } from '../../../../../scripts/testing/windowsServiceLauncherPeFixture.mjs';
 import type { DaemonServiceFailureFacts } from './failure';
 // Collect the real CLI graph before per-case lifetimes. Cases still re-import it
@@ -108,7 +108,18 @@ it.each([
             let systemdUnitName = '';
             let windowsTask: ReturnType<typeof splitQualifiedWindowsScheduledTaskName> | undefined;
             let windowsTaskToRun = '';
+            const installingWindowsService = platform === 'win32' && action === 'install';
+            const previousExecPath = process.execPath;
             try {
+                if (installingWindowsService) {
+                    // The real install preflight reads the packaged launcher beside the physical CLI.
+                    const runtimeDir = join(homeDir, 'runtime');
+                    const cliExecutable = join(runtimeDir, 'happier.exe');
+                    mkdirSync(runtimeDir, { recursive: true });
+                    writeFileSync(cliExecutable, 'runtime fixture');
+                    writeFileSync(join(runtimeDir, WINDOWS_SERVICE_LAUNCHER_FILE_NAME), createWindowsServiceLauncherPeFixture());
+                    Object.defineProperty(process, 'execPath', { value: cliExecutable });
+                }
                 vi.resetModules();
                 if (scenario === 'starting-process-owner') {
                     // Restrict the genuine procfs directory boundary to this fixture's
@@ -227,8 +238,10 @@ it.each([
                 systemdUnitName = paths.unitName;
                 if (platform === 'win32') {
                     windowsTask = splitQualifiedWindowsScheduledTaskName(paths.taskName);
-                    mkdirSync(dirname(paths.launcherPath), { recursive: true });
-                    writeFileSync(paths.launcherPath, createWindowsServiceLauncherPeFixture());
+                    if (!installingWindowsService) {
+                        mkdirSync(dirname(paths.launcherPath), { recursive: true });
+                        writeFileSync(paths.launcherPath, createWindowsServiceLauncherPeFixture());
+                    }
                     const action = buildWindowsScheduledTaskLauncherAction({ launcherPath: paths.launcherPath,
                         definitionPath: paths.installedPath, diagnosticLogPath: paths.launcherDiagnosticLogPath });
                     windowsTaskToRun = `${action.executable} ${action.arguments}`;
@@ -359,6 +372,7 @@ it.each([
                     if (['queued-owner', 'kickstart-exit'].includes(scenario) && platform === 'darwin') expect(launchdBootstrap).toBe(false);
                 } finally { output.restore(); process.exitCode = priorExitCode; }
             } finally {
+                if (installingWindowsService) Object.defineProperty(process, 'execPath', { value: previousExecPath });
                 vi.restoreAllMocks();
                 if (startingOwner) expect(await startingOwner.kill()).toBe(true);
                 expect(await owner.kill()).toBe(true);
