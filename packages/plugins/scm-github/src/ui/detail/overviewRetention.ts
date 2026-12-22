@@ -11,6 +11,7 @@ type SettledOverview = Readonly<{
   head: string | undefined;
   revision: string;
   state: GithubOverviewReadStateV1;
+  satisfiesRead: boolean;
 }>;
 
 type RetainedOverview = {

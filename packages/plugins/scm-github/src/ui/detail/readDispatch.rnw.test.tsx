@@ -43,11 +43,13 @@ import {
 import {
   createStubGithubTransport,
   githubChecksBatchResponse,
+  githubChecksRollupCounts,
   readRecordedJsonBody,
   type StubHttpResponse,
 } from '../../triage/testkit/githubTriage.test-support.js';
 import { renderSurface } from '../renderSurface.js';
-import { TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
+import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider, useTriageEvidenceDisclosure,
+  type TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 import { useTriagePostMutationRow } from '../../../../triage/src/ui/detail/useTriagePostMutationRow.js';
 import { readTriageSelectedObservationV1 } from '../../../../triage/src/ui/window/selectedObservation.js';
 import { reobserveTriageEntry } from '../../../../triage/src/actions/reobserveEntry.js';
@@ -765,14 +767,37 @@ describe('registered GitHub detail read dispatch', () => {
     expect(document.body.textContent).toContain('The client reconnects in a loop after resume.');
   });
 
-  it('reuses opening PR detailData from get-github-entry without dispatching redundant read-github-overview or read-github-capabilities', async () => {
+  it('fills Status, Checks and Reviewers at the exact head after opening a GitHub pull request', async () => {
     const prBody = 'Initial PR body carried from get-github-entry.';
+    const head = GITHUB_PULL_REQUEST_RESPONSE.head.sha;
+    const check = { __typename: 'CheckRun', id: 'shell7-check', name: 'Shell 7 check',
+      status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false,
+      startedAt: '2026-12-21T19:48:37Z', completedAt: '2026-12-21T19:49:56Z' };
+    const countCommit = { oid: head, statusCheckRollup: { contexts: githubChecksRollupCounts([check]) } };
+    const detailCommit = { oid: head, statusCheckRollup: { contexts: {
+      nodes: [check], pageInfo: { hasNextPage: false, endCursor: null },
+    } } };
+    const reviewRequests = { nodes: [{ requestedReviewer: { __typename: 'User', login: 'qa-reviewer' } }],
+      pageInfo: { hasNextPage: false } };
     const transport = createStubGithubTransport({ respond: request => {
       const path = new URL(request.url).pathname;
       if (path.endsWith('/pulls/1284')) {
         return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body: prBody } };
       }
-      if (path === '/graphql') return githubChecksBatchResponse(request);
+      if (path === '/graphql') {
+        const { query } = readRecordedJsonBody(request) as { query: string };
+        if (query.includes('checkRunCountsByState')) return githubChecksBatchResponse(request, {
+          pullRequest: { headRefOid: head, reviewDecision: 'REVIEW_REQUIRED', commits: { nodes: [{ commit: countCommit }] } },
+        });
+        if (query.includes('query Checks')) return { status: 200, body: { data: { repository: {
+          databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID),
+          pullRequest: {
+            id: GITHUB_PULL_REQUEST_RESPONSE.node_id, headRefOid: head, mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED',
+            reviews: { nodes: [], pageInfo: { hasPreviousPage: false } }, reviewRequests,
+            commits: { nodes: [{ commit: detailCommit }] },
+          },
+        } } } };
+      }
       return undefined;
     } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
@@ -790,6 +815,13 @@ describe('registered GitHub detail read dispatch', () => {
     expect(native.overview).toMatchObject({ kind: 'overview', kindId: 'pull-request', body: prBody });
 
     const dispatchedActions: string[] = [];
+    const primaryWrite = { offer: () => {}, offerStatus: vi.fn<(status: TriageDetailStatusOfferV1 | null) => void>() };
+    function HeaderHost({ children }: Readonly<{ children: React.ReactNode }>) {
+      const disclosure = useTriageEvidenceDisclosure();
+      return <TriageEvidenceDisclosureProvider disclosure={{ ...disclosure, primaryWrite }}>
+        {children}
+      </TriageEvidenceDisclosureProvider>;
+    }
     const input = TriageDetailSurfaceInputV1Schema.parse({ ...opening, panel: 'overview', detailData: result.detailData,
       observation: { entryRef: { source: opening.observation.entryRef.source, ...result.localRef },
         observedAtMs: opening.observation.observedAtMs, locator: result.locator, snapshot: result.snapshot, viewer: result.viewer } });
@@ -799,7 +831,7 @@ describe('registered GitHub detail read dispatch', () => {
       detail = await createPluginUiTestkit({ identity: { instanceId: 'cold-pr-opening', mountNonce: 'cold-pr-opening' },
         authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' }, launchInput: input,
         surface: defineUiSurface(context => <SourcePanelActionsFixture scope={scope}>
-          {renderSurface({ ...context, launchInput: input }) as React.ReactNode}
+          <HeaderHost>{renderSurface({ ...context, launchInput: input }) as React.ReactNode}</HeaderHost>
         </SourcePanelActionsFixture>), surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: { executeAction: async ({ action, input: actionInput, signal }) => {
           const localId = typeof action === 'string' ? action : action.localId;
@@ -811,7 +843,15 @@ describe('registered GitHub detail read dispatch', () => {
     });
     mounted.push(detail);
     expect(document.body.textContent).toContain(prBody);
-    expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(0);
+    await vi.waitFor(() => expect(primaryWrite.offerStatus).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'current', value: expect.objectContaining({
+        branch: expect.objectContaining({ headRevision: head }),
+        merge: expect.objectContaining({ state: 'blocked' }),
+        checks: expect.objectContaining({ passed: 1, total: 1 }),
+        review: expect.objectContaining({ decision: 'reviewRequired', reviewers: [expect.objectContaining({ name: 'qa-reviewer', verb: 'pending' })] }),
+      }),
+    })));
+    expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(1);
     expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities)).toHaveLength(0);
   });
   it('settles current after the second Unassign through the native completion owner', async () => {

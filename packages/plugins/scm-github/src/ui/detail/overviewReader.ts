@@ -71,7 +71,14 @@ export function useGithubOverview(
   }
   const openingScope = opening.current;
   const initial = useMemo(() => openingScope.overview === undefined ? undefined
-    : { head: openingScope.head, revision: openingScope.revision, state: initialState }, [initialState, openingScope]);
+    : {
+      head: openingScope.head,
+      revision: openingScope.revision,
+      state: initialState,
+      // GitHub Get provides the PR body and list counts. Only the Overview
+      // Action can settle Status, Checks and Reviewers for that opening.
+      satisfiesRead: initialState.value?.kindId !== 'pull-request' || initialState.value.pullRequestStatus !== undefined,
+    }, [initialState, openingScope]);
   const retentionKey = useMemo(() => JSON.stringify([request, routingToken]), [request, routingToken]);
   const retention = useGithubOverviewRetention(retentionKey, initial);
   const retained = retention.kind === 'ready' ? retention.value : null;
@@ -129,11 +136,13 @@ export function useGithubOverview(
     const signal = readLifetime.current?.signal;
     if (!settled || settled.head !== head || settled.revision !== revision || !signal || signal.aborted
       || readNow.current.refreshing) return;
-    readFor.current = { scope, signal, revision, settled: true,
-      // A source that cannot supply this optional projection still settles the
-      // requested read; its missing field must not turn into an automatic retry.
-      propertyChoices: settled.state.value?.propertyChoices !== undefined
-        || (readFor.current?.scope === scope && readFor.current.revision === revision && readFor.current.propertyChoices) };
+    if (settled.satisfiesRead) {
+      readFor.current = { scope, signal, revision, settled: true,
+        // A source that cannot supply this optional projection still settles the
+        // requested read; its missing field must not turn into an automatic retry.
+        propertyChoices: settled.state.value?.propertyChoices !== undefined
+          || (readFor.current?.scope === scope && readFor.current.revision === revision && readFor.current.propertyChoices) };
+    }
     readNow.current = settled.state;
     setState(settled.state);
   }, [active, activeSignal, head, revision, scope, settled, visibleState.refreshing]);
@@ -143,7 +152,7 @@ export function useGithubOverview(
     const lifetime = readLifetime.current;
     if (lifetime === null || lifetime.scope !== scope || lifetime.activeSignal !== activeSignal || lifetime.signal.aborted) return false;
     const settle = (next: GithubOverviewReadStateV1) => {
-      const settled = retained.settle({ head, revision, state: next });
+      const settled = retained.settle({ head, revision, state: next, satisfiesRead: true });
       readNow.current = settled.state;
       setState(settled.state);
     };
