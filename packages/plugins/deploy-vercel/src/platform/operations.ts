@@ -336,21 +336,24 @@ function hasInstallationNotFoundBody(response: HttpResponse): boolean {
 }
 
 async function resolveVercelGitHubNamespaceId(owner: string, triedNamespaceId: string,
-  context: VercelPlatformContext): Promise<string | undefined> {
+  context: VercelPlatformContext): Promise<string | DeploymentTargetRoleFailureV1 | undefined> {
   // Vercel rejects teamId on GET /v1/integrations/git-namespaces with 400 bad_request.
   const url = new URL('/v1/integrations/git-namespaces', origin);
   url.searchParams.set('provider', 'github');
   let response: HttpResponse;
   try {
     response = await send(context, url.href, ['read', 'GET'], undefined, 'link', 'github');
-  } catch {
+  } catch (error) {
+    if (isPluginError(error)) throw error;
     context.signal.throwIfAborted();
-    return undefined;
+    return failure('deployment_unavailable', 'link', { error });
   }
-  if (response.status < 200 || response.status >= 300) return undefined;
+  const denied = rejected(response, 'link');
+  if (denied) return denied;
   const payload = body(response);
   const namespaces = Array.isArray(payload) ? payload
-    : record(payload) && Array.isArray(payload.namespaces) ? payload.namespaces : [];
+    : record(payload) && Array.isArray(payload.namespaces) ? payload.namespaces : null;
+  if (!namespaces) return failure('provider_response_invalid', 'link');
   const targetOwner = owner.toLowerCase();
   const matchField = (entry: unknown, field: 'slug' | 'name'): string | undefined => {
     if (!record(entry)) return undefined;
@@ -419,7 +422,10 @@ async function resolveVercelLinkedRepositoryAccess(accountId: string, repository
     const discoveredNamespaceId = owner
       ? await resolveVercelGitHubNamespaceId(owner, linked.namespaceId, context)
       : undefined;
-    if (discoveredNamespaceId) {
+    if (discoveredNamespaceId && typeof discoveredNamespaceId !== 'string') {
+      return discoveredNamespaceId;
+    }
+    if (typeof discoveredNamespaceId === 'string') {
       isRetry = true;
       [settled] = await Promise.allSettled([send(context,
         buildVercelSearchRepoUrl(accountId, repository.kind, linked.repo, discoveredNamespaceId),

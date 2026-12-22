@@ -468,6 +468,33 @@ describe('Vercel internal platform producer', () => {
     ]);
   });
 
+  it.each([
+    { status: 400, errorCode: 'bad_request', expectedCode: 'provider_request_failed' },
+    { status: 403, errorCode: 'forbidden', expectedCode: 'deployment_access_denied' },
+  ])('surfaces typed provider refusal ($status $errorCode) from git-namespaces instead of swallowing it as needsGitAccess', async sample => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { status: sample.status, body: { error: { code: sample.errorCode, message: 'Provider refusal' } } },
+    ]);
+    await expect(provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context)).rejects.toMatchObject({
+      code: sample.expectedCode,
+      data: {
+        failureCause: { errorCode: sample.errorCode, httpStatus: sample.status },
+      },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+    ]);
+  });
+
   it('refuses cleanly with typed causes when project.link is unlinked or search-repo returns an explicit refusal', async () => {
     const unlinked = boundary([{ body: { id: project.id, accountId: project.accountId, name: project.name } }, { status: 404, body: {} }]);
     const unlinkedPrepared = await provider.prepareVercelProject(selection, unlinked.context);
