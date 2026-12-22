@@ -79,7 +79,11 @@ remote() {
   if [[ $ssh_config != - ]]; then ssh_args+=(-F "$ssh_config"); fi
   local command arg
   if [[ $1 == start ]]; then
-    command="${queue_first}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$worker")"
+    local arrival_env=
+    if [[ -n ${HAPPIER_COMMIT_GATE_ARRIVED_AT-} ]]; then
+      arrival_env="HAPPIER_COMMIT_GATE_ARRIVED_AT=$(shell_quote "$HAPPIER_COMMIT_GATE_ARRIVED_AT") "
+    fi
+    command="${queue_first}${arrival_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$worker")"
     shift
   else
     ssh_args+=(-n)

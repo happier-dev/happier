@@ -138,7 +138,7 @@ test('seat placement leaves 10 GB of live host memory after the measured peak fo
       'for arg; do last=$arg; done',
       'case "$last" in',
       '  *"/proc/meminfo"*) case "$last" in *MemoryHigh*|*MemoryMax*|*memory-current*) exit 85;; esac; printf "linux\\n%s\\nnl4.test\\n%s\\n1.2\\n" "$MEM_AVAILABLE" "$CONTROLLER_HOST";;',
-      '  "node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\nSOURCE %040d\\n" 1;;',
+      '  *"node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\nSOURCE %040d\\n" 1;;',
       '  *" app-seat \'prepare\' "*) printf "%s\\n" "$last" > "$TEST_PREPARE";;',
       '  *" app-seat \'fetch-base\' "*) :;;',
       '  *" app-seat \'start\' "*) printf "https://nl4.test:9480\\n19480\\nnone\\n";;',
@@ -664,7 +664,15 @@ test('one command starts a paired bed at the revision acquired by the worker and
       'case "$last" in *" app-seat \'list\' "*) if [ "${no_stdin:-no}" != yes ]; then cat >/dev/null; fi;; esac',
       'case "$last" in',
       '  *"/proc/meminfo"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n%s\\n%s.test\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
-      '  "node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\'"*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION";;',
+      '  *"node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\'"*)',
+      '    [ "$host" = nl1 ] || exit 86',
+      `    env -u HAPPIER_COMMIT_GATE_ARRIVED_AT bash -c '
+        node() {
+          printf "worker arrival %s\\n" "\${HAPPIER_COMMIT_GATE_ARRIVED_AT-unset}" >&2
+          printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION"
+        }
+        eval "$1"
+      ' app-seat-ssh "$last";;`,
       '  "node --input-type=module -e "*"\'viewer\' \'current\' "*"\'HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004\'"*)',
       '    cat "$TEST_REPLACEMENT_LAUNCHER" > "$TEST_ACTIVE_LAUNCHER" || exit 89',
       '    printf "%s\\n" https://nl1.test:9480 19480 none "SOURCE $TEST_REVISION";;',
@@ -705,13 +713,21 @@ test('one command starts a paired bed at the revision acquired by the worker and
     TEST_NEXT_HOME_RELOAD: nextHomeReload,
     TEST_REVISION: revision, TEST_PROBES: probes, TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
   };
+  delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
   const start = flow('start', 'demo');
   assert.equal(start.status, 0, start.stderr || start.stdout);
+  assert.match(start.stderr, /worker arrival unset/);
   assert.match(start.stdout, /HOME https:\/\/nl1\.test:9480/);
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
   assert.deepEqual(start.stdout.split('\n').filter(line => line.includes(revision)), [`SOURCE ${revision} overlay=none`]);
   assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
+  const originalArrival = '1797953238077';
+  env.HAPPIER_COMMIT_GATE_ARRIVED_AT = originalArrival;
+  const reoffer = flow('start', '--target=nl1', 'demo');
+  delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
+  assert.equal(reoffer.status, 0, reoffer.stderr || reoffer.stdout);
+  assert.ok(reoffer.stderr.includes(`worker arrival ${originalArrival}`), reoffer.stderr);
   // The remote launch returns only after the open controller script was edited.
   // Rewriting the scratch file preserves its inode, unlike an atomic rename.
   const activeLauncher = join(root, 'app-seat.sh');
