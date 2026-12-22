@@ -197,6 +197,7 @@ function requestSignalForCommand(
 }
 
 async function reportFailure(params: Readonly<{
+  actionId?: string;
   json: boolean;
   kind: string;
   failure: ActionCliFailure;
@@ -213,7 +214,7 @@ async function reportFailure(params: Readonly<{
         ...(params.failure.automationNotices ? { automationNotices: params.failure.automationNotices } : {}),
         error: {
           ...(params.extraFields ?? {}),
-          ...projectCliActionFailure(params.failure),
+          ...projectCliActionFailure(params.failure, undefined, { actionId: params.actionId }),
         },
       },
       { exitCode: params.unexpected ? 2 : 1 },
@@ -221,7 +222,7 @@ async function reportFailure(params: Readonly<{
     return;
   }
   const { formatCliActionFailureText } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
-  console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, { suffix: params.humanSuffix }));
+  console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, { actionId: params.actionId, suffix: params.humanSuffix }));
   if (params.failure.candidates?.length) {
     console.error(`Candidates: ${params.failure.candidates.join(', ')}`);
   }
@@ -660,6 +661,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     await reportFailure({
       json,
       kind,
+      actionId: command.actionId,
       failure: mapped.failure,
       extraFields: presentation?.failureFields?.(mapped.failure, context) ?? null,
       humanSuffix: null,
@@ -715,6 +717,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     await reportFailure({
       json,
       kind,
+      actionId: command.actionId,
       failure,
       extraFields: presentation?.failureFields?.(failure, context) ?? null,
       humanSuffix: presentation?.describeFailure?.(failure, context) ?? null,

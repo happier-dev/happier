@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -54,6 +55,21 @@ describe('CLI Action failure presentation', () => {
     const normalized = normalizeActionExecuteResult(kind === 'outer' ? refusal : { ok: true, result: refusal });
     if (normalized.ok) throw new Error('Expected refusal');
     expect(projectCliActionFailure(normalized)).toMatchObject({ code: refusal.errorCode, message: details.remedy, details });
+  });
+
+  it('directs a paired Machine Remove refusal to the signed-in App’s Machine Details', () => {
+    const { failure } = normalizeCliActionThrownError(createActionExecuteFailureError({
+      ok: false, errorCode: 'present_user_required', error: 'present_user_required',
+    }));
+    const context = { actionId: MACHINE_REMOVE_ACTION_ID_V1 };
+    const reported = projectCliActionFailure(failure, undefined, context);
+    expect(reported).toMatchObject({
+      code: 'present_user_required',
+      message: expect.stringContaining('Machines → Details → Remove machine'),
+    });
+    const text = formatCliActionFailureText(undefined, failure, context);
+    expect(text).toContain('Machines → Details → Remove machine');
+    expect(text).toContain('Code: present_user_required');
   });
 
   it('names the app screen only for the Home’s own account deletion refusal', () => {

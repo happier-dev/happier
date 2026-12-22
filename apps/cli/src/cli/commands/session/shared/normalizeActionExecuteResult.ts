@@ -92,7 +92,7 @@ export function formatCliActionFailureText(
   failure: CliActionFailure,
   options?: Readonly<{ actionId?: string; requestId?: string; suffix?: string | null }>,
 ): string {
-  const projected = projectCliActionFailure(failure, options?.requestId);
+  const projected = projectCliActionFailure(failure, options?.requestId, options);
   const heading = message ?? projected.message ?? projected.code;
   const summary = options?.suffix ? `${heading} ${options.suffix}` : heading;
   const cause = projected.failureCause;

@@ -835,11 +835,12 @@ export async function handleActionsCommand(
       : normalizeCliActionThrownError(error);
     const exitCode = hasInvokeOption(args, INVOKE_WAIT_FLAG) && supportsFiniteActionOutcome(await loadSignedRootActionSpecAsync(args[1] ?? ''))
       ? finiteActionExitCode(mapped.failure.errorCode, mapped.unexpected) : mapped.unexpected ? 2 : 1;
-    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId),
+    const actionId = subcommand === 'invoke' ? args[1] : undefined;
+    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId, { actionId }),
       ...('automationNotices' in mapped.failure && mapped.failure.automationNotices
         ? { automationNotices: mapped.failure.automationNotices } : {}) }, { exitCode });
     else {
-      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId: subcommand === 'invoke' ? args[1] : undefined })));
+      console.error(fail(formatCliActionFailureText(undefined, mapped.failure, { requestId, actionId })));
       if (mapped.failure.candidates?.length) {
         console.error(`Candidates: ${mapped.failure.candidates.join(', ')}`);
       }
