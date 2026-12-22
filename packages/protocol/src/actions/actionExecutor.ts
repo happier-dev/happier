@@ -7193,15 +7193,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               return invalidActionOutputFailure();
             }
             const nestedProfileStart = ctx.approvedLaunchProfile?.nested;
-            const selectedLaunch = nestedProfileStart?.kind === 'discussion'
-              ? applyDiscussionProfileSelectionV1(modelParticipant.launch, nestedProfileStart.selection)
+            const selection = nestedProfileStart?.kind === 'discussion' ? nestedProfileStart.selection : undefined;
+            const selectedLaunch = selection
+              ? applyDiscussionProfileSelectionV1(modelParticipant.launch, selection)
               : modelParticipant.launch;
+            const placement = selection?.start.sessionPlacement;
             const started = await executeHostChild('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
               ...selectedLaunch,
-              // The requested target was proved to be this captured Home before
-              // reservation. A saved device-local connection alias is not a new
-              // Machine/model selection and cannot route another client's retry.
+              // Materialize the reviewed Machine on this caller's proven Home alias.
               executionTarget: { ...modelParticipant.launch.executionTarget, serverId: ctx.serverId },
+              ...(placement?.kind === 'machine' ? {
+                sessionPlacement: { ...placement, target: { ...placement.target, serverId: ctx.serverId } },
+              } : {}),
               creationKey: modelParticipant.participant.participantSlotId,
               discussionParticipant: { discussionId: invite.discussionId,
                 participantSlotId: modelParticipant.participant.participantSlotId },

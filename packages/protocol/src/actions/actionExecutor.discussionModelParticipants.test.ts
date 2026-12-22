@@ -98,7 +98,7 @@ describe('Discussion model participant Action composition', () => {
     expect(births.map(birth => birth.agentTarget)).toEqual([launch.agentTarget, launch.agentTarget]);
   });
 
-  it('retains the selected recipe while ordinary Profile admission adds its skills', async () => {
+  it('starts the saved Preset reviewer read-only through another alias of the same Home', async () => {
     const selectedLaunch = { ...launch, profileId: 'review-profile' };
     const targetKey = buildBackendTargetKeyV2(selectedLaunch.agentTarget);
     const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
@@ -126,9 +126,13 @@ describe('Discussion model participant Action composition', () => {
       sessionSpawnNew: async args => { births.push(args);
         return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }; },
     } as ActionExecutorDeps);
+    const executionTarget = { ...selectedLaunch.executionTarget, serverId: 'other-device-home' };
     const result = await executor.execute('discussion.invite', { ...request,
-      participant: { ...request.participant, launch: selectedLaunch } }, context);
+      participant: { ...request.participant, launch: selectedLaunch } },
+    { ...context, serverId: executionTarget.serverId, serverIdentityId: selectedLaunch.executionTarget.serverId });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(births[0]).toMatchObject({ executionTarget, permissionMode: 'read-only' });
+    expect(births[0]?.admittedInput).toMatchObject({ sessionPlacement: { kind: 'machine', target: executionTarget } });
     expect(births[0]?.discussionParticipantLaunch).toEqual(selectedLaunch);
     expect(births[0]?.capabilitySelection?.skills?.forceIncludeSkillIds).toContain('review-seed');
   });
