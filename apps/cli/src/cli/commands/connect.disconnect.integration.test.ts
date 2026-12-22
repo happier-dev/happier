@@ -35,21 +35,22 @@ describe('connect disconnect', () => {
     deleteStatus = 200;
     reads = 0;
     deletes = [];
-    app = fastify({ logger: false });
-    app.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => done(null, body ? JSON.parse(String(body)) : undefined));
-    app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
-    app.get('/v2/connect/claude-subscription/profiles', async () => ({ serviceId: 'claude-subscription', profiles: [] }));
-    app.get(CREDENTIAL_PATH, async (_request, reply) => {
+    const server = fastify({ logger: false });
+    server.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => done(null, body ? JSON.parse(String(body)) : undefined));
+    server.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+    server.get('/v2/connect/claude-subscription/profiles', async () => ({ serviceId: 'claude-subscription', profiles: [] }));
+    server.get(CREDENTIAL_PATH, async (_request, reply) => {
       reads += 1;
       if (!stored) return reply.code(404).send({ error: 'not_found' });
       return { sealed: { format: 'account_scoped_v1', ciphertext: 'ciphertext' }, metadata: { kind: 'oauth' }, credentialRevision: REVISION };
     });
-    app.delete(CREDENTIAL_PATH, async (request, reply) => {
+    server.delete(CREDENTIAL_PATH, async (request, reply) => {
       deletes.push(String(request.url));
       if (deleteStatus === 200) stored = false;
       return reply.code(deleteStatus).send(deleteStatus === 200 ? { success: true } : { error: 'not_found' });
     });
-    await app.ready();
+    await server.ready();
+    app = server;
     restoreAxios = installAxiosFastifyAdapter({ app, origin: 'http://happier-connect.test' });
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
