@@ -681,6 +681,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const unsubscribeEffectiveModel = operations.subscribeEffectiveModel?.((evidence: ClaudeEffectiveModelEvidence) => {
     const modelId = evidence.modelId.trim();
     if (!modelId || disposed) return;
+    const previousModelId = currentModelId;
+    const previousEffort = observedEffort?.value;
     currentModelId = modelId;
     const index = models.findIndex((model) => model.id === modelId);
     const previous = index >= 0 ? models[index] : undefined;
@@ -699,10 +701,13 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ? { contextWindowTokens: evidence.contextWindowTokens }
         : {}),
     });
-    models = index >= 0
-      ? models.map((model, modelIndex) => modelIndex === index ? next : model)
-      : [...models, next];
-    publishModels();
+    const modelChanged = !isDeepStrictEqual(previous, next);
+    if (modelChanged) {
+      models = index >= 0
+        ? models.map((model, modelIndex) => modelIndex === index ? next : model)
+        : [...models, next];
+    }
+    if (modelChanged || previousModelId !== currentModelId || previousEffort !== observedEffort?.value) publishModels();
   }) ?? (() => undefined);
   const unsubscribeUsageObservation = operations.subscribeUsageObservation?.(
     (observation) => {

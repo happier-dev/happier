@@ -1783,8 +1783,20 @@ describe('createClaudeNativeRuntime', () => {
       await operations.sendProviderTurnPrompt('First turn');
       await exec.emit({ type: 'assistant', message: { id: 'msg-first', role: 'assistant', model: 'claude-sonnet-4-6', content: [] } });
       expect(source.read()).toMatchObject({ currentModelId: 'claude-sonnet-4-6', currentModelEvidence: 'provider_observed' });
-      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Done' });
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Done',
+        modelUsage: { 'claude-sonnet-4-6': { contextWindow: 165_000 } } });
       await operations.waitForProviderTurnCompletion();
+      expect(source.read().models?.find(model => model.id === 'claude-sonnet-4-6')?.contextWindowTokens).toBe(165_000);
+
+      const publicationsBeforeRepeat = snapshots.length;
+      await operations.sendProviderTurnPrompt('Keep the same model');
+      await exec.processes.at(-1)!.emit({ type: 'assistant',
+        message: { id: 'msg-repeat', role: 'assistant', model: 'claude-sonnet-4-6', content: [] } });
+      await exec.processes.at(-1)!.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Still done',
+        modelUsage: { 'claude-sonnet-4-6': { contextWindow: 175_000 } } });
+      await operations.waitForProviderTurnCompletion();
+      expect(source.read().models?.find(model => model.id === 'claude-sonnet-4-6')?.contextWindowTokens).toBe(175_000);
+      expect(snapshots.length - publicationsBeforeRepeat).toBe(1);
 
       await expect(session.updateConfiguration?.({
         mode: { value: null, updatedAtMs: 2 },
