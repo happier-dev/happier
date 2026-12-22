@@ -267,9 +267,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 return planCheckoutActionFailure(errorCode);
             }
             const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+            const nativeStore = opened.storePurchaseCompleted || opened.storeRedemptionPending;
             setPendingCheckout({ kind: 'plan', checkoutId: opened.checkoutId, planId: chosenId, interval, planAtOpen: projectedPlan,
-                ...(opened.storePurchaseCompleted ? { nativeStore: true } : {}), editionLabel, scope, enableRingByDefault });
-            return opened.storePurchaseCompleted ? 'store_pending' : 'opened';
+                ...(nativeStore ? { nativeStore: true } : {}), editionLabel, scope, enableRingByDefault });
+            return nativeStore ? 'store_pending' : 'opened';
         } finally {
             setBusyPlanId(null);
         }

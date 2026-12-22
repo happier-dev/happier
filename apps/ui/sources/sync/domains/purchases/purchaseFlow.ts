@@ -43,7 +43,13 @@ import type { StorePriceChanged } from './types';
  */
 
 export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed';
-type PurchaseOpenResult = CheckoutOpenResult | StorePriceChanged | Readonly<{ checkoutId: string }> | Readonly<{ storePurchaseCompleted: true }> | Readonly<{ error: string }>;
+type PurchaseOpenResult =
+    | CheckoutOpenResult
+    | StorePriceChanged
+    | Readonly<{ checkoutId: string }>
+    | Readonly<{ storePurchaseCompleted: true }>
+    | Readonly<{ storeRedemptionPending: true }>
+    | Readonly<{ error: string }>;
 export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'revoked' | 'conflict' | 'in_use' | 'failed';
 
 type PurchaseTransport = Readonly<{ request: ServerFetch; signal?: AbortSignal }>;
@@ -280,7 +286,8 @@ export async function openPlanCheckout(params: Readonly<{
                 if (currentPrice !== expectedStorePrice) return { kind: 'store_price_changed', price: currentPrice };
             }
             if (offer.kind === 'apple_offer_code' && store === 'app_store') {
-                return await openAppleReferralCode(offer);
+                const result = await openAppleReferralCode(offer);
+                return result === 'opened' ? { storeRedemptionPending: true } : result;
             }
             if (offer.kind === 'play_offer' && store === 'play_store' && offer.productId === productId) {
                 return openStoreCheckout({ ...scope, productId: offer.productId, expectedStorePrice,

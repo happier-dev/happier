@@ -119,6 +119,7 @@ export const BillingCheckoutOpenResultV1Schema = lazyZodSchema(() => z.strictObj
   opened: z.literal(true),
   checkoutId: z.optional(BillingCheckoutIdV1Schema),
   storePurchaseCompleted: z.optional(z.literal(true)),
+  storeRedemptionPending: z.optional(z.literal(true)),
 }));
 
 export const BillingRestoreResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('restored', [

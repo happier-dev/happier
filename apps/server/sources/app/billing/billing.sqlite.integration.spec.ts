@@ -10,7 +10,7 @@ import {
 
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
 import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from '@/app/clientCompatibility/accountStoredContentCompatibility';
@@ -1868,7 +1868,7 @@ describe("Polar billing end to end on a real database", () => {
 describe("RevenueCat billing on SQLite", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-revenuecat-" });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-revenuecat-", initAuth: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -2031,7 +2031,7 @@ describe("RevenueCat billing on SQLite", () => {
         };
         const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
         Object.assign(process.env, env);
-        const app = createAuthenticatedTestApp();
+        const app = createAuthenticatedTestApp({ authentication: "real" });
         billingRoutes(app, { env, fetchImpl });
         registerAccountPlanRoute(app);
         try {
@@ -2074,12 +2074,30 @@ describe("RevenueCat billing on SQLite", () => {
             expect((await recordFor(to.id))?.revokedAt).toBeInstanceOf(Date);
             expect(await db.account.findUnique({ where: { id: to.id } })).toMatchObject({ supporterRing: false });
 
-            expect((await webhook({ type: "INITIAL_PURCHASE", app_user_id: sandbox.id, environment: "SANDBOX" })).statusCode).toBe(200);
-            expect(await recordFor(sandbox.id)).toBeNull();
-            expect(await db.account.findUnique({ where: { id: sandbox.id } })).toMatchObject({ plan: "plus" });
+            const sandboxToken = await createAccountTokenForTests(sandbox.id, { kind: "account", authority: "present_user" });
             const sandboxPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
-                url: "/v1/account/plan", headers: { "x-test-user-id": sandbox.id },
+                url: "/v1/account/plan", headers: { authorization: `Bearer ${sandboxToken}` },
             })).json());
+            expect((await sandboxPlan()).plan).toBeNull();
+            const transactionId = randomUUID();
+            expect((await webhook({
+                type: "INITIAL_PURCHASE",
+                id: randomUUID(),
+                app_user_id: sandbox.id,
+                environment: "SANDBOX",
+                store: "APP_STORE",
+                product_id: product,
+                offer_code: "qa_friend_month",
+                transaction_id: transactionId,
+                original_transaction_id: transactionId,
+                purchased_at_ms: Date.parse(purchaseDate),
+                event_timestamp_ms: Date.now(),
+                expiration_at_ms: Date.parse(expiresDate),
+                is_family_share: false,
+                currency: "USD",
+                price_in_purchased_currency: 1.99,
+            })).statusCode).toBe(200);
+            expect(await recordFor(sandbox.id)).toBeNull();
             expect((await sandboxPlan()).plan).toMatchObject({ id: "plus", source: "app_store", graceEndsAt: null });
             await db.account.update({ where: { id: sandbox.id }, data: { planEndsAt: new Date(Date.now() - DAY_MS) } });
             expect((await sandboxPlan()).plan).toBeNull();

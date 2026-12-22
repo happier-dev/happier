@@ -87,8 +87,9 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         Platform.OS = platformOS;
     });
 
-    it.each(['review', 'settlement', 'changed price', 'changed offer', 'changed Play referral'] as const)('uses the Store product and signed Plan for native purchase %s', async (step) => {
+    it.each(['review', 'settlement', 'Apple referral settlement', 'changed price', 'changed offer', 'changed Play referral'] as const)('uses the Store product and signed Plan for native purchase %s', async (step) => {
         const isPlayReferral = step === 'changed Play referral';
+        const isAppleReferral = step === 'Apple referral settlement';
         if (isPlayReferral) Platform.OS = 'android';
         const accountId = 'purchase-account';
         const homes = createHomeGovernanceHarness();
@@ -128,13 +129,16 @@ describe('PlanSupporterScreen › Restore purchases', () => {
         const referralOption = { id: 'monthly:friend', productId: 'plus', isBasePlan: false };
         storeSdk.getProducts.mockReset().mockResolvedValue([{ ...product, subscriptionOptions: [referralOption] }]);
         storeSdk.purchaseSubscriptionOption.mockReset().mockResolvedValue({ customerInfo: { ...restoredCustomer, originalAppUserId: accountId } });
-        homes.answer(serverId, 'POST /v1/billing/referral-offer', { body: isPlayReferral ? {
+        homes.answer(serverId, 'POST /v1/billing/referral-offer', { body: isAppleReferral ? {
+            kind: 'apple_offer_code', appId: '123456789', code: 'FIXTURECODE',
+        } : isPlayReferral ? {
             kind: 'play_offer', productId: 'plus:monthly', basePlanId: 'monthly', offerId: 'friend',
         } : { kind: 'none' } });
         homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
         const shows = vi.mocked(Modal.show).mock.calls;
         const before = shows.length;
         const thankYous = () => shows.slice(before).filter(([config]) => config.props?.editionLabel === 'Plus');
+        const openURL = isAppleReferral ? vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined) : undefined;
         try {
             await homes.setActionPolicy(serverId, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, 'ui', 'allowed');
             const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
@@ -185,8 +189,16 @@ describe('PlanSupporterScreen › Restore purchases', () => {
                         const confirm = sheet.root.findAll(node => node.props.testID === 'plan-upgrade-confirm' && typeof node.props.onPress === 'function')[0];
                         expect(confirm).toBeDefined();
                         await act(async () => confirm.props.onPress());
-                        await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1));
-                        expect(storeSdk.purchasePackage).toHaveBeenCalledExactlyOnceWith(pkg);
+                        if (isAppleReferral) {
+                            await waitForHomeGovernance(() => expect(openURL).toHaveBeenCalledExactlyOnceWith(
+                                'https://apps.apple.com/redeem?ctx=offercodes&id=123456789&code=FIXTURECODE',
+                            ));
+                            expect(storeSdk.purchasePackage).not.toHaveBeenCalled();
+                            expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
+                        } else {
+                            await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1));
+                            expect(storeSdk.purchasePackage).toHaveBeenCalledExactlyOnceWith(pkg);
+                        }
                         expect(thankYous()).toHaveLength(0);
                         await waitForHomeGovernance(() => expect(onChrome).toHaveBeenLastCalledWith(expect.objectContaining({
                             title: t('planSurface.restorePendingLine'), subtitle: null,
@@ -203,6 +215,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
                 await screen.unmount();
             }
         } finally {
+            openURL?.mockRestore();
             binding.dispose();
             await homes.reset();
         }
