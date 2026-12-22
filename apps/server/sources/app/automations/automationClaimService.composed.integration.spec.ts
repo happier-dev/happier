@@ -26,7 +26,7 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { admitAutomationRunTx } from './automationRunAdmissionService';
@@ -560,19 +560,25 @@ describe("automationClaimService (integration)", () => {
     it.each([
         { mode: 'plain', causeKind: 'manual' }, { mode: 'plain', causeKind: 'schedule' },
         { mode: 'e2ee', causeKind: 'manual' }, { mode: 'e2ee', causeKind: 'schedule' },
-    ] as const)('first-freezes a retained 0.2 null-input $mode $causeKind Run once and preserves its bytes and assignments on reclaim', async ({ mode, causeKind }) => {
+    ] as const)('first-freezes a retained 0.2 null-input $mode $causeKind Run under the current write policy and preserves it on reclaim', async ({ mode, causeKind }) => {
         const machineId = 'legacy-assigned-machine';
         const otherMachineId = 'legacy-definition-machine';
-        const { accountId } = await createAccountWithMachine(machineId, mode);
+        const recoverySecret = new Uint8Array(32).fill(7);
+        const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const identity = mode === 'e2ee'
+            ? createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(
+                deriveAccountMachineKeyFromRecoverySecret(recoverySecret),
+            ).publicKey, signing)
+            : { publicKey: Buffer.from(signing.publicKey).toString('hex') };
+        const { id: accountId } = await db.account.create({ data: {
+            encryptionMode: mode, ...identity,
+        } });
         if (mode === 'e2ee') {
-            // Match the provenance-pinned 0.2 ciphertext's real Account key,
-            // rather than merely labelling an opaque string as encrypted.
-            const contentKey = tweetnacl.box.keyPair.fromSecretKey(
-                deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(7)),
-            );
-            await db.account.update({ where: { id: accountId }, data: createSignedAccountContentBinding(contentKey.publicKey) });
+            await enrollE2eeFixtureAccount(accountId, recoverySecret);
+            expect((await db.account.findUniqueOrThrow({ where: { id: accountId },
+                select: { accountScopedWriteV2At: true } })).accountScopedWriteV2At).toEqual(expect.any(Date));
         }
-        await db.machine.create({ data: { id: otherMachineId, accountId, metadata: '{}' } });
+        await db.machine.createMany({ data: [machineId, otherMachineId].map(id => ({ id, accountId, metadata: '{}' })) });
         const automation = await createAutomationWithAssignments({ accountId,
             machineIds: [machineId, otherMachineId], name: 'Retained predecessor' });
         const templateCiphertext = mode === 'plain' ? AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED;
