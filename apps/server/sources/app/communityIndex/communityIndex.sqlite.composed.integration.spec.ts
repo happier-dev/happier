@@ -1,3 +1,5 @@
+import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { buildWorkBoardArtifactHeaderV1, freezeWorkBoardForStoreV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -312,11 +314,13 @@ describe('Community Index through the server API', () => {
         }, async app => {
             const publish = (url: string, payload: object, token = native) => app.inject({ method: 'POST', url, headers: bearer(token), payload });
             const listing = `/v1/community-index/listings/${slug}`;
+            const { mine, publisherPreview } = COMMUNITY_INDEX_ACTION_IDS_V1;
+            const readPublisherAction = (id: typeof mine | typeof publisherPreview, input: { slug?: string }, token = native) => {
+                const request = bindHomeDomainActionHttpRequestV1(id, input);
+                return app.inject({ method: 'GET', url: request.path, headers: bearer(token) });
+            };
             const preview = async (token = native) => {
-                const response = await app.inject({
-                    url: `/v1/community-index/publisher-preview?slug=${slug}`,
-                    headers: bearer(token),
-                });
+                const response = await readPublisherAction(publisherPreview, { slug }, token);
                 expect(response.statusCode).toBe(200);
                 return response.json().listing.expectedWorkflowVersion;
             };
@@ -335,6 +339,19 @@ describe('Community Index through the server API', () => {
             expect(mint.statusCode).toBe(200);
             const publisher = mint.json().token;
             expect(await preview(publisher)).toBe('2');
+            for (const token of [native, publisher]) {
+                const inventory = await readPublisherAction(mine, {}, token);
+                expect(inventory.statusCode).toBe(200);
+                expect(inventory.json()).toMatchObject({ listings: [{ slug, title: metadata.title }] });
+            }
+            const other = await db.account.create({ data: { publicKey: 'publisher-inventory-other' } });
+            const otherNative = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const foreignMine = await readPublisherAction(mine, { slug }, otherNative);
+            expect(foreignMine.statusCode).toBe(200);
+            expect(foreignMine.json()).toEqual({ listings: [] });
+            const foreignPreview = await readPublisherAction(publisherPreview, { slug }, otherNative);
+            expect(foreignPreview.statusCode).toBe(404);
+            expect(foreignPreview.json()).toEqual({ error: 'not_found' });
             const reopened = await publish(`${listing}/versions`, { ...firstEdit, expectedWorkflowVersion: '2' });
             expect(reopened.statusCode).toBe(201);
             expect(reopened.json()).toEqual({ slug, version: '2' });

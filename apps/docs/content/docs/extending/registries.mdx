@@ -81,6 +81,20 @@ remove, or reorder images, and select the cover before you save. The change
 updates the listing metadata and keeps the existing version. Gallery files
 count toward your Account's storage limit.
 
+## Reading your Community listings from the CLI in 0.3 development
+
+For a Home with Community Index publishing enabled, sign in with the publishing
+Account. List your publications and preview the metadata for one listing using
+its slug.
+
+```sh
+happier actions invoke store.listing.mine --input-json '{}' --json
+happier actions invoke store.listing.publisher_preview --input-json '{"slug":"my-listing"}' --json
+```
+
+The inventory is scoped to the signed-in Account. If that Account cannot open
+the requested publisher preview, the command returns `not_found`.
+
 ## Reporting a Community listing in 0.3 development
 
 Open the listing menu in the App and choose **Report**. Select the reason and

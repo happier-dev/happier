@@ -91,6 +91,8 @@ export const COMMUNITY_INDEX_ACTION_IDS_V1 = {
   use: 'store.use',
   like: 'store.listing.like',
   engagementRead: 'store.listing.engagement.read',
+  mine: 'store.listing.mine',
+  publisherPreview: 'store.listing.publisher_preview',
   follow: 'store.creator.follow',
   following: 'community.following.list',
   report: 'store.listing.report',

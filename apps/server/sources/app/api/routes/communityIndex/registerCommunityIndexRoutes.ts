@@ -5,7 +5,6 @@ import {
     COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1,
     COMMUNITY_INDEX_HTTP_PATH_V1,
     COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1,
-    COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1,
     CommunityIndexActionErrorV1Schema,
     CommunityIndexAdoptionReceiptV1Schema,
     CommunityIndexCreatorParamsV1Schema,
@@ -36,7 +35,6 @@ import {
     CommunityIndexReportsV1Schema,
     CommunityIndexRestrictedV1Schema,
     CommunityIndexSlugParamsV1Schema,
-    CommunityIndexSlugV1Schema,
     CommunityIndexRepublishInputV1Schema,
     CommunityIndexVersionParamsV1Schema,
     HappierCatalogV1Schema,
@@ -157,15 +155,21 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         sendResult(reply, await withdrawCommunityIndexListing(request.userId, request.params.slug)));
     app.delete(listing, { ...publisher, schema: { params } }, async (request, reply) =>
         sendResult(reply, await deleteCommunityIndexListing(request.userId, request.params.slug)));
-    app.get(`${root}/mine`, { ...publisher, schema: {
-        querystring: z.object({ slug: z.optional(CommunityIndexSlugV1Schema) }),
-        response: { 200: CommunityIndexMineV1Schema },
-    } }, async (request, reply) =>
+    app.get(homeDomainActionPathForMethod(action.mine, 'GET'), { ...publisher,
+        config: { ...publisher.config, allowAdmittedRemoteMcpAction: action.mine },
+        schema: {
+            querystring: z.object(CommunityIndexPublisherPreviewQueryV1Schema.shape),
+            response: { 200: CommunityIndexMineV1Schema },
+        },
+    }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readOwnedCommunityIndexListings(request.userId, request.query.slug)));
-    app.get(COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, { ...publisher, schema: {
-        querystring: CommunityIndexPublisherPreviewQueryV1Schema,
-        response: { 200: CommunityIndexPublisherPreviewV1Schema, 404: CommunityIndexActionErrorV1Schema },
-    } }, async (request, reply) => {
+    app.get(homeDomainActionPathForMethod(action.publisherPreview, 'GET'), { ...publisher,
+        config: { ...publisher.config, allowAdmittedRemoteMcpAction: action.publisherPreview },
+        schema: {
+            querystring: CommunityIndexPublisherPreviewQueryV1Schema,
+            response: { 200: CommunityIndexPublisherPreviewV1Schema, 404: CommunityIndexActionErrorV1Schema },
+        },
+    }, async (request, reply) => {
         if (request.query.slug) {
             const existing = await readOwnedCommunityIndexVersionPreview(request.userId, request.query.slug);
             return existing ? sendResult(reply, { status: 200, body: { listing: existing } })
