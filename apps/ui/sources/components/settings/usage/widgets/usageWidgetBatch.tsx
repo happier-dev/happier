@@ -6,7 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useWidgetPresentation, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext, type WidgetFrameDemand } from '@/components/widgets/frame/widgetFrameDemand';
-import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readBuiltinWidgetDescriptorV1, proposeWidgetInputDefaultBindingsV1 } from '@happier-dev/protocol/widgets';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import {
@@ -461,10 +461,14 @@ export function resolveUsageWidgetQuery(
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),
       ...(autopsy ? { includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: true } : {}),
     };
+    const { period } = widgetQuery;
     const query = normalizeUsageQuery({
       ...widgetQuery,
-      ...(timeline && typeof day === 'string' && day ? {
-        period: resolveUsageTimelineDayPeriod(day, widgetQuery.timeZoneOffsetMinutes ?? 0),
+      // The Timeline draws one day: the chosen one, else today. A longer period would judge that day by other days' usage
+      // and call a quiet one unreadable. An exact range stays, because it can itself name a past day.
+      ...(timeline ? {
+        period: typeof day === 'string' && day ? resolveUsageTimelineDayPeriod(day, widgetQuery.timeZoneOffsetMinutes ?? 0)
+          : isJsonObject(period) && period.startMs !== undefined ? period : { relative: 'today' },
       } : {}),
       // Compact cards can show their Session facts before a card needing transcripts mounts.
       deferUnconvertedTranscripts: widgetQuery.includeSessionEvidence && !widgetQuery.includeTranscriptEvidence && !widgetQuery.includeCoach
