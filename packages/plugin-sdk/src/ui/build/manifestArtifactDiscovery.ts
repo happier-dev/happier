@@ -89,6 +89,10 @@ function discoverReferences(manifest: UnknownRecord) {
     const account = asRecord(asRecord(descriptor.authentication)?.account);
     addReference(references, account?.artifactId, account?.exportName);
   }
+  for (const provider of asRecords(contributes?.providers)) {
+    const accountParsers = asRecord(provider.accountParsers);
+    addReference(references, accountParsers?.artifactId, accountParsers?.exportName);
+  }
   for (const provider of asRecords(contributes?.voiceProviders)) {
     if (provider.kind !== 'conversation') continue;
     const client = asRecord(provider.client);

@@ -10,7 +10,7 @@ import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol
 import { PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS } from '@happier-dev/protocol/plugins/ui';
 import { packageNameOfSpecifier, readWorkspacePackages, resolveWorkspaceSource } from '../../../../cli-common/sourceRuntimeEntries.mjs';
 import { buildUniversalPluginUiArtifacts } from './buildUniversalUiArtifacts.js';
-import { discoverExecutablePluginUiArtifacts } from './manifestArtifactDiscovery.js';
+import { discoverExecutablePluginUiArtifacts, discoverPluginUiArtifactsFromManifest } from './manifestArtifactDiscovery.js';
 import { compileUniversalPluginUiCommonJs } from './universalCommonJsCompiler.js';
 
 const pluginNames = ['channels', 'deploy-cloudflare', 'deploy-vercel', 'deployment-neon', 'deployment-supabase', 'inspector', 'machine-freestyle', 'posthog', 'scm-azure-devops', 'scm-bitbucket', 'scm-github', 'scm-gitlab', 'sentry', 'triage'];
@@ -57,6 +57,29 @@ describe('portable Connected Account authentication entry graphs', () => {
             }
         });
     });
+});
+
+describe('bundled Account Provider parser artifacts', () => {
+    it.each(['claude', 'cloudflare-ai-gateway', 'deepseek', 'kilo', 'openrouter', 'vercel-ai-gateway'])(
+        'ships %s Account parsers in the App build', async (plugin) => {
+            const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
+            const projectRoot = join(repositoryRoot, 'packages/plugins', plugin);
+            const [app, pkg, { PLUGIN_MANIFEST: manifest }] = await Promise.all([
+                readFile(join(repositoryRoot, 'apps/ui/package.json'), 'utf8').then(JSON.parse),
+                readFile(join(projectRoot, 'package.json'), 'utf8').then(JSON.parse),
+                import(pathToFileURL(join(projectRoot, 'src/manifest.ts')).href),
+            ]);
+            const slots = derivePluginAccountExecutionArtifactSlots(manifest.contributes)
+                .filter(({ registrationRight }) => registrationRight.family === 'providers');
+            expect(slots, 'the authored contribution grants Account parser activation').not.toHaveLength(0);
+            const { executable } = discoverPluginUiArtifactsFromManifest(projectRoot, pkg, manifest, ['happier-source']);
+            for (const { registrationRight: { target } } of slots) {
+                expect.soft(executable.find(entry => entry.artifactId === target.artifactId)?.requestedExports,
+                    'the compiler emits the admitted Account parser export').toContain(target.exportName);
+            }
+            expect(app.dependencies[pkg.name], 'the App includes the exact parser package').toBe(pkg.version);
+        },
+    );
 });
 
 describe('bundled Plugin UI artifact graph', () => {

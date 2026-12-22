@@ -1665,6 +1665,9 @@ importers:
       '@happier-dev/plugins-claude':
         specifier: 0.0.0
         version: link:../../packages/plugins/claude
+      '@happier-dev/plugins-cloudflare-ai-gateway':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/cloudflare-ai-gateway
       '@happier-dev/plugins-codex':
         specifier: 0.0.0
         version: link:../../packages/plugins/codex
@@ -1674,6 +1677,9 @@ importers:
       '@happier-dev/plugins-database-workbench':
         specifier: 0.0.0
         version: link:../../packages/plugins/database-workbench
+      '@happier-dev/plugins-deepseek':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/deepseek
       '@happier-dev/plugins-deploy-cloudflare':
         specifier: 0.0.0
         version: link:../../packages/plugins/deploy-cloudflare
@@ -1725,6 +1731,9 @@ importers:
       '@happier-dev/plugins-jira':
         specifier: 0.0.0
         version: link:../../packages/plugins/jira
+      '@happier-dev/plugins-kilo':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/kilo
       '@happier-dev/plugins-kimi':
         specifier: 0.0.0
         version: link:../../packages/plugins/kimi
@@ -1800,6 +1809,9 @@ importers:
       '@happier-dev/plugins-opencode':
         specifier: 0.0.0
         version: link:../../packages/plugins/opencode
+      '@happier-dev/plugins-openrouter':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/openrouter
       '@happier-dev/plugins-pi':
         specifier: 0.0.0
         version: link:../../packages/plugins/pi
@@ -1836,6 +1848,9 @@ importers:
       '@happier-dev/plugins-triage':
         specifier: 0.0.0
         version: link:../../packages/plugins/triage
+      '@happier-dev/plugins-vercel-ai-gateway':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/vercel-ai-gateway
       '@happier-dev/plugins-xai':
         specifier: 0.0.0
         version: link:../../packages/plugins/xai
