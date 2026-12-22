@@ -16179,6 +16179,8 @@ const sessionAccessTranslations = { "zh-Hant": {
         repairBody: "本裝置無法開啟為這個工作階段下發的金鑰。請重試，或請工作階段管理者重新準備存取權限。",
         retryAction: "重試",
         contentUpdateRequiredBody: "此版本的 Happier 無法讀取此工作階段的詳細資料。請更新應用程式，然後重新開啟工作階段。",
+        detailsUnreadableTitle: "無法讀取此工作階段的詳細資訊",
+        detailsUnreadableBody: "Happier 無法讀取此工作階段儲存的詳細資訊。請再試一次。",
         unavailableBody: "金鑰已開啟，但無法解密這個工作階段的內容。工作階段管理者可以重新準備存取權限。",
         openAccessAction: "開啟工作階段存取權限",
         removedTitle: "存取權限已移除",

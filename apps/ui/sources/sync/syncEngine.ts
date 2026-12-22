@@ -4868,6 +4868,14 @@ class Sync {
                                         : options?.authority?.scope ?? createServerAccountScope(serverId, reader.accountId),
                                 });
                             }
+                            if (code === 'metadata_unavailable') {
+                                // Record the owner's verdict on the retained row, as list hydration does;
+                                // a row that still holds readable display keeps it.
+                                const rowServerId = preferredServerId || activeServerId;
+                                const patch = buildFailedHydrationUnavailableRenderablePatch({ id: normalized, documents: 'omitted' },
+                                    readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, rowServerId, normalized));
+                                if (patch && rowServerId) storage.getState().applyServerScopedSessionListRowPatches(rowServerId, [patch]);
+                            }
                             return { ...createMissingSessionRouteResult(normalized, preferredServerId, missingCause), errorCode: code };
                         }
                         return { ...createRetryableSessionRouteResult(

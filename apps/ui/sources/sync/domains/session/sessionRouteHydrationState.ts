@@ -2,7 +2,9 @@ export type SessionRouteHydrationMissingCause =
     | 'not_found'
     | 'unauthorized'
     | 'forbidden'
-    | 'auth_unavailable';
+    | 'auth_unavailable'
+    /** The by-ID owner settled that this tuple's metadata cannot be opened; retrying returns the same answer. */
+    | 'metadata_unavailable';
 
 export type SessionRouteHydrationRetryCause =
     | 'network'
@@ -82,7 +84,8 @@ export function createAwaitingPushSessionRouteResult(sessionId: string, serverId
 }
 
 export function readTerminalSessionRouteMissingCause(errorCode: string): SessionRouteHydrationMissingCause | null {
-    return errorCode === 'not_found' || errorCode === 'unauthorized' || errorCode === 'forbidden' ? errorCode : null;
+    return errorCode === 'not_found' || errorCode === 'unauthorized' || errorCode === 'forbidden'
+        || errorCode === 'metadata_unavailable' ? errorCode : null;
 }
 
 export function readRetryableSessionRouteCause(errorCode: string): SessionRouteHydrationRetryCause {

@@ -16271,6 +16271,8 @@ const sessionAccessTranslations = { "ca": {
         repairBody: "La clau lliurada per a aquesta sessió no s’ha pogut obrir en aquest dispositiu. Torna-ho a provar o demana a qui administra la sessió que prepari l’accés una altra vegada.",
         retryAction: "Torna-ho a provar",
         contentUpdateRequiredBody: "Aquesta versió de Happier no pot llegir els detalls de la sessió. Actualitza l’aplicació i torna a obrir la sessió.",
+        detailsUnreadableTitle: "No es poden llegir els detalls d’aquesta sessió",
+        detailsUnreadableBody: "Happier no ha pogut llegir els detalls desats d’aquesta sessió. Torna-ho a provar.",
         unavailableBody: "La clau s’ha obert, però el contingut d’aquesta sessió no s’ha pogut desxifrar. Qui administra la sessió pot preparar l’accés una altra vegada.",
         openAccessAction: "Obre l’accés a la sessió",
         removedTitle: "Accés retirat",

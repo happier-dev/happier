@@ -16219,6 +16219,8 @@ const sessionAccessTranslations = { "ja": {
         repairBody: "このセッションに配信された鍵をこの端末で開けませんでした。もう一度試すか、セッションの管理者にアクセスの再準備を依頼してください。",
         retryAction: "もう一度試す",
         contentUpdateRequiredBody: "このバージョンの Happier ではセッションの詳細を読み取れません。アプリを更新してから、セッションを開き直してください。",
+        detailsUnreadableTitle: "このセッションの詳細を読み取れません",
+        detailsUnreadableBody: "Happier はこのセッションの保存済みの詳細を読み取れませんでした。もう一度お試しください。",
         unavailableBody: "鍵は開けましたが、このセッションの内容を復号できませんでした。セッションの管理者がアクセスを再準備できます。",
         openAccessAction: "セッションのアクセスを開く",
         removedTitle: "アクセスが削除されました",

@@ -11,8 +11,8 @@ import {
 } from './sessionBlockedSurfaceState';
 
 /**
- * The settled body of a Session whose transcript must not render: denied access, or encrypted
- * content this viewer cannot open yet. It states the exact condition and the one next step, and it
+ * The settled body of a Session whose transcript must not render: denied access, details the owner
+ * could not read, or encrypted content this viewer cannot open yet. It states the exact condition and the one next step, and it
  * never shows progress for work nobody is running.
  */
 export const SessionBlockedSurfaceCard = React.memo(function SessionBlockedSurfaceCard(props: Readonly<{

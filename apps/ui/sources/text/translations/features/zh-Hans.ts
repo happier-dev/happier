@@ -16159,6 +16159,8 @@ const sessionAccessTranslations = { "zh-Hans": {
         repairBody: "本设备无法打开为该会话下发的密钥。请重试，或请会话管理员重新准备访问权限。",
         retryAction: "重试",
         contentUpdateRequiredBody: "此版本的 Happier 无法读取此会话的详细信息。请更新应用，然后重新打开会话。",
+        detailsUnreadableTitle: "无法读取此会话的详细信息",
+        detailsUnreadableBody: "Happier 无法读取此会话保存的详细信息。请重试。",
         unavailableBody: "密钥已打开，但无法解密该会话的内容。会话管理员可以重新准备访问权限。",
         openAccessAction: "打开会话访问权限",
         removedTitle: "访问权限已移除",

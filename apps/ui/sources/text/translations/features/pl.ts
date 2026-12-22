@@ -16301,6 +16301,8 @@ const sessionAccessTranslations = { "pl": {
         repairBody: "Klucza dostarczonego dla tej sesji nie udało się otworzyć na tym urządzeniu. Spróbuj ponownie albo poproś osobę zarządzającą sesją o ponowne przygotowanie dostępu.",
         retryAction: "Spróbuj ponownie",
         contentUpdateRequiredBody: "Ta wersja Happier nie może odczytać szczegółów tej sesji. Zaktualizuj aplikację, a potem otwórz sesję ponownie.",
+        detailsUnreadableTitle: "Nie można odczytać szczegółów tej sesji",
+        detailsUnreadableBody: "Happier nie mógł odczytać zapisanych szczegółów tej sesji. Spróbuj ponownie.",
         unavailableBody: "Klucz udało się otworzyć, ale treści tej sesji nie udało się odszyfrować. Osoba zarządzająca sesją może przygotować dostęp ponownie.",
         openAccessAction: "Otwórz dostęp do sesji",
         removedTitle: "Dostęp usunięty",

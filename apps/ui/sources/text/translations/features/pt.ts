@@ -16265,6 +16265,8 @@ const sessionAccessTranslations = { "pt": {
         repairBody: "A chave entregue para esta sessão não pôde ser aberta neste dispositivo. Tente novamente ou peça a quem administra a sessão para preparar o acesso outra vez.",
         retryAction: "Tentar novamente",
         contentUpdateRequiredBody: "Esta versão do Happier não consegue ler os detalhes da sessão. Atualize o aplicativo e abra a sessão novamente.",
+        detailsUnreadableTitle: "Não é possível ler os detalhes desta sessão",
+        detailsUnreadableBody: "O Happier não conseguiu ler os detalhes guardados desta sessão. Tente novamente.",
         unavailableBody: "A chave abriu, mas o conteúdo desta sessão não pôde ser descriptografado. Quem administra a sessão pode preparar o acesso outra vez.",
         openAccessAction: "Abrir acesso à sessão",
         removedTitle: "Acesso removido",

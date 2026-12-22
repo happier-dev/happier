@@ -1,5 +1,6 @@
 import type { SurfaceStateKind } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { IconName } from '@/components/ui/icons/Icon';
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import {
     readBlockedSessionContentAvailability,
     type BlockedSessionContentAvailability,
@@ -21,6 +22,8 @@ import type { SessionAuthSurfaceState } from './sessionAuthSurfaceState';
 export type SessionBlockedSurfaceState =
     | Readonly<{ kind: 'account_recovery'; auth: SessionAuthSurfaceState }>
     | Readonly<{ kind: 'access_denied' }>
+    /** The by-ID owner settled that this Session's stored details cannot be read; not a deletion. */
+    | Readonly<{ kind: 'details_unreadable' }>
     | Readonly<{ kind: 'content_blocked'; availability: BlockedSessionContentAvailability }>;
 
 export function resolveSessionBlockedSurfaceState(params: Readonly<{
@@ -45,6 +48,10 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
     // store; the cached row must never keep content reachable after access was removed.
     if (routeMissing?.cause === 'forbidden') {
         return { kind: 'access_denied' };
+    }
+
+    if (routeMissing?.cause === 'metadata_unavailable') {
+        return { kind: 'details_unreadable' };
     }
 
     const availability = readBlockedSessionContentAvailability(params.contentAvailability ?? null);
@@ -100,6 +107,20 @@ export function projectSessionBlockedSurfacePresentation(
             reason: t('session.access.removedBody'),
             diagnosticCode: 'session_access_denied',
             action: null,
+            secondaryAction: null,
+        };
+    }
+
+    if (state.kind === 'details_unreadable') {
+        return {
+            testID: 'session-details-unreadable',
+            kind: 'unavailable',
+            // The neutral unavailable glyph: an unreadable plain Session is not an encryption state.
+            iconName: resolvePluginUiIconName('unavailable'),
+            title: t('session.access.detailsUnreadableTitle'),
+            reason: t('session.access.detailsUnreadableBody'),
+            diagnosticCode: 'session_metadata_unavailable',
+            action: { intent: 'retry_session_hydration', label: t('session.access.retryAction') },
             secondaryAction: null,
         };
     }
