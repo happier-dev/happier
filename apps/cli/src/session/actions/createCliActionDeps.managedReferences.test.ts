@@ -10,9 +10,11 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AutomationDefinitionListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { MachinePoolViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolPrivateViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { configuration } from '@/configuration';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -56,18 +58,21 @@ it.each(['legacy', 'destination', 'unavailable'] as const)('reviews current cano
   const unrelatedBoard = { ...createWorkBoardV1({ id: 'unrelated-board', name: 'Unrelated Board' }),
     source: { picked: [{ kind: 'machine' as const, qualifiedId: { serverId: 'home-b', id: 'target-machine' } }] } };
   const profile = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', secretBindings: {}, profile: {
-    v: 2, id: 'profile-a', name: 'Affected Profile', createdAt: 1, updatedAt: 1,
+    v: SESSION_PRESET_BODY_VERSION, id: 'profile-a', name: 'Affected Profile', createdAt: 1, updatedAt: 1,
     placement: { fixed: { serverId: 'home-a', machineId: 'target-machine' } },
   } });
   const unrelatedProfile = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', secretBindings: {}, profile: {
-    v: 2, id: 'unrelated-profile', name: 'Unrelated Profile', createdAt: 1, updatedAt: 1,
+    v: SESSION_PRESET_BODY_VERSION, id: 'unrelated-profile', name: 'Unrelated Profile', createdAt: 1, updatedAt: 1,
     placement: { fixed: { serverId: 'home-a', machineId: 'other-machine' } },
   } });
+  const storedProfile = (body: typeof profile) => profileSource === 'legacy'
+    ? { ...body, profile: { ...body.profile, v: 2 } }
+    : body;
   const artifacts = [
     { id: 'board-a', header: buildWorkBoardArtifactHeaderV1(board), body: board },
     { id: 'unrelated-board', header: buildWorkBoardArtifactHeaderV1(unrelatedBoard), body: unrelatedBoard },
-    { id: 'profile-artifact-a', header: buildLaunchProfileArtifactHeaderV1(profile), body: profile },
-    { id: 'unrelated-profile-artifact', header: buildLaunchProfileArtifactHeaderV1(unrelatedProfile), body: unrelatedProfile },
+    { id: 'profile-artifact-a', header: buildLaunchProfileArtifactHeaderV1(profile), body: storedProfile(profile) },
+    { id: 'unrelated-profile-artifact', header: buildLaunchProfileArtifactHeaderV1(unrelatedProfile), body: storedProfile(unrelatedProfile) },
   ].map((artifact) => ({ id: artifact.id, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
     header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact.body) }),
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }));
@@ -77,8 +82,9 @@ it.each(['legacy', 'destination', 'unavailable'] as const)('reviews current cano
     templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
     assignments: [{ machineId, enabled: true, priority: 0, updatedAt: 1 }], triggers: [],
   });
-  const pool = (id: string, machineId: string) => MachinePoolViewV1Schema.parse({ pool: { id,
-    name: machineId === 'target-machine' ? 'Affected Pool' : 'Unrelated Pool', description: null,
+  const pool = (id: string, machineId: string) => MachinePoolPrivateViewV1Schema.parse({ pool: { id,
+    name: { kind: 'available', label: { content: { t: 'plain',
+      v: machineId === 'target-machine' ? 'Affected Pool' : 'Unrelated Pool' }, recipientEnvelope: null } }, description: null,
     revision: 1, createdAt: 1, updatedAt: 1, members: [{ machineId, priorityTier: 0, enabled: true, state: 'unknown' }] },
     availability: { state: 'unknown' } });
   const pools = [pool('11111111-1111-4111-8111-111111111111', 'target-machine'),
@@ -101,6 +107,9 @@ it.each(['legacy', 'destination', 'unavailable'] as const)('reviews current cano
     if (path === '/v1/account/encryption/currentness') return response({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     if (path === '/v1/account/encryption') return response({ mode: 'plain', updatedAt: 1 });
+    if (path === '/v1/deployments/machine-references') return response(MachineDeploymentReferencesPageV1Schema.parse({
+      homeId: machine.homeId, machineId: machine.enrolledMachineId, coverage: 'complete', references: [], nextCursor: null,
+    }));
     if (path === PROFILE_ROWS_ROUTE_V1) {
       if (profileSource === 'unavailable') throw new Error('Profile catalog unreachable');
       return response({ status: 'listed', rows: profileSource === 'destination'
@@ -133,9 +142,9 @@ it.each(['legacy', 'destination', 'unavailable'] as const)('reviews current cano
   const preview = await deps.buildApprovalPreview?.({ actionId: 'machines.managed.delete', input,
     context: { surface: 'cli', authority: 'present_user', serverId: 'home-a', runtimeAccountId: 'account-a' },
     defaultPreview: { actionId: 'machines.managed.delete', actionArgs: input, summary: 'Delete managed Machine' } });
-  expect(preview).toMatchObject({ machineReferences: { homeId: 'home-a', machineId: 'target-machine',
-    // Shared-only Profiles are undiscoverable, so Profile coverage is always partial (d2411fa101).
-    coverage: 'partial', unavailable: expect.arrayContaining(['profiles']),
+  expect(preview, JSON.stringify({ preview, requests })).toMatchObject({ machineReferences: { homeId: 'home-a', machineId: 'target-machine',
+    coverage: profileSource === 'unavailable' ? 'partial' : 'complete',
+    unavailable: profileSource === 'unavailable' ? ['profiles'] : [],
     references: expect.arrayContaining([expect.objectContaining({ kind: 'board', id: 'board-a' }),
       ...(profileSource === 'unavailable' ? [] : [expect.objectContaining({ kind: 'profile', id: 'profile-a' })]),
       expect.objectContaining({ kind: 'machine_pool', id: '11111111-1111-4111-8111-111111111111' }),
