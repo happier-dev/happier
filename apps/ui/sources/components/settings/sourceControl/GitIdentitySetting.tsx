@@ -58,7 +58,7 @@ function GitIdentityFields(props: GitIdentitySettingProps) {
                     onChangeText={email => setDraft(current => ({ ...(current ?? value), email }))} />
             </FieldItem>
             <InlineFormActions saveLabel={props.saveLabel ?? t('common.save')} cancelLabel={t('common.cancel')}
-                saveTestID="settings.sourceControl.gitIdentity.save" saveDisabled={!ready || !isCurrent(setting) || saving || !valid}
+                saveTestID="settings.sourceControl.gitIdentity.save" saveDisabled={!ready || !isCurrent(setting) || saving || !valid || (props.presentation !== 'commit' && draft === null)}
                 saving={saving} onSave={() => { void save(); }} onCancel={() => setDraft(null)} />
         </>;
     return props.presentation === 'commit' ? fields : <SettingRow setting={setting} subtitleLines={0}

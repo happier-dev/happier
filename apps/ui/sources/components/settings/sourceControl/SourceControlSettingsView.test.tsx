@@ -188,6 +188,8 @@ describe('SourceControlSettingsView', () => {
             const email = screen.findByTestId('settings.sourceControl.gitIdentity.email');
             expect(name).not.toBeNull();
             expect(email).not.toBeNull();
+            // Nothing is typed yet, so there is nothing to save.
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.save')!.props.disabled).toBe(true);
             await act(async () => {
                 name!.props.onChangeText('Alex Example');
                 email!.props.onChangeText('alex@example.test');
