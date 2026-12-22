@@ -80,6 +80,7 @@ const settings = vi.hoisted(() => ({
     layout: { order: [], hidden: [] } as Layout,
     guidanceKind: 'select_session' as string,
     viewport: { width: 800, height: 600 },
+    popoverWidth: 360,
     positions: {} as Record<string, number>,
     scrollOffset: 0,
     presented: undefined as boolean | undefined,
@@ -189,7 +190,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
         Popover: (props: { open: boolean; children: React.ReactNode | ((p: { maxHeight: number; maxWidth: number }) => React.ReactNode) }) => (
             props.open
                 ? ReactModule.createElement(ReactModule.Fragment, null, typeof props.children === 'function'
-                    ? props.children({ maxHeight: 640, maxWidth: 360 })
+                    ? props.children({ maxHeight: 640, maxWidth: settings.popoverWidth })
                     : props.children)
                 : null
         ),
@@ -270,6 +271,7 @@ afterEach(async () => {
     settings.layout = { order: [], hidden: [] };
     settings.guidanceKind = 'select_session';
     settings.viewport = { width: 800, height: 600 };
+    settings.popoverWidth = 360;
     settings.positions = {};
     settings.scrollOffset = 0;
     settings.presented = undefined;
@@ -1480,6 +1482,7 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
         const openedPicker = () => screen.root.findAllByType(WidgetAddSurface).find(node => node.props.open === true);
+        await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.add')).not.toBeNull());
         await screen.pressByTestIdAsync('home-hub.customizing.add');
         await vi.waitFor(() => expect(openedPicker()).toBeDefined());
         await act(async () => { openedPicker()!.props.onRequestClose(); });
@@ -1496,6 +1499,65 @@ describe('HomeHub plugin widgets', () => {
             const group = storedItems().find(item => item.kind === 'group');
             expect(group?.kind === 'group' ? group.children.length : 0).toBe(2);
         });
+    });
+
+    it('updates the Machines picker row without redrawing the existing sibling rows after placement', async () => {
+        const { createCommittedFiberRenderCounter, readTestRendererRoot } = await import('@/dev/testkit/performance/committedFiberCounts');
+        await import('./header/HomeCustomizeBar');
+        settings.viewport = { width: 1440, height: 900 };
+        settings.popoverWidth = 960;
+        const machinesRow = 'home-hub.add.entry.plugin-builtin:machine_fleet';
+        let machinesRenders = 0;
+        let siblingRenders = 0;
+        const counts = createCommittedFiberRenderCounter((name, props) => {
+            if (name !== 'WidgetAddRow' || typeof props.testID !== 'string') return;
+            if (props.testID === machinesRow) machinesRenders += 1;
+            else siblingRenders += 1;
+        });
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        function Measure({ children }: React.PropsWithChildren) {
+            return <React.Profiler id="home-picker-placement" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+                {children}
+            </React.Profiler>;
+        }
+        const screen = await renderHome((input, init) =>
+            createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init) ?? artifact.request(input, init), 'stored', Measure);
+        readRoot = readTestRendererRoot(screen.tree.root);
+        try {
+            await act(async () => { screen.pressByTestId('home-hub.customize'); });
+            await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.add')).not.toBeNull());
+            counts.start();
+            await screen.pressByTestIdAsync('home-hub.customizing.add');
+            await vi.waitFor(() => {
+                expect(screen.findByTestId(machinesRow)).not.toBeNull();
+                expect(screen.findByTestId('home-hub.add.pending.yours')).toBeNull();
+            });
+            counts.stop();
+            const mountedRows = counts.read().mounts.get('WidgetAddRow') ?? 0;
+            expect(mountedRows).toBeGreaterThan(1);
+            await screen.pressByTestIdAsync(machinesRow);
+            await screen.pressByTestIdAsync('home-hub.add.detail.size.small');
+            expect(screen.findByTestId(machinesRow)).not.toBeNull();
+            expect(screen.findByTestId(`${machinesRow}.added`)).toBeNull();
+            machinesRenders = 0;
+            siblingRenders = 0;
+            counts.start();
+            await screen.pressByTestIdAsync('home-hub.add.detail.submit');
+            await vi.waitFor(() => {
+                expect(screen.findByTestId(`${machinesRow}.added`)).not.toBeNull();
+                expect(storedItems()).toContainEqual(expect.objectContaining({ kind: 'widget', size: 'small',
+                    instance: expect.objectContaining({ definition: { kind: 'builtin', id: 'machine_fleet' } }),
+                }));
+            });
+            counts.stop();
+            const { commits, mounts } = counts.read();
+            console.info('Widget picker Machines placement cost', { mountedRows, commits, machinesRenders, siblingRenders });
+            expect(machinesRenders).toBeGreaterThan(0);
+            expect(mounts.get('WidgetAddRow') ?? 0).toBe(0);
+            expect(siblingRenders).toBe(0);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('keeps the previous header choice and shows the refusing cause when the Account denies the write', async () => {
