@@ -36,6 +36,7 @@ import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machine
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t, usePreferredLanguage } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 
 import { ActionApprovalLooseningNotice } from './ActionApprovalLooseningNotice';
 import { ActionMachineApprovalSection } from './ActionMachineApprovalSection';
@@ -694,9 +695,9 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
 export const ActionSettingsDetailView = React.memo(function ActionSettingsDetailView(props: Readonly<{ target?: ActionSettingsTarget }>) {
     const params = useLocalSearchParams<{ actionId?: string | string[] }>();
     const actionId = decodeActionIdParam(params.actionId);
-    const actionTitle = actionId
-        ? listActionSpecs().find((spec) => spec.id === actionId)?.title
-        : null;
+    const spec = actionId ? findActionSpec(actionId) : undefined;
+    usePreferredLanguage();
+    const actionTitle = spec ? resolveActionTitle(spec.id, spec) : null;
     const invalidActionTitle = t('settingsActions.invalidActionTitle');
     const fallbackActionTitle = t('common.actions');
     const invalidActionScreenOptions = React.useMemo(

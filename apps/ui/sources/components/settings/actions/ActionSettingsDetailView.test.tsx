@@ -119,7 +119,16 @@ vi.mock('react-native', async () => {
         });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/text', async () => {
+    const mock = (await import('@/dev/testkit/mocks/text')).createTextModuleMock();
+    const text = await import('@/text/i18n');
+    return {
+        ...mock,
+        getTranslationValue: (key: string) => key === 'scmComparison.startReview'
+            ? text.getTranslationValue(key) : mock.getTranslationValue(key),
+        t: (key: string, params?: Record<string, unknown>) => key === 'scmComparison.startReview' ? text.t(key) : mock.t(key, params),
+    };
+});
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => {
@@ -956,12 +965,18 @@ describe('ActionSettingsDetailView', () => {
         expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut:keys').length).toBeGreaterThan(0);
     });
 
-    it('uses the action name as the route header title', async () => {
+    it('uses the localized Action name as the route header title', async () => {
+        const text = await import('@/text/i18n');
         const { ActionSettingsDetailView } = await import('./ActionSettingsDetailView');
+        await text.preloadTranslationsForSettings('de');
+        text.setPreferredLanguageFromSettings('de');
+        onTestFinished(() => text.setPreferredLanguageFromSettings(null));
 
         await renderScreen(<ActionSettingsDetailView />);
 
-        expect(capture.stackOptions?.headerTitle).toBe('Start review');
+        const expected = text.t('scmComparison.startReview');
+        expect(expected).not.toBe(getActionSpec('review.start').title);
+        expect(capture.stackOptions?.headerTitle).toBe(expected);
     });
 
     it('resolves an encoded qualified contributed id with API and trusted-plugin controls', async () => {
