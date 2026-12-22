@@ -281,8 +281,9 @@ function sharedOperationReferences(snapshot: ActiveAccountSettingsSnapshot, refe
 }
 
 function assertSharedOperationReferencesReady(snapshot: ActiveAccountSettingsSnapshot,
-  references: readonly SavedSecretOperationReferenceV1[], operationContext?: SavedSecretOperationContextV1): void {
-  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext });
+  references: readonly SavedSecretOperationReferenceV1[], operationContext?: SavedSecretOperationContextV1,
+  openedInstallationContents?: Map<string, SavedSecretResourceContentV1>): void {
+  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext, openedInstallationContents });
   for (const reference of references) {
     if (resolveActiveSavedSecretCatalogCollisionState(snapshot).collisions.some(
       (collision) => collision.ref === reference.ref,
@@ -297,6 +298,10 @@ function assertSharedOperationReferencesReady(snapshot: ActiveAccountSettingsSna
     if (resolved.status !== 'ready' && reference.required !== false) {
       throw new SavedSecretOperationAdmissionError({ reason: savedSecretOperationAdmissionReason(resolved.status), reference: reference.ref });
     }
+    if (openedInstallationContents && resolved.status === 'ready') {
+      const parsed = parseSavedSecretRefV1(reference.ref);
+      if (parsed.kind === 'shared_resource') openedInstallationContents.set(parsed.resourceId, resolved.content);
+    }
   }
 }
 
@@ -307,7 +312,12 @@ export function assertSavedSecretOperationReferencesReady(snapshot: ActiveAccoun
 }
 
 /** Read/admit only: composite dispatch and importer share this cut without recursively importing. */
-export async function readSavedSecretCatalogAdmissionForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretCatalogOperationAdmissionV1> {
+export function readSavedSecretCatalogAdmissionForOperation(input: SavedSecretCatalogRefreshInputV1): Promise<SavedSecretCatalogOperationAdmissionV1> {
+  return readSavedSecretCatalogAdmission(input);
+}
+
+async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshInputV1,
+  openedInstallationContents?: Map<string, SavedSecretResourceContentV1>): Promise<SavedSecretCatalogOperationAdmissionV1> {
   input.signal?.throwIfAborted();
   const requestedReferences = readRequestedSavedSecretOperationReferences(input);
   const context = input.operationContext;
@@ -351,7 +361,7 @@ export async function readSavedSecretCatalogAdmissionForOperation(input: SavedSe
   ) {
     throw new Error('saved_secret_catalog_refresh_unavailable');
   }
-  assertSharedOperationReferencesReady(refreshed, sharedReferences, context);
+  assertSharedOperationReferencesReady(refreshed, sharedReferences, context, openedInstallationContents);
   return { snapshot: refreshed, catalogRead: true };
 }
 
@@ -359,8 +369,7 @@ export async function readSavedSecretCatalogForOperation(input: SavedSecretCatal
   return (await readSavedSecretCatalogAdmissionForOperation(input)).snapshot;
 }
 
-/** Consume catalog admission once, then hold only this operation's selected native material. */
-export async function acquireSavedSecretMaterializerForOperation(input: Readonly<{
+type SavedSecretMaterializerAcquisitionV1 = Readonly<{
   snapshot: ActiveAccountSettingsSnapshot;
   references: readonly SavedSecretOperationReferenceV1[];
   operationContext?: SavedSecretOperationContextV1;
@@ -370,17 +379,24 @@ export async function acquireSavedSecretMaterializerForOperation(input: Readonly
   signal?: AbortSignal;
   /** Already admitted invocation owners supply their existing lifetime witness. */
   isCurrent?: () => boolean;
-}>): Promise<SavedSecretMaterializerV1> {
+}>;
+
+/** Consume catalog admission once, then hold only this operation's selected native material. */
+export function acquireSavedSecretMaterializerForOperation(input: SavedSecretMaterializerAcquisitionV1): Promise<SavedSecretMaterializerV1> {
+  return acquireSavedSecretMaterializer(input, new Map());
+}
+
+async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcquisitionV1,
+  contents: Map<string, SavedSecretResourceContentV1>): Promise<SavedSecretMaterializerV1> {
   const context = input.operationContext;
   const snapshot = input.snapshot;
   const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
   const isCurrent = input.isCurrent ?? (context ? () => context.readSnapshot()?.scopeKey === snapshot.scopeKey
     : () => getActiveAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey
       && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime);
-  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent });
+  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent, openedInstallationContents: contents });
   if (input.sourceKind === 'inline') return materializer;
   const acquisitions = new Map<string, SavedSecretExternalAcquisitionV1>();
-  const contents = new Map<string, SavedSecretResourceContentV1>();
   const externalReferences: { ref: string; source: SavedSecretExternalSourceV1 }[] = [];
   const sources = input.secretSources ?? context?.secretSources;
   for (const ref of new Set(input.references.map(reference => reference.ref))) {
@@ -420,9 +436,10 @@ export async function readSavedSecretMaterializerForOperation(input: SavedSecret
   snapshot: ActiveAccountSettingsSnapshot;
   materializer: SavedSecretMaterializerV1;
 }>> {
-  const { snapshot } = await readSavedSecretCatalogAdmissionForOperation(input);
-  const materializer = await acquireSavedSecretMaterializerForOperation({ ...input, snapshot,
-    references: readRequestedSavedSecretOperationReferences(input) });
+  const contents = new Map<string, SavedSecretResourceContentV1>();
+  const { snapshot } = await readSavedSecretCatalogAdmission(input, contents);
+  const materializer = await acquireSavedSecretMaterializer({ ...input, snapshot,
+    references: readRequestedSavedSecretOperationReferences(input) }, contents);
   return { snapshot, materializer };
 }
 

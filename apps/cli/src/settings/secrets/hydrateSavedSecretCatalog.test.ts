@@ -29,7 +29,7 @@ import {
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
+import { hydrateSavedSecretCatalog, readSavedSecretMaterializerForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { refreshSavedSecretCatalogForOperation, refreshSavedSecretCatalogAdmissionForOperation } from "./hydrateSavedSecretCatalog";
 import * as savedSecretOperationOwner from './hydrateSavedSecretCatalog';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -338,6 +338,23 @@ describe('Saved Secret catalog hydration', () => {
     expect(persistenceMocks.readStoredCredentials).not.toHaveBeenCalled();
     expect(vi.mocked(axios.get).mock.calls[0]?.[0]).toBe('https://bob-home.example/v1/account/saved-secrets/resources/materials');
     expect(vi.mocked(axios.get).mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: `Bearer ${bobToken}` });
+
+    if (mode === 'e2ee' && hasKey) {
+      const readOperation = () => readSavedSecretMaterializerForOperation({ expectedScopeKey: scopeKey,
+        references: [{ ref, revision: 3 }], operationContext: context });
+      const open = vi.spyOn(tweetnacl.secretbox, 'open');
+      try {
+        const { materializer } = await readOperation();
+        expect(materializer.resolve(ref)).toMatchObject({ status: 'ready', value: 'bob-private-material' });
+        const contentOpens = open.mock.calls.filter(([, , key]) => Buffer.from(key).equals(resourceDataKey)).length;
+
+        vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { resources: [] } });
+        await expect(readOperation()).rejects.toMatchObject({ reference: ref, reason: 'reference_forbidden' });
+        expect(contentOpens).toBe(1);
+      } finally {
+        open.mockRestore();
+      }
+    }
   });
 
   it('keeps personal requester material local and withdraws captured readers after Settings replacement or retirement', async () => {
