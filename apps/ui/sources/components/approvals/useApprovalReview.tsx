@@ -786,7 +786,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       irreversible={(review?.irreversible === true || targetPresentation.irreversible) && !confidentialAction && !consent && !checking}
       note={!consent && !checking && approveDisabled ? approveWithheldReason : null}
       noteTestID="approvals.approve-disabled-note"
-      layout={handoffTargetPresentation ? 'stacked' : 'inline'}
+      layout={compactViewport || handoffTargetPresentation ? 'stacked' : 'inline'}
       approve={invocationUnavailable || checking ? undefined : consent ? (canAllow ? {
         testID: 'approvals.approve', label: t('workflows.triggers.checks.allow'),
         disabled: isDeciding || approvalRouteUnavailable,

@@ -1166,6 +1166,22 @@ const approvalDetailScreenModule = await import('./ApprovalDetailScreen');
 await import('@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker');
 
 describe('ApprovalDetailScreen', () => {
+  it('p291 puts Approve before Decline in the phone approval footer', async () => {
+    const { Dimensions } = await import('react-native');
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+    onTestFinished(() => { dimensions.mockRestore(); });
+    currentArtifact = createTargetActionApprovalArtifact();
+
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId={currentArtifact.id} />);
+
+    expect(screen.findByTestId('approvals.pinned-decision')).not.toBeNull();
+    const order = collectRenderedTestIds(screen.tree.toJSON());
+    const approve = order.indexOf('approvals.approve');
+    const decline = order.indexOf('approvals.reject');
+    expect(approve).toBeGreaterThanOrEqual(0);
+    expect(decline).toBeGreaterThan(approve);
+  });
+
   it('opens the shared Saved Secret picker before consenting to a pending Environment binding', async () => {
     await prepareApprovalFixture();
     const selected = { ref: formatSharedSavedSecretRefV1('credential'), resourceRevision: 3 };
