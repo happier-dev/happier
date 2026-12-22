@@ -1072,6 +1072,8 @@ export function DiscoverStatusSummary(props: Readonly<{
     selectedSourceTitle: string | null;
     /** No machine is chosen yet: nothing was searched, so no result count is claimed. */
     noTarget?: boolean;
+    /** Said instead of asking to choose when the Home has no Machine to choose (the header leads to adding one). */
+    noTargetMessage?: string;
     /** The query the results answer; null means no query has returned yet. */
     searchText?: string | null;
     onClearSearch?: () => void;
@@ -1104,7 +1106,7 @@ export function DiscoverStatusSummary(props: Readonly<{
     const noMatch = searched && !props.loading && props.error === null
         && props.entryCount === 0 && props.nonInstallable.length === 0 && !sourceFailureWithoutResults;
     const message = props.noTarget && props.entryCount === 0 && !props.loading
-        ? t('settingsPlugins.surfaces.chooseMachineBrowse')
+        ? props.noTargetMessage ?? t('settingsPlugins.surfaces.chooseMachineBrowse')
         : props.loading
         ? props.selectedSourceTitle === null
             ? t('settingsPlugins.discover.status.loading')

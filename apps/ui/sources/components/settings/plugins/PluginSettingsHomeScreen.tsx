@@ -162,7 +162,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const targetSelection = state.administrationTargetSelection;
     const targetNeed = readMachineAdministrationTargetNeed(targetSelection).kind;
     const noTarget = targetNeed !== 'selected';
-    const needsMachine = activeView === 'installed' && !pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
+    // Every view shares the plugin pages' one rule: with no Machine to choose, the header leads to adding one.
+    const needsMachine = !pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
 
     // `?view=browse` (the listing page's breadcrumb, a deep link, the Plugins column) opens the Browse
     // view, and `?view=installed` (the Plugins column) the Installed one.
@@ -517,6 +518,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                                     nonInstallable={state.discoverNonInstallable}
                                     selectedSourceTitle={selectedDiscoverSourceTitle}
                                     noTarget={noTarget}
+                                    noTargetMessage={needsMachine ? t('settingsPlugins.targetSelection.noMachine') : undefined}
                                     // The query the shown results answer, not the draft typed since.
                                     searchText={state.discoverResultsSearchText}
                                     onClearSearch={state.clearDiscoverSearch}

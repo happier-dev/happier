@@ -60,7 +60,9 @@ vi.mock('./model/usePluginSettingsScreenState', () => ({
     usePluginSettingsScreenState: () => ({
         activeView: mocks.activeView,
         setActiveView: mocks.setActiveView,
-        readOnlySnapshotNotice: null,
+        // As the real model projects the selection below: an unselected target carries its typed need.
+        readOnlySnapshotNotice: mocks.targetChosen ? null
+            : { reason: 'noTarget', need: { kind: mocks.emptyMachineInventory ? 'noMachine' : 'loading' } },
         pendingPluginChanges: [],
         daemonOperationsAvailable: true,
         isPluginActionInFlight: () => false,
@@ -244,6 +246,17 @@ describe('Settings > Plugins information architecture', () => {
         const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
         await act(async () => { screen.pressByTestId('settings.plugins.addMachine'); });
         expect(routerMock.value?.spies.push).toHaveBeenCalledWith('/settings/machines/add');
+        expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(0);
+    });
+
+    it('leads Browse to adding a Machine, not to an empty chooser, when the inventory is empty', async () => {
+        mocks.targetChosen = false;
+        mocks.emptyMachineInventory = true;
+        // Browse is the app host's view; Settings Plugins always shows Installed.
+        mocks.pathname = '/plugins';
+        mocks.activeView = 'discover';
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        expect(screen.findByTestId('settings.plugins.addMachine')).not.toBeNull();
         expect(screen.findAll((node) => String(node.type) === 'MachineAdministrationTargetSelector')).toHaveLength(0);
     });
 
