@@ -38,6 +38,30 @@ export const ScmPullRequestHeadEvidenceV1ProtocolSchema = defineProtocolObject({
 }, { policy: 'closed' });
 export const ScmPullRequestHeadEvidenceV1Schema = asProtocolZod(ScmPullRequestHeadEvidenceV1ProtocolSchema);
 
+// Projection of the source Action's validated changedFiles response. Source admission,
+// credentials, native pagination limits and continuation integrity remain source-owned.
+export const ScmPullRequestChangedFilesPageV1Schema = z.looseObject({
+  kind: z.literal('changedFiles'),
+  rows: z.array(z.looseObject({ path: z.string().check(z.minLength(1)), previousPath: z.optional(z.string()), status: z.string(),
+    diffAvailable: z.boolean(), evidence: z.optional(z.discriminatedUnion('state', [
+      z.object({ state: z.literal('available'), patch: z.string() }),
+      z.object({ state: z.literal('truncated'), patch: z.string(), reason: z.string() }),
+      z.object({ state: z.literal('unavailable'), reason: z.string() }),
+    ])), truncated: z.optional(z.boolean()) })),
+  omittedRowCount: z.number().check(z.int(), z.nonnegative()), projectionTruncated: z.boolean(),
+  incomplete: z.optional(z.enum(['ceiling', 'pagination'])), continuation: z.optional(z.string().check(z.minLength(1))),
+  comparison: z.looseObject({ title: z.optional(z.string().check(z.minLength(1))), url: z.optional(z.string().check(z.url())), beforeOid: ScmCommitOidSchema,
+    baseOid: ScmCommitOidSchema, headOid: ScmCommitOidSchema,
+    locator: z.optional(z.strictObject({ providerId: z.string().check(z.minLength(1)), repository: z.string().check(z.minLength(1)), number: z.number().check(z.int(), z.positive()) })),
+    totalFileCount: z.nullable(z.number().check(z.int(), z.nonnegative())), enumeratedFileCount: z.number().check(z.int(), z.nonnegative()),
+    freshness: z.enum(['current', 'stale', 'unverified']), inventory: z.enum(['complete', 'incomplete']),
+    content: z.enum(['complete', 'incomplete']), reasons: z.array(z.string()), failure: z.optional(z.unknown()),
+  }),
+});
+
+export type ScmPullRequestChangedFilesPageV1 = z.infer<typeof ScmPullRequestChangedFilesPageV1Schema>;
+export const ScmPullRequestChangedFilesPageV1ProtocolSchema = projectZodProtocolSchema(ScmPullRequestChangedFilesPageV1Schema);
+
 export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('turnCheckpoint'), sessionId: sourceIdentity.optional(), turnId: sourceIdentity.optional(),

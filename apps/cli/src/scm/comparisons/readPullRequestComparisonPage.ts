@@ -1,7 +1,6 @@
-import { z } from 'zod/mini';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FileChangeKind, ScmComparison, ScmComparisonSource } from '@happier-dev/protocol';
-import { ScmPullRequestHeadEvidenceV1Schema } from '@happier-dev/protocol/scm/comparison';
+import { ScmPullRequestChangedFilesPageV1Schema, ScmPullRequestHeadEvidenceV1Schema, type ScmPullRequestChangedFilesPageV1 } from '@happier-dev/protocol/scm/comparison';
 import type { GitComparisonFile } from './readGitComparisonFiles';
 
 export type PullRequestComparisonSourceAction = NonNullable<Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator']['sourceAction']>;
@@ -23,27 +22,6 @@ export function createPullRequestComparisonPageReader(
     return await execute(sourceAction.action, { ...selectedInput, comparison: projection ?? selectedInput.comparison ?? true, ...(continuation ? { continuation } : {}) });
   };
 }
-
-// Projection of the source Action's validated changedFiles response. Source admission,
-// credentials, native pagination limits and continuation integrity remain source-owned.
-const PageSchema = z.looseObject({
-  kind: z.literal('changedFiles'),
-  rows: z.array(z.looseObject({ path: z.string().check(z.minLength(1)), previousPath: z.optional(z.string()), status: z.string(),
-    diffAvailable: z.boolean(), evidence: z.optional(z.discriminatedUnion('state', [
-      z.object({ state: z.literal('available'), patch: z.string() }),
-      z.object({ state: z.literal('truncated'), patch: z.string(), reason: z.string() }),
-      z.object({ state: z.literal('unavailable'), reason: z.string() }),
-    ])), truncated: z.optional(z.boolean()) })),
-  omittedRowCount: z.number().check(z.int(), z.nonnegative()), projectionTruncated: z.boolean(),
-  incomplete: z.optional(z.enum(['ceiling', 'pagination'])), continuation: z.optional(z.string().check(z.minLength(1))),
-  comparison: z.looseObject({ title: z.optional(z.string().check(z.minLength(1))), url: z.optional(z.string().check(z.url())), beforeOid: z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)),
-    baseOid: z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)), headOid: z.string().check(z.regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)),
-    locator: z.optional(z.strictObject({ providerId: z.string().check(z.minLength(1)), repository: z.string().check(z.minLength(1)), number: z.number().check(z.int(), z.positive()) })),
-    totalFileCount: z.nullable(z.number().check(z.int(), z.nonnegative())), enumeratedFileCount: z.number().check(z.int(), z.nonnegative()),
-    freshness: z.enum(['current', 'stale', 'unverified']), inventory: z.enum(['complete', 'incomplete']),
-    content: z.enum(['complete', 'incomplete']), reasons: z.array(z.string()), failure: z.optional(z.unknown()),
-  }),
-});
 
 type PullRequestLocator = Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator'];
 function matchesPullRequestLocator(expected: PullRequestLocator, actual: Pick<PullRequestLocator, 'providerId' | 'repository' | 'number'>): boolean {
@@ -82,7 +60,7 @@ function diffPath(path: string): string {
   })}"`;
 }
 
-function projectRow(row: z.infer<typeof PageSchema>['rows'][number]): HostedFile {
+function projectRow(row: ScmPullRequestChangedFilesPageV1['rows'][number]): HostedFile {
   const kind = changeKind(row.status);
   const patch = row.evidence && row.evidence.state !== 'unavailable' ? row.evidence.patch : undefined;
   const unavailableReason = row.evidence?.state === 'unavailable' || row.evidence?.state === 'truncated'
@@ -111,7 +89,7 @@ export async function readPullRequestComparison(input: Readonly<{
   if (!input.source.locator.sourceAction || !input.readPage) return { files, reasons: ['Configured pull-request source Action is unavailable'], state: 'unavailable', freshness };
   try {
     do {
-      const page = PageSchema.parse(await input.readPage({ sourceAction: input.source.locator.sourceAction, ...(continuation ? { continuation } : {}) }));
+      const page = ScmPullRequestChangedFilesPageV1Schema.parse(await input.readPage({ sourceAction: input.source.locator.sourceAction, ...(continuation ? { continuation } : {}) }));
       const facts = page.comparison;
       if (!facts.locator) reasons.push('Pull-request source did not attest the selected locator');
       else if (!matchesPullRequestLocator(input.source.locator, facts.locator)) {

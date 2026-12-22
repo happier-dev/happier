@@ -217,6 +217,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
     [BITBUCKET_EVENT_ACTION_IDS.receive]: {
       title: 'Receive Bitbucket webhook', description: 'Admits one host-authenticated Bitbucket delivery.',
       surfaces: ['plugin'], dangerLevel: 'safe', inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+      hostAccess: READ_HOST_ACCESS,
       resultSchema: PluginWebhookActionResultSchema.jsonSchema, run: receiveBitbucketWebhook,
     },
     [BITBUCKET_EVENT_ACTION_IDS.resetHistoryGap]: {

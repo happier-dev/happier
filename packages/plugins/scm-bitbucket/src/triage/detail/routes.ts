@@ -1,5 +1,5 @@
 import { BITBUCKET_CLOUD_API_BASE_URL } from '../apiClient.js';
-import { encodeBitbucketPathSegment, isBitbucketEntryId } from '../identity.js';
+import { encodeBitbucketPathSegment, isBitbucketEntryId, readBitbucketCommitOid } from '../identity.js';
 import { BITBUCKET_MAX_PAGE_LENGTH } from '../pagination.js';
 
 /**
@@ -93,10 +93,18 @@ export function buildBitbucketDiffUrl(input: BitbucketDetailRouteInputV1): strin
 export function buildBitbucketRepositoryTopicDiffUrl(
   input: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>,
   revisions: Readonly<{ headRevision: string; baseRevision: string }>,
+  output: 'diff' | 'diffstat' = 'diff',
 ): string | null {
-  const fullCommitHash = /^[a-f0-9]{40}$/iu;
-  if (!fullCommitHash.test(revisions.headRevision) || !fullCommitHash.test(revisions.baseRevision)) return null;
-  return `${repositoryPath(input)}/diff/${revisions.headRevision}..${revisions.baseRevision}?topic=true`;
+  if (!readBitbucketCommitOid(revisions.headRevision) || !readBitbucketCommitOid(revisions.baseRevision)) return null;
+  return `${repositoryPath(input)}/${output}/${revisions.headRevision}..${revisions.baseRevision}?topic=true`;
+}
+
+export function buildBitbucketMergeBaseUrl(
+  input: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>,
+  firstOid: string,
+  secondOid: string,
+): string {
+  return `${repositoryPath(input)}/merge-base/${encodeBitbucketPathSegment(firstOid)}..${encodeBitbucketPathSegment(secondOid)}`;
 }
 
 /** The JSON file summary paired with the raw diff. */

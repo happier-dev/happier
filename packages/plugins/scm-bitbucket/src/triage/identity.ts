@@ -26,6 +26,15 @@ export const BITBUCKET_COLLISION_SCOPE_PREFIX = 'bitbucket:';
 
 const BRACED_UUID_PATTERN = /^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
 
+export function readBitbucketCommitPrefix(value: unknown): string | null {
+  return typeof value === 'string' && /^[a-f0-9]{12,40}$/iu.test(value) ? value.toLowerCase() : null;
+}
+
+export function readBitbucketCommitOid(value: unknown): string | null {
+  const prefix = readBitbucketCommitPrefix(value);
+  return prefix?.length === 40 ? prefix : null;
+}
+
 export function readBitbucketBracedUuid(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   return BRACED_UUID_PATTERN.test(value) ? value : null;

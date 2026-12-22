@@ -1,13 +1,16 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { PluginEventAutomationSetupResultV1Schema, admitDurablePushPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
+import { PluginEventAutomationSetupResultV1Schema, admitDurablePushPluginEventObservationForSourcesV1 } from '@happier-dev/plugin-sdk/events';
 import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema, type PluginWebhookActionResult } from '@happier-dev/plugin-sdk/webhooks';
 import { BITBUCKET_PLUGIN_ID } from './bitbucketContracts.js';
 import { BitbucketEventRepositorySchema, BitbucketEventSetupInputSchema, BITBUCKET_WEBHOOK_CONTRIBUTION_ID,
-  bitbucketRepositoryEventSourceId, normalizeBitbucketWebhookDelivery } from './events.js';
+  BitbucketEventSourceConfigSchema, BITBUCKET_EVENT_LOCAL_ID, bitbucketRepositoryEventSourceId,
+  decodeBitbucketWebhookDelivery, projectBitbucketWebhookEvent } from './events.js';
 import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID } from './triage/source/descriptor.js';
 import { createAuthorizedBitbucketClient } from './triage/source/authorization.js';
 import { toBitbucketRuntime } from './triage/source/invocationAdmission.js';
-import { readBitbucketBracedUuid, readBitbucketRepositoryKey } from './triage/identity.js';
+import { readBitbucketBracedUuid, readBitbucketCommitOid, readBitbucketRepositoryKey } from './triage/identity.js';
+
+import { readExactBitbucketCommit } from './triage/commitRevision.js';
 
 /** Resolve one selected repository through the existing exact-account authorization owner. */
 export async function setupBitbucketRepositoryEvent(input: unknown, context: PluginInvocationContext) {
@@ -61,21 +64,66 @@ export async function receiveBitbucketWebhook(rawInput: unknown, context: Plugin
     || parsed.data.endpoint.webhookContribution.localId !== BITBUCKET_WEBHOOK_CONTRIBUTION_ID
     || parsed.data.endpoint.webhookEndpointId === undefined) return { kind: 'deadLetter', code: 'bitbucket_payload_invalid' };
   const input = parsed.data;
-  let event: ReturnType<typeof normalizeBitbucketWebhookDelivery>;
+  let delivery: ReturnType<typeof decodeBitbucketWebhookDelivery>;
   try {
-    event = normalizeBitbucketWebhookDelivery({ rawBody: decodePluginWebhookActionRawBody(input),
-      ...(input.verified.eventType === undefined ? {} : { eventType: input.verified.eventType }),
-      providerDeliveryId: input.delivery.providerDeliveryId, receivedAtMs: input.delivery.receivedAtMs });
+    delivery = decodeBitbucketWebhookDelivery({ rawBody: decodePluginWebhookActionRawBody(input),
+      ...(input.verified.eventType === undefined ? {} : { eventType: input.verified.eventType }) });
   } catch {
     context.signal.throwIfAborted();
     return { kind: 'deadLetter', code: 'bitbucket_payload_invalid' };
   }
-  if (!event || event.sourceInstanceId !== input.endpoint.sourceInstanceId) return { kind: 'settled', disposition: 'ignored' };
-  const admitted = await admitDurablePushPluginEventObservationV1({ eventRef: event.eventRef,
-    sourceInstanceId: event.sourceInstanceId, sourceContractVersion: 1, occurrenceId: event.occurrenceId,
-    occurredAt: event.occurredAtMs, observationReceivedAt: input.delivery.receivedAtMs,
-    observedDelta: input.delivery.attempt === 1 && input.delivery.replay === 0 ? 1 : 0, payload: event.payload,
-  }, context, input.endpoint.webhookEndpointId!);
+  const { endpoint } = input;
+  if (!delivery || bitbucketRepositoryEventSourceId(delivery.target.repositoryId) !== endpoint.sourceInstanceId) {
+    return { kind: 'settled', disposition: 'ignored' };
+  }
+  let admitted: Awaited<ReturnType<typeof admitDurablePushPluginEventObservationForSourcesV1>>;
+  try {
+    const observed = delivery;
+    admitted = await admitDurablePushPluginEventObservationForSourcesV1(() => ({
+      eventRef: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_EVENT_LOCAL_ID },
+      sourceInstanceIds: [endpoint.sourceInstanceId], sourceContractVersion: 1,
+      buildObservation: async definitions => {
+        let headOid = readBitbucketCommitOid(observed.headRevision);
+        let baseOid = readBitbucketCommitOid(observed.baseRevision);
+        if (headOid === null || (baseOid === null && observed.baseRevision !== null)) {
+          const configs = definitions.map(definition => BitbucketEventSourceConfigSchema.safeParse(definition.sourceConfig));
+          const first = configs[0];
+          if (!first?.success || configs.some(config => !config.success
+            || config.data.repository.repositoryId !== observed.target.repositoryId
+            || config.data.repository.nameWithOwner !== observed.target.nameWithOwner
+            || config.data.credentialRef.accountId !== first.data.credentialRef.accountId
+            || config.data.credentialRef.service.pluginId !== BITBUCKET_PLUGIN_ID
+            || config.data.credentialRef.service.localId !== BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID)) {
+            throw new PluginError({ code: 'bitbucket_event_revision_unavailable' });
+          }
+          const authorization = await createAuthorizedBitbucketClient(toBitbucketRuntime(context), {
+            purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, account: first.data.credentialRef,
+          });
+          if (!authorization.ok) throw new PluginError({ code: 'bitbucket_event_revision_unavailable' });
+          [headOid, baseOid] = await Promise.all([
+            headOid ?? (observed.head === null ? null : readExactBitbucketCommit(
+              authorization.client, observed.head.nameWithOwner, observed.headRevision, context.signal)),
+            baseOid ?? (observed.baseRevision === null ? null : readExactBitbucketCommit(
+              authorization.client, observed.base.nameWithOwner, observed.baseRevision, context.signal)),
+          ]);
+        }
+        if (headOid === null || (baseOid === null && observed.baseRevision !== null)) {
+          throw new PluginError({ code: 'bitbucket_event_revision_unavailable' });
+        }
+        const event = projectBitbucketWebhookEvent({ delivery: observed, headOid, baseOid,
+          providerDeliveryId: input.delivery.providerDeliveryId, receivedAtMs: input.delivery.receivedAtMs });
+        return { occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs,
+          observationReceivedAt: input.delivery.receivedAtMs,
+          observedDelta: input.delivery.attempt === 1 && input.delivery.replay === 0 ? 1 : 0, payload: event.payload };
+      },
+    }), context, endpoint.webhookEndpointId!);
+  } catch (error) {
+    context.signal.throwIfAborted();
+    if (error instanceof PluginError && error.code === 'bitbucket_event_revision_unavailable') {
+      return { kind: 'retry', code: 'bitbucket.revision-unavailable' };
+    }
+    return { kind: 'deadLetter', code: 'bitbucket_payload_invalid' };
+  }
   if (admitted.kind === 'unsettled') return { kind: 'retry', code: 'bitbucket.automation-unavailable' };
   return { kind: 'settled', disposition: admitted.admissions?.some(({ result }) => result.kind === 'admitted' || result.kind === 'rejoined') ? 'accepted' : 'ignored' };
 }

@@ -79,7 +79,8 @@ export const ScmHistoryEntriesResponseSchema: {
     safeParse(value: unknown): { success: true; data: ScmHistoryEntriesResponse } | { success: false; error: unknown };
 } = canonicalHistoryResponse;
 
-export { ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/protocol/scm/comparison';
+export { ScmPullRequestChangedFilesPageV1ProtocolSchema, ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/protocol/scm/comparison';
+export type { ScmPullRequestChangedFilesPageV1 } from '@happier-dev/protocol/scm/comparison';
 export type { ScmComparison } from '@happier-dev/protocol/scm';
 type AssertScmSourceProjection<T extends true> = T;
 type _ScmSourceProjectionMustMatchCanonical = AssertScmSourceProjection<

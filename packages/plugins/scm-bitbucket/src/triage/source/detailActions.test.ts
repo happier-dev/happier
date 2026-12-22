@@ -1,8 +1,9 @@
-import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, type TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
+import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, projectTriagePrepareReviewWorkspaceInputV1, type TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import {
   EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
   isExternalActionResultWithinResponseEnvelopeLimitV1,
   measureExternalActionResultResponseEnvelopeUtf8BytesV1,
+  type ActionsService,
 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +11,7 @@ import currentUser from '../fixtures/currentUser.json' with { type: 'json' };
 import pullRequestSelf from '../fixtures/pullRequestSelf.json' with { type: 'json' };
 
 import { encodeBitbucketConfiguration } from '../instance.js';
+import { normalizeBitbucketWebhookDelivery } from '../../events.js';
 import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE } from './descriptor.js';
 import {
   listBitbucketActivity,
@@ -25,6 +27,7 @@ import {
   BitbucketDiffResultV1Schema,
   BitbucketOverviewResultV1Schema,
 } from './detailContracts.js';
+import { prepareBitbucketReviewWorkspace } from './prepareReviewWorkspace.js';
 import {
   accountRef,
   createConnectedAccountsStub,
@@ -724,6 +727,75 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
     );
     expect(settled.kind).toBe('unavailable');
     expect(seam.requests).toHaveLength(2);
+  });
+
+  it('returns the admitted endpoints and their own patch after the pull request advances', async () => {
+    const baseOid = 'b'.repeat(40);
+    const headOid = 'a'.repeat(40);
+    const beforeOid = 'c'.repeat(40);
+    const destination = 'd'.repeat(40);
+    const tip = 'e'.repeat(40);
+    const admittedPullRequest = provenPullRequest();
+    admittedPullRequest.destination.commit.hash = baseOid;
+    admittedPullRequest.source.commit.hash = headOid;
+    Object.assign(admittedPullRequest.source.repository, { links: {
+      clone: [{ name: 'https', href: 'https://bitbucket.org/example/repository.git' }],
+    } });
+    const observation = normalizeBitbucketWebhookDelivery({ eventType: 'pullrequest:push',
+      providerDeliveryId: 'original-branch-update', receivedAtMs: 1000, rawBody: new TextEncoder().encode(JSON.stringify({
+        repository: admittedPullRequest.destination.repository,
+        pullrequest: admittedPullRequest,
+      })),
+    });
+    const target = observation?.payload.reviewTarget;
+    const source = target?.comparisonSource;
+    expect(source).toMatchObject({ kind: 'pullRequest', locator: { baseOid, headOid } });
+    if (!target || source?.kind !== 'pullRequest' || !source.locator.baseOid || !source.locator.headOid || !target.occurrenceNativeRevision) {
+      throw new Error('Bitbucket did not produce the admitted comparison');
+    }
+
+    const pullRequest = provenPullRequest();
+    pullRequest.destination.commit.hash = destination;
+    pullRequest.source.commit.hash = tip;
+    const topic = `${headOid}..${baseOid}`;
+    let prepared = false;
+    const { context, requests } = harness(url => {
+      if (url === PULL_REQUEST_URL) return { body: prepared ? pullRequest : admittedPullRequest };
+      if (url.includes(`/merge-base/${baseOid}..${destination}`)) return { body: { hash: baseOid } };
+      if (url.includes(`/merge-base/${headOid}..${tip}`)) return { body: { hash: headOid } };
+      if (url.includes(`/merge-base/${topic}`)) return { body: { hash: beforeOid } };
+      if (url.includes(`/diffstat/${topic}`)) {
+        return envelope([{ new: { path: 'example.ts' }, old: { path: 'example.ts' }, status: 'modified', lines_added: 1, lines_removed: 1 }]);
+      }
+      if (url.includes(`/diff/${topic}`)) {
+        return { bodyBytes: 'diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-before\n+admitted\n' };
+      }
+      return undefined;
+    });
+    const workspace = await prepareBitbucketReviewWorkspace(projectTriagePrepareReviewWorkspaceInputV1({
+      instance: configuredInstance(), entryRef: target.entryRef, lastKnownLocator: target.lastKnownLocator,
+      observed: { baseSha: source.locator.baseOid, headSha: source.locator.headOid,
+        nativeRevision: target.occurrenceNativeRevision, observedAtMs: 1000, pinnedOccurrence: true },
+      workspace: { serverId: 'server-1', machineId: 'machine-1', rootPath: '/selected/repository' },
+    }), {
+      connectedAccounts: context.services.connectedAccounts, http: context.services.http, signal: context.signal,
+      now: () => 1000, actions: {
+        execute: async () => ({ success: true, targetPath: '/selected/repository/historical',
+          branchName: `review/pr-42/${headOid}`, created: true, currentness: { kind: 'currentAtObservedHead' } }),
+      } as unknown as ActionsService,
+    });
+    const comparison = workspace.kind === 'prepared' ? workspace.comparisonSource : null;
+    expect(comparison).toMatchObject({ kind: 'pullRequest' });
+    if (comparison?.kind !== 'pullRequest' || !comparison.locator.sourceAction) throw new Error('Prepare did not bind Diff');
+    prepared = true;
+    const result = BitbucketDiffResultV1Schema.parse(await readBitbucketDiff(comparison.locator.sourceAction.input, context));
+    expect(result).toMatchObject({
+      kind: 'changedFiles',
+      rows: [{ path: 'example.ts', diffAvailable: true, evidence: { patch: expect.stringContaining('+admitted') } }],
+      comparison: { baseOid, headOid, beforeOid, inventory: 'complete', totalFileCount: 1, freshness: 'current' },
+    });
+    expect(requests.some(request => request.url.includes(`/diff/${topic}?topic=true`))).toBe(true);
+    expect(requests.filter(request => request.url.includes('/pullrequests/42/diff'))).toHaveLength(0);
   });
 
   it('follows the provider raw-diff redirect, keeps diffstat, and truncates the result by Action bytes', async () => {

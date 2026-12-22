@@ -59,7 +59,7 @@ function configuredInstance(): TriageConfiguredSourceInstanceV1 {
 
 function preparationInput(input: Readonly<{
   workspace?: Readonly<{ serverId: string; machineId: string; rootPath: string }> | null;
-  observed?: Partial<Readonly<{ baseSha: string; headSha: string; nativeRevision: string }>>;
+  observed?: Partial<Readonly<{ baseSha: string; headSha: string; nativeRevision: string; pinnedOccurrence: true }>>;
   lastKnownLocator?: Readonly<{ v: 1; routingToken?: string }>;
 }> = {}) {
   const instance = configuredInstance();
@@ -90,7 +90,7 @@ function preparationInput(input: Readonly<{
 }
 
 function verificationInput(input: Readonly<{
-  observed?: Partial<Readonly<{ baseSha: string; headSha: string; nativeRevision: string }>>;
+  observed?: Partial<Readonly<{ baseSha: string; headSha: string; nativeRevision: string; pinnedOccurrence: true }>>;
   lastKnownLocator?: Readonly<{ v: 1; routingToken?: string }>;
   repositoryPath?: string;
   pullRequest?: unknown;
@@ -146,6 +146,7 @@ function workspaceRuntime(input: Readonly<{
   pullRequest?: unknown;
   providerReply?: Readonly<{ status?: number; body?: unknown }>;
   onProviderRead?: () => void;
+  readMergeBase?: (url: string) => unknown;
   execute: ReturnType<typeof vi.fn>;
   signal?: AbortSignal;
 }>) {
@@ -157,6 +158,7 @@ function workspaceRuntime(input: Readonly<{
       input.onProviderRead?.();
       return input.providerReply ?? { body: input.pullRequest ?? pullRequestFromFork() };
     }
+    if (url.includes('/merge-base/') && input.readMergeBase) return { body: input.readMergeBase(url) };
     throw new Error(`unexpected provider request: ${url}`);
   });
   return {
@@ -171,6 +173,40 @@ function workspaceRuntime(input: Readonly<{
 }
 
 describe('Bitbucket selected-PR review workspace preparation', () => {
+  it.each([true, false])('uses an admitted historical comparison only if both endpoints belong to the still-authorized PR (%s)', async belongs => {
+    const baseSha = 'b'.repeat(40);
+    const headSha = 'a'.repeat(40);
+    const pullRequest = pullRequestFromFork();
+    const baseNow = 'd'.repeat(40);
+    const headNow = 'c'.repeat(40);
+    Object.assign(pullRequest.destination as object, { commit: { hash: baseNow } });
+    Object.assign(pullRequest.source as object, { commit: { hash: headNow } });
+    const execute = vi.fn(async (_id: string, _request: unknown) => ({ success: true, targetPath: '/selected/repository/historical', branchName: `review/pr-42/${headSha}`,
+      created: true, currentness: { kind: 'currentAtObservedHead' } }));
+    const seam = workspaceRuntime({ pullRequest, execute, readMergeBase: url => {
+      if (url.includes(`${baseSha}..${baseNow}`)) return { hash: baseSha };
+      if (url.includes(`${headSha}..${headNow}`)) return { hash: belongs ? headSha : 'e'.repeat(40) };
+      throw new Error(`Unexpected comparison URL ${url}`);
+    } });
+    const input = preparationInput({ observed: { baseSha, headSha, nativeRevision: headSha, pinnedOccurrence: true } });
+    const result = TriagePrepareReviewWorkspaceResultV1Schema.parse(await prepareBitbucketReviewWorkspace(input, seam.runtime));
+    if (!belongs) {
+      expect(result).toMatchObject({ kind: 'refused', reason: 'observedHeadMoved' });
+      expect(execute).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toMatchObject({ kind: 'prepared', comparisonSource: { kind: 'pullRequest', locator: {
+      providerId: 'bitbucket', repository: 'example-workspace/deploy-tools', number: 42, baseOid: baseSha, headOid: headSha,
+      sourceAction: {
+        action: { pluginId: SOURCE_CONTRIBUTION.pluginId },
+        input: expect.objectContaining({ instance: input.instance, lastKnownLocator: input.lastKnownLocator }),
+      },
+    } } });
+    expect(execute.mock.calls[0]?.[1]).toMatchObject({ sourceTip: {
+      sourceHeadSha: headSha, fetchRef: headSha, branch: `review/pr-42/${headSha}`,
+    } });
+  });
+
   it('retains typed HTTP refusal at the source result', async () => {
     const failure = new PluginError({ code: 'plugin_http_origin_denied', details: { requestId: 'request-bitbucket-http' } });
     const seam = workspaceRuntime({ execute: vi.fn(), onProviderRead: () => { throw failure; } });

@@ -12,7 +12,7 @@ function payload() {
     pullrequest: { id: 42, state: 'OPEN', author: { account_id: 'true-author', nickname: 'Public display nickname' },
       source: { branch: { name: 'feature' }, commit: { hash: 'a'.repeat(40) },
         repository: { uuid: '{22222222-2222-4222-8222-222222222222}', full_name: 'contributor/fork' } },
-      destination: { branch: { name: 'main' }, repository: { uuid: UUID, full_name: 'team/repo' } } } };
+      destination: { branch: { name: 'main' }, commit: { hash: 'b'.repeat(40) }, repository: { uuid: UUID, full_name: 'team/repo' } } } };
 }
 function delivery(eventType = 'pullrequest:created', body = payload()) {
   const bytes = Buffer.from(JSON.stringify(body));
@@ -53,7 +53,8 @@ it('uses native code-push facts, preserves fork head and true author, and refuse
         kindId: 'pull-request', collisionScope: `bitbucket:${UUID}`, entryId: String(number) },
       lastKnownLocator: { v: 1, routingToken: 'team/repo' },
       comparisonSource: { kind: 'pullRequest', locator: { providerId: 'bitbucket',
-        repository: 'team/repo', number, headOid: 'a'.repeat(40) } },
+        repository: 'team/repo', number, baseOid: 'b'.repeat(40), headOid: 'a'.repeat(40) } },
+      occurrenceNativeRevision: 'a'.repeat(40),
     } } });
   }
   expect(normalize('pullrequest:updated')).toBeNull();
@@ -68,6 +69,12 @@ it('uses native code-push facts, preserves fork head and true author, and refuse
 it('admits host-authenticated deliveries through the SDK, preserving source scope and retry recovery', async () => {
   const credentialRef = accountRef('account-1');
   const admissions: unknown[] = [];
+  const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+  const { http, requests } = createHttpStub(url => {
+    if (url.endsWith(`/repositories/team/repo/commit/${'b'.repeat(12)}`)) return { body: { hash: 'b'.repeat(40) } };
+    if (url.endsWith(`/repositories/contributor/fork/commit/${'a'.repeat(12)}`)) return { body: { hash: 'a'.repeat(40) } };
+    throw new Error(`Unexpected commit lookup: ${url}`);
+  });
   let admissionAvailable = true;
   const source = { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 1,
     sourceSelectorId: '00000000-0000-4000-8000-000000000001',
@@ -81,7 +88,7 @@ it('admits host-authenticated deliveries through the SDK, preserving source scop
   const context = { surface: 'plugin', signal: new AbortController().signal,
     caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
       contribution: { id: 'bitbucket-events', qualifiedId: `${BITBUCKET_PLUGIN_ID}/bitbucket-events` } },
-    services: { actions: { execute: async (id: string, input: unknown) => {
+    services: { http, connectedAccounts, actions: { execute: async (id: string, input: unknown) => {
       if (id === 'automation.event.sources.list') return { kind: 'page', revision: '1', definitions: [source], nextCursor: null };
       if (id === 'automation.event.source.status.report') return {};
       if (!admissionAvailable) throw new Error('transport unavailable');
@@ -93,6 +100,16 @@ it('admits host-authenticated deliveries through the SDK, preserving source scop
   expect(admissions).toHaveLength(1);
   expect(JSON.stringify(admissions)).toContain('true-author');
   expect(JSON.stringify(admissions)).not.toContain('webhook-actor');
+  const abbreviated = payload();
+  abbreviated.pullrequest.source.commit.hash = 'a'.repeat(12);
+  abbreviated.pullrequest.destination.commit.hash = 'b'.repeat(12);
+  expect(await receiveBitbucketWebhook(delivery('pullrequest:push', abbreviated), context))
+    .toEqual({ kind: 'settled', disposition: 'accepted' });
+  expect(admissions[1]).toMatchObject({ payload: { reviewTarget: {
+    occurrenceNativeRevision: 'a'.repeat(40),
+    comparisonSource: { locator: { baseOid: 'b'.repeat(40), headOid: 'a'.repeat(40) } },
+  } } });
+  expect(requests).toHaveLength(2);
   const wrong = delivery(); wrong.endpoint.sourceInstanceId = 'bitbucket:repository:other';
   expect(await receiveBitbucketWebhook(wrong, context)).toEqual({ kind: 'settled', disposition: 'ignored' });
   expect(await receiveBitbucketWebhook(delivery(), { ...context, surface: 'ui' })).toMatchObject({ kind: 'deadLetter' });
