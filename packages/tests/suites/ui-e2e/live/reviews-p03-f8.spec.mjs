@@ -42,8 +42,18 @@ await replayReviewJourney('P03-F8', async ({ action, browser, open, cwd, account
     const createTask = visible(page, 'review-detail:bulk:create-task');
     if (!await createTask.isVisible()) await bar.getByRole('button', { name: /more actions/i }).click();
     await createTask.click();
-    await expect(page.getByRole('button', { name: 'From Review', exact: true }),
-      'Tasks must receive the Review draft before selecting a creation place').toBeVisible();
+    try {
+      await expect(page.getByRole('button', { name: 'From Review', exact: true }),
+        'Tasks must receive the Review draft before selecting a creation place').toBeVisible();
+    } catch (error) {
+      const taskPage = await page.locator('[data-testid^="plugin-app-page-"], [data-testid^="plugin-surface-unavailable"]')
+        .evaluateAll(nodes => [...new Set(nodes.map(node => node.getAttribute('data-testid')))]).catch(() => []);
+      const draftUnavailable = await page.getByText(
+        'This task draft is no longer available. Open it again from the message or action.', { exact: true },
+      ).isVisible().catch(() => false);
+      console.error(JSON.stringify({ journey: 'P03-F8', taskPage, draftUnavailable }));
+      throw error;
+    }
     await expect(page.getByText(findingCount, { exact: true })).toBeVisible();
     const draftTitle = visible(page, 'triage-task-draft-title');
     await expect(draftTitle, 'The built-in Account Task place must open the received draft for editing').toBeVisible();
