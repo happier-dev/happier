@@ -1,6 +1,6 @@
 import * as React from 'react';
 import {
-  HappierFieldRow,
+  ContentInset,
   Menu,
   Row,
   Stack,
@@ -21,6 +21,9 @@ const TYPES: readonly ConsoleParameterInput['type'][] = [
   'boolean',
   'null',
 ];
+
+/** Wide enough for a value, and beside the name it belongs to rather than at the pane's far edge. */
+const VALUE_FIELD = { width: 220, maxWidth: '100%' } as const;
 
 /**
  * Console parameters (D27 #8, D41): one typed field per placeholder the statement holds, in its native bind order,
@@ -58,7 +61,8 @@ export function ConsoleParameters(
   // The block's lead says what these are for (lab p7AddNow/params "Parameters · sent separately…"); then one wrapping
   // line of compact fields, each named by its placeholder, its type a quiet word before its value.
   return (
-    <Stack gap="xsmall">
+    // On the text edge of the title and the run bar, not on the framed editor's outer edge.
+    <ContentInset><Stack gap="xsmall">
       <Text
         variant="meta"
         tone="secondary"
@@ -88,9 +92,9 @@ export function ConsoleParameters(
           return (
             <Stack key={slot.index} gap="xsmall">
               {input.type === 'null' ? type : (
-                <HappierFieldRow style={{ alignItems: 'center' }}>
+                <Row gap="small" align="center" wrap>
                   {type}
-                  <TextField
+                  <Stack style={VALUE_FIELD}><TextField
                     presentation="field"
                     label={translate('plugins.database.console.parameterValue', 'Value of {placeholder}', {
                       placeholder: slot.placeholder,
@@ -100,8 +104,8 @@ export function ConsoleParameters(
                     onChange={(text) => replace(slot, { ...input, text })}
                     autoCorrect={false}
                     autoCapitalize="none"
-                  />
-                </HappierFieldRow>
+                  /></Stack>
+                </Row>
               )}
               {invalid ? (
                 <Text
@@ -114,7 +118,7 @@ export function ConsoleParameters(
           );
         })}
       </Stack>
-    </Stack>
+    </Stack></ContentInset>
   );
 }
 
