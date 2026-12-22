@@ -3,7 +3,6 @@ import '@/dev/testkit/harness/syncSingletonLoader';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ScmDiffSummaryResultSchema, ScmReviewedMarksRecordSchema, applyScmReviewedKeysIntent, buildScmReviewedMarksKey, buildScmReviewScopeId } from '@happier-dev/protocol/scm';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -103,8 +102,8 @@ function savedResultFixture() {
 describe('Prepare walkthrough preference', () => {
     it.each([
         { policy: 'default', confirm: true, prompts: 1, deleted: true, approvals: 0 },
-        { policy: 'require', confirm: true, prompts: 0, deleted: true, approvals: 1 },
-        { policy: 'require', confirm: false, prompts: 0, deleted: false, approvals: 1 },
+        { policy: 'require', confirm: true, prompts: 1, deleted: true, approvals: 0 },
+        { policy: 'require', confirm: false, prompts: 1, deleted: false, approvals: 0 },
         { policy: 'waive', confirm: true, prompts: 0, deleted: true, approvals: 0 },
         { policy: 'default', confirm: false, prompts: 1, deleted: false, approvals: 0 },
     ] as const)('uses shared $policy approval for Clear (confirmed: $confirm)', async ({ policy, confirm, prompts, deleted, approvals }) => {
@@ -115,12 +114,8 @@ describe('Prepare walkthrough preference', () => {
         const machine = createMachineFixture({ id: 'approval-machine' });
         await publishMachineInventoryForTest({ serverId: home.id, accountId: 'saved-account' },
             [{ ...machine, metadata: { ...machine.metadata!, displayName: 'Studio' } }]);
-        homes.answer(home.id, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: policy === 'require'
-                ? { 'scm.diffSummary.result.clear': { approvalRequiredSurfaces: ['ui'] } } : {},
-                ...(policy === 'waive' ? { approvalWaivedSurfaces: { 'scm.diffSummary.result.clear': ['ui'] } } : {}),
-            },
-        } } } });
+        if (policy === 'require') await homes.requireUiApproval(home.id, 'scm.diffSummary.result.clear');
+        if (policy === 'waive') await homes.setActionPolicy(home.id, 'scm.diffSummary.result.clear', 'ui', 'allowed');
         const saved = savedResultFixture();
         const kv = createAccountKvHttpFixture();
         const reviewScope = buildScmReviewScopeId({ repositoryRootPath: '/repo', source: saved.output.comparison!.source });
@@ -152,7 +147,9 @@ describe('Prepare walkthrough preference', () => {
             exists = false;
             return { success: true, resultId: 'saved', comparisonId: saved.output.sourceKey };
         });
-        vi.mocked(Modal.confirm).mockResolvedValue(confirm);
+        const person = createDeferred<boolean>();
+        if (policy === 'require') vi.mocked(Modal.confirm).mockReturnValueOnce(person.promise);
+        else vi.mocked(Modal.confirm).mockResolvedValue(confirm);
         const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="approval-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
@@ -168,23 +165,12 @@ describe('Prepare walkthrough preference', () => {
         expect(lists).toBe(1);
         await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.clear');
         if (policy === 'require') {
-            await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(1));
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal' }),
+            })));
             expect(exists).toBe(true);
             expect(boundary.clear).not.toHaveBeenCalled();
-            expect(clearButton()?.props.disabled).toBe(true);
-            const approvalId = homes.artifacts(home.id).list()[0]!.id;
-            const pending = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(home.id).readPlainBody(approvalId)!));
-            expect(pending.approval?.flow).toBe('blocking');
-            const decision = await decideApprovalAsInbox(home.id, approvalId, confirm ? 'approve' : 'reject');
-            expect(decision.ok).toBe(true);
-            const status = decision.ok && decision.result && typeof decision.result === 'object' && 'status' in decision.result
-                ? decision.result.status : null;
-            const terminal = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(home.id).readPlainBody(approvalId)!));
-            const failure = terminal.execution?.ok === false ? terminal.execution : null;
-            const reason = failure?.details && typeof failure.details === 'object' && 'reason' in failure.details
-                ? failure.details.reason : null;
-            expect(confirm ? status === 'approved' || status === 'executed' : status === 'rejected',
-                JSON.stringify({ status, errorCode: failure?.errorCode, reason })).toBe(true);
+            await act(async () => person.resolve(confirm));
         }
         await vi.waitFor(() => {
             expect(deleted ? clearButton() === null : clearButton()?.props.disabled === false,
@@ -222,19 +208,34 @@ describe('Prepare walkthrough preference', () => {
             bytes: 12, updatedAtMs: 1 }], count: 1, bytes: 12 });
         boundary.read = async () => ({ success: true, result: saved });
         boundary.clear.mockResolvedValue({ success: true, resultId: saved.resultId, comparisonId: saved.output.sourceKey });
-        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="retired-machine" serverId={home.id}
+        const person = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockReturnValueOnce(person.promise);
+        vi.mocked(Modal.hide).mockClear();
+        const view = <WalkthroughSavedSettings explainEnabled machineId="retired-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
-            onPrepareAfterTurn={() => {}} modelAvailable />);
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.clear');
-        await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(1));
-        const approvalId = homes.artifacts(home.id).list()[0]!.id;
-        await screen.unmount();
-        await vi.waitFor(() => expect(ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(home.id).readPlainBody(approvalId)!)).status).toBe('canceled'));
-        const decision = await decideApprovalAsInbox(home.id, approvalId, 'approve');
-        expect(decision.ok).toBe(false);
+            onPrepareAfterTurn={() => {}} modelAvailable />;
+        const clearButtonId = 'settings.sourceControl.savedWalkthroughs.clear';
+        const screen = await renderSettingsView(view);
+        await vi.waitFor(() => expect(screen.findHostByTestId(clearButtonId)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(clearButtonId);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         expect(boundary.clear).not.toHaveBeenCalled();
-        expect(Modal.confirm).not.toHaveBeenCalled();
+
+        await screen.unmount();
+        expect(Modal.hide).toHaveBeenCalledTimes(1);
+        await act(async () => person.resolve(true));
+        expect(homes.artifacts(home.id).list()).toHaveLength(0);
+        expect(boundary.clear).not.toHaveBeenCalled();
+
+        // A fresh mount can ask again. Canceling makes Clear available again.
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        const reopened = await renderSettingsView(view);
+        await vi.waitFor(() => expect(reopened.findHostByTestId(clearButtonId)?.props.disabled).toBe(false));
+        await reopened.pressByTestIdAsync(clearButtonId);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(reopened.findHostByTestId(clearButtonId)?.props.disabled).toBe(false));
+        expect(boundary.clear).not.toHaveBeenCalled();
+        await reopened.unmount();
     });
 
     it.each(['default', 'require'] as const)('retains marks-cleanup failure after the saved inventory empties and retries only the marks (%s)', async retryPolicy => {
