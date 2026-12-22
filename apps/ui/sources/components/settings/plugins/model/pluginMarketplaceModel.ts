@@ -116,6 +116,11 @@ export function projectAccountInstalledPlugins(
     return observed.length === 0 ? administered : Object.freeze([...administered, ...observed]);
 }
 
+export function resolvePluginSettingsTitle(pluginId: string, declaredDisplayName?: unknown): string {
+    const displayName = declaredDisplayName ?? BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.displayName;
+    return resolvePluginLocalizedText({ projection: null, pluginId, value: displayName }) || pluginId;
+}
+
 /** The same recorded installation presentation for cross-kind inventory and Plugins management. */
 export function projectAccountInstalledPlugin(plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number]): InstalledPluginEntry {
         const first = plugin.installations[0]!;
@@ -128,8 +133,7 @@ export function projectAccountInstalledPlugin(plugin: Extract<PluginAccountInsta
             : undefined;
         return Object.freeze({
             pluginId: plugin.pluginId,
-            title: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.displayName })
-                || plugin.pluginId,
+            title: resolvePluginSettingsTitle(plugin.pluginId, declaration?.displayName),
             description: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.description }) || null,
             version: versions.length === 1 ? versions[0]! : '',
             enabled: plugin.installations.some((installation) => installation.materialization.enabled),

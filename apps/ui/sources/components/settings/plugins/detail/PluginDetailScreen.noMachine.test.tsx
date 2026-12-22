@@ -34,6 +34,7 @@ describe('plugin detail with no Machine chosen', () => {
             </ListPresentationProvider>,
         );
         expect(screen.findByTestId('settings.plugins.detail.happier.channels.recoveryHeader')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Channels');
         expect(screen.findByTestId('settings.plugins.detail.administration.target.chip')).not.toBeNull();
     });
 });

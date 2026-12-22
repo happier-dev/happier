@@ -45,6 +45,7 @@ import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
     projectInstalledPluginLifecycleCapabilities,
     resolveInstalledPluginEnablementToggle,
+    resolvePluginSettingsTitle,
     type InstalledPluginEntry,
 } from '../model/pluginMarketplaceModel';
 import { PluginAccountReleaseSelectionSection } from '../PluginAccountReleaseSelectionSection';
@@ -356,9 +357,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     }, [accountAvailability, accountSettingsDeclaration, installed, projection, props.pluginId]);
     const headerTitle = projection?.title
         ?? installed?.title
-        ?? (typeof accountSettingsDeclaration?.displayName === 'string'
-            ? accountSettingsDeclaration.displayName
-            : accountSettingsDeclaration?.displayName?.fallback ?? accountRecoveryPluginId ?? '');
+        ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
 
     if (!installed && !projection && !accountRecoveryPluginId) {
         if (state.readOnlySnapshotNotice && state.readOnlySnapshotNotice.reason !== 'refreshing') return (
