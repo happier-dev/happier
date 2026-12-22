@@ -228,25 +228,23 @@ export async function captureTeamAuthenticationPolicyFactsBatchInTx(
     const missingInstanceIds = input.preloadedInstances
         ? acceptedHomeMethodIds.filter((id) => !input.preloadedInstances!.has(id))
         : acceptedHomeMethodIds;
-    const [homeAvailability, fetchedInstances, connectionDescriptors] = await Promise.all([
-        input.homeAvailability ?? captureHomeAuthenticationAvailabilityInTx(tx, {
+    const homeAvailability = input.homeAvailability ?? await captureHomeAuthenticationAvailabilityInTx(tx, {
+        env: input.env,
+        ...(input.homeGovernancePolicy === undefined ? {} : { homeGovernancePolicy: input.homeGovernancePolicy }),
+        ...(input.admission ? { admission: input.admission } : {}),
+        ...(input.emailDeliveryReady === undefined
+            ? {}
+            : { emailDeliveryReady: input.emailDeliveryReady }),
+    });
+    const fetchedInstances = missingInstanceIds.length > 0
+        ? await readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: missingInstanceIds })
+        : new Map<string, IdentityProviderInstanceReadResult>();
+    const connectionDescriptors: Awaited<ReturnType<typeof readTeamAuthenticationConnectionDescriptorsInTx>> = connectionReferences.length > 0
+        ? await readTeamAuthenticationConnectionDescriptorsInTx(tx, {
             env: input.env,
-            ...(input.homeGovernancePolicy === undefined ? {} : { homeGovernancePolicy: input.homeGovernancePolicy }),
-            ...(input.admission ? { admission: input.admission } : {}),
-            ...(input.emailDeliveryReady === undefined
-                ? {}
-                : { emailDeliveryReady: input.emailDeliveryReady }),
-        }),
-        missingInstanceIds.length > 0
-            ? readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: missingInstanceIds })
-            : Promise.resolve(new Map<string, IdentityProviderInstanceReadResult>()),
-        connectionReferences.length > 0
-            ? readTeamAuthenticationConnectionDescriptorsInTx(tx, {
-                env: input.env,
-                references: connectionReferences,
-            })
-            : Promise.resolve(new Map()),
-    ]);
+            references: connectionReferences,
+        })
+        : new Map();
     const instances: ReadonlyMap<string, IdentityProviderInstanceReadResult> = input.preloadedInstances
         ? (fetchedInstances.size === 0
             ? input.preloadedInstances

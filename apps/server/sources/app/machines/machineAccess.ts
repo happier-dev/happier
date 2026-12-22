@@ -329,28 +329,30 @@ export async function listMachineCandidatesInTx(
     if (options.sharedWithTeamId) {
         return [...(await listScopedTeamMachineCandidatesInTx(tx, actorAccountId, options.sharedWithTeamId)).keys()];
     }
-    const [owned, direct, memberships, groupMemberships] = await Promise.all([
-        tx.machine.findMany({ where: { accountId: actorAccountId, ...(options.includeRevokedOwned ? {} : { revokedAt: null }) }, select: { id: true } }),
-        tx.machineGrant.findMany({ where: { principalKind: 'account', accountId: actorAccountId }, select: { machineId: true } }),
-        tx.teamMembership.findMany({ where: { accountId: actorAccountId }, select: { teamId: true } }),
-        tx.teamGroupMembership.findMany({ where: { teamMembership: { accountId: actorAccountId } }, select: { teamGroupId: true } }),
-    ]);
-    const [teams, groups] = await Promise.all([
-        (async () => {
-            const out: { machineId: string }[] = [];
-            for (const ids of portableQueryChunks({ values: memberships.map(member => member.teamId), bindingsPerValue: 1, fixedBindings: 1 })) {
-                out.push(...await tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...ids] } }, select: { machineId: true } }));
-            }
-            return out;
-        })(),
-        (async () => {
-            const out: { machineId: string }[] = [];
-            for (const ids of portableQueryChunks({ values: groupMemberships.map(member => member.teamGroupId), bindingsPerValue: 1, fixedBindings: 1 })) {
-                out.push(...await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } }));
-            }
-            return out;
-        })(),
-    ]);
+    const owned = await tx.machine.findMany({
+        where: { accountId: actorAccountId, ...(options.includeRevokedOwned ? {} : { revokedAt: null }) },
+        select: { id: true },
+    });
+    const direct = await tx.machineGrant.findMany({
+        where: { principalKind: 'account', accountId: actorAccountId },
+        select: { machineId: true },
+    });
+    const memberships = await tx.teamMembership.findMany({
+        where: { accountId: actorAccountId },
+        select: { teamId: true },
+    });
+    const groupMemberships = await tx.teamGroupMembership.findMany({
+        where: { teamMembership: { accountId: actorAccountId } },
+        select: { teamGroupId: true },
+    });
+    const teams: { machineId: string }[] = [];
+    for (const ids of portableQueryChunks({ values: memberships.map(member => member.teamId), bindingsPerValue: 1, fixedBindings: 1 })) {
+        teams.push(...await tx.machineGrant.findMany({ where: { principalKind: 'team', teamId: { in: [...ids] } }, select: { machineId: true } }));
+    }
+    const groups: { machineId: string }[] = [];
+    for (const ids of portableQueryChunks({ values: groupMemberships.map(member => member.teamGroupId), bindingsPerValue: 1, fixedBindings: 1 })) {
+        groups.push(...await tx.machineGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { machineId: true } }));
+    }
     return expandMachineIdsWithManagedGuestsInTx(tx,
         [...owned.map(row => row.id), ...direct.map(row => row.machineId), ...teams.map(row => row.machineId), ...groups.map(row => row.machineId)]);
 }

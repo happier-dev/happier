@@ -93,10 +93,8 @@ function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: U
 }
 
 async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
-    priceCapture: Promise<CapturedUsageModelPriceCatalog>) {
-    const [priceCatalog, counts] = await Promise.all([
-        priceCapture, loadUsageBatchMessageCountsInTx(tx, accountId, queries),
-    ]);
+    priceCatalog: CapturedUsageModelPriceCatalog) {
+    const counts = await loadUsageBatchMessageCountsInTx(tx, accountId, queries);
     return { priceCatalog, counts };
 }
 
@@ -155,12 +153,11 @@ async function capturePostgresUsageBatch(accountId: string, queries: readonly Us
 /** Composing snapshot readers use the same accounting statement, without another admission path. */
 export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
     isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
-    const priceCapture = captureUsageModelPriceCatalog(tx);
-    if (queries.length === 0) return { snapshots: new Map<string, UsageAnalyticsSnapshot>(), priceCatalog: await priceCapture };
+    const priceCatalog = await captureUsageModelPriceCatalog(tx);
+    if (queries.length === 0) return { snapshots: new Map<string, UsageAnalyticsSnapshot>(), priceCatalog };
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
-        const [captured, support] = await Promise.all([
-            loadUsageAccountingRowsForQuery(tx, accountId, queries), captureUsageBatchSupportInTx(tx, accountId, queries, priceCapture),
-        ]);
+        const captured = await loadUsageAccountingRowsForQuery(tx, accountId, queries);
+        const support = await captureUsageBatchSupportInTx(tx, accountId, queries, priceCatalog);
         return assemblePostgresUsageBatch(accountId, captured, queries, support, isReaderClosed);
     }
     const ends = queries.map(query => query.dateRange?.endMs);
@@ -172,13 +169,12 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     }]);
     const allHistory = bounds.length !== queries.length;
     const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
-    const [events, legacyReports, support] = await Promise.all([
-        allHistory ? loadUsageEventsForQuery(tx, accountId, range).then(rows => ({ rows }))
-            : loadBoundedUsageEventEvidence(tx, accountId, bounds, endMs).then(evidence => ({ evidence })),
-        loadRetainedLegacyUsageReports(tx, accountId, range),
-        captureUsageBatchSupportInTx(tx, accountId, queries, priceCapture),
-    ]);
-    const { priceCatalog, counts } = support;
+    const events = allHistory
+        ? { rows: await loadUsageEventsForQuery(tx, accountId, range) }
+        : { evidence: await loadBoundedUsageEventEvidence(tx, accountId, bounds, endMs) };
+    const legacyReports = await loadRetainedLegacyUsageReports(tx, accountId, range);
+    const support = await captureUsageBatchSupportInTx(tx, accountId, queries, priceCatalog);
+    const { counts } = support;
     if (isReaderClosed?.()) throw new Error('Usage reader closed');
     let evidenceRows = ('rows' in events ? events.rows : events.evidence).map(row => normalizeEvidence(row));
     if ('evidence' in events) {

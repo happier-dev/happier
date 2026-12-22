@@ -100,18 +100,16 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const table = resolveLimitTable(params.env);
     const includeQuota = params.includeQuota === true && params.bits.plans;
     const includeVoiceOffers = params.bits.plans && params.bits.hostedVoice && table.ok;
-    const [entitlement, pinnedSessions, record, contributor] = await Promise.all([
-        readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: includeQuota || includeVoiceOffers }),
-        countAccountPinsInTx(tx, params.accountId),
-        tx.supporterRecord.findUnique({
-            where: { accountId: params.accountId },
-            select: { number: true, grantedAt: true, revokedAt: true, recurringSince: true },
-        }),
-        tx.contributorRecord.findUnique({
-            where: { accountId: params.accountId },
-            select: { number: true, createdAt: true },
-        }),
-    ]);
+    const entitlement = await readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: includeQuota || includeVoiceOffers });
+    const pinnedSessions = await countAccountPinsInTx(tx, params.accountId);
+    const record = await tx.supporterRecord.findUnique({
+        where: { accountId: params.accountId },
+        select: { number: true, grantedAt: true, revokedAt: true, recurringSince: true },
+    });
+    const contributor = await tx.contributorRecord.findUnique({
+        where: { accountId: params.accountId },
+        select: { number: true, createdAt: true },
+    });
     if (!entitlement) return null;
     const { account, resolved, team } = entitlement;
     const endsAt = (team ? team.planEndsAt : account.planEndsAt)?.getTime() ?? null;
@@ -125,29 +123,26 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const showAlwaysOnOffer = hasConfiguredAlwaysOnOffer(table) && (table.plans.size === 0 || params.bits.plans);
     const showIncludedMonitors = params.bits.plans && (resolved.limits.includedServerMonitors ?? 0) > 0;
     // Both usage and the offer consume the active enrollment projection.
-    const [artifactUsage, alwaysOnCapacity, enrolledMachines, managedServerCount, serverMonitors, vaultGenerationStart] =
-        await Promise.all([
-            resolved.limits.artifactStorageBytes === null
-                ? null : readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement }),
-            readPlanDisplayCapacityInTx(tx, { accountId: params.accountId, table, resolved, showPlans: params.bits.plans }),
-            showAlwaysOnOffer ? readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined,
-            !showAlwaysOnOffer && params.bits.plans && table.ok && table.plans.size > 0
-                ? countAccountManagedServersInTx(tx, params.accountId) : undefined,
-            showAlwaysOnOffer || showIncludedMonitors ? countAccountServerMonitorsInTx(tx, params.accountId) : undefined,
-            vaultConfig || includeQuota ? readBackupVaultGenerationStartInTx(tx, params.accountId) : null,
-        ]);
+    const artifactUsage = resolved.limits.artifactStorageBytes === null
+        ? null : await readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement });
+    const alwaysOnCapacity = await readPlanDisplayCapacityInTx(tx, { accountId: params.accountId, table, resolved, showPlans: params.bits.plans });
+    const enrolledMachines = showAlwaysOnOffer ? await readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined;
+    const managedServerCount = !showAlwaysOnOffer && params.bits.plans && table.ok && table.plans.size > 0
+        ? await countAccountManagedServersInTx(tx, params.accountId) : undefined;
+    const serverMonitors = showAlwaysOnOffer || showIncludedMonitors ? await countAccountServerMonitorsInTx(tx, params.accountId) : undefined;
+    const vaultGenerationStart = vaultConfig || includeQuota ? await readBackupVaultGenerationStartInTx(tx, params.accountId) : null;
     const managedServers = enrolledMachines?.length ?? managedServerCount;
-    const [backupVaultReplacement, quota, availability, planCandidates] = await Promise.all([
-        vaultConfig ? readBackupVaultReplacementInTx(tx, params.accountId, vaultConfig, vaultGenerationStart) : undefined,
-        includeQuota ? readAccountPlanQuotaInTx(tx, { accountId: params.accountId, env: params.env, now }, {
+    const backupVaultReplacement = vaultConfig
+        ? await readBackupVaultReplacementInTx(tx, params.accountId, vaultConfig, vaultGenerationStart) : undefined;
+    const quota = includeQuota
+        ? await readAccountPlanQuotaInTx(tx, { accountId: params.accountId, env: params.env, now }, {
             table, entitlement, alwaysOnCapacity, vaultGenerationStart,
-        }) : null,
-        params.bits.plans ? readSubscriberOffersInTx(tx, config, now, params.accountId) : null,
-        params.bits.plans && !team && account.planSource === "polar" && resolved.plan
-            ? readProviderPlanCandidatesInTx(tx, params.accountId, now, {
-                ...account, planVoiceBillingBlocked: account.planVoiceBillingBlocked ?? false,
-            }) : null,
-    ]);
+        }) : null;
+    const availability = params.bits.plans ? await readSubscriberOffersInTx(tx, config, now, params.accountId) : null;
+    const planCandidates = params.bits.plans && !team && account.planSource === "polar" && resolved.plan
+        ? await readProviderPlanCandidatesInTx(tx, params.accountId, now, {
+            ...account, planVoiceBillingBlocked: account.planVoiceBillingBlocked ?? false,
+        }) : null;
     const polarPlan = planCandidates?.verified ? planCandidates.candidates.find(candidate =>
         candidate.source === "polar" && candidate.planId === resolved.plan?.id
         && (candidate.endsAt?.getTime() ?? null) === endsAt) : undefined;

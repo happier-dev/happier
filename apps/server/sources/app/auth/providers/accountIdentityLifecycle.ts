@@ -83,12 +83,15 @@ async function publishIdentityChanges(tx: Tx, accountIdsInput: readonly string[]
     const accountIds = [...new Set(accountIdsInput)].sort();
     if (accountIds.length === 0) return;
     const accountChunks = portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 });
-    const accountRows = await Promise.all(accountChunks.map(ids => tx.account.findMany({
-        where: { id: { in: [...ids] } },
-        select: { id: true, name: true, username: true, avatar: true },
-        orderBy: { id: 'asc' },
-    })));
-    const accounts = accountRows.flat();
+    const accountSelect = { id: true, name: true, username: true, avatar: true } as const;
+    const accounts: Array<Prisma.AccountGetPayload<{ select: typeof accountSelect }>> = [];
+    for (const ids of accountChunks) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: accountSelect,
+            orderBy: { id: 'asc' },
+        }));
+    }
     if (accounts.length !== accountIds.length) throw new Error('account-not-found');
     const linkedProvidersByAccountId = await fetchLinkedProvidersForAccounts({
         tx,

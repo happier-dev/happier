@@ -109,19 +109,15 @@ export async function acquireIdentityProviderMutationAdmissionInTx(
     input: Readonly<{ owner: ProviderCatalogContext; id?: string; additionalAccountIds?: readonly string[]; additionalTeamIds?: readonly string[]; intent?: AccountAdmissionIntent }>,
 ): Promise<() => Promise<void>> {
     const readAudience = async () => {
-        const [referenced, authenticationTeamIds] = await Promise.all([
-            input.id ? readIdentityProviderTeamIdsInTx(tx, input.id) : Promise.resolve([]),
-            input.id && input.intent !== "content"
-                ? readProviderAuthenticationContextTeamIdsInTx(tx, input.id) : Promise.resolve([]),
-        ]);
+        const referenced = input.id ? await readIdentityProviderTeamIdsInTx(tx, input.id) : [];
+        const authenticationTeamIds = input.id && input.intent !== "content"
+            ? await readProviderAuthenticationContextTeamIdsInTx(tx, input.id) : [];
         const teamIds = [...new Set([...(input.additionalTeamIds ?? []), ...(input.owner.kind === "team" ? [input.owner.teamId] : []),
             ...referenced, ...authenticationTeamIds])].sort();
-        const [home, teams, linked, authenticationContext] = await Promise.all([
-            input.owner.kind === "home" ? readHomeGovernanceChangeAccountIdsInTx(tx) : Promise.resolve([]),
-            readTeamChangePublicationAudienceInTx(tx, { teamIds }),
-            input.id ? readProviderLinkedAccountIdsInTx(tx, input.id) : Promise.resolve([]),
-            readTeamSessionAuthenticationContextChangeAudienceInTx(tx, { teamIds: authenticationTeamIds }),
-        ]);
+        const home = input.owner.kind === "home" ? await readHomeGovernanceChangeAccountIdsInTx(tx) : [];
+        const teams = await readTeamChangePublicationAudienceInTx(tx, { teamIds });
+        const linked = input.id ? await readProviderLinkedAccountIdsInTx(tx, input.id) : [];
+        const authenticationContext = await readTeamSessionAuthenticationContextChangeAudienceInTx(tx, { teamIds: authenticationTeamIds });
         return [...new Set([...(input.additionalAccountIds ?? []), ...home, ...teams, ...linked, ...authenticationContext])];
     };
     const accountIds = await readAudience();
@@ -140,16 +136,14 @@ async function readProviderAuthenticationContextTeamIdsInTx(
     tx: Tx,
     providerInstanceId: string,
 ): Promise<readonly string[]> {
-    const [connections, teams] = await Promise.all([
-        tx.teamIdentityConnection.findMany({
-            where: { providerInstanceId },
-            select: { id: true, teamId: true },
-        }),
-        tx.team.findMany({
-            where: { authenticationPolicy: { not: getActivePrismaRuntime().DbNull } },
-            select: { id: true, authenticationPolicy: true },
-        }),
-    ]);
+    const connections = await tx.teamIdentityConnection.findMany({
+        where: { providerInstanceId },
+        select: { id: true, teamId: true },
+    });
+    const teams = await tx.team.findMany({
+        where: { authenticationPolicy: { not: getActivePrismaRuntime().DbNull } },
+        select: { id: true, authenticationPolicy: true },
+    });
     const connectionIdsByTeam = new Map<string, Set<string>>();
     for (const connection of connections) {
         if (connection.teamId === null) continue;
@@ -274,10 +268,18 @@ export async function readIdentityProviderInstancePresentationsByIdsInTx(
 ): Promise<ReadonlyMap<string, IdentityProviderInstanceReadResult>> {
     const ids = [...new Set(input.ids.map((id) => id.trim().toLowerCase()).filter(Boolean))];
     if (ids.length === 0) return new Map();
-    const rows = capture ? capture.providers.filter(row => ids.includes(row.id)) : (await Promise.all(portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.identityProviderInstance.findMany({
-        where: { id: { in: [...ids] } },
-        select: instanceSafeSelect,
-    })))).flat();
+    let rows: IdentityProviderInstanceSafeRow[];
+    if (capture) {
+        rows = capture.providers.filter(row => ids.includes(row.id));
+    } else {
+        rows = [];
+        for (const chunkIds of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await tx.identityProviderInstance.findMany({
+                where: { id: { in: [...chunkIds] } },
+                select: instanceSafeSelect,
+            }));
+        }
+    }
     const byId = new Map(rows.map((row) => [row.id, row]));
     const entries: Array<readonly [string, IdentityProviderInstanceReadResult]> = ids.map((id) => {
         const row = byId.get(id);
@@ -347,9 +349,18 @@ export async function readIdentityProviderRuntimeFactsByIdsInTx(
     capture?: TeamAuthenticationReadCapture,
 ): Promise<ReadonlyMap<string, IdentityProviderRuntimeFacts>> {
     const ids = [...new Set(input.ids)];
-    const rows = capture ? capture.providers.filter(row => ids.includes(row.id)) : (await Promise.all(portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.identityProviderInstance.findMany({
-        where: { id: { in: [...ids] } }, select: instanceRuntimeSelect,
-    })))).flat();
+    let rows: IdentityProviderInstanceRow[];
+    if (capture) {
+        rows = capture.providers.filter(row => ids.includes(row.id));
+    } else {
+        rows = [];
+        for (const chunkIds of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await tx.identityProviderInstance.findMany({
+                where: { id: { in: [...chunkIds] } },
+                select: instanceRuntimeSelect,
+            }));
+        }
+    }
     return new Map(rows.map(row => [row.id, projectIdentityProviderRuntimeFacts(row)]));
 }
 
@@ -657,14 +668,12 @@ async function readIdentityProviderInstanceRemovalBlockersInTx(
     connectionCount: number;
     affectedAccountIds: readonly string[];
 }>> {
-    const [identities, connectionCount] = await Promise.all([
-        tx.accountIdentity.findMany({
-            where: { provider: providerInstanceId },
-            select: { accountId: true },
-            orderBy: { accountId: "asc" },
-        }),
-        tx.teamIdentityConnection.count({ where: { providerInstanceId } }),
-    ]);
+    const identities = await tx.accountIdentity.findMany({
+        where: { provider: providerInstanceId },
+        select: { accountId: true },
+        orderBy: { accountId: "asc" },
+    });
+    const connectionCount = await tx.teamIdentityConnection.count({ where: { providerInstanceId } });
     const affectedAccountIds = [...new Set(identities.map(({ accountId }) => accountId))];
     return {
         identityCount: identities.length,

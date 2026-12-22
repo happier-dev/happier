@@ -166,14 +166,13 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     if (!deploymentId) return null;
     const receiptSelect = { ...select, targetLinkId: true, targetLink: { select: { ...select, environmentId: true } } };
     // The exact receipt selects its own link; an omitted id never reaches a lookup (Prisma reads undefined as no filter).
-    const [environment, receipt] = preloadedEnvironment && preloadedEnvironment.id === admission.environmentId
-        ? [preloadedEnvironment, await tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
-            select: receiptSelect })]
-        : await Promise.all([
-            tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect }),
-            tx.deployment.findFirst({ where: { id: deploymentId, environmentId: admission.environmentId },
-                select: receiptSelect }),
-        ]);
+    const environment = preloadedEnvironment && preloadedEnvironment.id === admission.environmentId
+        ? preloadedEnvironment
+        : await tx.deploymentEnvironment.findUnique({ where: { id: admission.environmentId }, select: environmentSelect });
+    const receipt = await tx.deployment.findFirst({
+        where: { id: deploymentId, environmentId: admission.environmentId },
+        select: receiptSelect,
+    });
     if (!environment || !receipt || !hasDeploymentReceiptContentV1(receipt)
         || admission.targetLinkId !== undefined && receipt.targetLinkId !== admission.targetLinkId) return null;
     const link = receipt.targetLink && receipt.targetLink.environmentId === admission.environmentId ? receipt.targetLink : null;
@@ -328,17 +327,15 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             authority: readExternalActionBindingAuthority(binding, callerAuthority) });
         if (!requester) return null;
         if (target.kind === 'deployment_service') {
-            const [policy, selected, mayReadRequestedLink] = await Promise.all([
-                readDeploymentDatabasePolicyInTx(tx, loaded.row),
-                readDeploymentTargetAuthorizationInTx(tx, loaded.row, {
-                    actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: admission.environmentId,
-                    deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
-                    machineId: binding.machineId, installationId: binding.installationId,
-                }, undefined, binding),
-                loaded.linkGrantOnly
-                    ? Promise.resolve(true)
-                    : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.targetLinkId, authentication),
-            ]);
+            const policy = await readDeploymentDatabasePolicyInTx(tx, loaded.row);
+            const selected = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, {
+                actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: admission.environmentId,
+                deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
+                machineId: binding.machineId, installationId: binding.installationId,
+            }, undefined, binding);
+            const mayReadRequestedLink = loaded.linkGrantOnly
+                ? true
+                : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.targetLinkId, authentication);
             const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
             if (!policy || !agentLevel.success) return null;
             const nativeStatisticsSetup = isNativeDeploymentDatabaseStatisticsSetupV1(admission);
@@ -360,14 +357,12 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 deploymentDatabaseAccess } : selected;
         }
         if (loaded.row.controllerMachineId !== binding.machineId) return null;
-        const [policy, controller, scope, mayReadTargetLink] = await Promise.all([
-            readDeploymentDatabasePolicyInTx(tx, loaded.row),
-            readInstalledController(),
-            readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row),
-            loaded.linkGrantOnly
-                ? Promise.resolve(true)
-                : mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, admission.targetLinkId, authentication),
-        ]);
+        const policy = await readDeploymentDatabasePolicyInTx(tx, loaded.row);
+        const controller = await readInstalledController();
+        const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission, loaded.row);
+        const mayReadTargetLink = loaded.linkGrantOnly
+            ? true
+            : await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, admission.targetLinkId, authentication);
         const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
         if (!policy || !agentLevel.success || !controller || !scope) return null;
         const scopeTargetLinkId = scope.receiptTargetLinkId ?? admission.targetLinkId;
