@@ -1,3 +1,4 @@
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -49,6 +50,7 @@ installSettingsViewCommonModuleMocks({
   // The dialog is a platform presentation boundary; the reason it returns is what this page is tested against.
   modal: async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+      renderCustomModals: true,
       spies: {
         confirm: async () => true,
         alertAsync: async (title: string, body: string) => {
@@ -81,6 +83,7 @@ const [
   { resetSessionDraftRepositoryForTests },
   { prepareSessionDraftPersistenceStorage },
   { AppPaneProvider },
+  { Modal, ModalProvider },
 ] = await Promise.all([
   import('./HomeAdministrationCommunityReportsScreen'),
   import('@/sync/engine/home/governance/homeGovernanceEngine'),
@@ -89,17 +92,20 @@ const [
   import('@/sync/ops/sessionDrafts/sessionDraftRepository'),
   import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage'),
   import('@/components/appShell/panes/AppPaneProvider'),
+  import('@/modal'),
 ]);
 
 /** The page in the app's pane host, as the shell mounts it: the report opens in its details pane. */
 function reportsPage(serverId: string, reportId?: string) {
   return (
-    <AppPaneProvider>
-      <HomeAdministrationCommunityReportsScreen
-        serverId={serverId}
-        reportId={reportId}
-      />
-    </AppPaneProvider>
+    <ModalProvider>
+      <AppPaneProvider>
+        <HomeAdministrationCommunityReportsScreen
+          serverId={serverId}
+          reportId={reportId}
+        />
+      </AppPaneProvider>
+    </ModalProvider>
   );
 }
 
@@ -198,6 +204,17 @@ async function openReport(
   });
 }
 
+async function finishDecision(
+  screen: Awaited<ReturnType<typeof renderReports>>,
+  path: string,
+) {
+  const approval = 'actions.confirmation-review.decision-approve';
+  await waitForHomeGovernance(() => {
+    expect(harness.requestsFor(path).length > 0 || screen.findByTestId(approval) !== null).toBe(true);
+  });
+  if (screen.findByTestId(approval)) await screen.pressByTestIdAsync(approval);
+}
+
 beforeEach(async () => {
   installHomeGovernanceBoundaries(harness);
   const { resetHomeGovernanceSnapshotsForTests } =
@@ -215,6 +232,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  Modal.hideAll();
   retirePresentationNotice();
   standardCleanup();
 });
@@ -257,6 +275,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(path)).toHaveLength(0);
     modalState.promptResult = 'Court ordered removal';
     await screen.pressByTestIdAsync('home-community-report-purge');
+    await finishDecision(screen, path);
     await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(1));
     expect(harness.requestsFor(path)[0]?.serverId).toBe(home);
     expect(harness.requestsFor(path)[0]?.input).toEqual({ reason: 'Court ordered removal' });
@@ -325,6 +344,17 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     );
 
     await screen.pressByTestIdAsync('home-community-report-restrict');
+    expect(screen.findByTestId('home-community-report-restrict-reason')).not.toBeNull();
+    expect(screen.findByTestId('home-community-report-restrict-preview')).toBeNull();
+    await act(async () => screen.changeTextByTestId('home-community-report-restrict-reason', 'Initial reason'));
+    expect(textUnder(screen.findByTestId('home-community-report-restrict-preview'))).toContain('Initial reason');
+    await act(async () => screen.changeTextByTestId('home-community-report-restrict-reason', 'Copies the claimed template'));
+    const preview = textUnder(screen.findByTestId('home-community-report-restrict-preview'));
+    expect(preview).toContain('Copies the claimed template');
+    expect(preview).not.toContain('Initial reason');
+    expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
+    await screen.pressByTestIdAsync('home-community-report-restrict-confirm');
+    await finishDecision(screen, RESTRICT_PATH);
 
     await waitForHomeGovernance(() =>
       expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(1),
@@ -333,9 +363,6 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(RESTRICT_PATH)[0]?.input).toEqual({
       reason: 'Copies the claimed template',
     });
-    expect(modalState.prompts[0]?.title).toContain(
-      'homeGovernance.communityReports.restrictTitle',
-    );
     await waitForHomeGovernance(() =>
       expect(harness.requestsFor(REPORTS_PATH).length).toBeGreaterThan(1),
     );
@@ -348,9 +375,12 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     modalState.promptResult = null;
 
     await screen.pressByTestIdAsync('home-community-report-restrict');
+    expect(screen.findByTestId('home-community-report-restrict-reason')).not.toBeNull();
+    await act(async () => screen.changeTextByTestId('home-community-report-restrict-reason', 'Cancelled restriction'));
+    await screen.pressByTestIdAsync('home-community-report-restrict-cancel');
     await screen.pressByTestIdAsync('home-community-report-dismiss');
 
-    expect(modalState.prompts).toHaveLength(2);
+    expect(modalState.prompts).toHaveLength(1);
     expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
     expect(
       harness.requestsFor(
@@ -373,6 +403,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     modalState.promptResult = 'Attribution confirmed';
 
     await screen.pressByTestIdAsync('home-community-report-restore');
+    await finishDecision(screen, RESTORE_PATH);
 
     await waitForHomeGovernance(() =>
       expect(harness.requestsFor(RESTORE_PATH)).toHaveLength(1),
@@ -396,6 +427,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     modalState.promptResult = 'Report names no problem';
 
     await screen.pressByTestIdAsync('home-community-report-dismiss');
+    await finishDecision(screen, DISMISS_PATH);
 
     await waitForHomeGovernance(() =>
       expect(harness.requestsFor(DISMISS_PATH)).toHaveLength(1),
@@ -415,6 +447,10 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     await openReport(screen, 'report-notice');
 
     await screen.pressByTestIdAsync('home-community-report-restrict');
+    expect(screen.findByTestId('home-community-report-restrict-reason')).not.toBeNull();
+    await act(async () => screen.changeTextByTestId('home-community-report-restrict-reason', 'Copies the claimed template'));
+    await screen.pressByTestIdAsync('home-community-report-restrict-confirm');
+    await finishDecision(screen, RESTRICT_PATH);
 
     await waitForHomeGovernance(() =>
       expect(modalState.alerts).toHaveLength(1),

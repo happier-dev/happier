@@ -40,6 +40,7 @@ import {
   communityReportKindLabel,
   openCommunityReportTriage,
 } from './communityReportTriage';
+import { requestCommunityRestrictionReason } from './requestCommunityRestrictionReason';
 
 type ReportKind = CommunityIndexReportV1['kind'];
 type DecisionOperation = CommunityIndexModerationDecision['operation'];
@@ -121,20 +122,15 @@ function CommunityReportPane(
   const decide = React.useCallback(
     async (operation: DecisionOperation) => {
       if (inFlightRef.current) return;
-      const listing = report.slug;
-      const prompt =
-        operation === 'restrict'
-          ? {
-              title: t('homeGovernance.communityReports.restrictTitle', {
-                listing,
-              }),
-              body: t('homeGovernance.communityReports.restrictBody'),
-            }
-          : operation === 'restore'
+      let reason: string | null | undefined;
+      if (operation === 'restrict') {
+        reason = await requestCommunityRestrictionReason(report.slug);
+      } else {
+        const listing = report.slug;
+        const prompt =
+          operation === 'restore'
             ? {
-                title: t('homeGovernance.communityReports.restoreTitle', {
-                  listing,
-                }),
+                title: t('homeGovernance.communityReports.restoreTitle', { listing }),
                 body: t('homeGovernance.communityReports.restoreBody'),
               }
             : operation === 'purge'
@@ -142,16 +138,15 @@ function CommunityReportPane(
                   title: t('homeGovernance.communityReports.purgeTitle', { listing }),
                   body: t('homeGovernance.communityReports.purgeBody'),
                 }
-            : {
-                title: t('homeGovernance.communityReports.dismissTitle'),
-                body: t('homeGovernance.communityReports.dismissBody'),
-              };
-      const reason = (
-        await Modal.prompt(prompt.title, prompt.body, {
+              : {
+                  title: t('homeGovernance.communityReports.dismissTitle'),
+                  body: t('homeGovernance.communityReports.dismissBody'),
+                };
+        reason = (await Modal.prompt(prompt.title, prompt.body, {
           placeholder: t('homeGovernance.person.publicProfileReason'),
           confirmText: decisionLabel(operation),
-        })
-      )?.trim();
+        }))?.trim();
+      }
       if (!reason) return;
       // Bound to the credential current when the reason was given; the Action executor owns confirmation.
       const target = await confirmForCapturedAccount(
