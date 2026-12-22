@@ -52,6 +52,7 @@ import { buildAuthSafeStackStartSpec } from './utils/auth/buildAuthSafeStackStar
 import {
   findAnyCredentialPathInCliHome,
   findExistingStackCredentialPath,
+  applyStackCredentialScopeEnv,
   resolveStackCredentialPaths,
 } from './utils/auth/credentials_paths.mjs';
 import { resolveReusableAuthSeedSource } from './utils/auth/sources.mjs';
@@ -1447,11 +1448,7 @@ async function cmdLogin({ argv, json }) {
   env = applyStackDaemonLifecycleScopeEnv({ env, stackName, cliIdentity: identity });
   env = applyStackActiveServerScopeEnv({ env, stackName, cliIdentity: identity });
   configureStackQaCliCompileCache({ env, cliHomeDir, cliIdentity: identity });
-  const credentialPaths = resolveStackCredentialPaths({ cliHomeDir, serverUrl: internalServerUrl, env });
-  const loginEnv =
-    credentialPaths.activeServerId && credentialPaths.activeServerId !== env.HAPPIER_ACTIVE_SERVER_ID
-      ? { ...env, HAPPIER_ACTIVE_SERVER_ID: credentialPaths.activeServerId }
-      : env;
+  const loginEnv = applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env });
 
   const cliExecutable = await resolveStackAuthCliExecutable({ rootDir, env: loginEnv });
   const buildLoginInvocation = async (runEnv) => await buildStackAuthLoginInvocation({

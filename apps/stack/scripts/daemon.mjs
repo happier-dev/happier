@@ -14,6 +14,7 @@ import {
   findExistingStackCredentialPath,
   resolvePreferredStackDaemonStatePaths,
   resolveStackDaemonStatePaths,
+  applyStackCredentialScopeEnv,
   resolveStackCredentialPaths,
 } from './utils/auth/credentials_paths.mjs';
 import { ensureActiveAccessKeyValid } from './utils/auth/ensure_active_access_key_valid.mjs';
@@ -1810,7 +1811,7 @@ export async function getDaemonEnv({
   }
   configureStackQaCliCompileCache({ env: scopedEnv, cliHomeDir, cliIdentity: cliIdentity ?? scopedEnv.HAPPIER_STACK_CLI_IDENTITY });
   return await sourceDaemonCommandEnv({ cliHomeDir, cliLaunchSpec, env: {
-    ...scopedEnv,
+    ...applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env: scopedEnv }),
     HAPPIER_SERVER_URL: internalServerUrl,
     HAPPIER_WEBAPP_URL: String(scopedEnv.HAPPIER_WEBAPP_URL ?? '').trim() || publicServerUrl,
     HAPPIER_HOME_DIR: cliHomeDir,
@@ -2358,7 +2359,7 @@ export async function startLocalDaemonWithAuth({
   }
   const reconcileServerProfile = async () => {
     if (existsSync(join(cliHomeDir, 'settings.json'))) {
-      const serverId = String(daemonEnv.HAPPIER_ACTIVE_SERVER_ID ?? '').trim();
+      const serverId = daemonEnv.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID;
       if (serverId) {
         const profileSetTimeoutMs = Math.max(1, startVerifyTimeoutMs);
         const profileSetArgs = [

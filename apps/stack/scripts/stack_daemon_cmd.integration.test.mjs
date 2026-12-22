@@ -721,6 +721,119 @@ test('hstack stack daemon <name> start with --identity accepts stack-stable serv
   assert.ok(logText.includes('start'), `expected stub daemon start to be called in identity home\n${logText}`);
 });
 
+test('named recovery sign-in is usable by daemon start with URL-scoped credentials and a separate public Home', async t => {
+  const identity = 'account-b';
+  const token = 'named-recovery-fixture';
+  const server = createServer((request, response) => {
+    const isProfile = request.url?.startsWith('/v1/account/profile');
+    const needsAuth = isProfile || request.url?.startsWith('/v2/sessions');
+    const authorized = request.headers.authorization === `Bearer ${token}`;
+    response.writeHead(needsAuth && !authorized ? 401 : 200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(isProfile ? { id: 'fixture-account' } : { status: 'ok', service: 'happier-server' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const serverPort = server.address().port;
+  const serverUrl = `http://127.0.0.1:${serverPort}`;
+  const cliFixtureSource = `
+      if (process.argv[2] === 'auth') {
+        const { resolveServerSelection } = await import(${JSON.stringify(new URL('../../cli/src/configuration/serverSelection.ts', import.meta.url).href)});
+        const { mkdir, readFile, writeFile } = await import('node:fs/promises');
+        const { dirname, join } = await import('node:path');
+        const serversDir = join(process.env.HAPPIER_HOME_DIR, 'servers');
+        const selection = resolveServerSelection({
+          persisted: null,
+          serversDir,
+          envServerUrl: process.env.HAPPIER_SERVER_URL,
+          envPublicServerUrl: process.env.HAPPIER_PUBLIC_SERVER_URL,
+          envLocalServerUrl: process.env.HAPPIER_LOCAL_SERVER_URL,
+          envActiveServerId: process.env.HAPPIER_ACTIVE_SERVER_ID,
+        });
+        const credentialPath = join(serversDir, selection.activeServerId, 'access.key');
+        if (process.argv[3] === 'recovery-key') {
+          // The disposable sign-in supplies a bearer at the CLI's actual selected path.
+          for await (const chunk of process.stdin) { /* drain the fixture input */ }
+          await mkdir(dirname(credentialPath), { recursive: true });
+          await writeFile(credentialPath, JSON.stringify({ token: ${JSON.stringify(token)} }));
+        } else {
+          const credentials = await readFile(credentialPath, 'utf8').then(JSON.parse).catch(error => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+          });
+          const authenticated = credentials && (await fetch(new URL('/v1/account/profile', selection.apiServerUrl), {
+            headers: { authorization: 'Bearer ' + credentials.token },
+          })).ok;
+          console.log(JSON.stringify(authenticated
+            ? { v: 1, ok: true, kind: 'auth_status', data: { authenticated: true, serverId: selection.activeServerId } }
+            : { v: 1, ok: false, kind: 'auth_status', error: { code: 'not_authenticated', credentialState: 'missing' } }));
+          process.exitCode = authenticated ? 0 : 1;
+        }
+        process.exit(process.exitCode ?? 0);
+      }
+      if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
+        const { mkdir, writeFile } = await import('node:fs/promises');
+        const { join } = await import('node:path');
+        const logs = join(process.env.HAPPIER_HOME_DIR, 'logs');
+        await mkdir(logs, { recursive: true });
+        await writeFile(join(logs, 'fixture-daemon.log'), 'Machine registered');
+        process.env.HAPPIER_TEST_RELOAD_CATALOG = JSON.stringify({ kind: 'available', plugins: [] });
+      }
+      ${buildStubHappyCliScript()}
+    `;
+  const fixture = await createStackHappierCliCommandFixture(t, { serverPort, distIndexScript: cliFixtureSource });
+  const publicServerUrl = 'https://named-recovery-fixture.invalid';
+  const sourceRegistrar = new URL('../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href;
+  await writeFile(fixture.envPath,
+    `HAPPIER_SERVER_URL=${serverUrl}\nHAPPIER_PUBLIC_SERVER_URL=${publicServerUrl}\nHAPPIER_STACK_DISABLE_STABLE_SCOPE=1\nNODE_OPTIONS=--import=${sourceRegistrar}\nTSX_TSCONFIG_PATH=${fileURLToPath(new URL('../../cli/tsconfig.runtime.json', import.meta.url))}\n`,
+    { flag: 'a' });
+  const env = {
+    ...fixture.baseEnv,
+    ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }),
+    HAPPIER_STACK_HOME_DIR: fixture.homeDir,
+    HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
+    HAPPIER_STACK_WORKSPACE_DIR: fixture.workspaceDir,
+    HAPPIER_STACK_REPO_DIR: fixture.monoRoot,
+  };
+  const login = await runNode(
+    [join(rootDir, 'bin', 'hstack.mjs'), 'stack', 'auth', fixture.stackName, 'login', `--identity=${identity}`, '--recovery-key-stdin', '--no-open'],
+    { cwd: rootDir, env, input: 'fixture recovery input' },
+  );
+  assertExitOk(login, 'named recovery sign-in');
+  const cliHomeDir = join(fixture.storageDir, fixture.stackName, 'cli-identities', identity);
+  const scope = resolveStackCredentialPaths({ cliHomeDir, serverUrl, env: {} });
+  assert.match(scope.activeServerId, /^env_/);
+  assert.ok(existsSync(scope.serverScopedPath), 'login wrote the internal Home URL scope');
+
+  const bundleDir = fixture.path('retained-daemon');
+  const cliDir = join(bundleDir, 'apps', 'cli');
+  const entrypoint = join(cliDir, 'src', 'happier.mjs');
+  await mkdir(dirname(entrypoint), { recursive: true });
+  await writeFile(entrypoint, cliFixtureSource);
+  const sourceRuntimeLaunch = { entrypoint, cliDir, env: {} };
+  await writeFile(join(bundleDir, 'source-bundle.json'), JSON.stringify({
+    identity: 'fixture-daemon', ...sourceRuntimeLaunch, runtimeDependencyClosure: { captured: true },
+  }));
+  const stackDir = join(fixture.storageDir, fixture.stackName);
+  await mkdir(join(stackDir, 'source-runtime'));
+  await writeFile(join(stackDir, 'source-runtime', 'selected-daemon.json'), JSON.stringify({ entrypoint }));
+  await recordStackRuntimeStart(join(stackDir, 'stack.runtime.json'), {
+    stackName: fixture.stackName, ownerPid: process.pid,
+    sourceRuntimeLaunch,
+  });
+  try {
+    const start = await runHstack(['stack', 'daemon', fixture.stackName, 'start', '--source', `--identity=${identity}`, '--json'], { env });
+    assertExitOk(start, `daemon start with the login credential in ${scope.activeServerId}`);
+    const result = JSON.parse(start.stdout.slice(start.stdout.lastIndexOf('\n{') + 1));
+    assert.equal(result.ok, true);
+    assert.match(result.status, /daemon: running/);
+  } finally {
+    const stop = await runHstack(['stack', 'daemon', fixture.stackName, 'stop', `--identity=${identity}`, '--json'], { env });
+    if (stop.code) t.diagnostic(`fixture daemon stop exited ${stop.code}`);
+  }
+});
+
 test('hstack daemon status targets main stack', async (t) => {
   const fixture = await createDaemonFixture(t, {
     prefix: 'happy-stacks-main-daemon-shortcut-',

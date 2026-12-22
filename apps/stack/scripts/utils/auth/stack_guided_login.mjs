@@ -22,7 +22,7 @@ import {
   applyCliRuntimeLaunchProvenanceEnv,
   resolveCliRuntimeLaunchSpec,
 } from '../../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
-import { resolveStackCredentialPaths } from './credentials_paths.mjs';
+import { applyStackCredentialScopeEnv } from './credentials_paths.mjs';
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../server/listener_ownership.mjs';
 
 function extractEnvVar(cmd, key) {
@@ -488,19 +488,12 @@ async function prepareCoreAuthEnv({ stackName, webappUrl, env = process.env } = 
     String(merged.HAPPIER_HOME_DIR ?? '').trim() ||
     String(merged.HAPPIER_STACK_CLI_HOME_DIR ?? '').trim() ||
     join(baseDir, 'cli');
-  const credentialPaths = resolveStackCredentialPaths({
-    cliHomeDir,
-    serverUrl: internalServerUrl,
-    env: merged,
-  });
-
   return {
-    ...merged,
+    ...applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env: merged }),
     HAPPIER_HOME_DIR: cliHomeDir,
     HAPPIER_SERVER_URL: internalServerUrl,
     HAPPIER_PUBLIC_SERVER_URL: publicServerUrl,
     HAPPIER_WEBAPP_URL: webappUrl,
-    ...(credentialPaths.activeServerId ? { HAPPIER_ACTIVE_SERVER_ID: credentialPaths.activeServerId } : {}),
   };
 }
 
