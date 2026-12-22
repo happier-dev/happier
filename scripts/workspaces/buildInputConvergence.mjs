@@ -2,7 +2,7 @@ import { chmod, copyFile, cp, lstat, mkdir, readFile, readdir, readlink, realpat
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readCachedFileDigest } from '../../apps/stack/scripts/utils/fs/cached_file_digest.mjs';
 import { createHash } from 'node:crypto';
-import { readDependencyPublicationState, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, waitForDependencyRefresh } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { readDependencyPublicationState, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, temporaryDependencyViewMarker, waitForDependencyRefresh } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
 import { buildInputDependencyIdentityMatches } from '../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import cliDistBuildManifest from '../../packages/cli-common/cliDistBuildManifest.cjs';
@@ -251,8 +251,11 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
   // Readiness authenticates the install's own input tree. Copying it into a
   // capture can trigger pnpm refresh there when the captured inputs differ.
   const readinessMarker = basename(resolveDependencyRefreshMarkerPath(dirname(installedModules)));
+  // A validation scope records its owner's identity as a link, not a dependency target.
+  const viewMarker = basename(temporaryDependencyViewMarker(installedModules));
   const activeEntries = entries.filter(entry =>
-    entry.name !== '.pnpm-task-run-state-v1' && entry.name !== readinessMarker && !excludedNames.includes(entry.name),
+    entry.name !== '.pnpm-task-run-state-v1' && entry.name !== readinessMarker
+      && entry.name !== viewMarker && !excludedNames.includes(entry.name),
   );
   await Promise.all(activeEntries.map(async entry => {
     const source = join(installedModules, entry.name);

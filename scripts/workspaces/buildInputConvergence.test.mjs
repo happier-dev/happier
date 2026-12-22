@@ -8,7 +8,7 @@ import test from 'node:test';
 import { captureBuildInputFiles } from './buildInputConvergence.mjs';
 import * as convergence from './buildInputConvergence.mjs';
 import { createDependencyGeneration, flipDependencyGeneration } from '../../apps/stack/scripts/utils/proc/dependency_generations.mjs';
-import { markDependencyMutation, readDependencyPublicationState, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
+import { markDependencyMutation, readDependencyPublicationState, resolveDependencyRefreshLockPath, temporaryDependencyViewMarker, withDependencyRefresh, withDependencyRefreshLock } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 import { ensureWorkspacePackagesBuiltForComponent } from './ensureWorkspacePackagesBuilt.mjs';
@@ -343,6 +343,35 @@ test('a capture borrowing node_modules stays on the lender’s selected generati
   assert.equal(await readFile(join(captureDir, 'node_modules/esbuild/index.js'), 'utf8'), 'first');
   assert.equal(await readFile(join(captureDir, workspace, 'node_modules/local-tool/index.js'), 'utf8'), 'first');
   assert.equal(await realpath(join(captureDir, 'node_modules/@happier-dev/cli')), await realpath(join(captureDir, workspace)));
+});
+
+test('workspace captures mount dependencies without inheriting validation view ownership', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-captured-validation-view-' });
+  const sourceDir = fixture.path('replica');
+  const captureDir = fixture.path('capture');
+  const workspace = 'packages/protocol';
+  const modules = join(sourceDir, workspace, 'node_modules');
+  const identity = 'a'.repeat(64);
+  await mkdir(join(sourceDir, 'node_modules'), { recursive: true });
+  await writeFile(temporaryDependencyViewMarker(join(sourceDir, 'node_modules')), JSON.stringify({
+    identity, ready: true, sourceDir: fixture.path('installed'), scopeDirs: [workspace],
+  }));
+  await mkdir(modules, { recursive: true });
+  await symlink(identity, temporaryDependencyViewMarker(modules));
+  await mkdir(fixture.path('installed'));
+  await writeFile(fixture.path('installed/index.js'), 'export const value = 42;');
+  await symlink(fixture.path('installed'), join(modules, 'tool'), 'dir');
+  await mkdir(join(captureDir, workspace), { recursive: true });
+  await writeFile(join(captureDir, workspace, 'package.json'), '{"name":"@happier-dev/protocol"}');
+  await convergence.mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs: [workspace] });
+  assert.equal(await readFile(join(captureDir, workspace, 'node_modules/tool/index.js'), 'utf8'), 'export const value = 42;');
+  for (const dir of ['', workspace]) {
+    await assert.rejects(lstat(temporaryDependencyViewMarker(join(captureDir, dir, 'node_modules'))), { code: 'ENOENT' });
+  }
+  const broken = join(modules, 'missing-tool');
+  await symlink('missing', broken);
+  await assert.rejects(convergence.mountInstalledNodeModules({ sourceModules: modules, targetModules: fixture.path('other') }),
+    { code: 'ENOENT', path: broken });
 });
 
 test('captured dependencies survive reusing a captured workspace through its source alias', async t => {
