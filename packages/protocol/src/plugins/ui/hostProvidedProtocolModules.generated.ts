@@ -3581,6 +3581,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/workflowDefinitionRefV1': () => import('../../workflows/workflowDefinitionRefV1.js'),
     '@happier-dev/protocol/workflows/workflowDefinitionResolverV1': () => import('../../workflows/workflowDefinitionResolverV1.js'),
     '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1': () => import('../../workflows/workflowDefinitionRunWhenV1.js'),
+    '@happier-dev/protocol/workflows/workflowDefinitionTitleV1': () => import('../../workflows/workflowDefinitionTitleV1.js'),
     '@happier-dev/protocol/workflows/workflowDefinitionV1': () => import('../../workflows/workflowDefinitionV1.js'),
     '@happier-dev/protocol/workflows/workflowDestinationsV1': () => import('../../workflows/workflowDestinationsV1.js'),
     '@happier-dev/protocol/workflows/workflowDiscussionCaptureV1': () => import('../../workflows/workflowDiscussionCaptureV1.js'),

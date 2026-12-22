@@ -3579,6 +3579,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workflows/workflowDefinitionRefV1',
     '@happier-dev/protocol/workflows/workflowDefinitionResolverV1',
     '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1',
+    '@happier-dev/protocol/workflows/workflowDefinitionTitleV1',
     '@happier-dev/protocol/workflows/workflowDefinitionV1',
     '@happier-dev/protocol/workflows/workflowDestinationsV1',
     '@happier-dev/protocol/workflows/workflowDiscussionCaptureV1',

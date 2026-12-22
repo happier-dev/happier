@@ -10,6 +10,7 @@ import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenc
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { workflowDefinitionDisplayTitleV1 } from './workflowStepLabel.js';
+import { WorkflowDefinitionTitleV1Schema } from './workflowDefinitionTitleV1.js';
 import { ReviewScopeSchema } from '../reviews/scope.js';
 
 import {
@@ -111,7 +112,7 @@ export const WorkflowDefinitionCaptureProvenanceV1Schema = lazyZodSchema(() => z
 }));
 
 export const WorkflowDefinitionMetadataV1Schema = lazyZodSchema(() => z.strictObject({
-  title: z.string().check(z.trim(), z.minLength(1)),
+  title: WorkflowDefinitionTitleV1Schema,
   description: z.optional(z.string()),
   captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
   /** Recipient-owned provenance and recipes. These are never scheduler registrations. */

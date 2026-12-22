@@ -4,6 +4,8 @@ import { createContext, runInContext, runInNewContext } from "node:vm";
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1,
     sealSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, frameSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, encodeBase64 } from "@happier-dev/protocol/sharing/public-viewer";
+import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyWriterInputV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createHash } from 'node:crypto';
 import { loadPublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
 import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
@@ -82,6 +84,32 @@ function openedTexts(elements: readonly ElementBoundary[]): string[] {
 }
 
 describe("isolated public viewer browser boundary", () => {
+    it('uses the saved title of a frozen Workflow in the guest page heading', async () => {
+        const title = 'Release Playbook';
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const source = {
+            artifactId: 'original-workflow', ownerAccountId: 'publisher', revision,
+            encryptionMode: 'plain' as const, dataKey: null,
+            header: { kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, definitionId: 'original-workflow', revision, metadata: { title } },
+            body: JSON.stringify({
+                kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+                    kind: 'wait', id: 'check', name: 'Approve release',
+                    document: { text: 'Confirm the release.', references: [], attachments: [] },
+                }] },
+            }),
+        };
+        const copy = workflowPublicLinkCopyWriterInputV1(source, workflowPublicLinkCopyIdentityV1(source), undefined);
+        const payload = { ...plain, subject: { kind: 'artifact', id: copy.artifactId }, content: {
+            ...plain.content, header: encodePlainArtifactStoredContent(copy.header),
+            body: encodePlainArtifactStoredContent({ body: copy.body }),
+        } };
+        const result = await loadPublicShareViewerContent({ location, fetch: async () => new Response(JSON.stringify(payload)) });
+        const browser = createBrowserBoundary();
+        renderPublicShareViewer(browser.root as unknown as HTMLElement, result);
+        expect(attachedElements(browser.elements).find(element => element.tag === 'h1')?.textContent).toBe(title);
+    });
+
     it.each(['plain', 'e2ee'] as const)('applies the public-link network restriction to %s HTML without rewriting its bundle', async mode => {
         const key = new Uint8Array(32).fill(23);
         const encode = async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
