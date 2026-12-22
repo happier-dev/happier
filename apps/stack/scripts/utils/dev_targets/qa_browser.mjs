@@ -19,7 +19,9 @@ import { observeSharedLoopback } from './forward_topology.mjs';
 import { loadControlledRuntimeConfig } from './service_placement.mjs';
 import { getHappierTempRoot } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from './registered_scratch.mjs';
-import { requireSessionName, stopQaBrowsers } from './qa_browser_retirement.mjs';
+import { QA_BROWSER_OWNER_STARTED_AT, requireSessionName, stopQaBrowsers } from './qa_browser_retirement.mjs';
+import { normalizeStackRuntimeOwnerStartedAt } from '../stack/runtime_owner_incarnation.mjs';
+import { readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
 export { stopQaBrowsers } from './qa_browser_retirement.mjs';
 export { runQaBrowserSignin } from './qa_browser_signin.mjs';
 import { resolveExplicitStackEnvFilePath, resolveStackEnvPath } from '../paths/paths.mjs';
@@ -319,8 +321,8 @@ async function runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu
   }
 }
 
-export async function stopStackQaBrowsers({ stackName, baseDir, sourceDir, env }, { capture = runCaptureResult } = {}) {
-  const local = await stopQaBrowsers({ stackName, envPath: resolveExplicitStackEnvFilePath(env) });
+export async function stopStackQaBrowsers({ stackName, baseDir, sourceDir, env, ownerStartedAt }, { capture = runCaptureResult } = {}) {
+  const local = await stopQaBrowsers({ stackName, envPath: resolveExplicitStackEnvFilePath(env), ownerStartedAt });
   if (env.HAPPIER_STACK_NO_DEV_TARGETS === '1') return { local, remote: [], warnings: [] };
   const loaded = await loadControlledRuntimeConfig({ stackName, sourceDir, initializeQaDaemonPlacement: false, env });
   // Browser placement is independent of service pins; a stopped Stack may
@@ -332,7 +334,7 @@ export async function stopStackQaBrowsers({ stackName, baseDir, sourceDir, env }
     try {
       result = await captureQaBrowserSsh(buildSshWorkerArgs(target, { tty: false,
         sshArgs: sshConfig ? ['-F', sshConfig] : [],
-        remoteCommand: buildRemoteQaBrowserStopCommand(target, { stackName }),
+        remoteCommand: buildRemoteQaBrowserStopCommand(target, { stackName, ownerStartedAt }),
       }), { env, capture });
     } catch (error) {
       return { warning: { code: `browser_cleanup_unreachable:${target.name}`, target: target.name, retryable: true,
@@ -390,6 +392,9 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
 } = {}) {
   requireSessionName(sessionName);
   if (!target || target.platform !== 'posix') throw new Error('[dev-targets] QA browser requires a selected remote POSIX host');
+  const localStack = resolveStackEnvPath(stackName, env);
+  const owner = await readStackRuntimeStateFile(join(localStack.baseDir, 'stack.runtime.json'));
+  const ownerStartedAt = normalizeStackRuntimeOwnerStartedAt(owner?.startedAt);
   url = resolveQaBrowserUrl(url, extraUrls);
   const localOrigin = workerLoopbackOrigin(workerLoopbackUrl);
   if (localOrigin) {
@@ -454,6 +459,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
   const workerEnv = { HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: paths.stackEnvPath,
     HAPPIER_STACK_PROCESS_KIND: 'browser',
+    ...(ownerStartedAt ? { [QA_BROWSER_OWNER_STARTED_AT]: ownerStartedAt } : {}),
     ...(extensionPath !== undefined ? { HAPPIER_STACK_QA_BROWSER_EXTENSION_PATH: extensionPath } : {}),
     ...(localOrigin ? { HAPPIER_STACK_QA_BROWSER_WORKER_LOOPBACK_URL: localOrigin } : {}) };
   const onLine = ({ line }) => {
@@ -473,8 +479,8 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
           { direction: 'local', listenPort: localPort, targetPort: ready.port }],
       });
       const forwardEnv = forwardArgs && { ...env, HAPPIER_STACK_STACK: stackName,
-        HAPPIER_STACK_ENV_FILE: resolveStackEnvPath(stackName, env).envPath,
-        HAPPIER_STACK_PROCESS_KIND: 'browser' };
+        HAPPIER_STACK_ENV_FILE: localStack.envPath,
+        HAPPIER_STACK_PROCESS_KIND: 'browser', [QA_BROWSER_OWNER_STARTED_AT]: ownerStartedAt ?? undefined };
       const signal = abort.signal;
       let retryAttempt = 0;
       while (!workerFinished && !cancelled) {

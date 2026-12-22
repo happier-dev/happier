@@ -11,6 +11,7 @@ import { prepareDevTargetOpenSsh, runDevTargetControlProcess } from '../dev_targ
 import { resolveDevTargetMutagenRuntime } from '../dev_targets/mutagen_runtime.mjs';
 import { loadControlledRuntimeConfig, resolveControlledRuntimeSyncConfig } from '../dev_targets/service_placement.mjs';
 import { stopStackQaBrowsers } from '../dev_targets/qa_browser.mjs';
+import { normalizeStackRuntimeOwnerStartedAt } from './runtime_owner_incarnation.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { listListenPidsWithStatus } from '../net/ports.mjs';
 import { stopLocalDaemon } from '../../daemon.mjs';
@@ -439,9 +440,9 @@ async function withStackCleanupExecutorLock(input, dependencies, fn) {
   });
 }
 
-async function retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, capture, warn, actions }) {
+async function retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, capture, warn, actions, ownerStartedAt }) {
   try {
-    actions.browsers = await stopStackQaBrowsers({ stackName, baseDir, sourceDir, env }, { capture });
+    actions.browsers = await stopStackQaBrowsers({ stackName, baseDir, sourceDir, env, ownerStartedAt }, { capture });
     for (const warning of actions.browsers.warnings) warn(warning);
   } catch {
     warn({ code: 'browser_cleanup_incomplete', reason: 'browser_cleanup_unavailable', retryable: true });
@@ -450,14 +451,15 @@ async function retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, captu
 
 /** The browser half of a stop that deferred it (`deferBrowserCleanup`), logged
  * like the stop's own warnings. Called once the restart's replacement launched. */
-export async function retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env }, { runCaptureResultImpl = runCaptureResult } = {}) {
+export async function retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env, ownerStartedAt }, { runCaptureResultImpl = runCaptureResult } = {}) {
   assertStackTestLifecycleScope(env, { baseDir });
+  if (!ownerStartedAt) return { warnings: [] };
   const actions = { warnings: [] };
   const warn = warning => {
     actions.warnings.push(warning);
     console.warn(`[stack] ${warning.code}${warning.target ? ` for ${warning.target}` : ''}${warning.reason ? ` (${warning.reason})` : ''}; cleanup will retry at the next boundary`);
   };
-  await retireStackQaBrowsers({ stackName, baseDir, sourceDir: getRepoDir(rootDir, env), env, capture: runCaptureResultImpl, warn, actions });
+  await retireStackQaBrowsers({ stackName, baseDir, sourceDir: getRepoDir(rootDir, env), env, capture: runCaptureResultImpl, warn, actions, ownerStartedAt });
   if (actions.browsers) {
     for (const { target = 'local', pids } of [actions.browsers.local, ...actions.browsers.remote]) {
       if (pids.length) console.error(`[stack] restart retired QA browsers stack=${stackName} target=${target} pids=${pids.join(',')}`);
@@ -675,7 +677,8 @@ async function stopStackWithEnvInternal({
 
   // A restart retires browsers after it launched its replacement (an
   // unreachable host must never delay the reload); see retireStackQaBrowsersAfterStop.
-  if (deferBrowserCleanup) actions.browsers = { deferred: true };
+  if (deferBrowserCleanup) actions.browsers = { deferred: true,
+    ownerStartedAt: normalizeStackRuntimeOwnerStartedAt(runtimeState?.startedAt) };
   else await retireStackQaBrowsers({ stackName, baseDir, sourceDir, env, capture: runCaptureResultImpl, warn, actions });
 
   // Retire native roles while the controller's forwards still exist. The same

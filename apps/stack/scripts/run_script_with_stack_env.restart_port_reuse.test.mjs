@@ -780,6 +780,52 @@ test('a pinned restart releases the controller socket held by its recorded sourc
   assert.ok(owner.exitCode !== null || owner.signalCode !== null);
 });
 
+test('a foreground restart retires its incumbent browsers and leaves browsers opened by its successor running', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const input = await createRestartPreflightFixture(t, 'dev.mjs');
+  const { rootDir, stackName, runtimeStatePath, markerPath } = input;
+  const { port } = await runServingRestartIncumbent(t, input);
+  const envPath = join(dirname(runtimeStatePath), 'env');
+  await writeFile(envPath, `${await readFile(envPath, 'utf8')}
+HAPPIER_STACK_SERVER_PORT=${port}
+`);
+  const { startedAt } = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
+  const browserEnv = { HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: envPath,
+    HAPPIER_STACK_PROCESS_KIND: 'browser', HAPPIER_STACK_QA_BROWSER_OWNER_STARTED_AT: startedAt };
+  const browserSource = 'setInterval(() => {}, 60000); process.send("ready");';
+  const retired = spawn(process.execPath, ['-e', browserSource], {
+    env: { ...sanitizeStackTestRunnerEnv(process.env), ...browserEnv },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  t.after(() => { if (isPidAlive(retired.pid)) retired.kill(); });
+  await once(retired, 'message');
+  await writeFile(join(rootDir, 'scripts', 'dev.mjs'), `
+    import {spawn} from 'node:child_process';
+    import {once} from 'node:events';
+    import {writeFile} from 'node:fs/promises';
+    const browser = spawn(process.execPath, ['-e', ${JSON.stringify(browserSource)}], {
+      env: { ...process.env, ...${JSON.stringify(browserEnv)},
+        HAPPIER_STACK_QA_BROWSER_OWNER_STARTED_AT: ${JSON.stringify(new Date(Date.parse(startedAt) + 1).toISOString())} },
+      detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    await once(browser, 'message');
+    browser.disconnect();
+    browser.unref();
+    await writeFile(${JSON.stringify(markerPath)}, String(browser.pid));
+  `);
+  t.after(async () => {
+    const pid = Number(await readFile(markerPath, 'utf8').catch(() => ''));
+    if (pid > 1 && isPidAlive(pid)) process.kill(pid, 'SIGTERM');
+  });
+  await stackEnvRunner.runStackScriptWithStackEnv({ rootDir, stackName, scriptPath: 'dev.mjs',
+    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'],
+    extraEnv: { HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1' } });
+  assert.equal(isPidAlive(retired.pid), false, 'the retiring generation was cleaned up');
+  const successorBrowserPid = Number(await readFile(markerPath, 'utf8'));
+  assert.equal(isPidAlive(successorBrowserPid), true, 'the successor browser survives foreground runner exit');
+});
+
 test('a pinned restart leaves a recorded source restart runner for a different stack serving', {
   skip: process.platform === 'win32', timeout: 15_000,
 }, async t => {
@@ -1339,12 +1385,17 @@ test('restart identifies the remote browser workers it retired so callers can at
   const baseDir = dirname(runtimeStatePath);
   const lines = [];
   t.mock.method(console, 'error', line => lines.push(line));
-  const actions = await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir,
+  const ownerStartedAt = '2026-10-21T10:00:00.000Z';
+  const actions = await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, ownerStartedAt,
     env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: rootDir }),
       HAPPIER_STACK_STORAGE_DIR: dirname(baseDir), HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
       HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_NO_DEV_TARGETS: '' },
-  }, { runCaptureResultImpl: async command => ({ ok: true, exitCode: 0,
-    out: command === 'ssh' ? JSON.stringify({ stackName, pids: [1800881, 1848216] }) : '[]' }) });
+  }, { runCaptureResultImpl: async (command, args) => {
+    assert.equal(command, 'ssh');
+    assert.match(args.at(-1), /--stop-owner/);
+    assert.ok(args.at(-1).includes(ownerStartedAt));
+    return { ok: true, exitCode: 0, out: JSON.stringify({ stackName, pids: [1800881, 1848216] }) };
+  } });
   assert.deepEqual(actions.browsers.remote, [{ target: 'remote', stackName, pids: [1800881, 1848216] }]);
   assert.ok(lines.some(line => [stackName, 'remote', '1800881', '1848216'].every(value => line.includes(value))));
 });

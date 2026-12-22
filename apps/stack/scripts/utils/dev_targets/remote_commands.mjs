@@ -2375,7 +2375,7 @@ export function buildRemoteExecCommand(
   return wrapRemoteScript(target, `exec env ${lifetimeStdin ? 'HAPPIER_REMOTE_EXEC_LIFELINE=1 ' : ''}${controlStdin ? 'HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1 ' : ''}${browserKind}bash ${posixQuote(custody)} run ${posixQuote(pidFile)} ${posixQuote(normalizedExecutionId)} bash -c ${posixQuote(body)}`);
 }
 
-export function buildRemoteQaBrowserStopCommand(target, { stackName }) {
+export function buildRemoteQaBrowserStopCommand(target, { stackName, ownerStartedAt }) {
   if (target.platform !== 'posix') throw new Error('[dev-targets] QA browser retirement requires a POSIX host');
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
   const helper = `${String(target.repoDir).replace(/[\\/]+$/, '')}/apps/stack/scripts/utils/dev_targets/qa_browser_retirement.mjs`;
@@ -2383,7 +2383,10 @@ export function buildRemoteQaBrowserStopCommand(target, { stackName }) {
   // nor an inherited source-runtime preload may acquire dependency custody here.
   // Replace the login shell on both paths so its EXIT/logout hooks cannot
   // overwrite the unavailable-helper status before SSH returns it.
-  return wrapRemoteScript(target, `set -e; if ! test -f ${posixQuote(helper)}; then echo 'browser cleanup helper unavailable' >&2; exec /bin/sh -c 'exit 127'; fi; exec env -u NODE_OPTIONS node --experimental-strip-types ${posixQuote(helper)} --stop-stack ${posixQuote(stackName)} ${posixQuote(paths.stackEnvPath)}`);
+  // An older helper must never interpret scoped retirement as a full Stack sweep.
+  const scope = ownerStartedAt === undefined ? '--stop-stack' : '--stop-owner';
+  const ownerArg = ownerStartedAt === undefined ? '' : ` ${posixQuote(ownerStartedAt)}`;
+  return wrapRemoteScript(target, `set -e; if ! test -f ${posixQuote(helper)}; then echo 'browser cleanup helper unavailable' >&2; exec /bin/sh -c 'exit 127'; fi; exec env -u NODE_OPTIONS node --experimental-strip-types ${posixQuote(helper)} ${scope} ${posixQuote(stackName)} ${posixQuote(paths.stackEnvPath)}${ownerArg}`);
 }
 
 export function buildRemoteCancelCommand(target, { executionId, toolingRepoDir } = {}) {

@@ -1034,7 +1034,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       // an execution host the controller's restart owner decides both: a host
       // keeps its record (released by its next reload) for that restart.
       let retiredForSourceReload = false;
-      let restartDeferredBrowserCleanup = false;
+      let retiredBrowserOwnerStartedAt;
       const ownsSourceReloadRollback = env.HAPPIER_DEV_TARGET_EXECUTION !== '1';
       const settleSourceReload = async readyOwnerPid => {
         if (scriptPath !== 'run.mjs' || env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1'
@@ -1234,7 +1234,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               env,
             });
             retiredForSourceReload = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
-            restartDeferredBrowserCleanup = !preparedLocalDev;
             const stopResult = await stopObservedStackForRestart({
               rootDir,
               stackName,
@@ -1246,16 +1245,15 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               preparationSignal: pendingDevSource?.signal,
               beforeRetirement: preparedLocalDev && (async () => {
                 await preparedLocalDev.activate();
-                restartDeferredBrowserCleanup = true;
                 console.log(`[stack] ${stackName}: selected prepared local development components; retiring incumbent`);
               }),
             });
+            retiredBrowserOwnerStartedAt = stopResult?.browsers?.ownerStartedAt;
             stoppedDaemonForRestart ||= daemonStopConfirmed(stopResult);
             preservedDaemonForRestart = preserveDaemonForRestart
               && stopResult?.stopAuthorization?.authorized === true;
             if (preparedLocalDev) {
               if (stopResult?.stopAuthorization?.authorized !== true) {
-                restartDeferredBrowserCleanup = false;
                 throw supersededError('Dev restart lost its incumbent');
               }
               const { components, expo, serverMigrations } = preparedLocalDev;
@@ -1418,7 +1416,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 }
                 if (isTrueRestart && !wantsJson) {
                   // Try one more safe cleanup of stack-owned processes and re-check.
-                  restartDeferredBrowserCleanup = true;
                   const stopResult = await stopObservedStackForRestart({
                     rootDir,
                     stackName,
@@ -1428,6 +1425,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                     scriptPath,
                     preserveDaemon: preserveDaemonForRestart,
                   });
+                  retiredBrowserOwnerStartedAt ??= stopResult?.browsers?.ownerStartedAt;
                   preservedDaemonForRestart = preservedDaemonForRestart || (preserveDaemonForRestart
                     && stopResult?.stopAuthorization?.authorized === true);
                   // eslint-disable-next-line no-await-in-loop
@@ -1899,9 +1897,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         throw error;
       } finally {
         await pendingDevSource?.dispose();
-        // Deferred by the restart's stop: never on the reload's critical path.
-        if (restartDeferredBrowserCleanup) {
-          await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env });
+        // The child can run indefinitely. Retire only the owner captured by
+        // the authorized stop, even if a successor admitted browsers since then.
+        if (retiredBrowserOwnerStartedAt) {
+          await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env, ownerStartedAt: retiredBrowserOwnerStartedAt });
         }
       }
     },
