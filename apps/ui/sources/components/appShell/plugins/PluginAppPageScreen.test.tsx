@@ -2010,6 +2010,19 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(reactNativeSurfaceInstanceRefs.at(-1)).toBe(mountedSurface);
     }, pagePopoverWebGlobals()));
 
+    it('keeps a canvas page header clear of the phone Side Chat launcher by the host\u2019s reserve, and asks nothing without one', async () => {
+        const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }),
+            wrap: children => <SideChatLauncherReserveContext.Provider value={52}>{children}</SideChatLauncherReserveContext.Provider> });
+        await vi.waitFor(() => expect(readRenderContext().surface.page?.headerEndInsetPx).toBe(52));
+    });
+
+    it('asks no header room of a canvas page when the host places no Side Chat launcher over it', async () => {
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(readRenderContext().surface.page?.headerEndInsetPx).toBeUndefined();
+    });
+
     it('gives a canvas page the host header\u2019s Back over a detail it pushed, and none on its own place', async () => {
         const { act } = await import('react-test-renderer');
         const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');

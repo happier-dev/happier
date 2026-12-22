@@ -39,6 +39,7 @@ import { t } from '@/text';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginDetailNavigation } from './pluginDetailNavigation';
 import { PluginPageCanvasChromeContext, PluginPageNavigationContext } from './pluginPageNavigationContext';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionCanvasChip } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 
@@ -491,13 +492,17 @@ export function PluginPageContent(props: Readonly<{
         : stackBack && (phone || !mainScreen) ? () => tabNavigation?.goBack() : null;
     canvasBackRef.current = canvasBack;
     const hasCanvasBack = canvasBack !== null;
+    const launcherReservePx = useSideChatLauncherReservePx();
     const canvasChrome = React.useMemo(() => {
         if (!canvasPage) return null;
         return {
             ...(canvasChip ? { machine: { label: canvasChip.label, ...(canvasChip.note ? { note: canvasChip.note } : {}) } } : {}),
             ...(hasCanvasBack ? { back: true as const } : {}),
+            // It draws its own header, so it keeps that header's trailing end clear of the phone Side Chat launcher,
+            // as every host header does.
+            ...(launcherReservePx > 0 ? { headerEndInsetPx: launcherReservePx } : {}),
         };
-    }, [canvasChip, canvasPage, hasCanvasBack]);
+    }, [canvasChip, canvasPage, hasCanvasBack, launcherReservePx]);
     // The page's controls (a Machine picker, its actions) carry their own chrome: no iOS shared item glass under them.
     const headerOptions = React.useMemo<DestinationScreenOptions>(() => ({
         // The tab's name until the page states its own (`useHappierPageName`), and again once it withdraws it.

@@ -13,5 +13,5 @@ export const PluginCompanionOpenedFromContext = createContext<PluginCompanionOpe
  * What a `canvas` page draws in its own header for the host: the Machine chip's words (`page.machine`) and whether the
  * host has a way back (`page.back`). Provided only around a canvas page.
  */
-export type PluginPageCanvasChrome = Pick<NonNullable<SurfaceContext['page']>, 'machine' | 'back'>;
+export type PluginPageCanvasChrome = Pick<NonNullable<SurfaceContext['page']>, 'machine' | 'back' | 'headerEndInsetPx'>;
 export const PluginPageCanvasChromeContext = createContext<PluginPageCanvasChrome | null>(null);

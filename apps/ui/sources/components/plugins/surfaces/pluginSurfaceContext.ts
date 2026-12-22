@@ -79,7 +79,7 @@ export type PluginSurfaceEnvironment = Readonly<{
     columnVisible: boolean;
     sideChatDocked?: boolean;
     pageNavigation?: NonNullable<SurfaceContext['page']>['navigation'];
-    pageCanvas?: Pick<NonNullable<SurfaceContext['page']>, 'machine' | 'back'>;
+    pageCanvas?: Pick<NonNullable<SurfaceContext['page']>, 'machine' | 'back' | 'headerEndInsetPx'>;
     /** Present only for a companion opened from its page's own item (`AppScopeRightSidebar`). */
     openedFrom?: SurfaceContext['openedFrom'];
 }>;
@@ -459,6 +459,7 @@ export function createPluginSurfaceContext(input: Readonly<{
                 ...(input.environment.pageNavigation ? { navigation: input.environment.pageNavigation } : {}),
                 ...(input.environment.pageCanvas?.machine ? { machine: input.environment.pageCanvas.machine } : {}),
                 ...(input.environment.pageCanvas?.back ? { back: true as const } : {}),
+                ...(input.environment.pageCanvas?.headerEndInsetPx ? { headerEndInsetPx: input.environment.pageCanvas.headerEndInsetPx } : {}),
                 ...(input.environment.sideChatDocked ? { sideChatDocked: true } : {}),
             }) }
             : {}),

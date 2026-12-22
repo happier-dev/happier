@@ -597,6 +597,11 @@ coordinates (omit `anchor` on a phone; the host presents its picker as a sheet).
 and applies the choice through its execution-origin Action, so the page never sees Machine ids. When the host
 has nothing to name, `page.machine` is absent and the method refuses with `unavailable`; draw no chip then.
 
+On a phone the host may place its own control over the top trailing corner of a canvas page (the Side Chat
+button). `context().page.headerEndInsetPx` is then the room, in points, your header keeps clear at its trailing
+end; lay out your last header control before it. It is absent when the host places nothing there, and it can change
+while the page stays open, so read it from `watchContext`.
+
 From an admitted surface, request another declared view through the one host
 dispatcher rather than a local router:
 
