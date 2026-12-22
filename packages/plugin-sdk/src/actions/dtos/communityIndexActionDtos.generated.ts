@@ -81,6 +81,11 @@ export type CommunityIndexActionInputById = {
         reason: string;
         slug: string;
     };
+    readonly "operator.community_index.listing.purge": {
+        reason: string;
+        slug: string;
+        version?: string | undefined;
+    };
     readonly "operator.community_index.report.dismiss": {
         reason: string;
         reportId: string;
@@ -131,12 +136,16 @@ export type CommunityIndexActionResultById = {
             details: string;
             status: 'dismissed' | 'open' | 'resolved' | 'triaged';
             createdAt: number;
+            listingOperation?: 'restore' | 'restrict' | null | undefined;
         }[];
     };
     readonly "operator.community_index.listing.restrict": {
         ok: true;
     };
     readonly "operator.community_index.listing.restore": {
+        ok: true;
+    };
+    readonly "operator.community_index.listing.purge": {
         ok: true;
     };
     readonly "operator.community_index.report.dismiss": {
