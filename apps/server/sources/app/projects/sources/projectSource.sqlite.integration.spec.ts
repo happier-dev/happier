@@ -16,7 +16,7 @@ import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common
 import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, ProjectSharedSetupV1Schema } from '@happier-dev/protocol/projects/projectSetupV1';
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { createDbMaintenanceClient, db } from '@/storage/db';
@@ -239,7 +239,9 @@ describe('Source catalog real SQLite owner', () => {
         const client = await createDbMaintenanceClient('sqlite', renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: databasePath, platform: process.platform }));
         try {
             await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations });
-            const creator = await client.account.create({ data: { encryptionMode: 'plain' } });
+            // The current client writes every Account column, including ones added after this historical schema.
+            const creator = { id: 'retained-source-creator' };
+            await client.$executeRaw`INSERT INTO "Account" ("id", "encryptionMode", "updatedAt") VALUES (${creator.id}, 'plain', CURRENT_TIMESTAMP)`;
             const team = await client.team.create({ data: { name: 'Retained owner' } });
             // Read the historical Source columns before the additive tombstone migration exists.
             const retainedSourceSelect = { id: true, createdByAccountId: true, revision: true, name: true, repository: true,
@@ -392,8 +394,9 @@ describe('Source catalog real SQLite owner', () => {
             .toMatchObject({ ok: true, sources: [{ id: created.source.id }] });
         expect(await inTx(tx => readProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id }))).toEqual(created);
         expect(await inTx(tx => createProjectSourceInTx(tx, owner.id, input))).toEqual(created);
+        // Creation publishes the Source's catalog row address; a repository attach republishes the catalog id.
         const beforeReplay = await db.accountChange.findFirstOrThrow({ where: {
-            accountId: owner.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+            accountId: owner.id, entityId: { startsWith: PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1 },
         } });
         const attached = await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId: created.source.id,
             expectedRevision: created.source.revision, patch: { repository } }));
@@ -731,7 +734,7 @@ describe('Source catalog real SQLite owner', () => {
         expect(await inTx(tx => readProjectSourceInTx(tx, administrator.id, { serverId, sourceId: grouped.id })))
             .toEqual({ ok: false, error: 'source_unavailable' });
         // Change notices follow the one reader census, like read admission (SEC-L12-1116-TS-F N1).
-        expect(await db.accountChange.count({ where: { accountId: administrator.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } })).toBe(0);
+        expect(await db.accountChange.count({ where: { accountId: administrator.id, entityId: { startsWith: PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1 } } })).toBe(0);
         await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
         expect(await inTx(tx => readProjectSourceInTx(tx, member.id, { serverId, sourceId: grouped.id }))).toEqual({ ok: false, error: 'source_unavailable' });
     });
