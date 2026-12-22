@@ -57,6 +57,8 @@ export function DevicePetTileCard(props: Readonly<{
                 accessibilityRole={tile.kind === 'detected' ? 'image' : 'radio'}
                 // A radio announces `checked`; only the read-only detected image keeps `selected`.
                 accessibilityState={tile.kind === 'detected' ? { selected: tile.selected } : { checked: tile.selected }}
+                // React Native Web drops accessibilityState, so the DOM radio reads its aria alias.
+                aria-checked={tile.kind === 'detected' ? undefined : tile.selected}
                 onPress={tile.onPress}
                 style={({ pressed }) => [
                     styles.tilePressable,

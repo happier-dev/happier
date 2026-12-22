@@ -559,6 +559,9 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props.accessibilityRole).toBe('radio');
         expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props.accessibilityState).toEqual({ checked: true });
         expect(screen.findByTestId('settings-pets-built-in-source-fury')?.props.accessibilityState).toEqual({ checked: false });
+        // React Native Web drops accessibilityState; the DOM radio reads `aria-checked`.
+        expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props['aria-checked']).toBe(true);
+        expect(screen.findByTestId('settings-pets-built-in-source-fury')?.props['aria-checked']).toBe(false);
         expect(screen.findByTestId('settings-pets-selection-control-blink')?.props.accessibilityRole).toBe('checkbox');
         expect(screen.findByTestId('settings-pets-selection-control-blink')?.props.accessibilityState).toEqual({
             checked: true,
