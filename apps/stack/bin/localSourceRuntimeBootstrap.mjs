@@ -29,7 +29,16 @@ export async function bootstrapLocalStackSourceRuntime() {
     // Protect the mutable checkout's import before dependency repair and
     // finite capacity admission, then release before the entry runs.
     const { withDependencyConsumption } = await import('../scripts/utils/proc/dependency_refresh.mjs');
-    await withDependencyConsumption({ installDir: repoDir }, () => import(source.href));
+    // Relay shutdown must still be able to release a host when there is
+    // no disk for an install. Read the published installation under the
+    // usual lock through both dispatchers and the relay command itself.
+    const args = process.argv.slice(2).filter(arg => !arg.startsWith('-'));
+    const stopRelay = (entry === resolve(repoDir, 'apps/stack/bin/hstack.mjs')
+        && args[0] === 'tools' && args[1] === 'iroh-relay' && args[2] === 'stop')
+      || (entry === resolve(repoDir, 'apps/stack/scripts/tools.mjs')
+        && args[0] === 'iroh-relay' && args[1] === 'stop')
+      || (entry === resolve(repoDir, 'apps/stack/scripts/iroh_relay.mjs') && args[0] === 'stop');
+    await withDependencyConsumption({ installDir: repoDir, refresh: !stopRelay }, () => import(source.href));
   }
   // Source-tool children inherit this registration and re-evaluate entry ownership.
   const option = `--import=${JSON.stringify(fileURLToPath(import.meta.url))}`;

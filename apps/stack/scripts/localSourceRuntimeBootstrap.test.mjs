@@ -65,8 +65,8 @@ test('a remote Stack preload consumes the admitted revision install for its own 
   const entry = join(root, 'apps/stack/scripts/probe.mjs');
   await writeFile(entry, 'import { answer } from "./probe.ts"; console.log(answer);\n');
   await writeFile(join(root, 'apps/stack/scripts/probe.ts'), 'export const answer: string = "source loaded";\n');
-  const run = toolingRepoDir => spawnSync(process.execPath, ['--conditions=happier-source',
-    '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs', entry], {
+  const run = (toolingRepoDir, ...args) => spawnSync(process.execPath, ['--conditions=happier-source',
+    '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs', ...(args.length ? args : [entry])], {
     cwd: root, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
       HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir, HAPPIER_STACK_TOOLING_PACKAGES: 'live',
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
@@ -80,6 +80,22 @@ test('a remote Stack preload consumes the admitted revision install for its own 
   const admitted = run(root);
   assert.equal(admitted.status, 0, admitted.stderr);
   assert.equal(admitted.stdout.trim(), 'source loaded');
+
+  // Follow the three entry points spawned by relay shutdown. Only exercise
+  // the preload here, never the host relay or its runtime state.
+  for (const [file, ...args] of [
+    ['bin/hstack.mjs', 'tools', 'iroh-relay', 'stop'],
+    ['scripts/tools.mjs', 'iroh-relay', 'stop'],
+    ['scripts/iroh_relay.mjs', 'stop'],
+  ]) {
+    const probe = join(root, 'apps/stack', file);
+    await writeFile(probe, 'import "../scripts/probe.mjs";\n');
+    const stop = run(sourceBootstrapRepoDir, probe, ...args, '--json');
+    assert.equal(stop.status, 0, stop.stderr);
+    assert.equal(stop.stdout.trim(), 'source loaded');
+    const install = run(sourceBootstrapRepoDir, probe, ...args.slice(0, -1), 'install');
+    assert.match(install.stderr, /HAPPIER_DEPENDENCIES_BORROWED/);
+  }
 });
 
 test('OS custody runs without loading source tooling or installed dependencies', async t => {
