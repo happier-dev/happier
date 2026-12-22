@@ -54,7 +54,9 @@ describe('rolesV1 Account settings', () => {
         list: async () => ({ items: [] }),
         create: async () => {
           if (target === 'conflict-malformed') throw Object.assign(new Error('Concurrent target'), { code: 'conflict' });
-          if (target === 'acknowledged-malformed') return { artifactId: existing.artifactId, revision: existing.revision };
+          if (target === 'acknowledged-malformed') {
+            return { artifactId: existing.artifactId, revision: existing.revision, acknowledged: existing };
+          }
           throw new Error('Existing target must not be overwritten');
         },
         update: async () => { throw new Error('Existing target must not be overwritten'); },
