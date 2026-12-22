@@ -36,6 +36,7 @@ import {
 import { retryHomeOperation, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
 import { configuration } from '@/configuration';
 import { adoptServerProfileHomeConnectionDescriptor, readExactServerProfileForHomeIdentity, setServerProfileEndpointsById, upsertServerProfileByUrl } from '@/server/serverProfiles';
+import { readSavedCliHomeProfile } from '@/server/homeTarget';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 
 const MAX_PROVISIONING_RESPONSE_B64_CHARS = 4096;
@@ -104,25 +105,39 @@ async function delayWithSignal(ms: number, signal: AbortSignal | undefined): Pro
   });
 }
 
-async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, homeServerIdentityId: string, snapshot: CliServerFeaturesSnapshot): Promise<string> {
+type RemoteUrlEnrollmentProfile = Readonly<{
+  profileId: string;
+  /** Publishes the Home's routes on an already saved profile, once the new sign-in has replaced the old one. */
+  publishRoutes?: () => Promise<unknown>;
+}>;
+
+async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, homeServerIdentityId: string, snapshot: CliServerFeaturesSnapshot): Promise<RemoteUrlEnrollmentProfile> {
   const observation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({ snapshot, expectedHomeServerIdentityId: homeServerIdentityId });
   if (observation.kind === 'available') {
-    const { profile, outcome } = await adoptServerProfileHomeConnectionDescriptor({
-      descriptor: observation.descriptor, suggestedName: 'custom', webappUrl: target.webappUrl, observation: 'exact',
-    });
-    if (outcome !== 'stale') {
-      await setServerProfileEndpointsById({ id: profile.id, serverUrl: profile.serverUrl,
-        localServerUrl: target.applicationUrl, webappUrl: profile.webappUrl });
-    }
-    return profile.id;
+    const publishRoutes = async (): Promise<string> => {
+      const { profile, outcome } = await adoptServerProfileHomeConnectionDescriptor({
+        descriptor: observation.descriptor, suggestedName: 'custom', webappUrl: target.webappUrl, observation: 'exact',
+      });
+      if (outcome !== 'stale') {
+        await setServerProfileEndpointsById({ id: profile.id, serverUrl: profile.serverUrl,
+          localServerUrl: target.applicationUrl, webappUrl: profile.webappUrl });
+      }
+      return profile.id;
+    };
+    // The entered address reports its own identity. Until enrollment succeeds, a Home already saved under that
+    // identity keeps its routes, so its saved sign-in cannot be sent to an address that only claims to be it.
+    const saved = await readSavedCliHomeProfile(homeServerIdentityId);
+    return saved?.homeConnectionDescriptor?.homeServerIdentityId === homeServerIdentityId
+      ? { profileId: saved.id, publishRoutes }
+      : { profileId: await publishRoutes() };
   }
   // Without a published descriptor, authenticated identity can select an existing scope but cannot replace its routes.
   if (snapshot.status === 'ready' && snapshot.provenance === 'authenticated') {
     const retained = await readExactServerProfileForHomeIdentity(homeServerIdentityId);
-    if (retained) return retained.id;
+    if (retained) return { profileId: retained.id };
   }
-  return (await upsertServerProfileByUrl({ name: 'custom', serverUrl: target.canonicalAuthUrl,
-    localServerUrl: target.applicationUrl, webappUrl: target.webappUrl })).id;
+  return { profileId: (await upsertServerProfileByUrl({ name: 'custom', serverUrl: target.canonicalAuthUrl,
+    localServerUrl: target.applicationUrl, webappUrl: target.webappUrl })).id };
 }
 
 /**
@@ -334,9 +349,11 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         throwIfStopped(params.signal, deadlineMs);
         return { machineId, encryptionType: persisted.encryptionType };
       };
-      const remoteProfileId = params.target.descriptor ? configuration.activeServerId
+      const selected: RemoteUrlEnrollmentProfile = params.target.descriptor ? { profileId: configuration.activeServerId }
         : await selectRemoteUrlEnrollmentProfile(params.target, claimedIdentity, authenticatedSnapshot);
+      const remoteProfileId = selected.profileId;
       const completion = params.target.descriptor ? await complete() : await runWithServerProfileSelection(remoteProfileId, complete);
+      await selected.publishRoutes?.();
       return {
         success: true,
         homeServerIdentityId: verified.homeServerIdentityId,
