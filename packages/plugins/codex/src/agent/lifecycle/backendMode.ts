@@ -1,4 +1,6 @@
 import {
+  codexRuntimeDescriptorDeclaresLegacyMcp,
+  isLegacyMcpBackendMode,
   type CodexBackendMode,
   normalizeCodexBackendMode,
   readCanonicalCodexAgentRuntimeDescriptorV1,
@@ -13,31 +15,6 @@ export class CodexLegacyMcpBackendModeUnsupportedError extends Error {
   }
 }
 
-function isLegacyMcpBackendMode(value: unknown): boolean {
-  return typeof value === 'string' && value.trim() === 'mcp';
-}
-
-function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Readonly<Record<string, unknown>>
-    : null;
-}
-
-function runtimeDescriptorDeclaresLegacyMcp(value: unknown): boolean {
-  const descriptor = readRecord(value);
-  if (!descriptor) return false;
-  const agent = readRecord(descriptor.agent) ?? readRecord(descriptor.provider);
-  if (!agent) return false;
-  if (isLegacyMcpBackendMode(agent.backendMode)) return true;
-
-  // Released descriptors may retain the same provider-owned fact in their
-  // bounded extra carrier. It remains readable only to reject the unavailable
-  // runtime; it is never reinterpreted as App Server.
-  const extra = readRecord(agent.agentExtra) ?? readRecord(agent.providerExtra);
-  const runtimeHandle = readRecord(extra?.runtimeHandle) ?? readRecord(extra?.runtimeAffinity);
-  return isLegacyMcpBackendMode(runtimeHandle?.backendMode);
-}
-
 function assertNoLegacyMcpBackendMode(params: Readonly<{
   backendMode?: unknown;
   codexBackendMode?: unknown;
@@ -48,7 +25,7 @@ function assertNoLegacyMcpBackendMode(params: Readonly<{
     isLegacyMcpBackendMode(params.backendMode)
     || isLegacyMcpBackendMode(params.codexBackendMode)
     || isLegacyMcpBackendMode(params.defaultBackendMode)
-    || runtimeDescriptorDeclaresLegacyMcp(params.runtimeDescriptorV1)
+    || codexRuntimeDescriptorDeclaresLegacyMcp(params.runtimeDescriptorV1)
   ) {
     throw new CodexLegacyMcpBackendModeUnsupportedError();
   }

@@ -585,15 +585,23 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const settings = profiled?.settings ?? args.settings;
   const credentialRequiresApproval = profiled?.credentialRequiresApproval === true;
   const surface = args.context?.surface;
-  const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
+  const approvalAlreadyOwned = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl;
+  const directReviewInvocation = isOwnUiInvocation(args.actionId, args.context)
+    || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context)
+    || args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context?.surface === 'cli'
+      && args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context);
+  const declaredDecider = approvalAlreadyOwned ? undefined : policy?.deciderRequirementForInput?.(args.input);
+  // Policy confirmation with a person decider survives a saved waiver on any surface.
+  const personConfirmationRequired = policy?.uiConfirmation === 'policy' && declaredDecider === 'person';
+  const deciderRequirement = approvalAlreadyOwned
     ? undefined : args.requiresPreparedPersonDecision ? 'person'
     // A named required surface and a person decider together declare a
     // separate approval even when the person starts the request on that surface.
     : !args.explicitApprovalRequest && args.context?.authority === 'present_user'
-      ? surface != null && policy?.requiredSurfaces?.includes(surface)
-        ? policy.deciderRequirementForInput?.(args.input) : undefined
+      ? (surface != null && policy?.requiredSurfaces?.includes(surface)) || (personConfirmationRequired && !directReviewInvocation)
+        ? declaredDecider : undefined
     : requiresPermissionChangePersonDecision(args, credentialRequiresApproval) ? 'person'
-    : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
+    : args.deciderRequirement ?? declaredDecider;
   const approvalProfileSource = admittedWorkflowDefault === undefined
     ? args.context?.workflowApprovalProfileSource : 'outside_start';
   const profile = profiled?.profile ?? (approvalProfileId
@@ -609,10 +617,6 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     required: unattendedPresetPreparation.kind !== 'unattended_local_preset_preparation',
     flow: resolveActionApprovalFlow(args.spec.approval), result: args.spec.approval.result, unattendedPresetPreparation,
   };
-  const directReviewInvocation = isOwnUiInvocation(args.actionId, args.context)
-    || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context)
-    || args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context?.surface === 'cli'
-      && args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context);
   const explicitPreference = directReviewInvocation && settings ? readExplicitActionApprovalPreferenceV1(
     policyActionId, settings, args.context, args.approvalScope) : undefined;
   // Account settings decide who may change profiles, never the profile being escaped.
@@ -627,6 +631,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     || (args.context?.surface === 'ui' || args.context?.surface === 'voice')
       && isAccountEncryptionDowngradeSettingsInvocationV1(args.input));
   const uiConfirmationRequired = !deciderRequirement && !args.inputRequired && directReviewInvocation && (preparedReviewRequired
+    || !args.reviewAdmitted && personConfirmationRequired
     || !args.reviewAdmitted && !args.context?.bypassApprovals
     && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired
       || args.externalRequesterPolicy?.approvalRequired === true || explicitPreference === true

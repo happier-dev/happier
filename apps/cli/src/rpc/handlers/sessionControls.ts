@@ -33,6 +33,7 @@ import { configuration } from '@/configuration';
 import { SkillCatalogItemV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
 import { routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery, type ReadCurrentUsageLimitRecoveryIssue } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
+import { admitNativeUsageLimitResetCreditIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import {
   resolveUsageLimitRecoveryEnabled,
   usageLimitRecoveryDisabledResult,
@@ -292,6 +293,7 @@ function readUsageLimitWaitResumeCancelRequest(raw: unknown): Readonly<{
 export function registerSessionControlHandlers(
   rpc: RpcHandlerRegistrar,
   opts: Readonly<{
+    sessionId?: string;
     getSessionMetadata?: (() => Metadata | null) | null;
     sessionRuntimeControls?: SessionRuntimeControls | null;
     waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
@@ -804,7 +806,7 @@ export function registerSessionControlHandlers(
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, async (raw: unknown) => {
     const parsed = SessionUsageLimitConsumeResetCreditRequestV1Schema.safeParse(raw);
-    if (!parsed.success) {
+    if (!parsed.success || parsed.data.sessionId !== opts.sessionId) {
       return buildUsageLimitRecoveryOperationError({
         errorCode: 'invalid_parameters',
         status: 'malformed_response',
@@ -821,10 +823,24 @@ export function registerSessionControlHandlers(
         { sessionId: parsed.data.sessionId },
       );
     }
+    let issue: Awaited<ReturnType<ReadCurrentUsageLimitRecoveryIssue>> | null;
+    try {
+      issue = await opts.readCurrentUsageLimitRecoveryIssue?.(parsed.data.sessionId) ?? null;
+    } catch {
+      return buildUsageLimitRecoveryOperationError({ sessionId: parsed.data.sessionId,
+        errorCode: 'session_usage_limit_recovery_control_session_unavailable', status: 'session_unreachable' });
+    }
+    const admission = admitNativeUsageLimitResetCreditIssue({
+      issue, issueFingerprint: parsed.data.issueFingerprint, metadata: opts.getSessionMetadata?.() ?? null,
+    });
+    if (!admission.ok) {
+      return buildUsageLimitRecoveryOperationError({ sessionId: parsed.data.sessionId,
+        errorCode: admission.errorCode,
+        status: admission.errorCode === 'usage_limit_issue_fingerprint_required' ? 'malformed_response' : 'group_conflict' });
+    }
     return normalizeUsageLimitRecoveryOperationResult(await opts.sessionRuntimeControls.consumeUsageLimitResetCredit({
       sessionId: parsed.data.sessionId,
-      ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
-      ...(parsed.data.issueFingerprint !== undefined ? { issueFingerprint: parsed.data.issueFingerprint } : {}),
+      issueFingerprint: admission.issueFingerprint,
       ...(parsed.data.resumePromptMode ? { resumePromptMode: parsed.data.resumePromptMode } : {}),
     }), { sessionId: parsed.data.sessionId });
   });

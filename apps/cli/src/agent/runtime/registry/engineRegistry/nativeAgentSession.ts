@@ -38,7 +38,6 @@ import { PluginExecClientError } from '@/plugins/runtime/exec/errors';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
 import { realpath } from 'node:fs/promises';
-import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 import {
@@ -133,8 +132,7 @@ import { decideExecutionRunRolePolicy } from '@/agent/runtime/bridges/executionR
 import {
     createProviderBindingLaunchMaterializationCleanup,
 } from '@/providers/spawn/compose';
-import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
-import { resolveConnectedServiceNativeHomeRoot } from '@/daemon/connectedServices/stateSharing/applyConnectedServiceStateSharingDescriptor';
+import { resolveNativeAgentSessionNativeHomeService } from '@/agent/runtime/nativeHomeFileService';
 import {
     createHostSessionPresentationOwner,
     type HostCurrentSessionUiServices,
@@ -1652,31 +1650,7 @@ function createAgentSessionContinuationUnreachableError(
     return error;
 }
 
-/**
- * Reuses the canonical native Session turn/custody/event controller for a
- * host-owned retained interaction such as Voice.
- */
-export async function resolveNativeAgentSessionNativeHomeService(params: Readonly<{
-    agent: EngineResolutionAgent;
-    sourceEnvironment: Readonly<Record<string, string>>;
-}>): Promise<ReturnType<typeof createAgentNativeHomeReadService> | null> {
-    const descriptor = await params.agent.catalogEntry
-        ?.getConnectedServiceStateSharingDescriptor?.()
-        .catch(() => null);
-    if (descriptor?.providerSupportStatus !== 'supported' || !descriptor.nativeHome) {
-        return null;
-    }
-    // The source override belongs to state sharing. Read credentials from the home the Agent launches with.
-    const { sourceEnvironmentKey: _sourceEnvironmentKey, ...launchHome } = descriptor.nativeHome;
-    return createAgentNativeHomeReadService({
-        root: resolveConnectedServiceNativeHomeRoot({
-            nativeHome: launchHome,
-            sourceEnvironment: params.sourceEnvironment,
-            homeDir: resolveHomeDirFromEnvironment(params.sourceEnvironment),
-        }),
-        declaredFileIds: descriptor.authIsolation.secretEntries,
-    });
-}
+export { resolveNativeAgentSessionNativeHomeService } from '@/agent/runtime/nativeHomeFileService';
 
 export function composeNativeAgentSessionRuntimeContext(
     params: Parameters<typeof composePortableNativeAgentSessionRuntimeContext>[0]

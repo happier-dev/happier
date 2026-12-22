@@ -124,12 +124,13 @@ type SessionScopedMachineBinding = Readonly<{
     accountId: string;
     machineId: string;
     sessionId: string;
+    rpcMethod?: string;
     /** Prepared append already holds its Account/Session/resource parents. */
     lockAuthority?: boolean;
     currentFacts?: CurrentSessionScopedMachineAccessFacts;
 }>;
 
-async function readCurrentSessionScopedMachineBindingInTx(params: SessionScopedMachineBinding): ReturnType<typeof readSessionMachineBindingAdmissionInTx> {
+export async function readCurrentSessionScopedMachineBindingInTx(params: SessionScopedMachineBinding): ReturnType<typeof readSessionMachineBindingAdmissionInTx> {
     if (params.lockAuthority && resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
         const machines = await params.tx.$queryRawUnsafe<Array<{ id: string }>>('SELECT "id" FROM "Machine" WHERE "id" = $1 FOR SHARE', params.machineId);
         if (machines.length === 0) return { state: "missing" };

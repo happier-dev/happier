@@ -421,15 +421,17 @@ function createSessionRecoveryActionSpecs() {
   {
     id: 'session.usageLimit.consumeResetCredit', executionPlacement: 'session', approval: {result: 'required'},
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    originalExecution: { machineAdmission: 'custodian_only' },
+    approvalPolicy: { uiConfirmation: 'policy', deciderRequirementForInput: () => 'person' },
     irreversible: true,
     sideEffectClass: 'external',
     title: 'Apply usage-limit reset credit',
-    description: 'Ask the session runtime to spend a connected-service reset credit for usage-limit recovery.',
+    description: 'Ask the Machine custodian to approve spending a reset credit from their native Codex login for this session.',
     safety: 'danger',
     placements: [],
     bindings: { mcpToolName: 'session_usage_limit_consume_reset_credit' },
     examples: {
-      mcp: { argsExample: '{"sessionId":"{{sessionId}}"}' },
+      mcp: { argsExample: '{"sessionId":"{{sessionId}}","issueFingerprint":"usage-limit:codex:turn-1:1000:5000"}' },
     },
     surfaces: {
       ui: true,
@@ -440,10 +442,12 @@ function createSessionRecoveryActionSpecs() {
       rpc: false,
     },
     inputHints: {
-      description: 'Use a reset credit from your connected account to lift a session\'s usage limit now.',
+      description: 'With the Machine custodian’s approval, spend a reset credit from their native Codex login.',
       title: 'Apply reset credit',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+        { path: 'issueFingerprint', title: 'Issue fingerprint', widget: 'text', required: true,
+          description: 'Use the current Session usage-limit recovery issue fingerprint.' },
         {
           path: 'provider',
           title: 'Provider',

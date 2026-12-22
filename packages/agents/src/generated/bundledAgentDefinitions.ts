@@ -1737,7 +1737,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                 "conversation": "unsupported"
               },
               "usageLimitRecovery": {
-                "checkNow": "unsupported"
+                "checkNow": "unsupported",
+                "consumeResetCredit": "unsupported"
               },
               "usageReporting": "unsupported"
             },
@@ -1769,7 +1770,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
                 "conversation": "unsupported"
               },
               "usageLimitRecovery": {
-                "checkNow": "unsupported"
+                "checkNow": "unsupported",
+                "consumeResetCredit": "unsupported"
               },
               "usageReporting": "unsupported"
             },
@@ -1800,7 +1802,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "conversation": "supported"
       },
       "usageLimitRecovery": {
-        "checkNow": "supported"
+        "checkNow": "supported",
+        "consumeResetCredit": "supported"
       },
       "usageReporting": "supported"
     },

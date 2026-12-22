@@ -143,6 +143,17 @@ describe('projectAgentCapabilitiesV2FromDefinition', () => {
     expect(capabilities.sessions?.usageLimitRecovery).toEqual({ active: ['checkNow'] });
   });
 
+  it('advertises reset credit independently of the usage probe', () => {
+    const usageLimitRecovery = { checkNow: 'unsupported', consumeResetCredit: 'supported' };
+    const capabilities = projectAgentCapabilitiesV2FromDefinition({
+      sessionCapabilities: { ...NO_CAPABILITIES.sessionCapabilities, usageLimitRecovery },
+    }, { sessions: MINIMAL_SESSIONS });
+
+    expect(capabilities.sessions?.usageLimitRecovery).toEqual({
+      active: ['consumeResetCredit'], inactive: ['consumeResetCredit'],
+    });
+  });
+
   it('treats an experimental declaration as unsupported rather than advertising it', () => {
     const experimental = projectAgentCapabilitiesV2FromDefinition({
       sessionCapabilities: {

@@ -622,6 +622,7 @@ type CodexProviderAccountUsageSourceContext = Awaited<
 type RecordProviderAccountUsageSnapshotOptions = Readonly<{
   operationIdentity: CodexConnectedServiceRuntimeIdentity | null;
   includeLiveAccountIdentity?: boolean;
+  includeResetCreditInventory?: boolean;
   policyDisposition?: 'evidence_only';
 }>;
 
@@ -1509,7 +1510,9 @@ export function createCodexAppServerRuntime(
         }
       }
       const identityFence = latestConnectedServiceRuntimeIdentity;
-      const rawResetCredits = await readRateLimitResetCreditsRaw(env);
+      const rawResetCredits = options.includeResetCreditInventory === false
+        ? undefined
+        : await readRateLimitResetCreditsRaw(env);
       const authStoreProviderAccountIdProof = !appliedIdentity && !forceProvisional
         ? await readHostOwnedAuthStoreProof()
         : null;
@@ -3896,16 +3899,17 @@ export function createCodexAppServerRuntime(
       context.signal.throwIfAborted();
       return await run(await ensureClient());
     }),
-    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context) => {
+    usageLimitRecovery: createCodexUsageLimitRecoveryControl(async (context, options) => {
       context.signal.throwIfAborted();
       const appServerClient = await ensureClient();
       const operationIdentity = latestConnectedServiceRuntimeIdentity;
       const { rawSnapshot } = await readCodexRuntimeRateLimitsSnapshot({
         request: (method, requestParams) => appServerClient.request(method, requestParams, { signal: context.signal }),
       });
-      void recordProviderAccountUsageSnapshot(rawSnapshot, { operationIdentity });
+      void recordProviderAccountUsageSnapshot(rawSnapshot, { operationIdentity, ...options });
       return rawSnapshot;
-    }),
+    }, () => !!(params.connectedAccountService || activeChatGptAuthTokensRefreshSelection
+      || clientHasExternalAuthTokens || latestConnectedServiceRuntimeIdentity)),
     realtimeConversation,
     prepareProviderCliAttach,
     readNativeTranscriptPath(providerSessionId) {

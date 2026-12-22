@@ -156,7 +156,8 @@ import { useSessionRolesRailParams } from "@/components/roles/session/sessionRol
 import { useDaemonMergedProjectionInputs } from "@/agents/backendCatalog/useDaemonMergedProjectionInputs";
 import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { readAgentSessionCompactionAvailability, readAgentSessionUsageLimitRecoveryOperations, readCurrentProjectedAgentCapabilities, supportsAgentLifecycleCapability } from "@/agents/backendCatalog/currentAgentCapabilities";
-import { parsePermissionIntentAlias, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
+import { parsePermissionIntentAlias, readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata, readExternalSessionOperationState, resolveAgentIdFromSessionMetadata } from "@happier-dev/agents";
+import { supportsCodexNativeResetCreditRuntime } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { useInSessionAgentPickerControls } from "@/components/sessions/agentPicker/useInSessionAgentPickerControls";
 import { isAskHappierStatusOfferState } from "@/components/sessions/bots/askHappierEntry";
 import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOffer";
@@ -407,6 +408,7 @@ import { buildSessionUsageLimitRecoveryOperationFailureAlert, type SessionUsageL
 import { handleReadyUsageLimitRecoveryResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryReadyResult";
 import { normalizeSessionUsageLimitRecoveryOperationResultV1, SessionUsageLimitRecoveryOperationResultV1Schema, type SessionUsageLimitRecoveryOperationResultV1 as SessionUsageLimitRecoveryOperationResult } from "@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1";
 import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
+import { isSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { AccountUsageResetStatus, AccountUsageResetWait } from "@/components/settings/connectedServices/usage/AccountUsageResetStatus";
 import { quietQuotaGaugeForSessionFailure } from "@/sync/domains/connectedServices/connectedServiceQuotaGauge";
 import {
@@ -2144,7 +2146,16 @@ export function useSessionComposerController({
         currentAgentCapabilities: currentLifecycleAgentCapabilities,
     }), [currentLifecycleAgentCapabilities, lifecycleAgentId, ownerMetadata, session.active, session.lastRuntimeIssue?.agentId]);
     const canCheckUsageLimitNow = usageLimitRecoveryOperations.includes('checkNow');
-    const canConsumeRuntimeResetCredit = usageLimitRecoveryOperations.includes('consumeResetCredit');
+    const nativeResetCreditOperationSupported = React.useMemo(() => (
+        !cloudSession && usageLimitRecoveryOperations.includes('consumeResetCredit')
+        && supportsCodexNativeResetCreditRuntime(readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(ownerMetadata))
+    ), [cloudSession, ownerMetadata, usageLimitRecoveryOperations]);
+    const resetCreditMachineCustodianId = useServerScopedMachine(
+        sessionRouteServerId,
+        hasWriteAccess && isSessionAccessOwner(session.access, session.accessLevel) && nativeResetCreditOperationSupported
+            ? controlMachineTarget?.machineId : null,
+        machine => machine?.access?.custodian.accountId,
+    );
     React.useEffect(() => {
         const refreshNow = () => setUsageLimitRecoveryNowMs(nowServerMs());
         refreshNow();
@@ -2174,7 +2185,6 @@ export function useSessionComposerController({
         quotaProfileIdentity: connectedServiceQuotaProfileIdentity,
         quotaProfileKey: connectedServiceQuotaProfileKey,
         quotaSnapshot: connectedServiceQuotaSnapshot,
-        accountUsageSnapshot: providerAccountUsageSnapshot,
         recoveryCredits: usageLimitRecoveryCredits,
         applyRecoveryCreditSnapshot,
     } = sessionProviderUsage;
@@ -2194,6 +2204,18 @@ export function useSessionComposerController({
         })
         : null, [quotaResetMachineId, quotaResetMachineIsShared, sessionId,
         usageLimitRecoveryCredits, usageLimitRecoveryNowMs]);
+    const nativeRecoveryIssue = sessionRuntimeStatusSource.lastRuntimeIssue;
+    const currentIssueAuth = resetCreditMachineCustodianId && nativeRecoveryIssue && usageLimitRecoveryState
+        && isSessionUsageLimitRecoveryForIssue(nativeRecoveryIssue, usageLimitRecoveryState)
+        ? usageLimitRecoveryState.selectedAuth.kind : null;
+    const nativeResetCreditAuth = currentIssueAuth === null || currentIssueAuth === 'native';
+    const nativeSessionBinding = sessionProviderUsage.usageAccount.status === 'not_connected'
+        // Retained native Sessions may lack a binding. Only use recovery evidence for this exact issue.
+        || (sessionProviderUsage.usageAccount.status === 'unknown'
+            && ownerMetadata?.connectedServices == null && currentIssueAuth === 'native');
+    const canConsumeRuntimeResetCredit = resetCreditMachineCustodianId !== undefined
+        && resetCreditMachineCustodianId === sessionAccountScope?.accountId
+        && nativeResetCreditAuth && nativeSessionBinding;
     const [presentedAccountUsageReset, setPresentedAccountUsageReset] = React.useState<Readonly<{
         caller: typeof sessionViewCaller;
         profileKey: string;
@@ -2224,9 +2246,8 @@ export function useSessionComposerController({
     }> | null>(null);
     const activeAccountUsageResetWait = accountUsageResetWait?.caller === sessionViewCaller ? accountUsageResetWait : null;
     const accountUsageResetWaiting = activeAccountUsageResetWait !== null;
-    const nativeResetCreditOffered = canConsumeRuntimeResetCredit && !connectedServiceQuotaProfileIdentity;
     const canConsumeSessionResetCredit = !accountUsageResetUnconfirmed
-        && (nativeResetCreditOffered || connectedQuotaResetOffer !== null);
+        && (canConsumeRuntimeResetCredit || connectedQuotaResetOffer !== null);
     // Runtime facts come from the live runtime source: the shell Session keeps its identity across a turn's activity.
     const baseUsageLimitRecoveryPresentation = React.useMemo(() => buildSessionUsageLimitRecoveryPresentation({
         machineReachable: isMachineReachable,
@@ -2310,6 +2331,8 @@ export function useSessionComposerController({
     const visibleUsageLimitRecoveryPresentation = usageLimitRecoveryBanner.collapsed
         ? null
         : usageLimitRecoveryPresentation;
+    const nativeResetCreditOffered = canConsumeRuntimeResetCredit
+        && usageLimitRecoveryPresentation?.banner.secondaryActions.some(action => action.kind === 'consume_reset_credit') === true;
     const staleSessionRunnerBasePresentation = React.useMemo(() => (
         staleSessionRunnerRuntimeState
             ? buildStaleSessionRunnerNoticePresentation({
@@ -2625,7 +2648,7 @@ export function useSessionComposerController({
             );
             const alert = buildSessionUsageLimitRecoveryOperationFailureAlert({
                 result,
-                fallbackMessage: formatUsageLimitRecoveryOperationError(result),
+                fallbackMessage: formatUsageLimitRecoveryOperationError(result, kind),
                 translate: t,
                 onManagePool: sessionAccountScope && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope()) ? poolId => {
                     if (sessionAccountLifetime?.isCurrent() && areServerAccountScopesEqual(sessionAccountScope, getActiveServerAccountScope())) {
@@ -2760,7 +2783,7 @@ export function useSessionComposerController({
                 : kind === 'consume_reset_credit'
                     ? await executeUsageLimitRecoveryAction('session.usageLimit.consumeResetCredit', {
                         sessionId,
-                        ...(session.lastRuntimeIssue?.agentId ? { agentId: session.lastRuntimeIssue.agentId } : {}),
+                        ...(nativeRecoveryIssue?.agentId ? { agentId: nativeRecoveryIssue.agentId } : {}),
                         issueFingerprint: usageLimitRecoveryPresentation.issueFingerprint,
                     })
                     : isUsageLimitRecoverySwitchAction(kind)
@@ -2802,11 +2825,12 @@ export function useSessionComposerController({
         markUsageLimitRecoveryIssueResolved,
         applyUsageLimitRecoveryOperationStatus,
         connectedQuotaResetOffer,
-        nativeResetCreditOffered,
         connectedServiceQuotaProfileKey,
         connectedServiceQuotaProfileIdentity,
         connectedServiceQuotaSnapshot?.fetchedAt,
         consumeConnectedServiceRecoveryCreditForProfile,
+        nativeRecoveryIssue?.agentId,
+        nativeResetCreditOffered,
         session.active,
         session.lastRuntimeIssue?.agentId,
         sessionId,
@@ -2863,46 +2887,19 @@ export function useSessionComposerController({
             return;
         }
 
-        setProviderUsageRecoveryCreditPending(true);
-        try {
-            if (usageLimitRecoveryPresentation) {
-                await handleUsageLimitRecoveryAction('consume_reset_credit');
-                return;
-            }
-
-            const recoveryAgentId = session.lastRuntimeIssue?.agentId ?? providerAccountUsageSnapshot?.providerId;
-            const result = await executeUsageLimitRecoveryAction('session.usageLimit.consumeResetCredit', {
-                sessionId,
-                ...(recoveryAgentId ? { agentId: recoveryAgentId } : {}),
-                ...(baseUsageLimitRecoveryPresentation?.issueFingerprint
-                    ? { issueFingerprint: baseUsageLimitRecoveryPresentation.issueFingerprint } : {}),
-            });
-            if (!result.ok) {
-                await Modal.alert(t('common.error'), formatUsageLimitRecoveryOperationError(result));
-                return;
-            }
-            applyUsageLimitRecoveryOperationStatus(result);
-        } finally {
-            setProviderUsageRecoveryCreditPending(false);
+        if (nativeResetCreditOffered) {
+            await handleUsageLimitRecoveryAction('consume_reset_credit');
         }
     }, [
         connectedQuotaResetOffer,
         connectedServiceQuotaProfileKey,
         consumeConnectedServiceRecoveryCreditForProfile,
         handleUsageLimitRecoveryAction,
-        markCurrentUsageLimitRecoveryOperationStatus,
-        markUsageLimitRecoveryIssueResolved,
-        applyUsageLimitRecoveryOperationStatus,
-        providerAccountUsageSnapshot?.providerId,
+        nativeResetCreditOffered,
         providerUsageConnectedServiceQuotaProfileRef,
         providerUsageConnectedServiceQuotaSnapshot?.fetchedAt,
         providerUsageGauge?.recoveryCreditSummary,
         providerUsageRecoveryCreditPending,
-        session.lastRuntimeIssue?.agentId,
-        sessionId,
-        executeUsageLimitRecoveryAction,
-        baseUsageLimitRecoveryPresentation?.issueFingerprint,
-        usageLimitRecoveryPresentation,
     ]);
     const providerUsageRecoveryCreditAction = !accountUsageResetUnconfirmed && providerUsageGauge?.recoveryCreditSummary
         && ((connectedQuotaResetOffer && providerUsageConnectedServiceQuotaProfileRef) || nativeResetCreditOffered)

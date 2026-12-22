@@ -31,6 +31,7 @@ import {
     type AgentSessionRuntimeContext,
     type AgentSessionRuntimeEvent,
     type AgentSessionUsageLimitRecoveryControl,
+    type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { resolveAgentSessionRollbackControl } from './agentSessionRollbackControl.js';
@@ -198,10 +199,23 @@ export function createNativeAgentSessionControlContext(params: Readonly<{
             // (a separated member UID); the daemon UID cannot read that home.
             ...(params.context.session.services.nativeLaunch
                 ? { nativeLaunch: params.context.session.services.nativeLaunch } : {}),
+            ...(params.context.session.services.nativeHome
+                ? { nativeHome: params.context.session.services.nativeHome } : {}),
             ...(params.providerSessionId ? { providerSessionId: params.providerSessionId } : {}),
             connectedAccounts: Object.freeze([...params.connectedAccounts]),
         }),
     });
+}
+
+export function projectNativeUsageLimitRecoveryResult(result: AgentSessionUsageLimitRecoveryResult) {
+  if (result.status !== 'unsupported' && result.status !== 'unavailable' && result.status !== 'rejected') {
+    return result;
+  }
+  return Object.freeze({
+    ok: false as const,
+    errorCode: result.diagnostic.code,
+    error: result.diagnostic.message ?? result.diagnostic.code,
+  });
 }
 
 function directControlFailureResult(
@@ -1471,22 +1485,23 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 resumePromptMode?: 'standard' | 'off' | 'custom';
                             }>) {
                                 if (activeControlUnavailable()) {
-                                    return {
-                                        status: 'unavailable' as const,
+                                    return projectNativeUsageLimitRecoveryResult({
+                                        status: 'unavailable',
                                         diagnostic: {
                                             code: 'native_usage_limit_recovery_unavailable',
-                                            severity: 'error' as const,
+                                            severity: 'error',
                                         },
                                         retryable: true,
-                                    };
+                                    });
                                 }
                                 const context = createControlContext('active');
-                                return await liveUsageLimitRecovery.execute({
+                                const result = await liveUsageLimitRecovery.execute({
                                     kind: 'checkNow',
                                     ...(request.resumePromptMode
                                         ? { resumePromptMode: request.resumePromptMode }
                                         : {}),
                                 }, context, { signal: context.signal });
+                                return projectNativeUsageLimitRecoveryResult(result);
                             },
                         }
                         : {}),
@@ -1499,14 +1514,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 resumePromptMode?: 'standard' | 'off' | 'custom';
                             }>) {
                                 if (activeControlUnavailable()) {
-                                    return {
-                                        status: 'unavailable' as const,
+                                    return projectNativeUsageLimitRecoveryResult({
+                                        status: 'unavailable',
                                         diagnostic: {
                                             code: 'native_usage_limit_recovery_unavailable',
-                                            severity: 'error' as const,
+                                            severity: 'error',
                                         },
                                         retryable: true,
-                                    };
+                                    });
                                 }
                                 const context = createControlContext('active');
                                 if (!request.issueFingerprint) {
@@ -1515,10 +1530,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                         diagnostic: { code: 'usage_limit_issue_fingerprint_required' },
                                     });
                                 }
-                                return await liveUsageLimitRecovery.execute({
+                                const result = await liveUsageLimitRecovery.execute({
                                     kind: 'consumeResetCredit',
                                     issueFingerprint: request.issueFingerprint,
                                 }, context, { signal: context.signal });
+                                return projectNativeUsageLimitRecoveryResult(result);
                             },
                         }
                         : {}),

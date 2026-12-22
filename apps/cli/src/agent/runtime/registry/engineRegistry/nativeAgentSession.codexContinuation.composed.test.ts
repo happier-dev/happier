@@ -1,13 +1,18 @@
 import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import tweetnacl from 'tweetnacl';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { readSessionMetadataTupleWriterSnapshot } from '@/session/metadata/updateSessionMetadataWithRetry';
+import { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -22,6 +27,7 @@ import { createSessionProviderInputConsumerSessionAdapter } from '../../waitForN
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/codex/src/manifest';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
+import { OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL, OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL } from '../../../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitResetCreditsClient';
 import {
     createExternalContributionFixtures,
     createLease,
@@ -39,6 +45,103 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describe('native Codex continuation startup settlement', () => {
+    it.each(['ready', 'outcome_unknown', 'missing_window'] as const)(
+        'preserves the live native reset outcome %s from the Session launch home', async (outcome) => {
+        const lifetime = new AbortController();
+        const resetsAt = Math.floor(Date.now() / 1_000) + 60;
+        const agentId = 'codex';
+        const sessionId = 'codex-native-credit';
+        let debitCount = 0;
+        const request: Parameters<typeof createPluginHttpFixture>[0]['request'] = async request => {
+            expect(request.headers).toMatchObject({
+                Authorization: 'Bearer fixture-live-token', 'ChatGPT-Account-Id': 'fixture-live-account',
+            });
+            let payload: unknown;
+            if (request.url === OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL && request.method === 'GET') {
+                payload = { available_count: 1, credits: [{ id: 'fixture-credit', status: 'available' }] };
+            } else if (request.url === OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL && request.method === 'POST') {
+                expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual({
+                    redeem_request_id: `fixture-live-account:${Math.round(resetsAt / 300)}:reset-credit`,
+                });
+                debitCount += 1;
+                if (outcome === 'outcome_unknown') {
+                    throw Object.assign(new Error('fake provider lost the debit response'), { code: 'ETIMEDOUT' });
+                }
+                payload = { code: 'reset', windows_reset: 1 };
+            } else {
+                throw new Error(`Unexpected provider request ${request.method} ${request.url}`);
+            }
+            return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(payload)) };
+        };
+        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        const admitted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+        onTestFinished(() => admitted.dispose());
+        const catalogEntry = await admitted.registry.acquireAgentCatalogEntry?.(agentId);
+        if (!catalogEntry) throw new Error('Current Codex catalog unavailable');
+        await withCodexNativeAttachFixture(async fixture => {
+            osBoundary.home = fixture.directory;
+            await writeFile(join(fixture.directory, 'auth.json'), JSON.stringify({
+                auth_mode: 'chatgpt', tokens: { access_token: 'fixture-live-token', account_id: 'fixture-live-account' },
+            }));
+            const contributions = createExternalContributionFixtures(agentId);
+            const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+            if (!manifest.ok) throw new Error('Invalid Codex manifest');
+            const declaration = manifest.manifest.contributes.agents[0];
+            if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions') throw new Error('Missing Codex Session Agent');
+            const plan = await createNativeAgentRuntimeSessionPlanFixture({
+                generationSignal: lifetime.signal,
+                runtime: await createCodexAgentRuntime({
+                    plugin: { id: 'happier.agent.codex', version: '0.0.0' }, agent: { id: agentId }, signal: lifetime.signal,
+                }),
+                lease: { ...createLease(agentId), pluginId: 'happier.agent.codex' },
+                backend: { ...contributions.backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'happier.agent.codex' },
+                agent: {
+                    ...contributions.agent, catalogEntry, provenance: 'first_party',
+                    source: { kind: 'bundled' }, pluginId: 'happier.agent.codex',
+                    richDefinition: {
+                        ...contributions.agent.richDefinition, provenance: 'first_party',
+                        definition: { ...contributions.agent.richDefinition.definition, capabilities: declaration.capabilities },
+                    },
+                },
+                sessionInput: buildPluginSessionBindingInput({
+                    credentials: { token: 'fixture-token', encryption: null }, directory: fixture.directory,
+                    resolveLateEnvironment: async () => ({ environmentVariables: fixture.launchEnvironment.values,
+                        unsetEnvironmentVariables: ['OPENAI_API_KEY', 'CODEX_API_KEY'], sensitiveEnvironmentVariableNames: [] }),
+                }),
+                createSessionHostServiceOwners,
+                createInvocationServices: async () => ({ ...createUnavailablePluginServices(), exec: fixture.exec,
+                    http: createPluginHttpFixture({ request }), logger: { debug() {}, info() {}, error() {}, warn() {}, diagnostic() {} } }),
+            });
+            const session = createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata({ path: fixture.directory }) });
+            const permission = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Codex reset credit fixture]' });
+            const created = await plan.config.createSessionRuntime({
+                directory: fixture.directory, metadata: createTestMetadata({ path: fixture.directory }),
+                machineId: 'fixture-machine', agentTargetKey: 'agent:happier.agent.codex/codex', session,
+                transcriptSession: session, messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler: permission,
+                getPermissionMode: () => 'default', memoryRecallGuidanceEnabled: false,
+                runnerProcessIdentity: null, startupModelSelection: null,
+                runWithTerminalModelSelection: async effect => ({ status: 'completed',
+                    value: await effect(null, async localEffect => ({ status: 'completed', value: await localEffect() })),
+                }),
+            });
+            try {
+                const result = await created.operations.consumeUsageLimitResetCredit!({ sessionId, issueFingerprint: 'live-limit' });
+                const projected = normalizeUsageLimitRecoveryOperationResult(result, { sessionId });
+                expect(projected).toMatchObject(outcome === 'ready'
+                    ? { ok: true, status: 'ready' }
+                    : outcome === 'outcome_unknown'
+                        ? { ok: false, status: 'outcome_unknown', errorCode: 'outcome_unknown' }
+                        : { ok: false, errorCode: 'codex_reset_credit_window_unavailable' });
+                expect(debitCount).toBe(outcome === 'missing_window' ? 0 : 1);
+            } finally {
+                await created.operations.resetOrDisposeRuntime('session_closed');
+                await permission.reset();
+            }
+        }, { rateLimitsRead: () => outcome === 'missing_window'
+            ? { ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 100 } } }
+            : { rateLimits: { primary: { usedPercent: debitCount === 0 ? 100 : 0, resetsAt } } } });
+    });
+
     it('opens a protected encrypted Session without attempting an Account-owner tuple write', async () => {
         const lifetime = new AbortController();
         const sessionId = 'codex-protected-start';

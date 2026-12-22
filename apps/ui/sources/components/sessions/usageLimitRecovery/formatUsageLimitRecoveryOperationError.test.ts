@@ -12,7 +12,10 @@ describe('formatUsageLimitRecoveryOperationError', () => {
                 status,
                 errorCode: 'session_usage_limit_recovery_control_failed',
             });
-            expect(message).toBe(t(`session.usageLimitRecovery.operationErrors.${status}`));
+            const expected = status === 'outcome_unknown'
+                ? t('errors.scmOutcomeUnknown')
+                : t(`session.usageLimitRecovery.operationErrors.${status}`);
+            expect(message).toBe(expected);
             expect(message).not.toBe(t('errors.operationFailed'));
             expect(message).not.toContain('session.usageLimitRecovery.operationErrors.');
         },
@@ -27,6 +30,15 @@ describe('formatUsageLimitRecoveryOperationError', () => {
         expect(message).toBe(t('session.usageLimitRecovery.operationErrors.session_unreachable'));
         expect(message).not.toContain('session_usage_limit_recovery_control_remote_unavailable');
         expect(message).not.toContain('_');
+    });
+
+    it.each([
+        { errorCode: 'codex_reset_credit_sign_in_required', message: t('newSession.codexCloud.signInRequired') },
+        { errorCode: 'codex_reset_credit_rejected', message: t('errors.operationFailed') },
+        { errorCode: 'outcome_unknown', message: t('errors.scmOutcomeUnknown') },
+        { errorCode: 'custodian_only', message: t('errors.custodianOnly') },
+    ])('presents the typed native reset-credit cause $errorCode', ({ errorCode, message }) => {
+        expect(formatUsageLimitRecoveryOperationError({ status: 'unsupported', errorCode }, 'consume_reset_credit')).toBe(message);
     });
 
     it('maps unknown error codes to generic product copy instead of forwarding boundary detail', () => {

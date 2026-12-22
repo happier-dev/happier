@@ -1,5 +1,6 @@
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createSocketIoAckTimeoutError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { createSocketIoAckTimeoutError, isRpcError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcRequestOutcomeUnknown } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import {
     normalizeSessionUsageLimitRecoveryOperationResultV1,
     type SessionUsageLimitRecoveryOperationResultV1,
@@ -100,8 +101,13 @@ function shouldFallbackFromStaleActiveSessionRpcFailure(value: unknown): boolean
 function resolveOperationErrorCode(
     error: unknown,
     fallback: string,
+    isResetCredit: boolean,
 ): string {
     const rpcErrorCode = readRpcErrorCode(error);
+    if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN && isRpcError(error)) {
+        return error.failureCause?.errorCode ?? rpcErrorCode;
+    }
+    if (isResetCredit && isRpcRequestOutcomeUnknown(error)) return 'outcome_unknown';
     if (rpcErrorCode) return rpcErrorCode;
     const message = error instanceof Error ? error.message.trim() : '';
     return message.length > 0 ? message : fallback;
@@ -144,17 +150,19 @@ async function runUsageLimitRecoveryMachineRpc(
         });
     }
 
+    const isResetCredit = method === RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT;
     try {
         const response = await machineRpcWithServerScope<SessionUsageLimitRecoveryOperationResult, UsageLimitRecoveryPayload>({
             machineId: target.machineId,
             serverId: opts?.serverId ?? resolvePreferredServerIdForSessionId(sessionId),
             method,
             payload,
+            ...(isResetCredit ? { operationTimeoutMs: null } : {}),
             ...(opts?.signal ? { signal: opts.signal } : {}),
         });
         return readOperationResult(response, sessionId);
     } catch (error) {
-        const errorCode = resolveOperationErrorCode(error, 'session_usage_limit_recovery_machine_rpc_failed');
+        const errorCode = resolveOperationErrorCode(error, 'session_usage_limit_recovery_machine_rpc_failed', isResetCredit);
         return buildOperationError({
             sessionId,
             errorCode,
@@ -179,7 +187,9 @@ async function runUsageLimitRecoveryRpc(
         });
         return readOperationResult(response, sessionId);
     } catch (error) {
-        const errorCode = resolveOperationErrorCode(error, 'session_usage_limit_recovery_session_rpc_failed');
+        const errorCode = resolveOperationErrorCode(
+            error, 'session_usage_limit_recovery_session_rpc_failed', method === SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
+        );
         return buildOperationError({
             sessionId,
             errorCode,
@@ -197,7 +207,11 @@ async function runUsageLimitRecoveryRpcWithMachineFallback(
 ): Promise<SessionUsageLimitRecoveryOperationResult> {
     if (opts?.machineOnly) return await runUsageLimitRecoveryMachineRpc(sessionId, machineMethod, payload, opts);
     const result = await runUsageLimitRecoveryRpc(sessionId, sessionMethod, payload, opts);
-    if (result.ok === false && shouldFallbackFromStaleActiveSessionRpcFailure(result)) {
+    if (result.ok) return result;
+    const canFallback = sessionMethod === SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT
+        ? result.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || result.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
+        : shouldFallbackFromStaleActiveSessionRpcFailure(result);
+    if (canFallback) {
         const target = await resolveUsageLimitRecoveryMachineControlTarget(sessionId, opts);
         if (!target) {
             return result;

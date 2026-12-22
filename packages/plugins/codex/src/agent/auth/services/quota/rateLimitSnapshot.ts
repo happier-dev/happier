@@ -385,12 +385,29 @@ function readCodexOrdinaryUsageAllowed(rawSnapshot: unknown): boolean | null {
 export function readCodexUsageLimitRecoveryResult(rawSnapshot: unknown, nowMs: number):
   | Readonly<{ status: 'ready' }>
   | ReturnType<typeof buildUsageLimitRecoveryWaitingResult> {
+  return readCodexUsageLimitRecoveryEvidence(rawSnapshot, nowMs)?.result ?? { status: 'ready' };
+}
+
+/** The live decision and the provider's absolute window identity for a native reset. */
+export function readCodexUsageLimitRecoveryEvidence(rawSnapshot: unknown, nowMs: number): Readonly<{
+  result: ReturnType<typeof readCodexUsageLimitRecoveryResult>;
+  resetAtMs: number | null;
+  exhaustedWindowsExpired: boolean;
+}> | null {
   const allowed = readCodexOrdinaryUsageAllowed(rawSnapshot);
-  if (allowed === true) return { status: 'ready' };
-  const exhausted = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter(meter =>
-    !isConnectedServiceQuotaCreditMeter(meter) && readConnectedServiceQuotaMeterExhaustion(meter) === true);
-  if (exhausted.length === 0 && allowed !== false) return { status: 'ready' };
-  return buildUsageLimitRecoveryWaitingResult(exhausted, nowMs);
+  if (allowed === true) return { result: { status: 'ready' }, resetAtMs: null, exhaustedWindowsExpired: false };
+  const meters = mapCodexRateLimitSnapshotToUsageMeters(rawSnapshot).filter(meter => !isConnectedServiceQuotaCreditMeter(meter));
+  const exhaustion = meters.map(meter => ({ meter, exhausted: readConnectedServiceQuotaMeterExhaustion(meter) }));
+  const blockers = exhaustion.filter(({ exhausted }) => exhausted === true).map(({ meter }) => meter);
+  if (blockers.length === 0 && allowed !== false) {
+    return exhaustion.some(({ exhausted }) => exhausted === false)
+      ? { result: { status: 'ready' }, resetAtMs: null, exhaustedWindowsExpired: false } : null;
+  }
+  // All exhausted windows must report an absolute reset time to identify the latest one.
+  const resetAtMs = blockers.reduce<number | null>((latest, { resetsAt }) =>
+    latest === null || resetsAt === null ? null : Math.max(latest, resetsAt), blockers[0]?.resetsAt ?? null);
+  const exhaustedWindowsExpired = blockers.length > 0 && blockers.every(({ resetsAt }) => resetsAt !== null && resetsAt <= nowMs);
+  return { result: buildUsageLimitRecoveryWaitingResult(blockers, nowMs), resetAtMs, exhaustedWindowsExpired };
 }
 
 export function readCodexRateLimitPlanType(rawSnapshot: unknown): string | null {

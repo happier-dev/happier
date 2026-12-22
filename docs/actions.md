@@ -9892,6 +9892,14 @@ without access to the owner's Machine metadata or worker. Omitted ingress declar
 publisher routing. Agent self-Session confirmation and exact Session API-token
 targets remain unchanged; optional live status refresh stays best effort.
 
+In 0.3 development, `session.usageLimit.consumeResetCredit` requires the person who owns
+both the Session and its Machine to approve spending a reset credit from their native Codex login.
+Supply the fingerprint of the current usage-limit issue. Read it from matching
+`metadata.sessionUsageLimitRecoveryV1.issueFingerprint`, or use `buildUsageLimitIssueFingerprint`
+with the Session’s `lastRuntimeIssue` when no recovery record exists yet.
+If Codex leaves out an exhausted window's reset time, the Action returns
+`codex_reset_credit_window_unavailable` and reports “This attempt didn’t use a reset credit.”
+
 In 0.3 development, `client` executes on the answering app through admitted daemon reverse dispatch where that
 host has a machine client; absence is typed unavailable. A client-placed Action with a declared
 CLI command is exposed through that ingress; undeclared client Actions remain closed. A

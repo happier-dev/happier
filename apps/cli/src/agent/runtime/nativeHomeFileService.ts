@@ -1,10 +1,31 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { AgentCatalogEntry } from '@/agent/catalog/types';
+import { resolveConnectedServiceNativeHomeRoot } from '@/daemon/connectedServices/stateSharing/applyConnectedServiceStateSharingDescriptor';
+import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 
 export type AgentNativeHomeReadService = Readonly<{
   root: string;
   readFiles(fileIds: readonly string[]): Promise<Readonly<Record<string, Uint8Array>>>;
 }>;
+
+export async function resolveNativeAgentSessionNativeHomeService(params: Readonly<{
+  agent: Readonly<{ catalogEntry?: Pick<AgentCatalogEntry, 'getConnectedServiceStateSharingDescriptor'> | null }>;
+  sourceEnvironment: Readonly<Record<string, string>>;
+}>): Promise<AgentNativeHomeReadService | null> {
+  const descriptor = await params.agent.catalogEntry?.getConnectedServiceStateSharingDescriptor?.().catch(() => null);
+  if (descriptor?.providerSupportStatus !== 'supported' || !descriptor.nativeHome) return null;
+  // The source override belongs to state sharing. Read credentials from the home the Agent launches with.
+  const { sourceEnvironmentKey: _sourceEnvironmentKey, ...launchHome } = descriptor.nativeHome;
+  return createAgentNativeHomeReadService({
+    root: resolveConnectedServiceNativeHomeRoot({
+      nativeHome: launchHome,
+      sourceEnvironment: params.sourceEnvironment,
+      homeDir: resolveHomeDirFromEnvironment(params.sourceEnvironment),
+    }),
+    declaredFileIds: descriptor.authIsolation.secretEntries,
+  });
+}
 
 function resolveDeclaredPath(root: string, fileId: string): string {
   const resolvedRoot = resolve(root);

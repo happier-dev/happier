@@ -1,6 +1,6 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../rpc/methods.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '../../../../actions/actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../../../actions/actionIdsPetsV1.js';
 import { PET_DAEMON_RPC_METHODS } from '../../../../pets/daemonRpc.js';
@@ -554,6 +554,10 @@ const SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS = [
   SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
 ] as const;
 
+export function isSessionUsageLimitResetCreditRpcMethodV1(method: string): boolean {
+  return SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS.some(creditMethod => creditMethod === method);
+}
+
 /** Inbound transfer legs a restricted Runner reaches with input authority. */
 const TRANSFER_CONTROL_INBOUND_METHODS = [
   RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE,
@@ -800,7 +804,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_AUTHORIZATION_INSPECT,
   RPC_METHODS.DAEMON_VOICE_CLIENT_RAW_CREDENTIAL_AUTHORIZATION_REQUEST,
 ], 'auth', 'Voice client credential materialization and authorization expose or mutate credential access state and stay on the authenticated server route.', 'custodian_only'),
-  ...serverRequiredRows(SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS, 'billing', 'Session usage-limit reset-credit consumption spends quota recovery state and stays server-routed.', 'use', SERVER_REQUIRED_SCOPE),
+  ...serverRequiredRows(SESSION_USAGE_LIMIT_RECOVERY_CREDIT_METHODS, 'billing', 'Applying a native usage-limit reset credit spends the Machine custodian’s provider credit.', 'custodian_only', SERVER_REQUIRED_SCOPE),
   ...serverRequiredRows(
     [
       SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1,
@@ -1245,6 +1249,13 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   binding?: ExternalActionExecutionAuthorizationV1['binding'],
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,
   reviewedChild?: ReviewedActionChildHttpProofV1): string | null {
+  if (isSessionUsageLimitResetCreditRpcMethodV1(method)) {
+    // Older signed grants may predate custodian-only admission. Match the retained owner identity.
+    return binding?.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
+      && binding.target.kind === 'session' && binding.accountId === binding.custodianAccountId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
+  }
   if (method === CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD) {
     return binding?.actionId === CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION.read
       && binding.sessionActionOrigin && binding.accountId === binding.custodianAccountId

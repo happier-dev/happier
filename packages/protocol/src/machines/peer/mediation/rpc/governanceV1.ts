@@ -9,7 +9,7 @@ import { USAGE_SOURCE_ACTION_IDS } from '../../../../usage/usageSourcesActionIds
 import { MACHINE_SERVICE_ACTION_IDS } from '../../../../local/services/actionIdsV1.js';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
-import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from '../../../../actions/actionIds.js';
+import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
 import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
 
 export type MachineRpcGovernanceClassification = 'action_spec_bound' | 'internal_only' | 'advisory_unclassified';
@@ -83,7 +83,8 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE]: 'session.usageLimit.waitResume.enable',
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL]: 'session.usageLimit.waitResume.cancel',
   [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW]: 'session.usageLimit.checkNow',
-  [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: 'session.usageLimit.consumeResetCredit',
+  [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit,
+  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit,
   [RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT]: 'projects.worker.copy.inspect',
   [RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET]: 'search.settings.get',
   [RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET]: 'search.settings.set',

@@ -9,7 +9,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isRpcRequestOutcomeUnknown } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import { readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import type { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import type { resolveUsageLimitRecoveryEnabled, usageLimitRecoveryDisabledResult } from '@/features/usageLimitRecoveryFeatureGate';
@@ -71,7 +71,8 @@ export function createCliUsageLimitRecoveryActionDeps(
       : operation === 'cancel' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel
         : operation === 'consumeResetCredit' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
           : SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow;
-    const caller = context && operation !== 'consumeResetCredit' ? { context, actionId: effectActionId } : undefined;
+    const isResetCredit = operation === 'consumeResetCredit';
+    const caller = context ? { context, actionId: effectActionId } : undefined;
     const transport = await resolveTransportForSession(sessionId, undefined, caller);
     if (!transport.ok) {
       const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
@@ -85,19 +86,19 @@ export function createCliUsageLimitRecoveryActionDeps(
       );
     }
 
+    const addressedRequest = isResetCredit ? { ...request, sessionId: transport.sessionId } : request;
     const metadata = readTransportSessionOwnerMetadata(transport, caller?.context);
     const [{ readRuntimeAuthUsageLimitRecoveryAttemptId }, { readLatestUsageLimitFailureIssue }] = await Promise.all([import("@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl"), import("@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue")]);
     const daemonOwnedCheck = operation === 'checkNow' && readRuntimeAuthUsageLimitRecoveryAttemptId(metadata, readLatestUsageLimitFailureIssue(transport.rawSession)) !== null;
     if (transport.rawSession.active === true && !daemonOwnedCheck) {
-      const method = operation === 'consumeResetCredit' ? SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT
-        : readSignedSessionActionRpcV1(effectActionId)?.method;
+      const method = readSignedSessionActionRpcV1(effectActionId)?.method;
       if (!method) throw new Error(`Session RPC method missing for ${effectActionId}`);
       const result = await callSessionRpcForTransport(
         transport,
         method,
-        request,
+        addressedRequest,
         caller?.context.signal,
-        undefined,
+        isResetCredit ? null : undefined,
         caller ? sessionRpcAuthority(effectActionId, caller.context) : undefined,
       );
       const refusal = caller && readActionFailureEnvelope(result);
@@ -138,14 +139,18 @@ export function createCliUsageLimitRecoveryActionDeps(
       result = await callMachineAction({
         machineId,
         method,
-        request,
+        request: addressedRequest,
         effectActionId,
+        ...(isResetCredit ? { timeoutMs: null } : {}),
         ...(serverId ? { serverId } : {}),
         ...(context ? { context, authority: context.authority ?? 'account_automation' } : {}),
         ...(context?.signal ? { signal: context.signal } : {}),
       });
     } catch (error) {
       context?.signal?.throwIfAborted();
+      if (isResetCredit && isRpcRequestOutcomeUnknown(error)) {
+        return normalizeUsageLimitRecoveryOperationResult({ ok: false, errorCode: 'outcome_unknown' }, { sessionId: transport.sessionId });
+      }
       return normalizeUsageLimitRecoveryOperationResult(projectUsageLimitRecoveryMachineFailure(error), { sessionId: transport.sessionId });
     }
     // The local handler also returns private metadata for its scheduler. Action output only carries the public result.

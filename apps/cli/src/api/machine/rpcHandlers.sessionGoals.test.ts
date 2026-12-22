@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
-import type { RpcHandler, RpcHandlerRegistrar } from '../rpc/types';
+import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 
@@ -41,7 +43,7 @@ describe('rpcHandlers.sessionGoals', () => {
     encryption: null,
   };
 
-  let handlers: Map<string, (raw: unknown) => Promise<unknown>>;
+  let handlers: Map<string, (raw: unknown, context?: RpcHandlerContext) => Promise<unknown>>;
   let sessionGoalSet: ReturnType<typeof vi.fn>;
   let sessionGoalClear: ReturnType<typeof vi.fn>;
   let sessionGoalGet: ReturnType<typeof vi.fn>;
@@ -92,7 +94,7 @@ describe('rpcHandlers.sessionGoals', () => {
     registerMachineSessionGoalRpcHandlers({
       rpcHandlerManager: {
         registerHandler: <TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) => {
-          handlers.set(method, async (raw: unknown) => await handler(raw as TRequest));
+          handlers.set(method, async (raw: unknown, context) => await handler(raw as TRequest, context));
         },
       } satisfies RpcHandlerRegistrar,
       deps: {
@@ -333,6 +335,32 @@ describe('rpcHandlers.sessionGoals', () => {
       fieldId: 'runtime.usageLimitRecovery',
       source: 'daemon',
     }));
+  });
+
+  it('opens only the approved Session for the stopped credit receiver', async () => {
+    registerWithTransport();
+    const sessionId = 'resolved-session';
+    const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'fixture-admitted-root',
+      binding: {
+        accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation',
+        actionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit,
+        requestId: 'fixture-request', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'session', sessionId },
+      },
+    });
+    const handler = handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT);
+    if (!handler) throw new Error('Stopped credit receiver was not registered');
+    const context = { signal: new AbortController().signal, callerInputAuthorization };
+    const input = { sessionId, issueFingerprint: 'usage-limit:codex:turn-1' };
+    await expect(handler({ ...input, sessionId: 'another-session' }, context)).resolves.toMatchObject({
+      ok: false, errorCode: 'session_usage_limit_recovery_control_target_unavailable',
+    });
+    expect(routeMocks.routeSessionUsageLimitRecoveryCheckNow).not.toHaveBeenCalled();
+    await expect(handler(input, context)).resolves.toMatchObject({ ok: true, sessionId });
+    expect(routeMocks.routeSessionUsageLimitRecoveryCheckNow).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId, request: expect.objectContaining(input) }));
   });
 
   it('reads a scalar recovery group policy from the qualified V4 owner', async () => {

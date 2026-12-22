@@ -79,6 +79,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   models?: AgentSessionRuntimeContext['session']['services']['models'];
   activeInput?: AgentSessionRuntimeContext['session']['services']['activeInput'];
   accountUsage?: AgentSessionRuntimeContext['session']['services']['accountUsage'];
+  http?: AgentSessionRuntimeContext['services']['http'];
   modelListResponse?: unknown;
   accountRead?: () => unknown | Promise<unknown>;
   rateLimitsRead?: () => unknown | Promise<unknown>;
@@ -477,6 +478,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       const context = {
         signal: new AbortController().signal,
         services: { exec: nativeExec, logger: options.logger ?? { debug() {}, warn() {} }, sessions: {},
+          ...(options.http ? { http: options.http } : {}),
           ...(options.connectedAccounts ? { connectedAccounts: options.connectedAccounts } : {}) },
         session: { id: 'actual-happier-session',
           ...(options.sessionExecutionRunId ? { executionRunId: options.sessionExecutionRunId } : {}),

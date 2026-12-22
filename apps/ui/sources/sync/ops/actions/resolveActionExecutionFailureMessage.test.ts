@@ -86,6 +86,21 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage(result('credentials-unavailable'), t('common.requestFailed')))
             .toBe(t('workflows.problem.accountRolesUnavailable'));
     });
+
+    it.each(['codex_reset_credit_sign_in_required', 'codex_reset_credit_native_login_required'])(
+        'presents the Codex login repair on a settled Action for %s', (code) => {
+            const expected = t('newSession.codexCloud.signInRequired');
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'fallback'))
+                .toBe(expected);
+            expect(resolveActionExecutionErrorMessage({ code }, '', { closedCodesOnly: true })).toBe(expected);
+        });
+
+    it('explains why a reset credit was left unused when Codex has no reset time', () => {
+        const code = 'codex_reset_credit_window_unavailable';
+        const expected = t('session.usageLimitRecovery.resetCreditWindowUnavailable');
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'fallback')).toBe(expected);
+        expect(resolveActionExecutionErrorMessage({ code }, 'fallback', { closedCodesOnly: true })).toBe(expected);
+    });
     it('names the existing Account recovery step for unfinished recipient enrollment', () => {
         const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
             resolveActionExecutionFailureMessage({ ok: false,

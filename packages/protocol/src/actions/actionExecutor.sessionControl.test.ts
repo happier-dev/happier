@@ -400,7 +400,7 @@ describe('createActionExecutor (session control)', () => {
       expected: { ok: false, errorCode: 'permission_request_not_found', error: 'native refused', failureCause: {
         phase: 'dispatch', errorClass: 'RpcError', errorCode: 'permission_request_not_found', httpStatus: null } } },
     { kind: 'untyped domain carrier', failure: { rpcErrorCode: 'permission_request_not_found', message: 'native refused', details: { private: 'do-not-publish' } },
-      expected: { ok: false, errorCode: 'action_failed', error: 'native refused', failureCause: {
+      expected: { ok: false, errorCode: 'permission_request_not_found', error: 'native refused', failureCause: {
         phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null } } },
     { kind: 'transport carrier', failure: { rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, message: 'native refused' },
       expected: { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'native refused', failureCause: {
@@ -3063,16 +3063,14 @@ describe('createActionExecutor (session control)', () => {
     const sessionUsageLimitWaitResumeCancel = vi.fn(async () => ({ ok: true }));
     const sessionUsageLimitCheckNow = vi.fn(async () => ({ ok: true }));
     const sessionUsageLimitSwitchAccountNow = vi.fn(async () => ({ ok: true, status: 'waiting' }));
-    const sessionUsageLimitConsumeResetCredit = vi.fn(async () => ({ ok: true, status: 'waiting' }));
     const executor = createExecutor({
       readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1,
-        approvalWaivedSurfaces: { 'session.usageLimit.waitResume.enable': [context.surface], 'session.usageLimit.waitResume.cancel': [context.surface], 'session.usageLimit.checkNow': [context.surface], 'session.usageLimit.consumeResetCredit': [context.surface] } }),
+        approvalWaivedSurfaces: { 'session.usageLimit.waitResume.enable': [context.surface], 'session.usageLimit.waitResume.cancel': [context.surface], 'session.usageLimit.checkNow': [context.surface] } }),
 
       sessionUsageLimitWaitResumeEnable,
       sessionUsageLimitWaitResumeCancel,
       sessionUsageLimitCheckNow,
       sessionUsageLimitSwitchAccountNow,
-      sessionUsageLimitConsumeResetCredit,
       resolveServerIdForSessionId: (sessionId) => sessionId === 's1' ? 'server-a' : null,
     });
 
@@ -3100,16 +3098,6 @@ describe('createActionExecutor (session control)', () => {
     const switchResult = await executor.execute(
       'session.usageLimit.checkNow' as any,
       { sessionId: 's1', provider: ' codex ', operation: 'switch_account_now', resumePromptMode: 'custom' },
-      { surface: 'cli' },
-    );
-    const consumeResult = await executor.execute(
-      'session.usageLimit.consumeResetCredit' as any,
-      {
-        sessionId: 's1',
-        provider: ' codex ',
-        issueFingerprint: ' usage-limit:codex:turn-1 ',
-        resumePromptMode: 'custom',
-      },
       { surface: 'cli' },
     );
 
@@ -3142,14 +3130,6 @@ describe('createActionExecutor (session control)', () => {
     expect(sessionUsageLimitSwitchAccountNow).toHaveBeenCalledWith({
       sessionId: 's1',
       agentId: 'codex',
-      resumePromptMode: 'custom',
-      serverId: 'server-a',
-    });
-    expect(consumeResult).toEqual({ ok: true, result: { ok: true, status: 'waiting' } });
-    expect(sessionUsageLimitConsumeResetCredit).toHaveBeenCalledWith({
-      sessionId: 's1',
-      agentId: 'codex',
-      issueFingerprint: 'usage-limit:codex:turn-1',
       resumePromptMode: 'custom',
       serverId: 'server-a',
     });

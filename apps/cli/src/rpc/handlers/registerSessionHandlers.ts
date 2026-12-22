@@ -322,6 +322,7 @@ export function registerSessionHandlers(
         revalidateExplicitUserRequest: opts?.revalidateExplicitUserRequest,
     });
     registerSessionControlHandlers(authorizedSessionRpcHandlerManager, {
+        sessionId: opts?.sessionId,
         getSessionMetadata: opts?.getSessionMetadata ?? null,
         isUsageLimitRecoveryEnabled: opts?.isUsageLimitRecoveryEnabled ?? null,
         checkRuntimeAuthUsageLimitRecovery: opts?.checkRuntimeAuthUsageLimitRecovery ?? null,

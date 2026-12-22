@@ -783,6 +783,7 @@ export class RpcHandlerManager {
                 || !isDeepStrictEqual(workspaceSyncSourceExecution.data.externalActionExecution.authorization, parsedInputAuthorization.data))) return false;
             return doesWorkspaceSyncSourceRootMatchRouting(parsedInputAuthorization.data, workspaceSyncSourceRouting.data);
         })();
+        const isStoppedResetCredit = targetMethod === RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT;
         const machineInputAuthorizationMatchesRequest = (() => {
             if (!parsedInputAuthorization?.success || !machineAdmission?.success || !this.authorizeRequest) return false;
             const binding = parsedInputAuthorization.data.binding;
@@ -794,7 +795,10 @@ export class RpcHandlerManager {
             return binding.machineId === this.scopePrefix && binding.machineId === this.localMachineId
                 && admission.machineId === binding.machineId && admission.installationId === binding.installationId
                 && admission.actorAccountId === binding.accountId && admission.custodianAccountId === binding.custodianAccountId
-                && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+                // The stopped reset receiver opens the exact signed Session after decoding.
+                && (isStoppedResetCredit
+                    ? source === 'authenticated_home_socket' && binding.target.kind === 'session'
+                    : binding.target.kind === 'machine' && binding.target.machineId === binding.machineId)
                 && request.method === `${this.scopePrefix}:${this.readUnprefixedMethod(request.method)}`
                 && (effectActionId === binding.actionId
                     || isReviewScmPreparationEffectV1(binding.actionId, targetMethod))

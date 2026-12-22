@@ -3,22 +3,31 @@ import {
     type SessionUsageLimitRecoveryOperationResultErrorStatusV1,
 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import type { SessionUsageLimitRecoveryActionKind } from './sessionUsageLimitRecoveryPresentation';
 
 export function formatUsageLimitRecoveryOperationError(result: Readonly<{
     error?: string;
     errorCode?: string;
     status?: SessionUsageLimitRecoveryOperationResultErrorStatusV1;
-}>): string {
+}>, action?: SessionUsageLimitRecoveryActionKind): string {
+    const normalized = result.status === undefined ? normalizeSessionUsageLimitRecoveryOperationResultV1({
+        ok: false,
+        errorCode: result.errorCode ?? result.error ?? 'session_usage_limit_recovery_control_failed',
+    }) : null;
+    const status = result.status ?? (normalized?.ok === false ? normalized.status : 'unsupported');
+    if (status === 'outcome_unknown' || action === 'consume_reset_credit') {
+        const actionFailure = resolveActionExecutionErrorMessage({
+            code: status === 'outcome_unknown' ? status : result.errorCode,
+        }, '', { closedCodesOnly: true });
+        if (actionFailure) return actionFailure;
+    }
     if (result.status !== undefined) {
         return t(`session.usageLimitRecovery.operationErrors.${result.status}`);
     }
 
-    const normalized = normalizeSessionUsageLimitRecoveryOperationResultV1({
-        ok: false,
-        errorCode: result.errorCode ?? result.error ?? 'session_usage_limit_recovery_control_failed',
-    });
-    return !normalized.ok && normalized.status !== 'unsupported'
-        ? t(`session.usageLimitRecovery.operationErrors.${normalized.status}`)
+    return status !== 'unsupported'
+        ? t(`session.usageLimitRecovery.operationErrors.${status}`)
         : t('errors.operationFailed');
 }

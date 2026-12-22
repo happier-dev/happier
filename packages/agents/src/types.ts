@@ -71,7 +71,8 @@ export type AgentSessionCapabilities = Readonly<{
     }>;
     usageLimitRecovery?: Readonly<{
         checkNow: AgentSessionCapabilitySupportLevel;
-        /** The probe can only use an admitted, running Session. */
+        consumeResetCredit?: AgentSessionCapabilitySupportLevel;
+        /** Recovery controls can only use an admitted, running Session. */
         activeOnly?: boolean;
     }>;
     usageReporting?: AgentSessionCapabilitySupportLevel;

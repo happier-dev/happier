@@ -9541,6 +9541,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
     },
     usageLimitRecovery: {
+        resetCreditWindowUnavailable: "Codex nie podał, kiedy limit zostanie zresetowany. Ta próba nie zużyła kredytu na reset.",
         operationErrors: { inactive: "Odzyskiwanie po limicie użycia nie jest już aktywne dla tej sesji. Sprawdź sesję i spróbuj ponownie.", exhausted: "Brak odpowiedniego konta do odzyskiwania. Sprawdź pulę kont lub poczekaj na zresetowanie limitu.", cancelled: "Odzyskiwanie po limicie użycia zostało anulowane. Możesz je uruchomić ponownie, gdy zechcesz.", rate_limited: "Dostawca nadal ogranicza liczbę żądań. Poczekaj na zresetowanie limitu i spróbuj ponownie.", unsupported: "Ta sesja nie obsługuje żądanej operacji odzyskiwania.", malformed_response: "Sesja zwróciła nieprawidłową odpowiedź odzyskiwania. Połącz się ponownie z jej maszyną i spróbuj jeszcze raz.", session_unreachable: "Nie udało się połączyć z maszyną sesji. Połącz się ponownie z maszyną i spróbuj jeszcze raz.", generation_apply_failed: "Nie udało się zastosować zmiany konta odzyskiwania w tej sesji. Sprawdź połączone konta i spróbuj ponownie.", group_conflict: "Pula kont lub żądanie odzyskiwania zmieniło się przed zakończeniem operacji. Odśwież sesję i spróbuj ponownie.", not_found: "Ta sesja nie jest już dostępna na wybranej maszynie." },
         overloadTitle: "Model przeciążony",
         overloadWaiting: "Oczekiwanie na ponowienie.",

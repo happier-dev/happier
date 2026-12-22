@@ -17,7 +17,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '../../../../connect/connectedServicePoolSelection.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../connect/connectedAccountDaemonRpcV1.js';
 import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socket.js';
-import { ACTION_IDS, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
+import { ACTION_IDS, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, isWorkspaceSyncRelationshipWriteActionId } from '../../../../actions/actionIds.js';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 
 async function importRpcPolicy() {
@@ -264,7 +264,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     // Captured from the public table before removing access overlays, including
     // duplicate rows and their order; independent of the rewritten declarations.
     // Includes later reviewed declarations: install Use, managed rollout/resize,
-    // Project definitions, legacy Sync Manage and private managed-service custody.
+    // Project definitions, legacy Sync Manage, private managed-service custody, and native reset credits.
     expect(MACHINE_RPC_ROUTE_POLICIES.map(({ method, sharedMachineAccess }) => [method, sharedMachineAccess]))
       .toEqual(beforeEffectiveAccess);
     expect(resolveMachineRpcRoutePolicy('unknown.method')).toMatchObject({
@@ -611,11 +611,26 @@ describe('MachineRpcRoutePolicyV1', () => {
     [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, 'session.usageLimit.waitResume.enable'],
     [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, 'session.usageLimit.waitResume.cancel'],
     [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, 'session.usageLimit.checkNow'],
-    [RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, 'session.usageLimit.consumeResetCredit'],
   ])('admits %s under a signed requester only as its own Usage Action', async (method, actionId) => {
     const { resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     expect(resolveMachineRpcExternalActionEffectV1(method)).toBe(actionId);
   });
+  it.each([RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT])(
+    'binds %s to the exact admitted native reset credit custodian', async method => {
+      const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+      const actionId = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit;
+      const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-reset-root', binding: {
+        accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', actionId,
+        requestId: 'original', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId: 'limited-session' },
+      } }).binding;
+      expect(resolve(method, binding, { machineId: 'machine', installationId: 'installation' })).toBe(actionId);
+      expect(resolve(method, binding, { machineId: 'machine', installationId: 'retired' })).toBeNull();
+      expect(resolve(method, { ...binding, accountId: 'guest' })).toBeNull();
+      expect(resolve(method, { ...binding, actionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow })).toBeNull();
+      expect(resolve(method)).toBeNull();
+    },
+  );
   it('binds committed-copy review to the public read without granting shared Machine access or removal', async () => {
     const { resolveMachineRpcRoutePolicy, resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT;
@@ -1530,6 +1545,7 @@ describe('MachineRpcRoutePolicyV1', () => {
       RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
       SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT,
     ]) {
+      expect(protocol.resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe('custodian_only');
       expect(protocol.resolveMachineRpcRoutePolicy(method)).toMatchObject({
         routeClass: 'server_required',
         serverRequiredReason: 'billing',

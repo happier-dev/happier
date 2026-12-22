@@ -9930,6 +9930,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
     },
     usageLimitRecovery: {
+        resetCreditWindowUnavailable: "Codex non ha indicato quando si azzera questo limite. Questo tentativo non ha utilizzato alcun credito di ripristino.",
         operationErrors: { inactive: "Il ripristino per limite di utilizzo non è più attivo per questa sessione. Controlla la sessione e riprova.", exhausted: "Nessun account idoneo è disponibile per il ripristino. Controlla il pool di account o attendi il reset di un limite.", cancelled: "Il ripristino per limite di utilizzo è stato annullato. Puoi riavviarlo quando vuoi.", rate_limited: "Il provider sta ancora limitando le richieste. Attendi il reset del limite e riprova.", unsupported: "Questa sessione non supporta l’operazione di ripristino richiesta.", malformed_response: "La sessione ha restituito una risposta di ripristino non valida. Riconnettiti alla sua macchina e riprova.", session_unreachable: "Impossibile raggiungere la macchina della sessione. Riconnettiti alla macchina e riprova.", generation_apply_failed: "Impossibile applicare a questa sessione il cambio di account per il ripristino. Controlla gli account collegati e riprova.", group_conflict: "Il pool di account o la richiesta di ripristino è cambiato prima del completamento dell’operazione. Aggiorna la sessione e riprova.", not_found: "Questa sessione non è più disponibile sulla macchina selezionata." },
         overloadTitle: "Modello sovraccarico",
         overloadWaiting: "In attesa di riprovare.",

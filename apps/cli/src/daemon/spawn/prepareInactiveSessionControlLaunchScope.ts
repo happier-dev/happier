@@ -17,6 +17,7 @@ import { PersistedProviderResumeBindingError, readPersistedProviderResumeState }
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { resolveNativeAgentSessionNativeHomeService } from '@/agent/runtime/nativeHomeFileService';
 import { bindAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { readAccountLaunchProfiles, readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { LaunchSecretReferenceOverlayError, createLaunchSecretReferenceOverlayProviderErrorV1,
@@ -261,10 +262,17 @@ export async function prepareInactiveSessionControlLaunchScope(
         ? { ...operation, memberIdentity: nativeIdentity.identity, daemonObservation: nativeIdentity.daemonObservation }
         : { ...operation, nativeIdentity: nativeIdentity.identity });
     }
+    const nativeHome: InactiveSessionControlLaunchScope['nativeHome'] = nativeIdentity?.kind === 'member' ? undefined : {
+      async readFiles(fileIds) {
+        const home = await resolveNativeAgentSessionNativeHomeService({ agent: { catalogEntry }, sourceEnvironment: environment });
+        return await home?.readFiles(fileIds) ?? {};
+      },
+    };
     resources.register(provider.attempt?.takeCleanupOnExit());
     const dispose = resources.transfer();
     return { environment, connectedAccounts, ...(exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId } : {}),
       ...(nativeOperation ? { nativeOperation } : {}),
+      ...(nativeHome ? { nativeHome } : {}),
       ...(agentCliLaunch ? { agentCliLaunch } : {}), providerBindingActive: provider.attempt !== null,
       ...(admission.connectedAccountsOwner ? { connectedAccountsOwner: admission.connectedAccountsOwner } : {}),
       assertCurrent,

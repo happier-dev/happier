@@ -9388,6 +9388,7 @@ export const zhHans: TranslationStructure = {
       },
     },
     usageLimitRecovery: {
+        resetCreditWindowUnavailable: "Codex 未报告此限制的重置时间。本次尝试未使用重置额度。",
         operationErrors: { inactive: "此会话的用量上限恢复已不再进行。请检查会话后重试。", exhausted: "没有可用于恢复的合格账户。请检查账户池，或等待额度重置。", cancelled: "用量上限恢复已取消。准备好后可以再次开始。", rate_limited: "提供方仍在限流。请等待额度重置后重试。", unsupported: "此会话不支持所请求的用量上限恢复操作。", malformed_response: "会话返回了无效的恢复响应。请重新连接到其机器后重试。", session_unreachable: "无法连接到此会话所在的机器。请重新连接到该机器后重试。", generation_apply_failed: "无法将恢复所需的账户切换应用到此会话。请检查其已连接账户后重试。", group_conflict: "操作完成前，账户池或恢复请求已发生变化。请刷新会话后重试。", not_found: "此会话在所选机器上已不可用。" },
         overloadTitle: "模型过载",
         overloadWaiting: "等待重试。",

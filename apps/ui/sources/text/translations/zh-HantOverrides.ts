@@ -8049,6 +8049,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
           inputPlaceholder: '輸入訊息...',
           usageLimitRecovery: {
+              resetCreditWindowUnavailable: "Codex 未回報此限制的重設時間。這次嘗試未使用重設額度。",
               operationErrors: { inactive: "此工作階段的用量上限復原已不再進行。請檢查工作階段後重試。", exhausted: "沒有可用於復原的合格帳號。請檢查帳號集區，或等待額度重設。", cancelled: "用量上限復原已取消。準備好後可以再次開始。", rate_limited: "供應商仍在限制請求速率。請等待額度重設後重試。", unsupported: "此工作階段不支援所要求的用量上限復原操作。", malformed_response: "工作階段傳回了無效的復原回應。請重新連線到其機器後重試。", session_unreachable: "無法連線到此工作階段所在的機器。請重新連線到該機器後重試。", generation_apply_failed: "無法將復原所需的帳號切換套用到此工作階段。請檢查其已連接帳號後重試。", group_conflict: "操作完成前，帳號集區或復原要求已變更。請重新整理工作階段後重試。", not_found: "此工作階段在所選機器上已無法使用。" },
               overloadTitle: "模型過載",
               overloadWaiting: "等待重試。",

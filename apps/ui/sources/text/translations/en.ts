@@ -10479,6 +10479,7 @@ const enSession = {
     },
   },
   usageLimitRecovery: {
+    resetCreditWindowUnavailable: "Codex did not report when this limit resets. This attempt didn't use a reset credit.",
     operationErrors: {
       inactive: 'Usage-limit recovery is no longer active for this session. Check the session and try again.',
       exhausted: 'No eligible account is available for recovery. Check the account pool or wait for a limit to reset.',
@@ -10490,7 +10491,7 @@ const enSession = {
       generation_apply_failed: 'The recovery account switch could not be applied to this session. Check its connected accounts and try again.',
       group_conflict: 'The account pool or recovery request changed before the operation completed. Refresh the session and try again.',
       not_found: 'This session is no longer available on the selected machine.',
-    } satisfies Record<SessionUsageLimitRecoveryOperationResultErrorStatusV1, string>,
+    } satisfies Record<Exclude<SessionUsageLimitRecoveryOperationResultErrorStatusV1, 'outcome_unknown'>, string>,
     overloadTitle: 'Model overloaded',
     overloadWaiting: 'Waiting to retry.',
     overloadDispatching: 'Retrying now.',

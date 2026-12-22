@@ -229,7 +229,7 @@ import { currentAccountStoredContentCompatibilityHeaders, currentAccountStoredCo
 import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublishersFromServer,
     type ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
-import { getAccountSessionSocketRoom, getMachineSocketRoom } from "@/app/api/socketRooms";
+import { getAccountSessionSocketRoom, getMachineInstallationSocketRoom, getMachineSocketRoom } from "@/app/api/socketRooms";
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -320,6 +320,7 @@ import { createAccountServerActionDeps } from '../../../../../../cli/src/api/acc
 import { fetchAccountProfile } from '../../../../../../cli/src/api/accountProfile';
 import { createSessionSubagentCustodyKeyV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '../../../../../../cli/src/daemon/externalActions/approvalExecutionAuthorization';
 import { resolveAvailableAccountSettings } from '../../../../../../cli/src/settings/accountSettings/resolveAvailableAccountSettings';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
@@ -21608,6 +21609,228 @@ describe("external Action execution authorization", () => {
                 expect(delivered.mock.calls[0]![1].callerInputAuthorization).toBeUndefined();
             });
         } finally { await network.close(); await app.close(); }
+    });
+
+    it('refuses to mint native reset credit for a Machine guest’s live or stopped Session and an Editor', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const accountId = fixture.account.id;
+        const guest = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const { id: machineId, installationId } = fixture.machine;
+        const source = { machineId, installationId: installationId! };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: accountId, machineId, principal: { kind: 'account', accountId: guest.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+        const [live, stopped, edited] = await Promise.all([
+            { accountId: guest.id, active: true }, { accountId: guest.id, active: false }, { accountId, active: true },
+        ].map(session => db.session.create({ data: { ...session, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } })));
+        for (const session of [live, stopped, edited]) {
+            await db.accessKey.create({ data: { accountId: session.accountId, machineId, sessionId: session.id, data: 'session-machine-key' } });
+        }
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: edited.id, accountId: guest.id,
+            accessLevel: 'edit', createdByAccountId: accountId } });
+        const token = await auth.createToken(guest.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const homeId = await getOrCreateServerIdentityId();
+        const fakeProvider = vi.fn<ExternalActionDaemonDispatcher>(async () => ({ kind: 'placement_error', code: 'target_unavailable' }));
+        const { app } = await createApp(fixture.team.id, false,
+            async request => request.sessionId === live.id || request.sessionId === edited.id ? machineId : null, fakeProvider);
+        const { consumeResetCredit } = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1;
+        try {
+            for (const session of [live, stopped, edited]) {
+                const requestId = crypto.randomUUID();
+                const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'native-reset-request',
+                    callerPermissionMode: 'default', caller: { kind: 'session', sessionId: live.id, starterDepth: 0, turnDepth: 0 } });
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: { kind: 'session', sessionId: session.id },
+                    input: { sessionId: session.id, issueFingerprint: 'usage-limit:codex:turn-1' } });
+                const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                    payload: { version: 1, accountId: guest.id, ...source, externalActionOrigin: { homeId, actionId: consumeResetCredit,
+                        requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+                const reply = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(consumeResetCredit),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope,
+                        installationProof, sessionActionOrigin: origin, sessionActionSource: source } });
+                expect(reply.statusCode).toBeGreaterThanOrEqual(400);
+                expect(reply.json(), reply.body).not.toHaveProperty('token');
+                if (session.accountId === guest.id) {
+                    expect(reply.json(), reply.body).toMatchObject({ failureCause: { errorCode: 'custodian_only' } });
+                } else {
+                    // A Session editor cannot mint an Agent root against another Account's Session.
+                    expect(reply.statusCode, reply.body).toBe(403);
+                    expect(reply.json()).toMatchObject({ error: 'credential_scope_denied' });
+                }
+            }
+            expect(fakeProvider).not.toHaveBeenCalled();
+        } finally { await app.close(); }
+    });
+
+    it.each(['active', 'stopped'] as const)('replays an approved native reset credit through Home (%s Session)', async delivery => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const accountId = fixture.account.id;
+        const { id: machineId, installationId } = fixture.machine;
+        if (!installationId) throw new Error('The native reset credit fixture requires an installed Machine');
+        const homeId = await getOrCreateServerIdentityId();
+        const serverId = 'native-reset-credit-home';
+        const token = await auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: null };
+        const fields = buildSessionMetadataEnvelopeCreateFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
+            accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: createTestMetadata({ machineId, path: '/repo' }), agentState: null,
+        });
+        const createSession = async (active: boolean) => {
+            const row = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', active,
+                metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+                ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
+            await db.accessKey.create({ data: { accountId, machineId, sessionId: row.id, data: 'session-machine-key' } });
+            return row;
+        };
+        const source = await createSession(true);
+        const session = delivery === 'active' ? source : await createSession(false);
+        // The test substitutes the on-disk installation and the origin process's private Session custody.
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId, createdAt: 1,
+            publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+            privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url'),
+        });
+        const { consumeResetCredit } = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1;
+        // Reset Credit on the agent surface is opt-in. The saved waiver still cannot skip person approval.
+        const actionPolicy = ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { [consumeResetCredit]: { enabled: true } }, approvalWaivedSurfaces: { [consumeResetCredit]: ['agent'] } });
+        await db.account.update({ where: { id: accountId }, data: {
+            settings: JSON.stringify({ t: 'plain', v: { actionsSettingsV1: actionPolicy } }), settingsVersion: 1,
+        } });
+        const target = { kind: 'session', sessionId: session.id } as const;
+        const input = { sessionId: session.id, issueFingerprint: 'usage-limit:codex:turn-1' };
+        const method = delivery === 'active'
+            ? `${session.id}:${SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT}`
+            : `${machineId}:${RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT}`;
+        const presence = createSessionPublisherPresence();
+        const delivered = vi.fn(async (_event: string, _packet: SocketRpcRequestPayload) => ({ ok: true, status: 'waiting', sessionId: session.id }));
+        const receiver = { id: 'native-reset-credit-publisher', data: { clientType: 'machine-scoped', machineId,
+            verifiedMachineInstallationId: installationId }, timeout: () => ({ emitWithAck: delivered }) };
+        qualifyCurrentAccountStoredContentSocket(receiver);
+        expect(await presence.registerPublisher({ socket: receiver, binding: { accountId, machineId, sessionId: source.id },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'registered' });
+        const io = createSocketRoomDiscoveryHarness(async room => room === receiver.id
+            || room === getAccountSessionSocketRoom(accountId, source.id) || room === getMachineSocketRoom(accountId, machineId)
+            || room === getMachineInstallationSocketRoom(accountId, machineId, installationId)
+            || room === `rpc:${accountId}:${method}` ? [receiver] : []);
+        const resolvePublisher = (request: Readonly<{ accountId: string; sessionId: string }>) =>
+            resolveCurrentSessionMachineFromServer({ io, presence, ...request });
+        const { app } = await createApp(fixture.team.id, false, resolvePublisher, undefined, false, routes => {
+            artifactsRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
+            startSocket(routes);
+            routes.resolveCurrentSessionMachine = resolvePublisher;
+        }, true);
+        const network = await createRequesterCurrentnessSocketHarness();
+        network.server.use((socket, next) => {
+            void auth.verifyTokenForRoute(socket.handshake.auth.token).then(verified => {
+                if (!verified || verified.userId !== accountId) return next(new Error('Unauthorized'));
+                socket.data = { clientType: 'user-scoped', userId: accountId, authTokenKind: verified.authTokenKind,
+                    authAuthority: verified.authority, authTokenAuthenticationEvidence: verified.authenticationEvidence };
+                qualifyCurrentAccountStoredContentSocket(socket);
+                next();
+            }).catch(next);
+        });
+        network.server.on('connection', socket => registerSocketRpcHandlers({ userId: accountId, socket, io, sessionPublisherPresence: presence }));
+        const daemonWork = new AbortController();
+        try {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                const { settings: { actionsSettingsV1: actionsSettings } } = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' });
+                const artifacts = createCliApprovalsArtifactStore({ credentials, serverId });
+                const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId, serverIdentityId: homeId });
+                const isApprovalExecutionOriginCurrent = createDaemonApprovalExecutionOriginCurrentness({
+                    accountId, machineId, serverId, resolveCurrentMachineExecutionOriginContext,
+                    resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+                    isAccountCurrent: async () => (await fetchAccountProfile({ token })).id === accountId,
+                    listAccountApiTokens: async () => ({ tokens: [] }), externalActionMachinePublicKey: fixture.keyPair.publicKey,
+                    verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+                        privateKey: fixture.keyPair.secretKey, installationId, serverHttpBaseUrl }),
+                    isSessionCallerCurrent: async ({ caller }) => caller.sessionId === source.id,
+                    resolveCurrentPermissionMode: async () => 'default',
+                    resolveCurrentSessionAgentSpawnPolicyV1: async (_origin, signal) =>
+                        (await resolveAvailableAccountSettings({ credentials, publication: 'invocation', signal }))?.sessionAgentSpawnPolicyV1 ?? null,
+                });
+                const executor: ReturnType<typeof createActionExecutor> = createActionExecutor({ ...createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain',
+                    ctx: null, serverId, serverIdentityId: homeId, serverHttpBaseUrl, runtimeActionMachineId: machineId,
+                    externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                    isUsageLimitRecoveryEnabled: async () => true,
+                }), ...artifacts, isApprovalExecutionOriginCurrent,
+                    prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                        machineId, serverId, serverBaseUrl: serverHttpBaseUrl, resolveCurrentMachineExecutionOriginContext,
+                        daemonWorkSignal: daemonWork.signal,
+                        prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({
+                            ...request, purpose: request.purpose ?? { kind: 'external_action' },
+                            machineId, serverId, serverHttpBaseUrl, ownCredentials: credentials, resolveCurrentMachineExecutionOriginContext,
+                            createExecutor: () => executor,
+                            resolveRequesterSessionBootstrap: async (sessionId, attribution) => sessionId === source.id
+                                && attribution.accountId === accountId && attribution.machineId === machineId
+                                && attribution.installationId === installationId && attribution.serverId === serverId
+                                ? { attribution, credentials, serverHttpBaseUrl, getBoundSessionId: () => source.id,
+                                    isCurrent: async () => !daemonWork.signal.aborted, release: async () => {} }
+                                : null,
+                        }),
+                    }),
+                });
+                const decisionContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId, serverIdentityId: homeId, runtimeAccountId: accountId } as const;
+                const requestCredit = async () => {
+                    const requestId = crypto.randomUUID();
+                    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'native-reset-turn',
+                        callerPermissionMode: 'default', caller: { kind: 'session', sessionId: source.id, starterDepth: 0, turnDepth: 0 } });
+                    const root = await prepareExternalActionRequesterAccountAuthorization({ actionId: consumeResetCredit, input, requestId,
+                        target, machineId, sourceMachineId: machineId, accountId, accountEncryptionMode: 'plain',
+                        tokenEpochHint: fixture.account.tokenEpoch, token,
+                        serverId, serverIdentityId: homeId, serverHttpBaseUrl, installationId, privateKey: fixture.keyPair.secretKey,
+                        sessionActionOrigin, isCurrent: async () => true });
+                    if (!root) throw new Error('Home did not mint the native reset credit root');
+                    const result = await executor.execute(consumeResetCredit, input, { surface: 'agent', authority: 'account_automation',
+                        actionsSettings,
+                        serverId, serverIdentityId: homeId, runtimeAccountId: accountId, defaultSessionId: session.id,
+                        actionCaller: sessionActionOrigin.caller, actionRequestId: requestId, callerPermissionMode: 'default',
+                        sessionInputSource: { sourceSessionId: source.id, sourceTurnId: sessionActionOrigin.sourceTurnId, via: 'action' },
+                        defaultSessionMachineId: machineId, externalActionTarget: target, externalActionExecutionAuthorization: root,
+                        signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ ...args,
+                            authorizationToken: args.authorization.token, privateKey: fixture.keyPair.secretKey }),
+                    });
+                    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    const requests = await artifacts.approvalsList({ serverId });
+                    for (const { artifactId } of requests.items) {
+                        const request = ApprovalRequestV2Schema.parse(await artifacts.approvalsGet({ artifactId, serverId }));
+                        if (request.executionOriginV1?.externalActionExecutionAuthorization?.binding.requestId === requestId) return { artifactId, root };
+                    }
+                    throw new Error('The saved approval did not retain the Home request identity');
+                };
+                const declined = await requestCredit();
+                expect(await executor.execute('approval.request.decide', { artifactId: declined.artifactId, decision: 'approve' }, {
+                    ...decisionContext, surface: 'agent', authority: 'account_automation',
+                    actionCaller: { kind: 'session', sessionId: source.id, starterDepth: 0, turnDepth: 0 },
+                })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+                expect(delivered).not.toHaveBeenCalled();
+                expect(await executor.execute('approval.request.decide', { artifactId: declined.artifactId, decision: 'reject' }, decisionContext))
+                    .toMatchObject({ ok: true, result: { status: 'rejected' } });
+                expect(delivered).not.toHaveBeenCalled();
+                const approved = await requestCredit();
+                expect(delivered).not.toHaveBeenCalled();
+                const approve = () => executor.execute('approval.request.decide', { artifactId: approved.artifactId, decision: 'approve' }, decisionContext);
+                const decision = await approve();
+                expect(decision).toMatchObject({ ok: true });
+                const recorded = ApprovalRequestV2Schema.parse(await artifacts.approvalsGet({ artifactId: approved.artifactId, serverId }));
+                const failure = recorded.execution?.ok === false
+                    ? { errorCode: recorded.execution.errorCode, phase: recorded.execution.failureCause?.phase,
+                        effectAttempted: recorded.execution.effectAttempted }
+                    : undefined;
+                expect(recorded.status, JSON.stringify(failure)).toBe('executed');
+                expect(await approve()).toMatchObject({ ok: true, result: { status: 'executed' } });
+                expect(delivered).toHaveBeenCalledOnce();
+                const packet = delivered.mock.calls[0]![1];
+                expect(packet.callerInputAuthorization?.binding).toMatchObject({ accountId, custodianAccountId: accountId,
+                    machineId, installationId, target, requestId: approved.root.binding.requestId });
+                expect(packet.callerInputAuthorization?.token === approved.root.token).toBe(true);
+                expect(packet.params).toMatchObject(input);
+            });
+        } finally { daemonWork.abort(); await network.close(); await app.close(); }
     });
 
     it.each([false, true])('mints installed usage recovery for an owned stopped Session and refuses foreign Sessions and Cancel (shared Machine: %s)', async sharedMachine => {

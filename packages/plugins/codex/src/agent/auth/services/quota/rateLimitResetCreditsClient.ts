@@ -68,7 +68,7 @@ function parseConsumeOutcome(value: unknown): CodexRateLimitResetCreditOutcome {
 }
 
 function buildProviderError(status: number): Error {
-  return new Error(`OpenAI reset-credit fetch failed (${status}): HTTP error`);
+  return Object.assign(new Error(`OpenAI reset-credit fetch failed (${status}): HTTP error`), { status });
 }
 
 function readJsonBody(response: Awaited<ReturnType<HttpService['request']>>): unknown {

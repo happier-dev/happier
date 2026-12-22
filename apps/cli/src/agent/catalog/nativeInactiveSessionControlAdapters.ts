@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 
+import { projectNativeUsageLimitRecoveryResult } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import {
   type AgentSessionControlContext,
   type AgentSessionGoalMutation,
@@ -122,17 +124,6 @@ function unavailableUsageResult(code: string) {
   });
 }
 
-function toHostUsageResult(result: AgentSessionUsageLimitRecoveryResult): unknown {
-  if (result.status !== 'unsupported' && result.status !== 'unavailable' && result.status !== 'rejected') {
-    return result;
-  }
-  return Object.freeze({
-    ok: false as const,
-    errorCode: result.diagnostic.code,
-    error: result.diagnostic.message ?? result.diagnostic.code,
-  });
-}
-
 function toReadinessProbeResult(
   result: AgentSessionUsageLimitRecoveryResult,
 ): SessionUsageLimitRecoveryReadinessProbeResult {
@@ -240,6 +231,7 @@ async function buildControlContext(params: Readonly<{
     isCurrent: params.lease.isCurrent,
   });
   const providerSessionId = readProviderSessionIdSessionState(currentMetadata).value;
+  const runtimeDescriptorV1 = readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(params.lease.agentId, currentMetadata);
   const baseContext = Object.freeze({
     plugin: Object.freeze({ id: params.lease.pluginId, version: params.lease.pluginVersion }),
     contribution: Object.freeze({
@@ -282,8 +274,10 @@ async function buildControlContext(params: Readonly<{
       ...(params.launchScope.nativeOperation ? { nativeLaunch: issueAgentNativeLaunchQualifierForHost(
         services.exec, undefined, undefined, params.launchScope.nativeOperation,
       ) } : {}),
+      ...(params.launchScope.nativeHome ? { nativeHome: params.launchScope.nativeHome } : {}),
       launchEnvironment: Object.freeze({ values: params.launchScope.environment, unset: [] }),
       ...(providerSessionId ? { providerSessionId } : {}),
+      ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
       connectedAccounts: params.launchScope.connectedAccounts,
     }),
   }) satisfies AgentSessionControlContext;
@@ -426,7 +420,8 @@ async function invokeNative<T>(params: Readonly<{
     resolved.resolution.context.signal.throwIfAborted();
     await resolved.resolution.assertCurrent();
     const result = await params.invoke(resolved.resolution);
-    return resolved.resolution.isCurrent()
+    // Admission used the current lease. Retirement cannot discard a settled credit effect.
+    return params.operation === 'usage.consumeResetCredit' || resolved.resolution.isCurrent()
       ? result
       : params.unavailable('inactive_agent_runtime_generation_retired');
   } catch {
@@ -690,7 +685,7 @@ export function createNativeInactiveUsageAdapter(params: Readonly<{
       adapterParams: input,
       operation: `usage.${operation}`,
       dependencies: params.dependencies,
-      invoke: async ({ factory, context }) => toHostUsageResult(
+      invoke: async ({ factory, context }) => projectNativeUsageLimitRecoveryResult(
         await factory.usageLimitRecovery!.execute(
           operation === 'checkNow'
             ? {

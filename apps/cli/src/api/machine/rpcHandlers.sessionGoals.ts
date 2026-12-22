@@ -4,6 +4,8 @@ import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { mergeUsageLimitRecoveryFieldIntoMetadata } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryFieldIntoMetadata';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 import { DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -32,6 +34,7 @@ import {
 import {
   buildUsageLimitRecoveryOperationError,
   normalizeUsageLimitRecoveryOperationResult,
+  reportResetLifecycleChange,
 } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import {
   routeSessionUsageLimitRecoveryCheckNow,
@@ -131,6 +134,7 @@ async function openSessionAsRequester(params: Readonly<{
   deps?: RegisterMachineSessionGoalRpcHandlersDeps;
   context?: RpcHandlerContext;
   sessionAccount?: RequesterSessionRuntimeContext;
+  expectedSessionAddress?: ActionSessionAddressV1;
 }>): Promise<
   | Readonly<{ ok: true; credentials: StoredCredentials; accountSettings: AccountSettings | null; isGuest: boolean;
       transport: Extract<ResolveSessionTransportContextResult, { ok: true }> }>
@@ -157,6 +161,7 @@ async function openSessionAsRequester(params: Readonly<{
     reason: 'session-control',
     credentials,
     idOrPrefix: params.sessionId,
+    ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
     ...(params.context ? { signal: params.context.signal } : {}),
   });
   phase('session_transport');
@@ -221,7 +226,9 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
       const credentials = owner.credentials;
       const owned = credentials && await runWithServerHttpBaseUrl(owner.home, () =>
         (params.deps?.resolveSessionTransportContext ?? resolveSessionTransportContext)({
-          reason: 'session-control', credentials, idOrPrefix: opened.transport.sessionId, exact: true, ...(signal ? { signal } : {}) }));
+          reason: 'session-control', credentials, idOrPrefix: opened.transport.sessionId, exact: true,
+          ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
+          ...(signal ? { signal } : {}) }));
       if (!owned || !owned.ok || readSessionAccessProjectionRoleV1(owned.rawSession) !== 'owner') {
         return params.access === 'read' ? await runInstalled(rawSession) : refuse(targetUnavailable().result);
       }
@@ -443,7 +450,24 @@ async function executeUsageLimitControl(params: Readonly<{
     }) };
   }
   const { sessionId } = parsed.data;
-  return await withOpenedSession({ sessionId, access: 'control', deps: params.deps, context: params.context,
+  const authorization = params.operation === 'consumeResetCredit'
+    ? params.context?.callerInputAuthorization ?? params.context?.localActionContext?.externalActionExecutionAuthorization
+    : undefined;
+  const binding = authorization?.binding;
+  if (binding && (binding.actionId !== SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
+    || binding.target.kind !== 'session' || binding.target.sessionId !== sessionId)) {
+    return { result: buildUsageLimitRecoveryOperationError({
+      errorCode: 'session_usage_limit_recovery_control_target_unavailable',
+      status: 'not_found',
+    }) };
+  }
+  // Home already admitted the Machine and installation. Open the approved Session
+  // exactly, including when custody needs to reopen it under the Session Account.
+  const expectedSessionAddress = binding?.target.kind === 'session'
+    ? { serverId: binding.serverIdentityId, sessionId: binding.target.sessionId } : undefined;
+  return await withOpenedSession({ sessionId: expectedSessionAddress?.sessionId ?? sessionId,
+    access: 'control', deps: params.deps, context: params.context,
+    ...(expectedSessionAddress ? { expectedSessionAddress } : {}),
     asSessionAccount: params.asSessionAccount }, async (opened, custody) => {
     const resolved = resolveLocalUsageLimitContext({
       operation: params.operation === 'checkNow' && 'operation' in parsed.data && parsed.data.operation === 'switch_account_now'
@@ -608,11 +632,16 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
     const { result, resolvedSessionId, isSessionAccount } = await executeUsageLimitControl({ operation, raw, deps: params.deps, context });
     const recovery = SessionUsageLimitRecoveryV1Schema.safeParse(result.metadata?.sessionUsageLimitRecoveryV1);
     if (resolvedSessionId && recovery.success && recovery.data.status === 'waiting') {
-      await params.deps?.scheduleInactiveSessionUsageLimitRecoveryCheck?.({
-        sessionId: resolvedSessionId,
-        recovery: recovery.data,
-        runCheckNow: () => probeInactiveUsageLimitRecovery(resolvedSessionId, recovery.data.resumePromptMode, isSessionAccount),
-      });
+      try {
+        await params.deps?.scheduleInactiveSessionUsageLimitRecoveryCheck?.({
+          sessionId: resolvedSessionId,
+          recovery: recovery.data,
+          runCheckNow: () => probeInactiveUsageLimitRecovery(resolvedSessionId, recovery.data.resumePromptMode, isSessionAccount),
+        });
+      } catch (error) {
+        if (operation !== 'consumeResetCredit') throw error;
+        return reportResetLifecycleChange(result, 'session_usage_limit_recovery_schedule_failed', error);
+      }
     }
     return result;
   };

@@ -459,6 +459,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (widgetRefusal) return widgetRefusal;
     const sessionInputLabel = getSessionInputFailureLabelKey({ code });
     if (sessionInputLabel) return t(sessionInputLabel);
+    if (code === 'codex_reset_credit_sign_in_required' || code === 'codex_reset_credit_native_login_required') {
+        return t('newSession.codexCloud.signInRequired');
+    }
+    if (code === 'codex_reset_credit_rejected') return t('errors.operationFailed');
+    if (code === 'codex_reset_credit_window_unavailable') return t('session.usageLimitRecovery.resetCreditWindowUnavailable');
     if (code === 'feature_policy_disabled') return t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: t('settingsFeatures.expVoiceAgent') });
     if (code === 'account_mode_mismatch' || code === 'recipient_mode_unsupported') return t('secrets.catalog.status.recipient_mode_unsupported');
     const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code) : null;

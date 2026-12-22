@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ACTION_IDS } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import type { AutomationDefinitionDetail } from '../automations/automationApiV3.js';
 import { USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
 import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
@@ -260,6 +261,51 @@ it('requires local confirmation before a person applies a usage-limit reset cred
     input: resetCreditInput,
     settings: EMPTY_SETTINGS,
   }), true);
+});
+
+it('keeps the person’s exact native reset credit confirmation when the App has a saved waiver', () => {
+  expectOwnUiReview(resolveActionApprovalRouting({
+    actionId: RESET_CREDIT_ACTION_ID,
+    spec: getActionSpec(RESET_CREDIT_ACTION_ID),
+    context: ownUiResetCreditContext,
+    input: resetCreditInput,
+    settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [RESET_CREDIT_ACTION_ID]: ['ui'] } }),
+  }), true);
+});
+
+it.each(['agent', 'mcp', 'plugin', 'cli'] as const)('requires a person to approve native reset credit when %s has a saved waiver', surface => {
+  const actionId = RESET_CREDIT_ACTION_ID;
+  const args = { actionId, spec: getActionSpec(actionId), input: resetCreditInput,
+    context: { surface, authority: surface === 'cli' ? 'present_user' : 'account_automation' } as const,
+    settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }) };
+  expect(resolveActionApprovalRouting(args)).toMatchObject({ required: true, deciderRequirement: 'person' });
+  expect(resolveActionApprovalRouting({ ...args, approvalReplay: true,
+    context: { ...args.context, bypassApprovals: true } }).required).toBe(false);
+});
+
+it('preserves credential Ask-first while requiring a person for a waived native reset credit', async () => {
+  const readActionId = 'session.work_state.get';
+  const surface = 'mcp';
+  let workStateReads = 0;
+  const executor = createActionExecutor({ sessionWorkStateGet: async () => { workStateReads++; return {}; } });
+  const settings = normalizeActionsSettingsV1({ v: 1,
+    approvalWaivedSurfaces: { [readActionId]: [surface], [RESET_CREDIT_ACTION_ID]: [surface] },
+  });
+  const context = { surface, authority: 'account_automation', actionsSettings: settings,
+    refuseOnApprovalRequired: true,
+    externalActionCredential: { accountId: 'owner', principalId: 'assistant', credentialId: 'key',
+      grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+        actionPolicy: { [readActionId]: { approvalRequiredSurfaces: [surface] } },
+      }),
+    },
+  } as const;
+  expect(await executor.execute(readActionId, resetCreditInput, context)).toMatchObject({
+    ok: false, errorCode: 'approval_required', effectAttempted: false,
+  });
+  expect(workStateReads).toBe(0);
+  expect(resolveActionApprovalRouting({ actionId: RESET_CREDIT_ACTION_ID,
+    spec: getActionSpec(RESET_CREDIT_ACTION_ID), context, input: resetCreditInput, settings,
+  })).toMatchObject({ required: true, deciderRequirement: 'person' });
 });
 
 it('spends no usage-limit reset credit when the person declines confirmation', async () => {

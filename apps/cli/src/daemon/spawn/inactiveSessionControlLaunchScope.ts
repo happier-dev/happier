@@ -10,6 +10,7 @@ import type { BoundAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/age
 export type InactiveSessionControlLaunchScope = Readonly<{
   environment: Readonly<Record<string, string>>;
   nativeOperation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
+  nativeHome?: AgentSessionControlContext['session']['nativeHome'];
   connectedAccounts: AgentSessionControlContext['session']['connectedAccounts'];
   exactPurposeBindingSubjectId?: string;
   agentCliLaunch?: BoundAgentCliLaunchSpec;

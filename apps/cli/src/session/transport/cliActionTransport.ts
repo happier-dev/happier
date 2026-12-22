@@ -24,7 +24,8 @@ import { readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSe
 import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcRequestOutcomeUnknown } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import type { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { readAuthenticatedServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
@@ -296,7 +297,10 @@ export function createCliSessionActionTransport(
       return readMachineActionRpcResult(await (authority?.externalAction ? withProjectHome(call) : call()));
     } catch (error) {
       signal?.throwIfAborted();
-      const errorCode = readRpcErrorCode(error) ?? 'session_rpc_failed';
+      const isResetCredit = methodSuffix === SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT;
+      const admissionCode = isResetCredit && isRpcError(error) ? error.failureCause?.errorCode : undefined;
+      const errorCode = admissionCode ?? (isResetCredit && isRpcRequestOutcomeUnknown(error)
+        ? 'outcome_unknown' : readRpcErrorCode(error) ?? 'session_rpc_failed');
       // The Session's own refusal keeps its typed cause, whether it was received or thrown.
       const failureCause: unknown = error instanceof Error ? Reflect.get(error, 'failureCause') : undefined;
       const effectAttempted: unknown = error instanceof Error ? Reflect.get(error, 'effectAttempted') : undefined;

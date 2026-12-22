@@ -130,7 +130,8 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
     signedSessionEffect: 'exact', signedOnlyActionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel },
   [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW]: { authority: 'submitAgentInput', startsAgentWork: true,
     signedSessionEffect: 'exact', signedOnlyActionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow },
-  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: { authority: 'submitAgentInput', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: { authority: 'sessionOwner', startsAgentWork: true,
+    signedSessionEffect: 'exact', signedOnlyActionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit },
   [SESSION_RPC_METHODS.SESSION_TERMINAL_COMPOSER_CLEAR]: 'submitAgentInput',
   // A raw terminal on the Agent (keystrokes reach its TUI, including its own prompts): the Session owner only.
   [SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_OPEN]: 'sessionOwner',

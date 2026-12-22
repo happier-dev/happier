@@ -579,6 +579,17 @@ account. The 0.3 request owner captures accepted auth after asynchronous
 request preparation; an in-turn auth change invalidates attribution until the next
 request rather than restoring a previous account's proof.
 
+In 0.3 development, the Machine custodian can approve a saved reset for the
+current usage-limit issue in an active or stopped Codex app-server Session using
+its native ChatGPT login. The plugin uses the Session's admitted native home and
+the existing Codex credit client. Retries reuse one redeem ID per native account
+and exhausted limit window. The plugin needs the absolute reset time of each
+exhausted window to identify the latest one. When one is missing, the plugin
+refuses before calling the credit provider. The redeem key rounds that time to
+the nearest five minutes. Recovery timing and display use the original time.
+If the provider receipt is lost, the spend outcome is unknown. A Connected
+Account reset goes through `connectedServices.quota.reset` and its quota coordinator.
+
 Standard account-switch continuations use neutral resume
 text; only continuations after a reset claim that limits are lifted. Custom
 resume text and disabled continuation retain their existing behavior.
@@ -1520,9 +1531,9 @@ application. A target with a changed or unknown revision follows the existing
 application owner; other Sessions sharing the same profile keep their applied state.
 
 Codex app-server authentication is process-local after token application. Its
-runtime records the account actually accepted at startup or hot application,
-and reset-credit requests use that accepted access material rather than the
-launch home's credential file. The daemon's existing runtime-auth refresh owner
+runtime records the account actually accepted at startup or hot application.
+Connected Account credit observations use that accepted access material. The
+daemon's existing runtime-auth refresh owner
 returns access material only for the exact settled credential revision after
 current-target and materialization checks; the plugin does not reread a previous
 account's launch home after a switch. This proof carries no refresh token. These
