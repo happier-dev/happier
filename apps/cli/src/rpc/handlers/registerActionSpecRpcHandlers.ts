@@ -139,19 +139,20 @@ export function unwrapActionResultForRpc(actionId: ActionId, result: ActionExecu
     if (result.ok) {
         return result.result;
     }
-    let details: unknown = projectSessionHandoffFailureDetails(actionId, result) ?? ((actionId === 'execution.run.start'
-        || (actionId === 'execution.run.ensure_or_start'
+    const runStartDetails = (actionId === 'execution.run.start'
+        || ((actionId === 'execution.run.ensure_or_start' || actionId === 'execution.run.action')
             && readObjectValue(result.details, 'executionRunStart') !== undefined))
         ? withExecutionRunStartFailureDetails(
             result.details,
             readExecutionRunStartRunCreation(result.details),
         )
-        : undefined);
+        : undefined;
+    let details: unknown = projectSessionHandoffFailureDetails(actionId, result) ?? runStartDetails;
     if (actionId === 'execution.run.action') {
         const runtimeIssueV1 = sanitizeSessionRuntimeIssueV1(readObjectValue(result.details, 'runtimeIssueV1'));
         const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(result);
         if (runtimeIssueV1 || uxDiagnostic) {
-            details = { ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...(uxDiagnostic ? { uxDiagnostic } : {}) };
+            details = { ...runStartDetails, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}), ...(uxDiagnostic ? { uxDiagnostic } : {}) };
         }
     }
     if (result.errorCode === 'unsupported_action') {

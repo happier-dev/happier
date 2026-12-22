@@ -67,12 +67,13 @@ it.each([
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: false, cliIngress: false },
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true },
+  { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, unavailableParentEngine: true },
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, foreignSessionOwner: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true, hosted: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false, hosted: true, agentIngress: true },
-])('admits a new Review round only with requester custody under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress, signed Session owner $sessionOwnerIngress, foreign owner $foreignSessionOwner)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress, sessionOwnerIngress, foreignSessionOwner }) => {
+])('admits a new Review round only with requester custody under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress, signed Session owner $sessionOwnerIngress, foreign owner $foreignSessionOwner, unavailable parent Engine $unavailableParentEngine)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress, sessionOwnerIngress, foreignSessionOwner, unavailableParentEngine }) => {
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-round-account-' });
   let reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle'>;
   const comments = createReviewRunCommentService({ cwd: repository.rootPath,
@@ -148,13 +149,22 @@ it.each([
       await fixture.bridge!.waitForTerminal(started.runId);
       await writeFile(join(repository.rootPath, repository.trackedPath), 'A fresh comparison for round two.\n');
       let currentRoles: ResolvedRolesSnapshotV1 = { [role.selection.roleId]: role.selection };
+      const backendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}` });
+      const liveStartContext = unavailableParentEngine ? createCliActionDeps({
+        token: fixture.credentials.token, credentials: fixture.credentials, sessionId: fixture.session.sessionId,
+        serverId: requester.serverId, serverHttpBaseUrl: fixture.serverHttpBaseUrl, mode: 'plain', ctx: null,
+        rawSession: { machineId: requester.machineId, path: repository.rootPath, workDepth: 0 },
+        getCurrentSessionBackendTarget: () => backendTarget,
+        getCurrentAppliedChildSelection: () => ({ status: 'unavailable' }),
+      }).resolveAgentStartContext : undefined;
       // Account Role content and Session metadata are storage snapshots.
       const sessionContext: Parameters<typeof createExecutionRunRpcActionDeps>[0]['context'] = {
         sessionId, cwd: repository.rootPath, serverId: requester.serverId, runtimeAccountId,
-        resolveAgentStartContext: async context => resolveCliAgentStartContextV1({ sessionId: fixture.session.sessionId,
-          machineId: requester.machineId, directory: repository.rootPath, metadata: {}, roles: currentRoles,
-          backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}` }),
-          callerPermissionMode: context.callerPermissionMode ?? 'read-only', starterDepth: 0, turnDepth: 0, settings: null }),
+        resolveAgentStartContext: async (context, options) => liveStartContext
+          ? await liveStartContext({ ...context, defaultSessionId: fixture.session.sessionId, callerPermissionMode: 'yolo' }, options)
+          : resolveCliAgentStartContextV1({ sessionId: fixture.session.sessionId,
+            machineId: requester.machineId, directory: repository.rootPath, metadata: {}, roles: currentRoles,
+            backendTarget, callerPermissionMode: context.callerPermissionMode ?? 'read-only', starterDepth: 0, turnDepth: 0, settings: null }),
       };
       const actions = createExecutionRunRpcActionDeps({ manager: fixture.bridge!, policy: resolveExecutionRunPolicy(),
         isExecutionRunsEnabled: () => true, context: sessionContext });
@@ -305,6 +315,14 @@ it.each([
         };
         const executeRound = () => ambientAccountId ? runWithScmAccountScope(ambientAccountId, startRound) : startRound();
         const roundResult = await executeRound();
+        if (unavailableParentEngine) {
+          expect(roundResult).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+            details: { executionRunStart: { runCreation: 'noRunCreated', refusal: { code: 'engine_unavailable', phase: 'agent_start_context' } } } });
+          expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toMatchObject([
+            { ordinal: 1, comparisonId: captured.comparison.id },
+          ]);
+          return;
+        }
         const next = ExecutionRunActionResponseSchema.safeParse(roundResult);
         expect(next.success, JSON.stringify(roundResult)).toBe(true);
         if (!next.success) throw next.error;
