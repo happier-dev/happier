@@ -25,6 +25,26 @@ async function importRpcPolicy() {
 }
 
 describe('MachineRpcRoutePolicyV1', () => {
+  it('lets an admitted MCP Test spend only its own native probe at the selected installation', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const target = { machineId: 'selected-machine', installationId: 'selected-installation' };
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'mcp-test-root', binding: {
+      accountId: 'requester', custodianAccountId: 'installer', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', ...target, actionId: 'mcp.servers.test',
+      requestId: 'approved-mcp-test', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: target.machineId },
+    } }).binding;
+    const method = RPC_METHODS.DAEMON_MCP_SERVERS_TEST;
+    expect(resolve(method, binding, target)).toBe(binding.actionId);
+    expect(resolve(method, binding)).toBe(binding.actionId);
+    expect(resolve(method, binding, { ...target, installationId: 'replacement' })).toBeNull();
+    expect(resolve(method, binding, { ...target, machineId: 'elsewhere' })).toBeNull();
+    expect(resolve(method, { ...binding, target: { kind: 'session', sessionId: 'other' } }, target)).toBeNull();
+    expect(resolve(method, { ...binding, actionId: 'mcp.servers.read' }, target)).toBeNull();
+    expect(resolve(method)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_MCP_SERVERS_DETECT, binding, target)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, binding, target)).toBeNull();
+  });
   it('retains the connected account Revoke root only on the owned control carrier', async () => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'revoke-root', binding: {

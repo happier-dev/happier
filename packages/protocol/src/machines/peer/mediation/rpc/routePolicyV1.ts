@@ -31,6 +31,7 @@ import { isApprovalDecisionReviewerBindingV1 } from '../../../../actions/externa
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isBotTemplateCopyOrUpdateActionIdV1 } from '../../../../bots/templates/botTemplateActionIdsV1.js';
 import { isProviderActionIdV1, resolveProviderActionRpcEffectV1 } from '../../../../providers/providerActionIdsV1.js';
 import { readRequesterProviderMachineActionRoleV1 } from '../../../../providers/providerActionOwnershipV1.js';
+import { MCP_SERVER_TEST_ACTION_ID_V1 } from '../../../../mcp/servers/serverActionIdsV1.js';
 import { PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '../../../../actions/specs/projectWorkersActionIdsV1.js';
 import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
 
@@ -1254,6 +1255,13 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     // Older signed grants may predate custodian-only admission. Match the retained owner identity.
     return binding?.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
       && binding.target.kind === 'session' && binding.accountId === binding.custodianAccountId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
+  }
+  if (method === RPC_METHODS.DAEMON_MCP_SERVERS_TEST) {
+    // The installed Test handler spends this Action's retained requester admission.
+    return binding?.actionId === MCP_SERVER_TEST_ACTION_ID_V1
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
       && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
       ? binding.actionId : null;
   }
