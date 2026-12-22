@@ -17,7 +17,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { createApiTokenEmbedSessionRecipientV1, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildEmbedParentGrantV1, EmbedConfigV1Schema, EmbedSessionKeyV1Schema, projectEmbedCredentialV1 } from '@happier-dev/protocol/embed';
 import { sealSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -28,16 +29,25 @@ import {
     SessionDataKeyEnvelopeBytesV1Schema,
     SessionDataKeyEnvelopeDuePageV1Schema,
 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
-import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { sealCurrentSessionAccountRecipientV1, sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
+import {
+    buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1,
+} from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { startSocket } from '@/app/api/socket';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { pruneAgedAccountChangesOnce } from '@/app/retention/rules/accountChangeRetentionRule';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { deleteSessionAccessGrantInTx, putSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGrantService';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
@@ -398,6 +408,90 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             const narrowed = await publish(current);
             expect(narrowed.statusCode).toBe(409);
             expect(narrowed.json()).toEqual({ error: 'recipient_changed' });
+
+            // A managed guest seals the owner's copy to the owner's public recipient at birth.
+            const managedKey = new Uint8Array(randomBytes(32));
+            keys.push(managedKey);
+            const guestKeys = tweetnacl.sign.keyPair();
+            const [guest, controller] = await Promise.all([guestKeys.publicKey, tweetnacl.sign.keyPair().publicKey].map(publicKey =>
+                db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}', installationId: randomUUID(),
+                    installationPublicKey: Buffer.from(publicKey) } })));
+            const resource = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: accountId,
+                enrolledMachineId: guest!.id, controllerMachineId: controller!.id, controllerInstallationId: controller!.installationId!,
+                admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId }, launch: {}, retention: {},
+                wakeOnAcceptedMessage: false, allocation: 'bound' } });
+            const kem = await loadXWingDraft11();
+            const ownerRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient;
+            if (!ownerRecipient) throw new Error('Expected the owner’s current recipient');
+            const ownerCopy = prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: ownerRecipient, dataKey: managedKey, kem, purpose: 'session', randomBytes });
+            const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { accountScopedWriteV2At: true } });
+            const birth = {
+                tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+                sharedMetadata: { ciphertext: await createSessionContentEncryption(managedKey).encryptRaw({ v: 1 }) },
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
+                    material: { type: 'contentRoot', contentRoot: rotatedRoot },
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }) }),
+                managedCreation: { homeId: serverIdentityId, managedId: resource.id,
+                    controller: { machineId: controller!.id, installationId: controller!.installationId! } },
+                dataEncryptionKey: ownerCopy.encryptedDataKey,
+                ownerRecipientContentPublicKeyFingerprint: ownerCopy.recipientContentPublicKeyFingerprint,
+            };
+            const born = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth, headers: { ...bearer(signed), ...contentHeaders,
+                [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: guest!.id, proof: signMachineInstallationProof({
+                    privateKey: guestKeys.secretKey, payload: buildManagedSessionBirthProofPayloadV1({ accountId, machineId: guest!.id,
+                        installationId: guest!.installationId!, body: birth }) }) }) } });
+            expect(born.statusCode, born.body).toBe(200);
+            const managed: string = born.json().session.id;
+
+            const personSecret = new Uint8Array(randomBytes(32));
+            keys.push(personSecret);
+            const person = await db.account.create({ data: { encryptionMode: 'e2ee',
+                ...createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(personSecret)) } });
+            await db.userRelationship.create({ data: { fromUserId: accountId, toUserId: person.id, status: 'friend' } });
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const access = { actorAccountId: accountId, sessionId: managed, subject: { kind: 'account', accountId: person.id }, authentication } as const;
+            expect(await inTx(tx => putSessionAccessGrantInTx(tx, { ...access, grant: { accessLevel: 'view', canApprovePermissions: false } })))
+                .toMatchObject({ ok: true, changed: true });
+            await enrollE2eeFixtureAccount(person.id, personSecret);
+            const personToken = await auth.createToken(person.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+
+            expect((await updateScope([managed])).statusCode).toBe(200);
+            const managedInput = { ...frameInput, sessionId: managed };
+            await expect(embed.embed.createCredential(managedInput)).rejects.toMatchObject({ code: 'session_key_pending' });
+            const managedDue = (await readDue()).items;
+            expect(managedDue).toEqual([
+                { sessionId: managed, recipient: expect.objectContaining({ kind: 'account', accountId: person.id }) },
+                { sessionId: managed, recipient },
+            ]);
+            const personDue = managedDue[0]?.recipient;
+            if (personDue?.kind !== 'account') throw new Error('Expected the waiting person');
+            const personCopy = await sealCurrentSessionAccountRecipientV1({ currentRecipient: personDue.currentRecipient,
+                accountId: person.id, homeId: serverIdentityId, sessionDataKey: managedKey, randomBytes });
+            if (personCopy.kind !== 'prepared') throw new Error('Expected a sealed key for the waiting person');
+            const deliver = (payload: object) => app.inject({ method: 'PATCH', url: `/v2/sessions/${managed}/data-key/envelopes`, headers: bearer(signed), payload });
+            const personDelivery = { delivery: { kind: 'account', directGrantId: personDue.directGrantId }, entries: [personCopy.entry] };
+            const embedCopy = await sealSessionEmbedRecipientEnvelopeV1({ ...pending, serverIdentityId, accountId, sessionId: managed, sessionDataKey: managedKey, randomBytes });
+            for (const payload of [personDelivery, { delivery: pending, encryptedDataKey: embedCopy.encryptedDataKey }]) {
+                const delivered = await deliver(payload);
+                expect(delivered.statusCode, delivered.body).toBe(200);
+                expect(delivered.json()).toEqual({ appliedCount: 1 });
+            }
+            expect(await readDue()).toEqual({ items: [], nextCursor: null });
+            const managedFrameKey = openEncryptedDataKeyEnvelopeV1({ recipientSecretKeyOrSeed: frame.secretKey,
+                envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(projectEmbedCredentialV1(await embed.embed.createCredential(managedInput)).sessionKey)) });
+            expect(managedFrameKey).toEqual(managedKey);
+            const readAsPerson = () => app.inject({ method: 'GET', url: '/v2/sessions/' + managed, headers: { ...bearer(personToken), ...contentHeaders } });
+            const personRow = await readAsPerson();
+            expect(personRow.statusCode, personRow.body).toBe(200);
+            expect(openEncryptedDataKeyEnvelopeV1({ purpose: 'session', kem,
+                envelope: decodeBase64(V2SessionByIdResponseSchema.parse(personRow.json()).session.dataEncryptionKey ?? ''),
+                recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(personSecret))) })).toEqual(managedKey);
+            expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, access))).toMatchObject({ ok: true, changed: true });
+            expect((await readAsPerson()).statusCode).toBe(404);
+            const late = await deliver(personDelivery);
+            expect(late.statusCode).toBe(409);
+            expect(late.json()).toEqual({ error: 'recipient_changed' });
+
             const pendingSessions = [unshared];
             for (let index = 1; index < 20; index += 1) {
                 pendingSessions.push(await createSession(signed, { suite: 'self', contentRoot: rotatedRoot }));

@@ -17,10 +17,9 @@ import { readAdmittedSessionBrowserPolicyInTx } from '@/app/session/access/sessi
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SESSION_DETAIL_EMBED_RECIPIENT_HEADER } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import { readSessionEmbedRecipientEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
+import { needsSessionEmbedRecipientEnvelope, readSessionEmbedRecipientEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_EMBED_KEY_PENDING_ERROR } from '@happier-dev/protocol/auth/accountApiTokens';
 import { auth } from '@/app/auth/auth';
@@ -1879,8 +1878,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 const detail = await readSessionDetail({ ...input, userId: request.userId }, tx);
                 if (detail.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') return detail;
                 const { dataEncryptionKey } = detail.body.session;
-                const format = dataEncryptionKey === null ? null : readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey);
-                if (format === null || format === ENCRYPTED_DATA_KEY_LEGACY_TAG) return detail;
+                if (dataEncryptionKey === null || !needsSessionEmbedRecipientEnvelope(decodeBase64(dataEncryptionKey))) return detail;
                 const envelope = await readSessionEmbedRecipientEnvelopeInTx(tx, {
                     sessionId: input.sessionId, embedTokenId: principal.credentialId,
                 });

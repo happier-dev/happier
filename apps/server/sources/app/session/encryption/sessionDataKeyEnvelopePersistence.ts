@@ -420,6 +420,12 @@ export async function readSessionDataKeyEnvelopeInTx(
     return stored ? new Uint8Array(stored.encryptedDataKey) : null;
 }
 
+/** An Embed key opens a legacy owner copy itself. Any other owner copy needs one sealed to that Embed. */
+export function needsSessionEmbedRecipientEnvelope(ownerEnvelope: Uint8Array): boolean {
+    const tag = readEncryptedDataKeyEnvelopeV1Tag(ownerEnvelope);
+    return tag !== null && tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG;
+}
+
 /** Exact Embed parent envelopes are stored separately from Account-recipient grants. */
 export async function readSessionEmbedRecipientEnvelopeInTx(
     tx: Tx,

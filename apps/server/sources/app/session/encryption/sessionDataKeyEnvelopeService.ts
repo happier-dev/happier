@@ -8,7 +8,6 @@ import {
     type SessionDataKeyEnvelopePageQueryV1, type SessionDataKeyEnvelopePageV1,
 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
@@ -17,7 +16,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
-    writeSessionEmbedRecipientEnvelopeInTx,
+    needsSessionEmbedRecipientEnvelope, writeSessionEmbedRecipientEnvelopeInTx,
     writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -492,7 +491,7 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
         const page = rows.slice(0, remaining);
         for (const row of page) {
             const bytes = row.dataKeyEnvelopes[0]?.encryptedDataKey;
-            if (!bytes || readEncryptedDataKeyEnvelopeV1Tag(toBytes(bytes)) !== ENCRYPTED_DATA_KEY_SELF_TAG) continue;
+            if (!bytes || !needsSessionEmbedRecipientEnvelope(toBytes(bytes))) continue;
             accessRows.set(row.id, row);
             candidates.push({ sessionId: row.id, embedTokenId, ...recipient });
         }
@@ -676,7 +675,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
         if (embed && embedDelivery) {
             const { embedTokenId, recipientPublicKey } = embed.delivery;
             if (authorization.ownerAccountId !== input.actorAccountId || authorization.metadataLayoutVersion !== 1
-                || readEncryptedDataKeyEnvelopeV1Tag(toBytes(callerEnvelope.encryptedDataKey)) !== ENCRYPTED_DATA_KEY_SELF_TAG) {
+                || !needsSessionEmbedRecipientEnvelope(toBytes(callerEnvelope.encryptedDataKey))) {
                 return { ok: false, error: 'recipient_changed' };
             }
             const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
