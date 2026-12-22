@@ -3611,6 +3611,18 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...(context?.localActionContext?.actionRequestId ?? context?.transportRequestId
                     ? { actionRequestId: context?.localActionContext?.actionRequestId ?? context?.transportRequestId } : {}),
             };
+            const reviewedContext: ActionExecutorContext = { ...approvalContext, surface: invocationSurface };
+            const nativeReview = request.data.presentUserIntent === 'confirmed' && resolvedAction
+                && (invocationSurface === 'ui' || invocationSurface === 'voice')
+                && (isPresentUserHostInvocation(reviewedContext)
+                    || isHomeAdmittedPresentUserHostInvocation(reviewedContext, 'action.invoke'))
+                ? resolvedAction : null;
+            // Keep the admitted UI press on its own mounted Action through the Machine RPC.
+            const admittedApprovalContext = nativeReview && invocationSurface === 'ui'
+                && invocation.kind === 'mountedPluginSurface' && mountedCaller.status === 'available'
+                && mountedCaller.caller.pluginId === nativeReview.pluginId
+                && mountedCaller.caller.occurrenceId === request.data.expectedContributorOccurrenceId
+                ? reviewedContext : approvalContext;
             const attempt = await traceStage('contributed.execute', () => executeContributedAction({
                 daemonHoldsApprovalWaiter: true,
                 runtimeRegistry: lease.registry,
@@ -3619,18 +3631,14 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...(readObservation || request.data.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
                 ...(request.data.input === undefined ? {} : { input: request.data.input }),
                 expectedContributorOccurrenceId: request.data.expectedContributorOccurrenceId,
-                approvalContext,
+                approvalContext: admittedApprovalContext,
                 // This internal press marker selects the child's UI policy only
                 // with verified person authority. Settled child consent still
                 // comes exclusively from the reviewed-child port below.
                 ...(relayedUiPress ? { presentUserIntent: 'confirmed' as const } : {}),
-                ...(request.data.presentUserIntent === 'confirmed' && resolvedAction
-                    && (invocationSurface === 'ui' || invocationSurface === 'voice')
-                    && (isPresentUserHostInvocation({ ...approvalContext, surface: invocationSurface })
-                        || isHomeAdmittedPresentUserHostInvocation({ ...approvalContext, surface: invocationSurface }, 'action.invoke'))
-                    ? { reviewedChild: createHostReviewedChildPortV1({
-                        actionId: 'action.invoke', context: approvalContext, reviewAdmitted: true,
-                        input: { action: { pluginId: resolvedAction.pluginId, localId: resolvedAction.definition.id },
+                ...(nativeReview ? { reviewedChild: createHostReviewedChildPortV1({
+                        actionId: 'action.invoke', context: admittedApprovalContext, reviewAdmitted: true,
+                        input: { action: { pluginId: nativeReview.pluginId, localId: nativeReview.definition.id },
                             ...(request.data.input === undefined ? {} : { input: request.data.input }),
                             expectedContributorOccurrenceId: request.data.expectedContributorOccurrenceId },
                     }) } : {}),

@@ -32,6 +32,11 @@ import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invoc
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { ActionSettlementV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
+import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 
 describe('mounted caller admission through the real contributed Action RPC', () => {
     it('consumes the admitted person context for a person-only mounted UI press', async () => {
@@ -71,6 +76,110 @@ describe('mounted caller admission through the real contributed Action RPC', () 
                 } },
             }, { signal: new AbortController().signal, callerAuthority: 'present_user' }))
                 .toEqual({ ok: true, result: { decision: 'accepted', effects: 1 } });
+        } finally { await fixture.dispose(); }
+    });
+
+    it('keeps a reviewed mounted reschedule and its Workflow trigger on the same slot', async () => {
+        const pluginId = 'acme.schedule';
+        const machineId = 'schedule-machine';
+        const localId = 'update';
+        const originalSlot = 1_798_000_000_000;
+        const proposedSlot = originalSlot + 60_000;
+        const automationId = 'automation_schedule';
+        const triggerId = 'trigger_schedule';
+        const manifest = createPluginManifestV2Fixture({ id: pluginId, contributes: {
+            ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'text', text: 'Schedule' } }],
+                views: [{ id: 'queue', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] },
+            actions: [{ id: localId, title: 'Update a scheduled post', scopes: ['global'], surfaces: ['ui', 'plugin'],
+                dangerLevel: 'externalSideEffect', placementBindings: [], confirmation: { title: 'Update this slot?' },
+                execution: { target: 'daemon' } }],
+        } });
+        const selection = normalizePluginManifestV2(manifest);
+        const sourceCustody = { kind: 'account_release' as const, pluginId, version: selection.version,
+            archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest, files: { 'daemon.mjs': 'export function activate(api) { api.actions.register("update", () => null); }' } }],
+            runtimeOptions: { resolveCurrentMachineId: () => machineId },
+        });
+        try {
+            const occurrenceId = fixture.registry.readPluginOccurrenceId(pluginId);
+            const definition = selection.contributes.actions?.find(action => action.id === localId);
+            if (!occurrenceId || !definition) throw new Error('Expected the mounted Schedule contribution');
+            let triggerSlot = originalSlot;
+            let postSlot = originalSlot;
+            let revision = 1;
+            const persistApproval = vi.fn(async () => ({ artifactId: 'schedule-review' }));
+            const executor = createActionExecutor({
+                readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+                    actions: { [WORKFLOW_TRIGGER_UPDATE_ACTION_ID]: { approvalRequiredSurfaces: ['plugin'] } } }),
+                approvalsCreate: persistApproval,
+                // The Automation write models its separate persistent storage. The
+                // mounted admission, child issuer and built-in Action policy stay real.
+                workflowAction: async request => {
+                    if (request.actionId !== WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+                        || request.input.automationId !== automationId || request.input.triggerId !== triggerId
+                        || request.input.expectedRevision !== revision || request.input.patch.trigger?.kind !== 'schedule'
+                        || request.input.patch.trigger.schedule.kind !== 'once') throw new Error('Expected the exact scheduled slot update');
+                    triggerSlot = request.input.patch.trigger.schedule.scheduledAt;
+                    revision += 1;
+                    return WorkflowTriggerWriteResultV1Schema.parse({
+                        set: { automationId, revision, enabled: true, health: 'available', triggers: [] },
+                        triggerId, triggerRevision: revision,
+                    });
+                },
+            });
+            const owners = createProductionPluginInvocationServiceOwners({
+                actionExecutor: executor,
+                invokeContributedAction: async () => { throw new Error('Expected only the built-in Workflow Action'); },
+            });
+            const targetActionInvocations = createTargetActionInvocationRegistry({
+                actions: [{ pluginId, pluginVersion: selection.version, localId, occurrenceId, sourceCustody, definition,
+                    async handler(input, context) {
+                        if (typeof input !== 'number') throw new Error('Expected the confirmed slot');
+                        const result = await context.services.actions.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
+                            automationId, triggerId, expectedRevision: revision, patch: { trigger: {
+                                kind: 'schedule', schedule: { kind: 'once', scheduledAt: input }, advanceRevision: true,
+                            } },
+                        });
+                        if ('status' in result && result.status === 'approval_request_created') return { status: result.status };
+                        postSlot = input;
+                        return { postSlot, triggerSlot, revision };
+                    },
+                }],
+                readMachineLocalDatabaseAgentLevel: async () => undefined,
+                resolveAuthorizationFacts: target => ({ generation: { targetGeneration: target.occurrenceId,
+                    desiredGeneration: target.occurrenceId, appliedGeneration: target.occurrenceId },
+                    resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+                createServices: owners.createServices,
+                resolveHostBinding: owners.resolveHostBinding,
+                readCurrentPluginOccurrenceId: fixture.registry.readPluginOccurrenceId,
+                resolveCurrentPluginMaterializationRef: id => fixture.registry.resolveCurrentPluginMaterializationRef?.(id) ?? null,
+            });
+            const handlers = new Map<string, RpcHandler>();
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => ({ ...fixture.registry, targetActionInvocations }),
+                resolveInstalledPackages: async () => [],
+                resolveAccountPluginExecutionSelection: async () => ({ kind: 'available', sourceCustody,
+                    manifest: selection, custodyId: 'schedule-release', release: null }),
+                resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: 'srv_schedule-home', machineId }),
+            });
+            const execute = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+            if (!execute) throw new Error('Expected mounted Action RPC');
+            const invoke = (callerAuthority: 'present_user' | 'account_automation', confirmed: boolean) => execute({
+                machineId, qualifiedActionId: `${pluginId}/${localId}`, expectedContributorOccurrenceId: occurrenceId,
+                executionSurface: 'ui', input: proposedSlot, ...(confirmed ? { presentUserIntent: 'confirmed' } : {}),
+                invocation: { kind: 'mountedPluginSurface', mountedBinding: {
+                    pluginId, contributionLocalId: 'queue', occurrenceId, sourceCustody,
+                } },
+            }, { signal: new AbortController().signal, callerAuthority,
+                localActionContext: { serverId: 'schedule-home', runtimeAccountId: 'schedule-owner' } });
+            expect(await invoke('present_user', false)).toMatchObject({ ok: false });
+            expect(await invoke('account_automation', true)).toMatchObject({ ok: false });
+            expect({ postSlot, triggerSlot, revision }).toEqual({ postSlot: originalSlot, triggerSlot: originalSlot, revision: 1 });
+            expect(await invoke('present_user', true)).toEqual({
+                ok: true, result: { postSlot: proposedSlot, triggerSlot: proposedSlot, revision: 2 },
+            });
+            expect(persistApproval).not.toHaveBeenCalled();
         } finally { await fixture.dispose(); }
     });
 
