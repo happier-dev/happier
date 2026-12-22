@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { repoRootDir } from '../paths.ts';
+import { buildAuthBootstrapStorageSnapshot } from '../uiE2e/buildAuthBootstrapStorageSnapshot.ts';
+import { waitForAuthenticatedRouteUi } from '../uiE2e/pageNavigation.ts';
+import { installAuthBootstrapStorageSnapshot } from '../uiE2e/readLegacyAuthSecretFromLocalStorage.ts';
 
 const stack = 'agent-qa-usage-insights';
 const readyPrefix = 'HSTACK_QA_BROWSER=';
@@ -130,4 +134,104 @@ export async function withManagedUsageBrowser(label, emit, run) {
         }
     }
     if (failure) throw failure;
+}
+
+/**
+ * Mount the live App for one disposable Account in either Account mode. Pass `prepareAccount`
+ * to `withLiveUsageAccount`: Plain Accounts take the App's own mode switch before their
+ * Machine enrolls. `cdpUrl` borrows a browser its owner closes, `workerBrowser`
+ * uses the admitted worker this spec runs on, and neither leases one.
+ */
+export async function openLiveUsageApp({ app, home, label, accountMode, emit, cdpUrl, workerBrowser = false, captureDir }) {
+    assert(accountMode === 'e2ee' || accountMode === 'plain');
+    const { chromium } = await import('@playwright/test');
+    const { convertLiveUsageAccountToPlain } = await import('./usageLivePlainAccount.mjs');
+    const managed = workerBrowser ? await openManagedUsageBrowser(label) : undefined;
+    const lease = cdpUrl || managed ? undefined : await startWorkerBrowser(label, app);
+    emit('worker_browser_ready', { target: lease?.endpoint.target ?? (managed ? 'this-worker' : 'borrowed') });
+    let browser = managed?.browser;
+    let context;
+    let snapshot;
+    const close = async () => {
+        const closed = await Promise.allSettled([context?.close().finally(() => browser?.close()), lease?.close(), managed?.stop()]);
+        if (closed.some(result => result.status === 'rejected')) throw new Error('worker_browser_retirement_failed');
+    };
+    try {
+        browser ??= await chromium.connectOverCDP(cdpUrl ?? lease.endpoint.cdpHttpUrl);
+        context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+    } catch (error) {
+        await stopAfterFailure(close);
+        throw error;
+    }
+
+    function appUrl(pathname, params = {}) {
+        const url = new URL(pathname, app);
+        url.search = new URLSearchParams({ server: home.origin, happier_hmr: '0', happier_storage_scope: label, ...params });
+        return url.href;
+    }
+    /** Open a route in a fresh signed page, or navigate `page` to it. `observe` runs before the load. */
+    async function openMounted(pathname, params, requiredTestIds, { page: mountedPage, observe } = {}) {
+        const page = mountedPage ?? await context.newPage();
+        if (!mountedPage) await installAuthBootstrapStorageSnapshot(page, snapshot);
+        observe?.(page);
+        const target = appUrl(pathname, params);
+        // The borrowed shared App follows origin; its Metro answers an error while it rebuilds.
+        let document;
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                document = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 120_000 });
+                if (document?.ok() || attempt === 4) break;
+            } catch (error) {
+                if (attempt === 4 || !/ERR_HTTP_RESPONSE_CODE_FAILURE|Timeout \d+ms exceeded/u.test(String(error?.message))) throw error;
+            }
+            emit('shared_app_document_retry', { attempt, status: document?.status() });
+            await new Promise(resolve => setTimeout(resolve, 15_000));
+        }
+        assert(document?.ok(), 'mounted_document_not_ok');
+        try {
+            await waitForAuthenticatedRouteUi({ page, expectedPathname: pathname, targetUrl: target, requiredTestIds, timeoutMs: 180_000 });
+        } catch (error) {
+            const shown = await page.locator('[data-testid]').evaluateAll(nodes =>
+                [...new Set(nodes.map(node => node.getAttribute('data-testid')))].slice(0, 40)).catch(() => []);
+            emit('mounted_route_unready', { expected: pathname, observed: new URL(page.url()).pathname, shown });
+            throw error;
+        }
+        return page;
+    }
+    async function prepareAccount({ auth, serverId, request }) {
+        const signIn = mode => buildAuthBootstrapStorageSnapshot({ auth, serverUrl: home.origin,
+            serverIdentityId: serverId, mode, storageScope: label });
+        snapshot = signIn('dataKey');
+        if (accountMode === 'e2ee') return;
+        const page = await openMounted('/settings/account/security', {}, ['settings-account-encryption-mode']);
+        await convertLiveUsageAccountToPlain({ page, home, request });
+        await page.close();
+        // A Plain Account has no data key; later pages sign in with the token alone.
+        snapshot = signIn('tokenOnly');
+        emit('mounted_plain_conversion_settled');
+    }
+    /** Light and dark at desktop and phone width, with reduced motion. */
+    async function capture(page, name) {
+        if (!captureDir) return;
+        await mkdir(captureDir, { recursive: true });
+        for (const colorScheme of ['light', 'dark']) for (const [width, height] of [[1440, 900], [390, 844]]) {
+            await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+            await page.setViewportSize({ width, height });
+            await page.waitForTimeout(1_000);
+            await page.screenshot({ path: join(captureDir, `${accountMode}-${name}-${width}-${colorScheme}.png`) });
+        }
+        await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+        await page.setViewportSize({ width: 1440, height: 900 });
+        emit('visual_checkpoint_captured', { name });
+    }
+    return { openMounted, prepareAccount, capture, close };
+}
+
+/** Answer the App's confirmation, whichever presentation this Action uses. */
+export async function approveInApp(page, decision = 'approve') {
+    const [review, modal] = decision === 'approve' ? ['approve', 'confirm'] : ['reject', 'cancel'];
+    const answer = page.getByTestId(`actions.confirmation-review.decision-${review}`)
+        .or(page.getByTestId(`web-modal-${modal}`)).filter({ visible: true }).first();
+    await answer.click({ timeout: 60_000 });
+    await answer.waitFor({ state: 'hidden', timeout: 60_000 });
 }

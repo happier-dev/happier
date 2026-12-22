@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -8,16 +8,16 @@ import { expect } from '@playwright/test';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
-    CLAUDE_CODE_E2E_OAUTH_SCOPE, CLAUDE_SUBSCRIPTION_SERVICE_ID, createQualifiedConnectedAccountGroup,
-    resolveQualifiedConnectedAccountServiceForLegacyServiceId, startConnectedServiceRecoveryTokenServer,
+    CLAUDE_SUBSCRIPTION_SERVICE_ID, createQualifiedConnectedAccountGroup,
+    resolveQualifiedConnectedAccountServiceForLegacyServiceId,
 } from '../../../src/testkit/connectedServicesRecovery.ts';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../../src/testkit/fakeClaude.ts';
 import { withLiveUsageAccount } from '../../../src/testkit/liveQa/usageLiveAccount.mjs';
 import { withManagedUsageBrowser } from '../../../src/testkit/liveQa/usageLiveBrowser.mjs';
-import { repoRootDir } from '../../../src/testkit/paths.ts';
 import {
-    startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload,
-} from '../../../src/testkit/providers/connectedAccountTlsRecordingProxy.ts';
+    connectClaudeQuotaAccounts, QUOTA_METER_ID, readFixtureCliCredentials, startClaudeQuotaVendor,
+} from '../../../src/testkit/liveQa/usageLiveQuotaVendor.mjs';
+import { repoRootDir } from '../../../src/testkit/paths.ts';
 import { waitFor } from '../../../src/testkit/timing.ts';
 import { buildAuthBootstrapStorageSnapshot } from '../../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot.ts';
 import { installAuthBootstrapStorageSnapshot } from '../../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage.ts';
@@ -34,84 +34,25 @@ assert.match(values['app-sha'] ?? '', /^[0-9a-f]{40}$/u, 'Supply the observed Ap
 const label = `usage-quota-notice-${randomUUID()}`;
 const ref = { service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(CLAUDE_SUBSCRIPTION_SERVICE_ID),
     accountId: 'usage-qa-work' };
-const meterId = 'five_hour';
-const localUsagePath = '/api/oauth/usage';
-const accessToken = 'usage-fixture-vendor-access';
-const refreshToken = 'usage-fixture-vendor-refresh';
-const providerIdentity = { accountId: randomUUID(), email: 'usage-qa-provider@example.invalid' };
-const organizationId = randomUUID();
+const meterId = QUOTA_METER_ID;
 const repo = repoRootDir();
 const source = path => import(pathToFileURL(join(repo, path)).href);
 const emit = (step, facts = {}) => console.log(JSON.stringify({ step, ...facts }));
 
 async function prepareVendor({ scratch, env }, retire) {
-    const { CLAUDE_OAUTH_PROFILE_URL, CLAUDE_OAUTH_TOKEN_URL } = await source('packages/protocol/src/providers/claude/oauthProfile.ts');
-    const vendorOrigin = new URL(CLAUDE_OAUTH_PROFILE_URL);
-    const vendorUsagePath = new URL('./usage', vendorOrigin).pathname;
-    const vendorToken = new URL(CLAUDE_OAUTH_TOKEN_URL);
-    const vendor = await createIsolatedFakeClaudeControlShim({ testDir: scratch, scenario: 'session-mcp-tool',
+    const claude = await createIsolatedFakeClaudeControlShim({ testDir: scratch, scenario: 'session-mcp-tool',
         captureEnvironmentKeys: [], logFullStdin: false });
-    const tokenBody = { access_token: accessToken, refresh_token: refreshToken, expires_in: 3600,
-        token_type: 'Bearer', scope: CLAUDE_CODE_E2E_OAUTH_SCOPE };
-    let reading;
-    const oauth = await startConnectedServiceRecoveryTokenServer({ respond({ path }) {
-        if (path === '/oauth/token') return { status: 200, body: tokenBody };
-        if (path === '/api/oauth/profile') return { status: 200, body: {
-            account: { uuid: providerIdentity.accountId, email_address: providerIdentity.email, has_claude_max: true },
-            organization: { uuid: organizationId, organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' },
-        } };
-        if (path === localUsagePath && reading) return { status: 200, body: {
-            [meterId]: { utilization: reading.pct, resets_at: new Date(reading.reset).toISOString() },
-        } };
-        return { status: 404, body: { error: 'unavailable_fixture_path' } };
-    } });
-    retire.push(() => oauth.stop());
-    const fingerprint = 'sha256:' + createHash('sha256').update(accessToken).digest('hex');
-    const proxy = await startConnectedAccountTlsRecordingProxy({ additionalDnsNames: [vendorOrigin.hostname, vendorToken.hostname],
-        async responseForRequest(request) {
-            const path = new URL(request.path, vendorOrigin).pathname;
-            if (request.method === 'POST' && path === vendorToken.pathname && request.connectTarget.startsWith(vendorToken.hostname + ':')) {
-                return { statusCode: 200, body: tokenBody };
-            }
-            if (request.method !== 'GET' || request.authorizationFingerprint !== fingerprint) {
-                return { statusCode: 403, body: { error: 'fixture_request_outside_read_scope' } };
-            }
-            const local = path === vendorOrigin.pathname ? '/api/oauth/profile' : path === vendorUsagePath ? localUsagePath : undefined;
-            if (!local) return { statusCode: 404, body: { error: 'unavailable_fixture_path' } };
-            const response = await fetch(new URL(local, oauth.tokenUrl));
-            return { statusCode: response.status, body: await response.json() };
-        },
-    });
-    retire.unshift(() => proxy.stop());
-    const preload = await writeConnectedAccountTlsProxyPreload(scratch, proxy, [vendorOrigin.hostname, vendorToken.hostname]);
-    Object.assign(env, {
-        NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${preload}`,
-        HAPPIER_CLAUDE_PATH: vendor.executablePath, HAPPIER_CLAUDE_CONFIG_DIR: vendor.configDir,
-        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL: oauth.tokenUrl,
-        HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL: new URL(localUsagePath, oauth.tokenUrl).href,
-        HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID: 'happier-e2e-claude-client',
-        ANTHROPIC_BASE_URL: 'http://127.0.0.1:1', ANTHROPIC_API_KEY: 'synthetic-only',
-    });
-    return { expose: (reset, pct) => { reading = { reset, pct }; },
-        countUsageReads: () => oauth.requests().filter(row => row.path === localUsagePath).length,
-        cliHomeDir: env.HAPPIER_HOME_DIR };
+    const vendor = await startClaudeQuotaVendor({ scratch, env, accountIds: ['usage-qa-work'] }, retire);
+    Object.assign(env, { HAPPIER_CLAUDE_PATH: claude.executablePath, HAPPIER_CLAUDE_CONFIG_DIR: claude.configDir,
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:1', ANTHROPIC_API_KEY: 'synthetic-only' });
+    const [{ ref }] = vendor.accounts;
+    return { vendor, expose: (reset, pct) => vendor.expose(ref.accountId, reset, pct),
+        countUsageReads: () => vendor.countUsageReads(ref.accountId), cliHomeDir: env.HAPPIER_HOME_DIR };
 }
 
 async function admitQuota({ act, accountId, serverId, machineId, scratch, prepared, ownedSessions }) {
-    // This standalone spec owns the CLI home used by the direct Account owners.
-    Object.assign(process.env, {
-        HAPPIER_HOME_DIR: prepared.cliHomeDir, HAPPIER_SERVER_URL: home.origin, HAPPIER_PUBLIC_SERVER_URL: home.origin,
-    });
-    // The test CLI launcher removes the active-server override. Resolve the saved profile from the same Home URL.
-    delete process.env.HAPPIER_ACTIVE_SERVER_ID;
-    const config = await source('apps/cli/src/configuration.ts');
-    config.reloadConfiguration();
-    assert.equal(config.configuration.happyHomeDir, prepared.cliHomeDir);
-    assert.equal(new URL(config.configuration.serverUrl).origin, home.origin);
-    const { readStoredCredentials } = await source('apps/cli/src/persistence.ts');
-    const credentials = await readStoredCredentials();
-    assert(credentials?.encryption, 'The fixture needs the signed CLI Account credential');
+    const credentials = await readFixtureCliCredentials({ home, cliHomeDir: prepared.cliHomeDir });
+    assert(credentials.encryption, 'The fixture needs the signed CLI Account credential');
     stage = 'initial_notice_read';
     const { buildQualifiedPluginContributionKey } = await source('packages/protocol/src/plugins/contributionIdentity.ts');
     const { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 } =
@@ -121,11 +62,6 @@ async function admitQuota({ act, accountId, serverId, machineId, scratch, prepar
         await source('packages/protocol/src/activity/usageNoticeArtifactV1.ts');
     const { runWithServerHttpBaseUrl } = await source('apps/cli/src/api/client/serverHttpBaseUrl.ts');
     const { createCredentialedAccountArtifactStore } = await source('apps/cli/src/api/artifacts/accountArtifactStore.ts');
-    const { sealConnectedAccountContentForWrite } = await source('apps/cli/src/daemon/connectedServices/accountScopedCryptoMaterial.ts');
-    const { resolveCliAccountContentStorageContext } = await source('apps/cli/src/api/client/accountKvJsonTransport.ts');
-    const { mutateQualifiedConnectedAccountCredentialV4 } = await source('apps/cli/src/api/client/qualifiedConnectedAccountApi.ts');
-    const { requireAccountSettingsMutationSuccess, updateAccountSettingsV2OnceAgainstLatest } =
-        await source('apps/cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry.ts');
 
     const serviceKey = buildQualifiedPluginContributionKey(ref.service);
     const store = createCredentialedAccountArtifactStore(credentials);
@@ -145,21 +81,8 @@ async function admitQuota({ act, accountId, serverId, machineId, scratch, prepar
     await act('settings.set', { anchor: 'agents.accountStatus', value: { serviceKey, value: true } }, true);
     assert.equal((await act('settings.get', { anchor: 'agents.accountStatus' })).value?.[serviceKey], true);
     stage = 'quota_credential';
-    await runWithServerHttpBaseUrl(home.origin, async () => {
-        requireAccountSettingsMutationSuccess(await updateAccountSettingsV2OnceAgainstLatest({ credentials, mutate: settings => ({
-            ...settings, usageQuotaNotificationsV1: { v: 1, pace: true }, claudeUnifiedTerminalEnabled: false,
-            claudeRemoteAgentSdkEnabled: true, experiments: true,
-            featureToggles: { ...settings.featureToggles, 'connectedServices.quotas': true },
-        }) }));
-        const scopes = CLAUDE_CODE_E2E_OAUTH_SCOPE;
-        const payload = { v: 1, values: { accessToken, refreshToken, scopes, tokenType: 'Bearer',
-            providerAccountId: providerIdentity.accountId, providerEmail: providerIdentity.email, expiresAtMs: String(Date.now() + 3_600_000) } };
-        const { mode: accountMode } = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: home.origin });
-        const content = await sealConnectedAccountContentForWrite({ credentials, accountMode, kind: 'credential', payload,
-            randomBytes, serverBaseUrl: home.origin });
-        await mutateQualifiedConnectedAccountCredentialV4({ token: credentials.token, mutation: { ref, authenticationModeId: 'oauth', content,
-            expectedCredentialRevision: null, metadata: { scopes: scopes.split(/\s+/u), providerIdentity } } });
-    });
+    await connectClaudeQuotaAccounts({ home, credentials, vendor: prepared.vendor,
+        settings: { usageQuotaNotificationsV1: { v: 1, pace: true } } });
 
     // The active pool produces the first observation. Home Refresh requires that record.
     stage = 'active_quota_pool';

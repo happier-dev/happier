@@ -570,6 +570,7 @@ export async function createQualifiedConnectedAccountGroup(params: Readonly<{
           group: groupRef,
           connectedAccountId,
           priority: (index + 1) * 10,
+          expectedGeneration: group.generation,
           expectedIncarnation: group.incarnation,
           expectedRuntimeStateRevision: group.runtimeStateRevision,
         }),

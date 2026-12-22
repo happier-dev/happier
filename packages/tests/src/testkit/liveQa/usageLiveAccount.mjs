@@ -228,7 +228,9 @@ export function unwrapLiveUsageSignedAction(result, id, emit) {
         const rawCause = result.error?.failureCause ?? payload?.failureCause;
         const failureCause = rawCause === undefined ? undefined : readActionFailureCauseV1(rawCause);
         if (typeof code === 'string' && /^[a-zA-Z0-9_.-]{1,65}$/u.test(code)) {
-            emit('signed_action_refused', { id, code, ...(failureCause && {
+            const reason = (result.error?.details ?? payload?.details)?.reason;
+            emit('signed_action_refused', { id, code, ...(typeof reason === 'string' && /^[a-z][a-z0-9_-]{1,64}$/u.test(reason) && { reason }),
+                ...(failureCause && {
                 phase: failureCause.phase, causeCode: failureCause.errorCode, httpStatus: failureCause.httpStatus,
             }) });
         }
@@ -273,8 +275,17 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
                 JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }) + '\n');
             assertLiveUsageCliSignIn(login, accountId, emit);
             emit('disposable_account_enrolled');
+            const startDaemon = () => startTestDaemon({ testDir: scratch, happyHomeDir: cliHomeDir, env, cliLaunchSpec, requireMachineControlReady: true });
+            /** Restart the same Machine. `change` may edit the retained daemon environment or its vendor input. */
+            const restartDaemon = async change => {
+                await daemon.stop();
+                await change?.({ scratch, env });
+                daemon = await startDaemon();
+                assert.equal((await cli('auth', 'status')).data?.machineId, machineId, 'Restart must keep the enrolled Machine');
+                emit('disposable_machine_restarted');
+            };
             try {
-                daemon = await startTestDaemon({ testDir: scratch, happyHomeDir: cliHomeDir, env, cliLaunchSpec, requireMachineControlReady: true });
+                daemon = await startDaemon();
             } catch (error) {
                 const message = error instanceof Error ? error.message : '';
                 const field = (name, pattern) => new RegExp(`(?:^| )${name}=(${pattern})(?: |$)`, 'u').exec(message)?.[1];
@@ -302,7 +313,7 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
                 }
                 return unwrapLiveUsageSignedAction(result, id, emit);
             };
-            return await run({ auth, accountId, serverId, machineId, scratch, prepared, cli, act: invoke, ownedSessions, request });
+            return await run({ auth, accountId, serverId, machineId, scratch, prepared, cli, act: invoke, ownedSessions, request, restartDaemon });
         } finally {
             await retire('sessions', async () => {
                 const outcomes = await Promise.allSettled([...ownedSessions].map(sessionId => invoke('session.stop', { sessionId }, true)));

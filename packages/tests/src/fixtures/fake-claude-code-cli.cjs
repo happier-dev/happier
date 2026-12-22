@@ -284,6 +284,8 @@ void runHookForwarder({
     session_id: sessionId,
     // Match the real Claude transcript location expected by the CLI handoff export path.
     transcript_path: transcriptPath,
+    // Claude names how the Session started; Happier accepts a resume only on this proof.
+    source: resumeSessionId ? 'resume' : 'startup',
   },
   logPath,
   invocationId,
