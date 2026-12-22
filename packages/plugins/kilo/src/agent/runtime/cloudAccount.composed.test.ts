@@ -6,10 +6,20 @@ import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { invokeConnectedAccountAuthenticationRuntime } from '../../../../../cli-common/src/connectedAccounts/authenticationRuntimeDispatcher.js';
 import { createPluginRegistrationScope } from '../../../../../plugin-sdk/src/registration/scope.js';
 import { derivePluginAccountContributionRegistrationRights } from '../../../../../protocol/src/plugins/contributions/catalog.js';
+import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '../../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 
 import { KILO_PLUGIN, PLUGIN_MANIFEST } from '../../manifest.js';
 
 describe('Kilo Cloud key through the portable Connected Services form', () => {
+  it('places Web sign-in on a Machine when the issuer blocks the browser preflight', () => {
+    const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(row => row.id === 'kilo-cloud');
+    const mode = declaration?.authentication.modes.find(candidate => candidate.id === 'token');
+    assert.ok(mode);
+
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true)).toBe('browser_unreachable');
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false)).toBeNull();
+  });
+
   it('stages only an eligible key and never saves the returned control token', async () => {
     const service = { pluginId: PLUGIN_MANIFEST.id, localId: 'kilo-cloud' };
     const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(row => row.id === service.localId);
