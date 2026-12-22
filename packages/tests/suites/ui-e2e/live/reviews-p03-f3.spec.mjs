@@ -11,7 +11,6 @@ await replayReviewJourney('P03-F3', async owner => {
   const { readReviewWorkflowStartActionResultV1 } = await fromRepo('packages/protocol/src/actions/specs/executionRunCompletion.ts');
   const { startSessionMcpAgent } = await fromRepo('packages/tests/src/testkit/sessionMcpAgent.ts');
   const named = await owner.createAccount('named-reviewer');
-  const outsider = await owner.createAccount('ungranted-reader');
   await createReviewTeam(owner, named);
   const reviewTurns = [];
   const selected = await enrollOpenCode(owner, ({ model, prompt }) => {
@@ -105,10 +104,11 @@ await replayReviewJourney('P03-F3', async owner => {
     assert.deepEqual(verdicts.filter(row => row.accountId === named.accountId && row.verdict === 'approve')
       .map(row => row.roundOrdinal).sort(), [1, 2]);
   }
-  await outsider.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
   await named.browser('the named person cold opens the same second round', async page => {
     await open(page, path);
     await expect(visible(page, 'review-detail:round:2')).toBeVisible();
     await expect(page.getByText('Second comparison needs validation', { exact: true }).last()).toBeVisible();
   });
+  const outsider = await owner.createAccount('ungranted-reader');
+  await outsider.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
 }, { setupAgent: setupOpenCode });
