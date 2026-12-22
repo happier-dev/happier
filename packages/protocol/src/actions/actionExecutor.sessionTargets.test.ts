@@ -145,9 +145,10 @@ function harness() {
       return { changed: false };
     },
     isApprovalExecutionOriginCurrent: async () => true,
-    approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
-      stored = ApprovalRequestV2Schema.parse(request);
-      return { artifactId: 'targets-approval' };
+    approvalsCreate: async ({ request, prepareNewRequest }: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]) => {
+      const artifactId = 'targets-approval';
+      stored = ApprovalRequestV2Schema.parse(await prepareNewRequest?.(artifactId) ?? request);
+      return { artifactId, request: stored };
     },
     approvalsGet: async () => stored,
     approvalsUpdate: async ({ request, expectedStatus }: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]) => {
