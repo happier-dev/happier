@@ -4,8 +4,8 @@ import type { ResolvedSettingsPageNode, SettingsPageIconFactory, SettingsPageSea
 
 /**
  * The one row projection of a settings-search result, shared by every surface that lists settings
- * results (the settings rail, the phone Settings page and Search / ⌘K), so a page or a setting reads
- * the same everywhere: its title and its authored description or location ("Appearance › Terminal").
+ * results (the Settings rail, the phone Settings page and Search / ⌘K). It carries both a setting's
+ * authored description and its location ("Appearance › Terminal").
  */
 export type SettingsSearchRow = Readonly<{
     kind: 'page' | 'setting';
@@ -14,7 +14,7 @@ export type SettingsSearchRow = Readonly<{
     title: string;
     /** Authored description, or the page/section path when it has none. */
     subtitle?: string;
-    /** Where it lives ("Appearance › Background"), for a surface that groups rows by it. */
+    /** Where it lives ("Appearance › Background"), for grouping and Search subtitles. */
     pathLabel?: string;
     /** The mark of the page it opens (its own, else the nearest page above it that has one). */
     icon?: SettingsPageIconFactory;

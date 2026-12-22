@@ -948,7 +948,7 @@ describe('useResolvedSettingsPageCatalog', () => {
                     const { pageRows, settingRows } = buildSettingsSearchRows(catalog.search(value), pages);
                     return [...pageRows, ...settingRows].map(row => ({
                         id: row.kind === 'setting' ? `setting:${row.id}` : row.id,
-                        route: row.route, title: row.title, subtitle: row.subtitle,
+                        route: row.route, title: row.title, subtitle: row.subtitle, pathLabel: row.pathLabel,
                     }));
                 },
                 transcript: { status: 'absent' }, files: { status: 'absent' }, commits: { status: 'absent' },
@@ -969,7 +969,11 @@ describe('useResolvedSettingsPageCatalog', () => {
 
             const density = (await section.resolve('appearance density', signal)).options
                 .find(option => option.id.endsWith(':appearance.density'));
-            expect(density?.subtitle).toBe(translations.settingsAppearance.itemDensityDescription);
+            const settingsDensityRow = buildSettingsSearchRows(catalog.search('appearance density'), pages)
+                .settingRows.find(row => row.id === 'appearance.density');
+            expect(settingsDensityRow?.subtitle).toBe(translations.settingsAppearance.itemDensityDescription);
+            expect(settingsDensityRow?.pathLabel).toContain(translations.settings.appearance);
+            expect(density?.subtitle).toBe(settingsDensityRow?.pathLabel);
         } finally {
             await hook.unmount();
             searchWordsState.overrides = {};

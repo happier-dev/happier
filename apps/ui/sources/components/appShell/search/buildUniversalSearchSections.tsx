@@ -116,6 +116,7 @@ export type UniversalSearchSettingsPageEntity = Readonly<{
     route: string;
     title: string;
     subtitle?: string;
+    pathLabel?: string;
 }>;
 
 /**
@@ -1018,7 +1019,7 @@ export function buildUniversalSearchBaseSections(
         : null;
 
     // The Settings catalog ranks and admits literal matches or title typos. Its shared row projection
-    // shows the authored description or page context; preserve that provider order.
+    // supplies a setting's location and a page's summary; preserve that provider order.
     // SelectionList owns dispatch for a changed query. Building descriptors as other sources
     // publish must not run the catalog's Fuse search again.
     const settingsSection: SelectionListSectionDescriptor | null = hasQuery
@@ -1037,18 +1038,21 @@ export function buildUniversalSearchBaseSections(
             resolve: async (seed, _signal, _onProgress, previous) => {
                 const previousById = new Map(previous?.map(option => [option.id, option]));
                 return {
-                    options: input.searchSettingsPages(seed.trim()).slice(0, rowLimit).map((page) => toOption({
-                        id: page.id,
-                        // Settings pages are host-local: the catalog is the scope.
-                        scopeKey: buildUniversalSearchScopeKey(['settings']),
-                        sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.settings,
-                        kind: 'settingsPage',
-                        title: page.title,
-                        ...(page.subtitle ? { subtitle: page.subtitle } : {}),
-                        target: { kind: 'settingsPage', route: page.route },
-                    }, 'sliders-horizontal', onCommit, undefined, undefined,
-                        previousById.get(buildUniversalSearchOptionId(UNIVERSAL_SEARCH_SOURCE_IDS.settings,
-                            buildUniversalSearchScopeKey(['settings']), page.id)))),
+                    options: input.searchSettingsPages(seed.trim()).slice(0, rowLimit).map((page) => {
+                        const subtitle = page.pathLabel ?? page.subtitle;
+                        return toOption({
+                            id: page.id,
+                            // Settings pages are host-local: the catalog is the scope.
+                            scopeKey: buildUniversalSearchScopeKey(['settings']),
+                            sourceId: UNIVERSAL_SEARCH_SOURCE_IDS.settings,
+                            kind: 'settingsPage',
+                            title: page.title,
+                            ...(subtitle ? { subtitle } : {}),
+                            target: { kind: 'settingsPage', route: page.route },
+                        }, 'sliders-horizontal', onCommit, undefined, undefined,
+                            previousById.get(buildUniversalSearchOptionId(UNIVERSAL_SEARCH_SOURCE_IDS.settings,
+                                buildUniversalSearchScopeKey(['settings']), page.id)));
+                    }),
                 };
             },
         }

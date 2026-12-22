@@ -650,7 +650,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const settingsPages = React.useMemo(() => indexSettingsSearchPages(settingsCatalog.tree), [settingsCatalog.tree]);
     const settingsById = React.useMemo(() => settingsPageNodesById(settingsCatalog.tree), [settingsCatalog.tree]);
     // One Settings group: the pages the query names, then individual settings, projected by the
-    // same row owner as the settings rail (title + "Page › Section").
+    // same row owner as the Settings rail.
     const searchSettingsPages = React.useCallback((value: string): UniversalSearchSettingsPageEntity[] => {
         const { pageRows, settingRows } = buildSettingsSearchRows(settingsCatalog.search(value), settingsPages);
         return [...pageRows, ...settingRows].map((row) => ({
@@ -658,6 +658,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             route: row.route,
             title: row.title,
             ...(row.subtitle ? { subtitle: row.subtitle } : {}),
+            ...(row.pathLabel ? { pathLabel: row.pathLabel } : {}),
         }));
     }, [settingsCatalog.search, settingsPages]);
 
