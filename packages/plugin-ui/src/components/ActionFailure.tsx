@@ -70,10 +70,14 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
   if (recovery) return recovery;
 
   const presentation = presented?.failure === failure && presented.host === host ? presented.presentation : null;
+  const inline = layout === 'line';
+  const details = presentation?.technicalDetails.map(({ key, label, value }) =>
+    inline && (key === 'code' || key === 'causePhase') ? value : `${label}: ${value}`,
+  ).join(inline ? ' · ' : '\n');
   // `denied` draws a refusal by policy (editing turned off) without the failed colour; the caller reads the typed code.
   return <ErrorState layout={layout} kind={kind} testID={testID}
     title={presentation?.reason ?? failure.message ?? failure.error ?? failure.errorCode}
     description={presentation?.nextStep ?? undefined}
-    details={presentation?.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') || failure.errorCode}
+    details={details || failure.errorCode}
     onRetry={onRetry} retryLabel={retryLabel} />;
 }

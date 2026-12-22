@@ -66,6 +66,70 @@ it.each(['none', 'auto'] as const)('keeps a stacked phone sheet, footer and safe
     }
 });
 
+it('keeps the last body action in reach when a phone sheet opens Action failure Details', async () => {
+    const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { Action, Button } = await import('@happier-dev/plugin-ui/components');
+    const { createHostApiStub, createSurfaceContext } =
+        await import('../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+    const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+    const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+    await preloadTranslations('de');
+    const previousLanguage = getPreferredLanguage();
+    const context = createSurfaceContext({ locale: 'de-DE' });
+    const baseHost = createHostApiStub(context);
+    const hostApi = createHostApiStub(context, {
+        version: () => ({ ...baseHost.version(), methods: ['presentActionFailure'] }),
+        presentActionFailure: async failure => presentActionExecutionFailure(failure),
+    });
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    function Body() {
+        return <View style={{ flexShrink: 0 }}>
+            {/* The signed Heartbeat draft's visible fields put its Alerts action at the end of a near-full body. */}
+            <View style={{ height: 440 }} />
+            <PluginUiProvider hostApi={hostApi} context={context}>
+                <Button testID="alert-destination" title="Ziel hinzufügen" onPress={() => {}} />
+            </PluginUiProvider>
+        </View>;
+    }
+    try {
+        setPreferredLanguageFromSettings('de');
+        await act(async () => root.render(<CustomModal visible onClose={() => {}} topPlacementDepth={1}
+            config={{ id: 'check', type: 'custom', component: Body, webPlacement: 'top', chrome: {
+                kind: 'card', title: 'Prüfung hinzufügen', testID: 'check-sheet', phonePresentation: 'sheet',
+                scrollHost: 'bounded', bodyScroll: 'auto', dimensions: FLOW_CARD_DIMENSIONS,
+                footer: <PluginUiProvider hostApi={hostApi} context={context}>
+                    <View testID="check-refusal">
+                        <Action.Failure execution={{ status: 'error', code: 'feature_unavailable', retryable: false,
+                            message: 'Plugin webhooks are off on this Home.', failureCause: {
+                                phase: 'heartbeat.endpoint.enroll', errorCode: 'feature_unavailable', errorClass: 'AxiosError', httpStatus: 404,
+                            } }} />
+                    </View>
+                    <Button testID="save-check" title="Prüfung hinzufügen" onPress={() => {}} />
+                </PluginUiProvider>,
+            } }} />));
+        const options = { viewport: { width: 390, height: 844 }, settle: (replay: () => Promise<void>) => act(replay) };
+        const closed = await measureWebLayout(document.body, options);
+        expect(closed.rect('alert-destination').receivesPointer, JSON.stringify({ action: closed.rect('alert-destination'), body: closed.rect('modal-card-body-scroll') })).toBe(true);
+        const refusal = document.querySelector<HTMLElement>('[data-testid="check-refusal"]')!;
+        const details = refusal.querySelector<HTMLElement>('[role="button"][aria-expanded="false"]')!;
+        await act(async () => details.click());
+        expect(refusal.textContent).toContain('heartbeat.endpoint.enroll');
+        expect(refusal.textContent).toContain('feature_unavailable');
+        expect(refusal.textContent).toContain('404');
+        const opened = await measureWebLayout(document.body, options);
+        const action = opened.rect('alert-destination');
+        expect(action.receivesPointer).toBe(true);
+        expect(action.bottom).toBeLessThanOrEqual(opened.rect('modal-card-body-scroll').bottom);
+        expect(opened.rect('save-check').receivesPointer).toBe(true);
+    } finally {
+        setPreferredLanguageFromSettings(previousLanguage);
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('reaches the last declared plan source through the real Compare plans sheet body', async () => {
     const host = document.createElement('div');
     document.body.append(host);
