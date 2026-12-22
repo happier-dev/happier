@@ -26,6 +26,7 @@ import { hasArtifactEnvelopeRepairCandidatesInTx } from "@/app/artifacts/artifac
 import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessService";
 import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
+import { listPendingMachineContentRootIdsInTx } from "@/app/machines/machineContentRootReadiness";
 import { hasTeamLabelEnvelopeRepairCandidatesInTx } from "@/app/teams/labelEnvelopes";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { resolveSupporterDisplay } from "@/app/account/profile/accountDisplayProfile";
@@ -294,7 +295,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 connectedAccountGroupsV4: EMPTY_CONNECTED_SERVICES_PROJECTION.connectedAccountGroupsV4,
             });
         }
-        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates, supporterRingVisible } = await inReadSnapshot(async tx => {
+        const { user, connectedServiceProjection, linkedProviders, linkedIdentityManagementV1, deploymentArrival, repairCandidates, pendingMachineContentRootIds, supporterRingVisible } = await inReadSnapshot(async tx => {
             // Load Account and AccountIdentity once in this snapshot so linked-provider
             // presentation and linked-identity management share the same rows.
             const user = await tx.account.findUniqueOrThrow({
@@ -344,6 +345,8 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 ? await readDeploymentArrivalInTx(tx, userId, readTeamOperationAuthenticationFromRequest(request)) : undefined;
             const repairCandidates = request.query.includeRepairCandidates === '1'
                 ? await readEnvelopeRepairCandidatesInTx(tx, userId) : undefined;
+            const pendingMachineContentRootIds = repairCandidates && user.encryptionMode === 'e2ee'
+                ? await listPendingMachineContentRootIdsInTx(tx, userId) : [];
             return {
                 user,
                 connectedServiceProjection,
@@ -351,6 +354,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
                 linkedIdentityManagementV1: currentManagement,
                 deploymentArrival,
                 repairCandidates,
+                pendingMachineContentRootIds,
                 supporterRingVisible: resolveSupporterDisplay(user, supporterEnabled),
             };
         });
@@ -370,6 +374,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
             connectedAccountGroupsV4: connectedServiceProjection.connectedAccountGroupsV4,
             ...(deploymentArrival === undefined ? {} : { deploymentArrival }),
             ...(repairCandidates === undefined ? {} : { repairCandidates }),
+            ...(pendingMachineContentRootIds.length === 0 ? {} : { pendingMachineContentRootIds }),
         });
     });
 }

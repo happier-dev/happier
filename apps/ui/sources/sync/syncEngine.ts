@@ -12273,6 +12273,12 @@ class Sync {
         fireAndForget(job, { tag: 'Sync.selectedAccountReseal' });
     }
 
+    /** One background entry for a live change and for requests that were waiting when the App opened. */
+    private startMachineContentRootDelivery(scope: Parameters<typeof import('@/sync/ops/account/deliverPendingMachineContentRoot')['deliverPendingMachineContentRoots']>[0]): void {
+        fireAndForget(import('@/sync/ops/account/deliverPendingMachineContentRoot')
+            .then(({ deliverPendingMachineContentRoots }) => deliverPendingMachineContentRoots(scope)), { tag: 'Sync.machineContentRootDelivery' });
+    }
+
     private fetchProfile = async () => {
         const credentials = this.credentials;
         const target = this.getAppliedTransportTarget();
@@ -12299,6 +12305,16 @@ class Sync {
                     if (profile.repairCandidates.sessionMetadataUpgrades === false) {
                         this.metadataUpgradeDiscovery.satisfyEmptyBootstrap();
                     }
+                }
+                const holder = apiSocket.getPreparedAccountCredentials({
+                    endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
+                }) ?? credentials;
+                if (profile.pendingMachineContentRootIds?.length && 'secret' in holder && holder.custody !== 'historical') {
+                    this.startMachineContentRootDelivery({
+                        credentials: holder, request: this.createAppliedTransportRequest(target), serverId: target.serverId,
+                        accountId: profile.id, generation, machineIds: profile.pendingMachineContentRootIds,
+                        isCurrent: shouldContinue,
+                    });
                 }
                 this.wakeSelectedAccountReseal(profile);
                 if (profileScope) {
@@ -15400,14 +15416,15 @@ class Sync {
                                     && 'contentRootUpgradePhase' in change.hint
                                     && change.hint.contentRootUpgradePhase === 'pending' ? [change.entityId] : []);
                                 if (pendingMachineIds.length > 0) {
-                                    fireAndForget(import('@/sync/ops/account/deliverPendingMachineContentRoot')
-                                        .then(({ deliverPendingMachineContentRoots }) => deliverPendingMachineContentRoots({
-                                            credentials, request, signal: opts.signal,
-                                            serverId: plannedServerId, accountId: sessionRecordChangeScope.accountId,
-                                            generation: transportTarget.generation,
-                                            machineIds: pendingMachineIds,
-                                            isCurrent: () => shouldContinue() && isAppliedTransportCurrent() && this.credentials === credentials,
-                                        })), { tag: 'Sync.machineContentRootDelivery' });
+                                    this.startMachineContentRootDelivery({
+                                        credentials, request, signal: opts.signal,
+                                        serverId: plannedServerId, accountId: sessionRecordChangeScope.accountId,
+                                        generation: transportTarget.generation,
+                                        machineIds: pendingMachineIds,
+                                        // The transport owns the live sign-in. A renewal swaps it in place, so this pass's
+                                        // `credentials` can already be the successor of `this.credentials`.
+                                        isCurrent: () => shouldContinue() && isAppliedTransportCurrent(),
+                                    });
                                 }
                             }
                             const repairProfile = this.bootstrapEnvelopeRepairProfile;
