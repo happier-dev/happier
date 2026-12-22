@@ -1050,7 +1050,7 @@ function useAccountLocalConnectionPolicy(input: Readonly<{
     const execution = projectPluginActionRejectionV1(error, t);
     if (execution.status === 'error'
       && (execution.code === 'plugin_collection_cancelled' || execution.code === 'channels_connection_update_cancelled')) {
-      return { ...execution, status: 'outcomeUnknown' };
+      return { status: 'outcomeUnknown', code: execution.code, message: execution.message };
     }
     return execution;
   }, [t]);
