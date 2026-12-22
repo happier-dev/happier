@@ -158,14 +158,14 @@ test('package harnesses isolate even a configuration import before worker setup'
         // Vitest installs config.env before loading setup-file dependencies.
         // Deliberately capture configuration before any worker setup/reload.
         Object.assign(process.env, ctx.config.env);
-        const { configuration } = await ctx.vite.ssrLoadModule(resolve(repoRoot, 'apps/cli/src/configuration.ts'));
+        const { configuration } = await ctx.import(resolve(repoRoot, 'apps/cli/src/configuration.ts'));
         assertTestHomePath(configuration.happyHomeDir);
         writeFileSync(join(configuration.happyHomeDir, 'fixture-write'), 'disposable fixture', { flag: 'wx' });
         assert.deepEqual(readdirSync(sentinel.root).filter(name => name !== '.happier-test-temp-owner'), [], config);
         assert.notEqual(configuration.happyHomeDir, sentinel.root, config);
         if (config === 'apps/cli/vitest.config.ts') {
           process.env.HAPPIER_TEST_HOME_ROOT = join(configuration.happyHomeDir, 'different-root');
-          await assert.rejects(ctx.vite.ssrLoadModule(resolve(repoRoot, 'apps/cli/src/vitestHomeGuard.ts')), /escaped its disposable/);
+          await assert.rejects(ctx.import(resolve(repoRoot, 'apps/cli/src/vitestHomeGuard.ts')), /escaped its disposable/);
         }
       } finally {
         await ctx.close();
