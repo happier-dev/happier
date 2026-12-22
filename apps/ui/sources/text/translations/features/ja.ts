@@ -3126,6 +3126,7 @@ const ja: Copy = {
     keepEncryptionKeyAction: '鍵を保持して続行',
     keepEncryptionKeyFailed: 'このデバイスを更新できませんでした。もう一度お試しください。',
     rotateRecoveryKey: "キーを置き換える",
+    rotateRecoveryKeyConsequence: "この端末を含むすべての端末からサインアウトします。マシンは再ペアリングが必要になり、API トークンは使えなくなります。",
     rotateRecoveryKeyFailed: "復旧キーを変更できませんでした。",
     rotateRecoveryKeyBackupInvalid: "現在の復旧キーの形式を確認して、もう一度お試しください。",
     rotateRecoveryKeyBackupStale: "現在サインインに使える復旧キーで、変更手順をやり直してください。",

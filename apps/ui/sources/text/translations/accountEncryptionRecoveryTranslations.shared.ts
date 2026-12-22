@@ -35,6 +35,7 @@ export const en = {
     keepEncryptionKeyAction: 'Keep keys and continue',
     keepEncryptionKeyFailed: 'Could not update this device. Try again.',
     rotateRecoveryKey: "Replace key",
+    rotateRecoveryKeyConsequence: "You’ll be signed out on every device, including this one. Your Machines need to be paired again, and your API tokens stop working.",
     rotateRecoveryKeyFailed: "Could not replace your recovery key.",
     rotateRecoveryKeyBackupInvalid: "Check the format of your current recovery key and try again.",
     rotateRecoveryKeyBackupStale: "Start again with the recovery key that currently signs you in.",

@@ -88,10 +88,12 @@ async function pressRotationReview(screen: Awaited<ReturnType<typeof renderSecur
     await screen.pressByTestIdAsync('settings-account-rotate-recovery-key');
     await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
     const review = modal.show.mock.calls[0]?.[0] as {
-        chrome: { testID: string };
+        chrome: { testID: string; subtitle?: string };
         props: { onAnswer(confirmed: boolean): void };
     };
     expect(review.chrome.testID).toBe('actions.confirmation-review.modal');
+    // The person reads what the replacement ends before they agree to it.
+    expect(review.chrome.subtitle).toBe('settingsAccount.rotateRecoveryKeyConsequence');
     await act(async () => review.props.onAnswer(confirmed));
 }
 

@@ -3168,6 +3168,7 @@ const ca: Copy = {
     keepEncryptionKeyAction: 'Conserva les claus i continua',
     keepEncryptionKeyFailed: 'No s\'ha pogut actualitzar aquest dispositiu. Torna-ho a provar.',
     rotateRecoveryKey: "Substitueix la clau",
+    rotateRecoveryKeyConsequence: "Es tancarà la teva sessió en tots els dispositius, inclòs aquest. Hauràs de tornar a vincular les teves màquines i els teus tokens d’API deixaran de funcionar.",
     rotateRecoveryKeyFailed: "No s’ha pogut canviar la clau de recuperació.",
     rotateRecoveryKeyBackupInvalid: "Comprova el format de la clau de recuperació actual i torna-ho a provar.",
     rotateRecoveryKeyBackupStale: "Reinicia el canvi amb la clau de recuperació amb què pots iniciar sessió ara.",

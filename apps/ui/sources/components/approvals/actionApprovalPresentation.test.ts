@@ -588,6 +588,15 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
 
+    it.each(['en', 'fr'] as const)('says what replacing the recovery key ends (%s)', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const spec = getActionSpec('account.recoveryKey.rotate');
+        const shown = presentActionApproval({ actionId: spec.id, kind: 'confirmation',
+            preview: { summary: buildApprovalPreviewSummary(spec, {}) } });
+        expect(shown.summary).toBe(t('settingsAccount.rotateRecoveryKeyConsequence'));
+    });
+
     it('omits a title-only fallback while retaining a distinct authored consequence', async () => {
         for (const language of ['en', 'fr'] as const) {
             await preloadTranslations(language);
