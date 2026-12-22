@@ -4,6 +4,7 @@ import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 import * as React from 'react';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { createDeploymentStatusItemFixture } from '@/dev/testkit/fixtures/deploymentStatusItemFixtures';
 import { WidgetFrameBodyOpenContext, type WidgetFrameBodyOpen } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -53,6 +54,17 @@ it('says how many apps answer well and names the first that is down before one t
   expect(text).toContain('2 of 4');
   expect(text).toContain('shown apps answering well');
   expect(text).toContain('Public API:');
+});
+
+it('keeps the fitted history column outside the Environment open target', async () => {
+  const { screen } = await render(false);
+  await reportCollectionLayout(screen, 'status.table');
+
+  const row = screen.findByTestId('status.environment.billing');
+  const historyId = 'status.environment.billing:column:history';
+  expect(screen.findByTestId(historyId)).not.toBeNull();
+  expect(row).not.toBeNull();
+  expect(row!.findAll((node) => node.props.testID === historyId)).toHaveLength(0);
 });
 
 it('states no figure over a list that is not complete', async () => {

@@ -95,7 +95,7 @@ export function DeploymentStatusWidgetView(props: Readonly<{
     glyph: item => <EnvironmentHealthDot item={item} colors={theme.colors} />,
     title: item => item.projectSourceName ?? item.title,
     byline: item => [item.projectSourceName ? item.title : null, environmentHealthWords(item)].filter(Boolean).join(' · '),
-    fields: [{ key: 'history', title: t('projects.deployments.monitoring.uptime'), minWidth: 196, priority: 1, listColumn: true,
+    fields: [{ key: 'history', title: t('projects.deployments.monitoring.uptime'), minWidth: 196, priority: 1, listColumn: true, control: true,
       render: item => <EnvironmentCheckHistory item={item} lifetime={lifetime} /> }],
     testID: item => `${props.testID}.environment.${item.environment.id}`,
     accessibilityLabel: item => [item.projectSourceName, item.title].filter(Boolean).join(' · '),
