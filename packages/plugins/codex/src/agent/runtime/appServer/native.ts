@@ -1260,10 +1260,12 @@ export async function openCodexNativeAppServerSession(
     runtimeDescriptorV1,
     runtimeCapabilities: {
       ...sessionRuntime.runtimeCapabilities,
-      ...(sessionCapabilities?.usageLimitRecovery ? { sessionCapabilities: { ...sessionCapabilities,
-        // This Session's own mode decides whether a declared reset credit can be spent here.
-        usageLimitRecovery: { ...sessionCapabilities.usageLimitRecovery,
-          consumeResetCredit: supportsCodexNativeResetCreditRuntime(runtimeDescriptorV1) ? 'supported' as const : 'unsupported' as const } } } : {}),
+      ...(sessionCapabilities?.usageLimitRecovery && supportsCodexNativeResetCreditRuntime(runtimeDescriptorV1) ? {
+        sessionCapabilities: {
+          ...sessionCapabilities,
+          usageLimitRecovery: { ...sessionCapabilities.usageLimitRecovery, consumeResetCredit: 'supported' },
+        },
+      } : {}),
       localControl: sharedAppServer
         ? {
             supported: true,

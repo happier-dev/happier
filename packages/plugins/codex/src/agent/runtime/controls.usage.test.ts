@@ -255,6 +255,9 @@ describe('Codex Session usage checks', () => {
     const recordSnapshot = vi.fn<AgentAccountUsageService['recordSnapshot']>(async () => ({ status: 'recorded' }));
     await withCodexNativeAttachFixture(async fixture => {
       const session = await fixture.openConfiguredSession();
+      expect(session.runtimeCapabilities?.sessionCapabilities?.usageLimitRecovery).toMatchObject({
+        checkNow: 'supported', consumeResetCredit: 'supported',
+      });
       const context = {
         signal: new AbortController().signal, services: { http },
         session: { id: 'actual-happier-session', cwd: fixture.directory, activity: 'active', connectedAccounts: [], nativeHome },
