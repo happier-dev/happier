@@ -1,18 +1,26 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
 import { renderScreen } from '@/dev/testkit';
-import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { parseToken } from '@/utils/auth/parseToken';
+import { completeEmailPasswordAuthentication } from '@/components/account/auth/emailPassword/completeEmailPasswordAuthentication';
 import { AuthProvider, getCurrentAuth } from './AuthContext';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 installTokenStorageWebPlatformMocks();
+installTokenStorageTestIsolation('auth_context_plain_sign_in');
 const boundary = { request: vi.fn() };
 const nativeBoundary = vi.hoisted(() => ({ protectedOrigin: '' }));
 const listenerOrigin = 'http://127.0.0.1:49172';
@@ -45,14 +53,14 @@ afterEach(async () => { await screen?.unmount(); screen = undefined; resetRuntim
 
 const key = 'A'.repeat(43);
 
-/** A Home that reports `mode`, and a device that already holds `storedToken`'s Account keys as active. */
-async function arrange(mode: 'plain' | 'e2ee', storedToken?: string) {
+/** A Home that reports `mode`, with active Account keys on the device unless it starts signed out. */
+async function arrange(mode: 'plain' | 'e2ee', options: Readonly<{ storedToken?: string; signedOut?: boolean }> = {}) {
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
     const identity = fixture.home.homeServerIdentityId;
     const target = { serverUrl: home.serverUrl, serverId: identity };
-    const previous = { token: storedToken ?? fixture.token, secret: key };
-    await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: identity }, previous);
+    const previous = options.signedOut ? null : { token: options.storedToken ?? fixture.token, secret: key };
+    if (previous) await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: identity }, previous);
     const features = createRootLayoutFeaturesResponse({ capabilities: { auth: { keyChallenge: { v2: true } },
         serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: home.serverUrl } } });
     boundary.request.mockImplementation(async (_endpoint: string, path: string) => {
@@ -83,22 +91,66 @@ it('keeps the keys active when the Home reports the Account as E2EE', async () =
     expect(await stored()).toEqual({ token: fixture.token, secret: key });
 });
 
-it('retains the active keys as history after explicit sign-in on a certificate-protected Plain Home', async () => {
-    const { fixture, target, stored } = await arrange('plain');
-    nativeBoundary.protectedOrigin = target.serverUrl;
+it('retains active keys as history when a certificate-protected Plain password sign-in completes', async () => {
+    const { fixture, target, stored } = await arrange('plain', { signedOut: true });
+    expect(await stored()).toBeNull();
+    const home = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: target.serverId });
+    if (!home) throw new Error('Expected the saved Home authentication target');
+    nativeBoundary.protectedOrigin = home.endpointUrl;
+    const email = 'person@example.test';
+    const password = 'a valid test password';
+    const newToken = createAccountTokenForTests(parseToken(fixture.token), { currentAccount: true, signInId: 'password-sign-in' });
     const ordinaryHome = boundary.request.getMockImplementation()!;
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
-        if (path === '/v1/account/encryption') {
+        if (path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1 || path === NATIVE_AUTH_EMAIL_LOGIN_PATH_V1 || path === '/v1/account/encryption') {
             const headers = new Headers(init?.headers);
             if (endpoint !== listenerOrigin || headers.get('x-happier-home-client-certificate-admission') !== 'plain-sign-in-admission') {
                 return new Response(null, { status: 400 });
+            }
+            if (path === NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1) {
+                expect(init?.method).toBe('POST');
+                expect(JSON.parse(String(init?.body))).toEqual({ v: 1, email });
+                return Response.json({ v: 1, kind: 'plain_password' });
+            }
+            if (path === NATIVE_AUTH_EMAIL_LOGIN_PATH_V1) {
+                expect(init?.method).toBe('POST');
+                expect(JSON.parse(String(init?.body))).toEqual({ v: 1, email, password });
+                // A concurrent recovery can restore active keys while the admitted password POST is in flight.
+                expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, {
+                    token: fixture.token, secret: key,
+                })).toBe(true);
+                return Response.json({ token: newToken });
+            }
+            if (headers.get('authorization') !== `Bearer ${newToken}`) {
+                return new Response(null, { status: 401 });
             }
         }
         return ordinaryHome(endpoint, path, init);
     });
 
-    await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: fixture.token }, { target, signInMethodId: 'email_password' }); });
-    expect(await stored()).toMatchObject({ token: fixture.token, secret: key, custody: 'historical' });
+    const acquired = await acquireAccountServiceAuthTransport({
+        serverIdentityId: home.serverIdentityId,
+        canonicalServerUrl: home.canonicalServerUrl,
+        certificateScope: 'home',
+    }, { runtimeOrigin: home.endpointUrl });
+    try {
+        await act(async () => {
+            const credentials = await loginEmailPassword({
+                target: { ...home, ...acquired.transport, runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined },
+                email,
+                password,
+            });
+            await expect(completeEmailPasswordAuthentication({
+                outcome: { credentials },
+                target: { serverUrl: home.canonicalServerUrl, serverId: home.serverId },
+                loginWithCredentials: getCurrentAuth()!.loginWithCredentials,
+                onCompleted: () => {},
+            })).resolves.toBe('completed');
+        });
+        expect(await stored()).toEqual({ token: newToken, secret: key, custody: 'historical' });
+    } finally {
+        await acquired.close();
+    }
 });
 
 it('never demotes on an implicit refresh, which reads nothing from the Home', async () => {
@@ -109,7 +161,7 @@ it('never demotes on an implicit refresh, which reads nothing from the Home', as
 });
 
 it('does not demote another Account\'s keys', async () => {
-    const { fixture, target, stored, modeReads } = await arrange('plain', otherAccountToken);
+    const { fixture, target, stored, modeReads } = await arrange('plain', { storedToken: otherAccountToken });
     await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: fixture.token }, { target, signInMethodId: 'email_password' }); });
     expect(await stored()).toEqual({ token: fixture.token });
     expect(modeReads()).toBe(0);
