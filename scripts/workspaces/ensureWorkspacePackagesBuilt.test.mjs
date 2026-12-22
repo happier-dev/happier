@@ -318,6 +318,9 @@ if(args[0]==='run' && args[1]==='build:packages') {
 test('a cold Protocol host analysis waits before taking a package batch admission', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'happier-host-analysis-admission-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  // The fixture starts outside its own broker even when the suite runs in a worker slot.
+  withPatchedProcessEnv(t, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: null,
+    HAPPIER_STACK_CANONICAL_HOME_DIR: join(root, 'home') });
   const native = await installWorkspaceAdmissionProcessFixture(t, root);
   const repoRoot = join(root, 'native-owner');
   writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['packages/*'] });
@@ -422,6 +425,15 @@ mkdirSync(output,{recursive:true});writeFileSync(join(output,'index.js'),'export
   chmodSync(launcher, 0o755);
   const env = { ...native.env, npm_execpath: pnpm, CI: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
     HAPPIER_HSTACK_EXECUTION: '', PATH: `${join(repoRoot, 'node_modules/.bin')}:${process.env.PATH}` };
+  // A repeated cold build must not consume output from a previous fixture.
+  env.HAPPIER_STACK_CANONICAL_HOME_DIR = join(root, 'home');
+  const workers = join(root, 'publishers.log');
+  const observe = join(root, 'observe.mjs');
+  writeFileSync(observe, `import { appendFileSync } from 'node:fs';
+if (['--workspace-package-batch-worker', '--workspace-package-worker'].includes(process.argv[2])) {
+  appendFileSync(${JSON.stringify(workers)}, process.argv[2] + '\\n');
+}`);
+  env.NODE_OPTIONS = [env.NODE_OPTIONS, '--import=' + pathToFileURL(observe).href].filter(Boolean).join(' ');
   const build = (options = {}) => ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/plugin-sdk', '@happier-dev/transfers'], {
     env, quiet: true, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
     ...options,
@@ -430,6 +442,8 @@ mkdirSync(output,{recursive:true});writeFileSync(join(output,'index.js'),'export
   const cold = await build();
   assert.deepEqual(cold.built, ['@happier-dev/agents', '@happier-dev/plugin-sdk', '@happier-dev/protocol', '@happier-dev/transfers']);
   assert.equal(admissionCount(), 1, 'a closure of four compiled packages takes one admission');
+  assert.deepEqual(readFileSync(workers, 'utf8').trim().split('\n'), ['--workspace-package-batch-worker'],
+    'the admitted publisher must not launch another publisher for every compiler');
   const warm = await build();
   assert.deepEqual(warm.built, []);
   assert.equal(admissionCount(), 1, 'a current closure takes no admission');
@@ -511,6 +525,7 @@ for (const continuedDrift of [false, true]) test(`queued named package admission
   const root = mkdtempSync(join(tmpdir(), 'happier-named-admission-drift-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const native = await installWorkspaceAdmissionProcessFixture(t, root);
+  native.env.HAPPIER_STACK_CANONICAL_HOME_DIR = join(root, 'home');
   const repoRoot = join(root, 'native-owner');
   writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['apps/*', 'packages/*'] });
   for (const app of ['cli', 'server', 'ui']) {

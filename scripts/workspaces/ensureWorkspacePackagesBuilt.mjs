@@ -2012,9 +2012,8 @@ async function ensureWorkspacePackageBuilt(packageDir, {
       (leaseEnv, custody) => publish(leaseEnv, custody, true));
     if (result) return result;
   }
-  // Real process adapters run the complete publication transaction beneath
-  // the joint admission owner. Injected compiler boundaries remain in-process
-  // so tests can exercise this same deterministic publisher without mocking it.
+  // A standalone publisher needs its own admission. The admitted batch already
+  // runs in its worker and uses the in-process publication path below.
   if (workspaceBuildBoundary.workerModule) {
     const { resolveWorkspacePackageBuildAdmissionClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     const { root: resultDir, cleanup: cleanupResultDir } = createWorkspaceBuildResultDirectory('happier-workspace-build-result-');
@@ -2478,7 +2477,10 @@ async function runWorkspacePackageBatchWorker(rawRequest) {
       throw Object.assign(new Error('Workspace package batch resources changed while queued; retry after releasing admission'),
         { code: 'HSTACK_WORKSPACE_BUILD_RESOURCES_CHANGED' });
     }
-    const workspaceBuildBoundary = (await import(request.boundaryModule))[request.boundaryExport];
+    // Keep compiler subprocesses and per-package publication leases, without
+    // launching an inherited admission client and publisher for every package.
+    const { prepareEnv, runPackageBuild, runPackageScript } = (await import(request.boundaryModule))[request.boundaryExport];
+    const workspaceBuildBoundary = { prepareEnv, runPackageBuild, runPackageScript };
     const result = await ensureWorkspacePackagesBuiltByName(request.monorepoRoot, request.packageNames, {
       ...request.options, env: process.env, workspaceBuildBoundary, inheritedAdmission: true,
       onPackageBuildStart: value => report('start', value),
