@@ -79,25 +79,44 @@ async function readPage(http: Pick<HttpService, 'request'>, scope: 'user' | 'wor
   return parsed.data;
 }
 
+type CloudSavedEnvironment = ReturnType<typeof row.parse>;
+
+async function readScope(
+  http: Pick<HttpService, 'request'>,
+  scope: 'user' | 'workspace',
+  signal: AbortSignal,
+): Promise<CloudSavedEnvironment[]> {
+  const entries: CloudSavedEnvironment[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const page = await readPage(http, scope, cursor, signal);
+    for (const { id, name, status, latestReadyVersionId, versionRevision } of page.data) {
+      if (!id || id === 'asenvcfg_base' || !name.trim() || latestReadyVersionId == null || (versionRevision ?? 0) <= 1
+        || (status !== 'ready' && status !== 'pending' && status !== 'failed')) continue;
+      entries.push({ id, name, ...(scope === 'workspace' ? { shared: true } : {}) });
+    }
+    cursor = page.nextCursor ?? null;
+    if (cursor !== null) {
+      // The vendor client rejects a cursor that leads back to an already requested page.
+      if (seenCursors.has(cursor)) throw invalidResponse();
+      seenCursors.add(cursor);
+    }
+  } while (cursor !== null);
+  return entries;
+}
+
 const run: ActionHandler<ReturnType<typeof inputs.parse>, ReturnType<typeof output.parse>> = async (input, context) => {
-  const environments = new Map<string, ReturnType<typeof row.parse>>();
-  for (const scope of ['user', 'workspace'] as const) {
-    const seenCursors = new Set<string>();
-    let cursor: string | null = null;
-    do {
-      const page = await readPage(context.services.http, scope, cursor, context.signal);
-      for (const { id, name, status, latestReadyVersionId, versionRevision } of page.data) {
-        if (!id || id === 'asenvcfg_base' || !name.trim() || latestReadyVersionId == null || (versionRevision ?? 0) <= 1
-          || (status !== 'ready' && status !== 'pending' && status !== 'failed') || environments.has(id)) continue;
-        environments.set(id, { id, name, ...(scope === 'workspace' ? { shared: true } : {}) });
-      }
-      cursor = page.nextCursor ?? null;
-      if (cursor !== null) {
-        // The vendor client rejects a cursor that leads back to an already requested page.
-        if (seenCursors.has(cursor)) throw invalidResponse();
-        seenCursors.add(cursor);
-      }
-    } while (cursor !== null);
+  const [userEntries, workspaceEntries] = await Promise.all([
+    readScope(context.services.http, 'user', context.signal),
+    readScope(context.services.http, 'workspace', context.signal),
+  ]);
+  const environments = new Map<string, CloudSavedEnvironment>();
+  for (const entry of userEntries) {
+    if (!environments.has(entry.id)) environments.set(entry.id, entry);
+  }
+  for (const entry of workspaceEntries) {
+    if (!environments.has(entry.id)) environments.set(entry.id, entry);
   }
   const query = input.query?.trim().toLowerCase();
   const items = [...environments.values()].filter(({ id, name }) =>
