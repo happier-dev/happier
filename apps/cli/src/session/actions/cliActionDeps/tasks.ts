@@ -55,6 +55,7 @@ export function createCliTasksActionDeps(
       });
       if (getActionSpec(actionId).sideEffectClass !== 'read') return run();
       return withCliReadRecoveryHistory({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
+        allowUnavailableHistory: actionId === 'tasks.internal.list',
         resolveAuthorizationHeaders: () => resolveServerRequestHeaders(context, actionId, {
           method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
         }),

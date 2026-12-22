@@ -59,7 +59,8 @@ export const TaskResourceV1Schema = lazyZodSchema(() => z.extend(TaskResourceAdd
 export type TaskResourceV1 = z.infer<typeof TaskResourceV1Schema>;
 export const TaskResourceUnavailableV1Schema = lazyZodSchema(() => z.extend(TaskResourceAddressV1Schema, {
   error: z.literal('task_content_unavailable'),
-  reason: z.union([AccountRecipientEnvelopeUnavailableReasonSchema, z.literal('recipient_key_pending'), z.literal('task_content_invalid')]),
+  reason: z.union([AccountRecipientEnvelopeUnavailableReasonSchema,
+    z.enum(['recipient_key_pending', 'resource_encryption_material_unavailable', 'task_content_invalid'])]),
 }));
 export type TaskResourceUnavailableV1 = z.infer<typeof TaskResourceUnavailableV1Schema>;
 export const TaskResourcesListResponseV1Schema = lazyZodSchema(() => z.strictObject({

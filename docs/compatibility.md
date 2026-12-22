@@ -13467,6 +13467,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the Task list Action can report
+`resource_encryption_material_unavailable` for one stored Task whose retained
+key could not be opened. Other Tasks remain readable, and invalid content
+keeps its existing reason. Earlier strict development Action readers need
+matching Protocol and SDK declarations to accept the partial result. Home's
+Task response still uses its existing reasons. The released 0.2 clients have
+no Task resource list contract.
+
 In unreleased 0.3, the original-input reply read accepts `?wait=settled` and
 answers the new `SessionMessageReplyWaitResultV1` (`settled: 'reply' |
 'session_archived' | 'server_shutdown'`). Only an API-token invocation's

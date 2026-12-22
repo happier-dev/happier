@@ -6,6 +6,7 @@ import { createCliTasksActionDeps } from '@/session/actions/cliActionDeps/tasks'
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -420,6 +421,25 @@ it('reads retained Task resources with one history borrow per Action and keeps e
             .resolves.toMatchObject({ status: 'ok', todos: tasks.map(({ taskId }) => ({ id: taskId, title: `Title of ${taskId}` })) });
         expect(post).toHaveBeenCalledTimes(1);
     }
+
+    const historical = retained[1]!;
+    const invalid = TaskResourceV1Schema.parse({ ...current, taskId: 'invalid' });
+    const mixed = [current, historical, invalid];
+    request.mockResolvedValueOnce({ status: 200, data: { tasks: mixed, selectionApplied: true } });
+    post.mockClear();
+    post.mockResolvedValueOnce({ status: 503, data: { error: 'service_unavailable' } });
+    const mixedResult = await read({ context, actionId: 'tasks.internal.list', input: { selection: { kind: 'ids',
+        tasks: mixed.map(({ ownerAccountId, taskId }) => ({ ownerAccountId, taskId })) } } });
+    expect(InternalTaskListOutputSchema.parse(mixedResult)).toMatchObject({
+            status: 'ok', todos: [{ id: current.taskId, title: 'Title of current' }],
+            unavailableTasks: [
+                { ownerAccountId: accountId, taskId: historical.taskId, error: 'task_content_unavailable',
+                    reason: 'resource_encryption_material_unavailable' },
+                { ownerAccountId: accountId, taskId: invalid.taskId, error: 'task_content_unavailable',
+                    reason: 'task_content_invalid' },
+            ],
+        });
+    expect(post).toHaveBeenCalledTimes(1);
 
     post.mockClear();
     request.mockClear();
