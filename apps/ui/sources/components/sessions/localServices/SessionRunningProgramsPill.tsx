@@ -78,6 +78,8 @@ export type SessionRunningProgramsPillProps = Readonly<{
 const POPOVER_MAX_WIDTH_PX = 432;
 const POPOVER_MIN_WIDTH_PX = 340;
 const POPOVER_MAX_HEIGHT_PX = 420;
+/** The room a program's name, port and PID line need before its actions move beneath them. */
+const ROW_INFO_BASIS_PX = 140;
 
 const stylesheet = StyleSheet.create((theme) => ({
     pill: {
@@ -176,8 +178,19 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         flexShrink: 0,
     },
-    rowInfo: {
+    rowBody: {
         flex: 1,
+        minWidth: 0,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s10,
+        rowGap: theme.space.s6,
+    },
+    rowInfo: {
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: ROW_INFO_BASIS_PX,
         minWidth: 0,
         gap: theme.space.s2,
     },
@@ -348,93 +361,95 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
                     />
                 </View>
 
-                <View style={styles.rowInfo}>
-                    <View style={styles.rowTitleLine}>
-                        <Text style={styles.rowName} numberOfLines={1}>
-                            {program.name}
-                        </Text>
-                        {program.ports?.length ? (
-                            <Text style={styles.rowPort}>{program.ports.map(port => `:${port}`).join(' ')}</Text>
+                <View style={styles.rowBody}>
+                    <View style={styles.rowInfo}>
+                        <View style={styles.rowTitleLine}>
+                            <Text style={styles.rowName} numberOfLines={1}>
+                                {program.name}
+                            </Text>
+                            {program.ports?.length ? (
+                                <Text style={styles.rowPort}>{program.ports.map(port => `:${port}`).join(' ')}</Text>
+                            ) : null}
+                        </View>
+                        {isError ? (
+                            <Text style={styles.rowErrorText} numberOfLines={1}>
+                                {typeof program.exitCode === 'number'
+                                    ? t('localServices.runningPrograms.exitedWithCode', { code: program.exitCode })
+                                    : t('localServices.rowStatus.failed')}
+                            </Text>
+                        ) : metaParts.length > 0 ? (
+                            <Text style={styles.rowMeta} numberOfLines={1}>
+                                {metaParts.join(' · ')}
+                            </Text>
                         ) : null}
                     </View>
-                    {isError ? (
-                        <Text style={styles.rowErrorText} numberOfLines={1}>
-                            {typeof program.exitCode === 'number'
-                                ? t('localServices.runningPrograms.exitedWithCode', { code: program.exitCode })
-                                : t('localServices.rowStatus.failed')}
-                        </Text>
-                    ) : metaParts.length > 0 ? (
-                        <Text style={styles.rowMeta} numberOfLines={1}>
-                            {metaParts.join(' · ')}
-                        </Text>
-                    ) : null}
-                </View>
 
-                <View style={styles.rowActions}>
-                    {!isError && hasHttpPreview && props.onOpenPreview ? (
-                        <RoundButton
-                            testID={`session-program-open-preview-${program.id}`}
-                            size="small"
-                            display="secondary"
-                            title={t('localServices.runningPrograms.openPreview')}
-                            disabled={actionsDisabled}
-                            leading={<Icon name="arrow-square-out" size={13} color={theme.colors.text.primary} />}
-                            onPress={() => {
-                                void runner.run({
-                                    id: 'open',
-                                    failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
-                                    action: async () => props.onOpenPreview?.(program),
-                                });
-                            }}
-                        />
-                    ) : null}
+                    <View style={styles.rowActions}>
+                        {!isError && hasHttpPreview && props.onOpenPreview ? (
+                            <RoundButton
+                                testID={`session-program-open-preview-${program.id}`}
+                                size="small"
+                                display="secondary"
+                                title={t('localServices.runningPrograms.openPreview')}
+                                disabled={actionsDisabled}
+                                leading={<Icon name="arrow-square-out" size={13} color={theme.colors.text.primary} />}
+                                onPress={() => {
+                                    void runner.run({
+                                        id: 'open',
+                                        failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
+                                        action: async () => props.onOpenPreview?.(program),
+                                    });
+                                }}
+                            />
+                        ) : null}
 
-                    {isError && program.outputTerminal && props.onShowOutput ? (
-                        <RoundButton
-                            testID={`session-program-show-output-${program.id}`}
-                            size="small"
-                            display="secondary"
-                            title={t('localServices.runningPrograms.showOutput')}
-                            disabled={actionsDisabled}
-                            onPress={() => {
-                                void runner.run({
-                                    id: 'output',
-                                    failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
-                                    action: async () => props.onShowOutput?.(program),
-                                });
-                            }}
-                        />
-                    ) : null}
+                        {isError && program.outputTerminal && props.onShowOutput ? (
+                            <RoundButton
+                                testID={`session-program-show-output-${program.id}`}
+                                size="small"
+                                display="secondary"
+                                title={t('localServices.runningPrograms.showOutput')}
+                                disabled={actionsDisabled}
+                                onPress={() => {
+                                    void runner.run({
+                                        id: 'output',
+                                        failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
+                                        action: async () => props.onShowOutput?.(program),
+                                    });
+                                }}
+                            />
+                        ) : null}
 
-                    {(isError || program.status === 'running' && program.canRestart) && props.onRestart ? (
-                        <RoundButton
-                            testID={`session-program-restart-${program.id}`}
-                            size="small"
-                            display="ghost"
-                            title={t('localServices.effectReview.restart')}
-                            disabled={actionsDisabled}
-                            onPress={() => {
-                                void runner.run({
-                                    id: 'restart',
-                                    failureTitle: t('localServices.actions.failureTitle.restart', { service: program.name }),
-                                    action: async () => props.onRestart?.(program),
-                                });
-                            }}
-                        />
-                    ) : null}
+                        {(isError || program.status === 'running' && program.canRestart) && props.onRestart ? (
+                            <RoundButton
+                                testID={`session-program-restart-${program.id}`}
+                                size="small"
+                                display="ghost"
+                                title={t('localServices.effectReview.restart')}
+                                disabled={actionsDisabled}
+                                onPress={() => {
+                                    void runner.run({
+                                        id: 'restart',
+                                        failureTitle: t('localServices.actions.failureTitle.restart', { service: program.name }),
+                                        action: async () => props.onRestart?.(program),
+                                    });
+                                }}
+                            />
+                        ) : null}
 
-                    {!isError && props.onStop ? (
-                        <RoundButton
-                            testID={`session-program-stop-${program.id}`}
-                            size="small"
-                            display="ghost"
-                            title={t('localServices.effectReview.stop')}
-                            disabled={actionsDisabled}
-                            leading={<Icon name="square" size={11} color={theme.colors.text.secondary} />}
-                            loading={stopPending}
-                            onPress={() => { void props.onStop?.(program); }}
-                        />
-                    ) : null}
+                        {!isError && props.onStop ? (
+                            <RoundButton
+                                testID={`session-program-stop-${program.id}`}
+                                size="small"
+                                display="ghost"
+                                title={t('localServices.effectReview.stop')}
+                                disabled={actionsDisabled}
+                                leading={<Icon name="square" size={11} color={theme.colors.text.secondary} />}
+                                loading={stopPending}
+                                onPress={() => { void props.onStop?.(program); }}
+                            />
+                        ) : null}
+                    </View>
                 </View>
             </View>
             {failure ? (
