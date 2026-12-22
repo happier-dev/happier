@@ -77,25 +77,39 @@ it.each(vendors)('tests a saved $name Cloud account through the ordinary connect
 
             const account = connected.account;
             const saved = await fixture.readCredential(account);
-            if (!saved) throw new Error('Expected the credential published by the Connect Actions');
+            if (saved?.revisionSemantics !== 'revisioned') throw new Error('Expected the credential published by the Connect Actions');
             if (vendor.directory === 'devin') {
                 expect(await fixture.reopenCredential(saved)).toMatchObject({ values: { organizationId: orgId } });
             }
             const check = () => runAction('connectedServices.accounts.testConnection', { account });
             const expectedRequest = { url: vendor.endpoint, method: 'GET', authorization: `Bearer ${vendor.token}` };
             expect(requests).toEqual([expectedRequest]);
+
+            const connectedHealth = { v: 1, status: 'connected', reconnectRequired: false } as const;
+            const unavailable = { ok: true, result: { status: 'networkUnavailable', code: `${vendor.codePrefix}_probe_http_403` } };
+            vendorResponse = { status: 403, body: '' };
+            await expect(check()).resolves.toMatchObject(unavailable);
+            // Publishing the export projection can make implicit connected health explicit.
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: connectedHealth });
+
+            const needsReauthHealth = { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'unknown' } as const;
+            await mutateQualifiedConnectedAccountCredentialHealthV4({ token: fixture.credentials.token, patch: {
+                ref: account, expectedCredentialRevision: saved.credentialRevision,
+                expectedConfigurationRevision: saved.configurationRevision, health: needsReauthHealth,
+            } });
+            await expect(check()).resolves.toMatchObject(unavailable);
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: needsReauthHealth });
+
+            vendorResponse = { status: 200, body: JSON.stringify(vendor.response) };
             await expect(check()).resolves.toMatchObject({ ok: true, result: { status: 'ok' } });
-            expect(requests).toEqual([expectedRequest, expectedRequest]);
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: connectedHealth });
 
             vendorResponse = { status: 401, body: '' };
             await expect(check()).resolves.toMatchObject({ ok: true,
                 result: { status: 'needsReauth', code: `${vendor.codePrefix}_invalid_token` } });
 
-            vendorResponse = { status: 403, body: '' };
-            await expect(check()).resolves.toMatchObject({ ok: true,
-                result: { status: 'networkUnavailable', code: `${vendor.codePrefix}_probe_http_403` } });
-            expect(requests.slice(2)).toEqual([expectedRequest, expectedRequest]);
-            expect(await fixture.readCredential(account)).toEqual(saved);
+            expect(requests).toEqual(Array.from({ length: 5 }, () => expectedRequest));
+            expect(await fixture.readCredential(account)).toEqual({ ...saved, health: connectedHealth });
         });
     } finally { fetch.mockRestore(); await fixture.close(); }
 });
