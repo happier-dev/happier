@@ -132,7 +132,8 @@ export function createUiManagedMachineWakeReads(account: LazyActionAccountContex
                 return { reachable: Boolean(machine && isMachineReachable(account.accountLifetime.scope, machine)),
                     managedMachineRef };
             } catch (error) {
-                const code = context.signal?.aborted ? 'cancelled' : 'machine_inventory_unavailable';
+                const code = context.signal?.aborted ? 'cancelled'
+                    : readHomeTransportFailure(error) ?? 'machine_inventory_unavailable';
                 return { ok: false as const, errorCode: code, error: code,
                     failureCause: projectActionFailureCauseV1(error, 'machines.inventory'),
                     ...(code === 'cancelled' ? {} : { details: { remedy: 'retry' as const } }) };
@@ -168,7 +169,8 @@ export function createUiManagedMachineWakeReads(account: LazyActionAccountContex
                 return opened ?? null;
             } catch (error) {
                 const code = context.signal?.aborted ? 'cancelled'
-                    : error instanceof ManagedMachineActionError ? error.code : 'managed_request_failed';
+                    : error instanceof ManagedMachineActionError ? error.code
+                    : readHomeTransportFailure(error) ?? 'managed_request_failed';
                 return { ok: false as const, errorCode: code, error: code };
             }
         },
