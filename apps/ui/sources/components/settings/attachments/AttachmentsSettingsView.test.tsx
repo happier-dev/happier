@@ -8,6 +8,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 } from '@happier-dev/protocol/transfers/attachments/attachmentLimitsV1';
 import { storage } from '@/sync/domains/state/storage';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -58,9 +59,21 @@ describe('AttachmentsSettingsView inline fields', () => {
             act(() => screen.findByTestId(bytes)!.props.onBlur());
             expect(screen.findByTestId(`${bytes}.error`)).toBeTruthy();
             expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(baseline.attachmentsUploadsMaxFileBytes);
+            // The Account setting schema owns the ceiling: the field refuses inline exactly what the schema
+            // would refuse, and never sends it as a write.
+            for (const size of [MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1, MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 + 1]) {
+                const schemaAccepts = settingsParse({ attachmentsUploadsMaxFileBytes: size }).attachmentsUploadsMaxFileBytes === size;
+                act(() => screen.changeTextByTestId(bytes, String(size)));
+                act(() => screen.findByTestId(bytes)!.props.onBlur());
+                expect(Boolean(screen.findByTestId(`${bytes}.error`))).toBe(!schemaAccepts);
+                if (!schemaAccepts) expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(baseline.attachmentsUploadsMaxFileBytes);
+            }
             act(() => screen.changeTextByTestId(bytes, ' 8192 '));
             await act(async () => { screen.findByTestId(bytes)!.props.onSubmitEditing(); });
             await vi.waitFor(() => expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(8192));
+            act(() => screen.changeTextByTestId(bytes, String(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1)));
+            await act(async () => { screen.findByTestId(bytes)!.props.onSubmitEditing(); });
+            await vi.waitFor(() => expect(account.persistedSettings.attachmentsUploadsMaxFileBytes).toBe(MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1));
             expect(account.persistedSettings.attachmentsUploadsWorkspaceRelativeDir).toBe('allowed/uploads');
         } finally { standardCleanup(); await account.dispose(); }
     });
