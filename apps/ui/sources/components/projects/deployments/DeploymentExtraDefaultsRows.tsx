@@ -120,7 +120,7 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
   ];
   if (destinationOpen && (projection.phase !== 'current' || destinations.length === 0)) {
     destinationItems.push({ id: 'destination-status', disabled: true,
-      title: projection.phase === 'establishing' ? t('projects.deployments.loading')
+      title: projection.phase === 'establishing' ? t('common.loading')
         : projection.phase === 'current' ? t('projects.deployments.settingsSections.setupNoDestination')
           : t('projects.deployments.settingsSections.setupDestinationsUnavailable') });
   }

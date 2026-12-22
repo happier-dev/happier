@@ -648,7 +648,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           ) : (
             <SurfaceStateCard
               kind="loading"
-              title={t('projects.deployments.loading')}
+              title={t('common.loading')}
             />
           )}
         </ItemList>
@@ -883,6 +883,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     };
     const deployBlocked =
       deploying ||
+      // A deploy that still runs holds the next one, whoever started it and wherever this page was opened from.
+      runningAttemptId !== null ||
       offline ||
       reviewPending ||
       (outcome?.kind === 'refused' && outcome.reason === 'unsupported');
@@ -906,12 +908,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           />
         }
         loading={deploying}
-        disabled={
-          deploying ||
-          offline ||
-          reviewPending ||
-          (outcome?.kind === 'refused' && outcome.reason === 'unsupported')
-        }
+        disabled={deployBlocked}
         onPress={() => {
           void pressDeploy();
         }}
@@ -1508,7 +1505,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         case 'catalogUpdate': {
           if (catalogUpdatePending) return (
             <SurfaceStateCard testID="project-deployments.environment.attention.catalogUpdate.loading"
-              size="line" kind="loading" title={t('projects.deployments.loading')} />
+              size="line" kind="loading" title={t('common.loading')} />
           );
           const upstream = catalogUpdate.upstream;
           const updateAvailable = upstream?.state === 'update_available';

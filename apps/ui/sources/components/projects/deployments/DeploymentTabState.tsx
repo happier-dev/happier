@@ -33,7 +33,7 @@ export function DeploymentTabState(
           testID={`${testID}.loading`}
           size="line"
           kind="loading"
-          title={t('projects.deployments.loading')}
+          title={t('common.loading')}
         />
       );
     case 'empty':

@@ -12,7 +12,6 @@ import { useProjectSaveAsSource } from '../ProjectSaveAsSourceSheet';
 import { useProjectsSourcesComposition } from '../useProjectsSourcesComposition';
 import { executeWorkspaceScmCommitUndoLast } from './executeWorkspaceScmCommit';
 
-const NO_OPENED_SOURCES: ReadonlySet<string> = new Set();
 
 /** Both workspace Git placements read the existing project write log and its single lifecycle owner. */
 export function WorkspaceScmOutcomeLine(props: Readonly<{
@@ -58,7 +57,7 @@ function ConnectRepositoryOutcomeLine(props: Readonly<{
     recovery: React.ComponentProps<typeof GitOutcomeLine>['recovery'];
 }>) {
     const checkout = useProjectAccountWorkspaceRef(props.scope.workspace?.workspaceId ?? null, props.scope.serverId);
-    const composition = useProjectsSourcesComposition(NO_OPENED_SOURCES);
+    const composition = useProjectsSourcesComposition();
     const saveSource = useProjectSaveAsSource(composition);
     const recovery = React.useMemo(() => checkout
         ? { ...props.recovery, connectRepository: () => { void saveSource(checkout); } }

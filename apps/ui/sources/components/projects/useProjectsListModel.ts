@@ -139,8 +139,7 @@ export function useProjectsListModel() {
 
     const treeRefs = React.useMemo(() => [...groups.projectGroups, ...groups.hiddenProjectGroups]
         .flatMap(group => group.items), [groups.projectGroups, groups.hiddenProjectGroups]);
-    const openedSourceIds = React.useMemo(() => new Set(treeRefs.flatMap(ref => ref.source ? [ref.source.sourceId] : [])), [treeRefs]);
-    const composition = useProjectsSourcesComposition(openedSourceIds);
+    const composition = useProjectsSourcesComposition();
     // Display metadata can already be known while the full Machine content is
     // still opening. Use that canonical projection rather than waiting for it.
     const machineDisplays = useProjectMachineDisplays(allMachines);
@@ -523,7 +522,15 @@ export function useProjectsListModel() {
     const projectCount = groups.projectGroups.length + deployOnlyCount;
     // "Saved, not open" is only true once the census is complete and its Machines are known; until then every
     // Source would look unopened, so the group waits with the tree.
-    const saved = censusComplete && machinesReady ? composition.saved : null;
+    // Saved lists your Sources the tree doesn't already show: none with an open checkout, and none whose Project
+    // is listed for its Environments alone.
+    const listedSourceIds = React.useMemo(() => new Set([
+        ...treeRefs.flatMap(ref => ref.source ? [ref.source.sourceId] : []),
+        ...listedProjects.flatMap(project => project.deploymentSource ? [project.deploymentSource.projectSourceId] : []),
+    ]), [listedProjects, treeRefs]);
+    const unlistedSaved = React.useMemo(() => composition.saved && { ...composition.saved,
+        items: composition.saved.items.filter(item => !listedSourceIds.has(item.key)) }, [composition.saved, listedSourceIds]);
+    const saved = censusComplete && machinesReady ? unlistedSaved : null;
     // The one "no Projects yet" fact both hosts say: nothing open, nothing hidden, no saved Source to offer.
     const noProjects = !hasAnyProjects && !rowsUnconfirmed && !saved?.items.length && deployOnlyCount === 0;
 

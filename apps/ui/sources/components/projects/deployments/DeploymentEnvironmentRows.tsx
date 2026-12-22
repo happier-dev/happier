@@ -382,9 +382,9 @@ function useAuthoredRows(items: readonly EnvironmentItem[], parts: readonly RowP
 
 type DeploymentBylineReadout = Readonly<{ testID: string; onOpen: () => void }>;
 
-function DeploymentBylineText(props: DeploymentBylineReadout & Readonly<{ text: string }>) {
+function DeploymentBylineText(props: DeploymentBylineReadout & Readonly<{ text: string; children?: React.ReactNode }>) {
   return <Tooltip label={props.text} onPress={props.onOpen} testID={props.testID} style={rowStyles.bylineTextControl}>
-    <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.text}</Text>
+    {props.children ?? <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.text}</Text>}
   </Tooltip>;
 }
 
@@ -395,8 +395,16 @@ function DeploymentRowAge(props: Readonly<{
 }>) {
   const age = useCompactRelativeTime(props.atMs);
   const text = props.prefix ? `${props.prefix} · ${age}` : age;
-  return props.readout ? <DeploymentBylineText text={text} {...props.readout} />
-    : <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{text}</Text>;
+  if (!props.readout) return <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{text}</Text>;
+  // A narrow row cuts what leads the line, never the time (R6-LIVE N15).
+  return <DeploymentBylineText text={text} {...props.readout}>
+    {props.prefix ? (
+      <View style={rowStyles.ageLine}>
+        <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.prefix}</Text>
+        <Text variant="meta" style={rowStyles.age} numberOfLines={1}>{` · ${age}`}</Text>
+      </View>
+    ) : undefined}
+  </DeploymentBylineText>;
 }
 
 function DeploymentRemovedState(props: Readonly<{ atMs: number; testID: string }>) {
@@ -538,6 +546,8 @@ const rowStyles = StyleSheet.create((theme) => ({
   },
   bylineTextControl: { flexShrink: 1, minWidth: 0, pointerEvents: 'auto' },
   bylineCauseControl: { width: '100%', minWidth: 0, pointerEvents: 'auto' },
+  ageLine: { flexDirection: 'row', minWidth: 0 },
+  age: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 0 },
   stepDots: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   stepDot: { width: 5, height: 5, borderRadius: 999 },
   stepDotNow: { width: 12 },

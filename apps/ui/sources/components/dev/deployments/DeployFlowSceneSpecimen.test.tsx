@@ -341,7 +341,7 @@ describe('DeployFlowSceneSpecimen', () => {
       expect(screen.findByTestId('project-deployments.environment.run.title')).toBeNull();
       // The sheet's head is what the card reports about its own run, never a title the specimen types (UI-FIDELITY-R5 D11).
       expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject(entry.head);
-      expect(screen.getTextContent()).not.toContain('Waiting for more output');
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.overviewStatus.runLogWaiting'));
       expect(screen.getTextContent()).not.toContain('Nothing changed.');
       await screen.unmount();
     }

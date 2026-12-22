@@ -446,7 +446,7 @@ function DeploymentDispositionSheet(
         {...(volumeReview?.length ? { description: t('projects.deployments.factDataValue') } : {})}>
         {volumeReview === null ? <SurfaceStateCard size="line" kind={volumeError ? 'error' : 'loading'}
           testID={volumeError ? 'project-deployments.disposition.volumes.error' : undefined}
-          title={volumeError ? t('projects.deployments.volumeReviewError') : t('projects.deployments.loading')}
+          title={volumeError ? t('projects.deployments.volumeReviewError') : t('common.loading')}
           reason={volumeFailure?.reason ?? undefined}
           diagnosticCode={volumeFailure?.code}
           diagnosticDetail={volumeFailure?.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n')}

@@ -3566,6 +3566,26 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
+  it('holds Deploy while a deploy still runs, whoever started it (R8 N9)', async () => {
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+    const detail = environmentDetailForHome();
+    const running = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'another-client-running', targetLinkId: detail.environment.runtimeTargetLinkId!,
+        state: 'running', requestedAtMs: 2, settledAtMs: undefined }) });
+    const { controller } = controllerFor({ detail, receipt: running, history: [running] });
+    const deploy = vi.fn();
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy} review={noReview}
+        onOpenReceipt={() => {}} />);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.run.receipt'),
+        screen.getTextContent()).not.toBeNull());
+      expect(screen.findByTestId('project-deployments.environment.deploy')?.props.disabled).toBe(true);
+    } finally { controller.retire(); }
+  });
+
   it('says nothing is deployed when the runtime link has no active receipt, and who can deploy for a reader', async () => {
     const base = environmentDetailForHome();
     const detail = environmentDetailForHome({

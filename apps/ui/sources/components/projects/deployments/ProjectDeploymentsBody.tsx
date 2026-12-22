@@ -142,7 +142,6 @@ export const ProjectDeploymentsBody = React.memo(
   },
 );
 
-const NO_OPENED_SOURCES: ReadonlySet<string> = new Set();
 const NO_VISIBLE_ENVIRONMENT_HEALTH: readonly string[] = Object.freeze([]);
 const NO_ENVIRONMENTS: readonly DeploymentEnvironmentCollectionV1['items'][number][] = Object.freeze([]);
 
@@ -156,7 +155,7 @@ function ProjectDeploymentsTitle({ title }: Readonly<{ title: string }>) {
  * source first; saving this checkout as a source (Projects' editor) stays the second way forward.
  */
 function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 | null }>) {
-  const composition = useProjectsSourcesComposition(NO_OPENED_SOURCES);
+  const composition = useProjectsSourcesComposition();
   const saveSource = useProjectSaveAsSource(composition);
   const openNewApp = useOpenNewApp();
   const deployApp = () => openNewApp();

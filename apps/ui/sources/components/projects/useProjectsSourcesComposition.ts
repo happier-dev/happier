@@ -27,10 +27,10 @@ const NO_ACCOUNT_SCOPE = { serverId: '', accountId: '' } as const;
 /**
  * Where Projects come from, composed once for every Projects entrance (column, phone list, the
  * none-open page — lab p-projects TREE/TREEp): the "+" menu's your Sources then each Team's, Clone and
- * Manage, and your own Sources that have no checkout yet ("Saved, not open"). Opening a Source or a
+ * Manage, and your own Sources ("Saved"; the Projects list leaves out those already in its tree). Opening a Source or a
  * clone goes through the one Open draft seed with the captured Account lifetime.
  */
-export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<string>) {
+export function useProjectsSourcesComposition() {
     const accountScope = useActiveServerAccountScope();
     const router = useRouter();
     const navigateToOpen = useNavigateToProjectOpen();
@@ -95,16 +95,16 @@ export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<strin
 
     const saved = React.useMemo((): Readonly<{ items: readonly ProjectsTreeSavedItem[]; onOpen: (key: string) => void }> | null => {
         if (!accountScope) return null;
-        const unopened = sources.state.rows.filter((source) => source.owner.kind === 'account'
-            && source.owner.accountId === accountScope.accountId && !openedSourceIds.has(source.id));
+        const own = sources.state.rows.filter((source) => source.owner.kind === 'account'
+            && source.owner.accountId === accountScope.accountId);
         return {
-            items: unopened.map((source) => ({ key: source.id, title: source.name, subtitle: describeProjectSourceRow(source) })),
+            items: own.map((source) => ({ key: source.id, title: source.name, subtitle: describeProjectSourceRow(source) })),
             onOpen: (key: string) => {
-                const source = unopened.find((candidate) => candidate.id === key);
+                const source = own.find((candidate) => candidate.id === key);
                 if (source) openSource(source);
             },
         };
-    }, [accountScope, openSource, openedSourceIds, sources.state.rows]);
+    }, [accountScope, openSource, sources.state.rows]);
 
     const cloneRepository = React.useCallback(() => openProjectCloneDraft(navigateToOpen), [navigateToOpen]);
 

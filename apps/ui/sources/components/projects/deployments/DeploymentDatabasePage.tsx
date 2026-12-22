@@ -261,7 +261,7 @@ export function DeploymentDatabasePage(
         ) : (
           <SurfaceStateCard
             kind="loading"
-            title={t('projects.deployments.loading')}
+            title={t('common.loading')}
           />
         )}
       </ItemList>

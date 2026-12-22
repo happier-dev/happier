@@ -72,7 +72,7 @@ export function DeploymentDataCard(props: Readonly<{
         </React.Fragment>;
       })}
       {(targets.length > 0 && choices.kind === 'loading') || discoveredLoading ? <SurfaceStateCard testID={`${id}.loading`} size="line" kind="loading"
-        title={t('projects.deployments.loading')} /> : null}
+        title={t('common.loading')} /> : null}
       {choices.kind === 'failed' ? <SurfaceStateCard testID={`${id}.failed`} size="line" kind="error"
         title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={choices.code}
         action={{ label: t('common.retry'), onPress: retry }} /> : null}

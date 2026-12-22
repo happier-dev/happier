@@ -556,7 +556,7 @@ export function DeploymentBackupSetup(props: Readonly<{
         })} />} />}
     {change.outcome ? <DeployOutcomeBanner controller={change.banner}
       machine={controllerMachineId ? props.machineName(controllerMachineId) : null} copy="setting" /> : null}</>;
-  if (projection.phase === 'establishing') return finish(<Item testID={id} title={t('projects.deployments.loading')} mode="info" />);
+  if (projection.phase === 'establishing') return finish(<SurfaceStateCard testID={id} size="line" kind="loading" title={t('common.loading')} />);
   if (!destinations.length && projection.phase !== 'current') return finish(<Item testID={id}
     title={t('projects.deployments.settingsSections.setupTitle')}
     // Why setup can't start: the storage options didn't read, not past runs (R2-D17).
