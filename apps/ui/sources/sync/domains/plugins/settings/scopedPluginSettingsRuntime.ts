@@ -187,7 +187,7 @@ function readAccountPluginSecretSettingsSnapshot(
         revision: settingsVersion,
         // The Protocol SavedSecret owner gets the exact Account Settings raw
         // baseline; this module never projects it to a Settings renderer.
-        settings: { ...state.settings },
+        settings: state.settings,
     };
 }
 

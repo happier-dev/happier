@@ -4,7 +4,9 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
-import { qualifyPluginAccountSecretBindingKey } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { applyAccountSettingsSavedSecretMutation, qualifyPluginAccountSecretBindingKey } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import { act } from 'react-test-renderer';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
@@ -97,6 +99,42 @@ afterEach(async () => {
 });
 
 describe('scopedPluginSettingsAdapter Account currentness', () => {
+    it('reads an Account plugin binding without visiting unrelated preferences', async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the mounted Account');
+        const { settings, settingsScope, settingsVersion } = storage.getState();
+        const target = { pluginId: 'acme.settings', localId: 'token' };
+        const boundSettings = settingsParse(applyAccountSettingsSavedSecretMutation(settings, {
+            kind: 'bindPluginSecret', target, secretId: formatSharedSavedSecretRefV1('plugin-token-resource'),
+            expectedSecretId: null, expectedSecretUpdatedAt: null,
+        }).settings);
+        let unrelatedReads = 0;
+        storage.setState({
+            settings: {
+                ...boundSettings,
+                get showLineNumbers() {
+                    unrelatedReads++;
+                    return settings.showLineNumbers;
+                },
+            },
+            settingsScope: lifetime.scope,
+            settingsVersion: 6,
+        });
+        unrelatedReads = 0;
+        try {
+            await expect(scopedPluginAccountSecretSettingsAdapter.read({
+                pluginId: target.pluginId, scope: { kind: 'account' }, target: ACCOUNT_TARGET,
+                fields: [{ key: target.localId, redacted: true }],
+            })).resolves.toMatchObject({
+                status: 'ready',
+                snapshot: { revision: { kind: 'account-secret', value: 6 }, secretStates: { token: 'configured' } },
+            });
+            expect(unrelatedReads).toBe(0);
+        } finally {
+            storage.setState({ settings, settingsScope, settingsVersion });
+        }
+    });
+
     it('only invalidates the mounted Account secret reader for Saved Secret or binding changes', () => {
         const scope = { kind: 'account' as const };
         const onInvalidated = vi.fn();
