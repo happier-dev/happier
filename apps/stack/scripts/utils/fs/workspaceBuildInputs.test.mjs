@@ -396,30 +396,24 @@ test('source component tooling captures and watches the CLI test preparation pol
   }
 });
 
-test('guest workspace tooling imports the canonical server Prisma layout from its captured inventory', async t => {
+test('every component capture carries the canonical server Prisma layout that Stack loads on demand', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-guest-prisma-layout-' });
   const repoDir = fixture.path('repo');
   await mkdir(repoDir);
   await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
-  await mkdir(join(repoDir, 'apps/stack/scripts/build'), { recursive: true });
+  await mkdir(join(repoDir, 'apps/stack'), { recursive: true });
   await writeFile(join(repoDir, 'apps/stack/package.json'), JSON.stringify({ name: '@happier-dev/stack', type: 'module' }));
-  const consumer = 'apps/stack/scripts/build/server_generated_clients.mjs';
   const layout = 'apps/server/scripts/prismaInstallLayout.mjs';
-  for (const [path, url] of [
-    [consumer, new URL('../../build/server_generated_clients.mjs', import.meta.url)],
-    [layout, new URL('../../../../server/scripts/prismaInstallLayout.mjs', import.meta.url)],
-  ]) {
-    await mkdir(dirname(join(repoDir, path)), { recursive: true });
-    await writeFile(join(repoDir, path), await readFile(url));
-  }
+  await mkdir(dirname(join(repoDir, layout)), { recursive: true });
+  await writeFile(join(repoDir, layout), await readFile(new URL('../../../../server/scripts/prismaInstallLayout.mjs', import.meta.url)));
   // Server is deliberately outside the daemon package closure, as in the
-  // guest workspace. Keep the real Stack import and layout implementation.
+  // guest workspace. Keep the real layout implementation.
   for (const component of ['daemon', 'server', 'expo']) {
     const inputs = await readSourceComponentBuildInputs({ repoDir, component });
     const captureDir = fixture.path(component);
     await captureBuildInputFiles({ sourceDir: repoDir, captureDir, readPaths: async () => inputs.files });
-    const tooling = await import(pathToFileURL(join(captureDir, consumer)));
-    assert.deepEqual(tooling.readStaleServerGeneratedClients({ readSchema: () => null }), []);
+    const captured = await import(pathToFileURL(join(captureDir, layout)));
+    assert.equal(typeof captured.resolveServerPrismaInstallLayout, 'function');
     assert.ok(inputs.watchPaths.includes(join(repoDir, layout)), `${component} observes layout edits`);
   }
 });

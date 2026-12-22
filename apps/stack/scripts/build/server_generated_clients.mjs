@@ -4,7 +4,6 @@ import { cp, mkdir, readFile, rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolveServerPrismaInstallLayout } from '../../../server/scripts/prismaInstallLayout.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { runCommand } from '../utils/proc/proc.mjs';
 
@@ -149,6 +148,8 @@ export async function prepareExactServerClients({ dir, installIdentity, root, re
 
 /** Resolve output placement through the server owner, including borrowed installations. */
 export function resolveServerGeneratedClients({ repoDir, sourceDir = repoDir }) {
+  // MIT artifact builds load this module with apps/server moved out of the checkout.
+  const { resolveServerPrismaInstallLayout } = createRequire(import.meta.url)('../../../server/scripts/prismaInstallLayout.mjs');
   const requireFromServer = createRequire(join(sourceDir, 'apps/server/package.json'));
   return SERVER_GENERATED_CLIENTS.map(entry => ({
     schema: entry.schema,

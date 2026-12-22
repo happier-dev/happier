@@ -7,8 +7,26 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { prepareExactServerClients, readStaleServerGeneratedClients, serverGeneratedClientPaths } from './server_generated_clients.mjs';
+
+test('workspace build tooling loads in an MIT checkout without the FSL workspaces', () => {
+  // The MIT artifact jobs move these workspaces away before they build packages.
+  const result = spawnSync(process.execPath, [...process.execArgv.filter(arg => !arg.startsWith('--test')), '--input-type=module', '--eval', `
+    import { registerHooks } from 'node:module';
+    import { FSL_WORKSPACES } from '${new URL('../../../../scripts/testing/migrations/lib/fslWorkspaces.mjs', import.meta.url)}';
+    registerHooks({ resolve(specifier, context, next) {
+      const resolved = next(specifier, context);
+      if (FSL_WORKSPACES.some(({ directory }) => resolved.url.includes('/' + directory + '/'))) {
+        throw new Error('FSL workspace imported: ' + resolved.url);
+      }
+      return resolved;
+    } });
+    await import('${new URL('../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs', import.meta.url)}');
+  `], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test('a tree cannot reuse clients across schema sync changes or a replacement toolchain publication', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-schema-inputs-'));
