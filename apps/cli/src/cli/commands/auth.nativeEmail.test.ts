@@ -749,6 +749,76 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
+  it.each([true, false])('says the Account exists when this computer cannot be registered, and email sign-in then opens the same recovery key (json=%s)', async json => {
+    const app = fastify();
+    const verificationToken = 'V'.repeat(43);
+    const password = 'private-password';
+    const challenge = { challengeId: 'provision-challenge', nonce: 'provision-nonce',
+      issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z',
+      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' } };
+    // What the Home keeps from the request; the recovery secret reaches it only inside this envelope.
+    let account: { envelope: { kdf: unknown }; proof: { publicKey: string } } | undefined;
+    let registrationAvailable = false;
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.url === '/v1/machines' && !registrationAvailable) return reply.code(503).send({ error: 'unavailable', token: terminalBearer });
+    });
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
+      mode: 'e2ee', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    }));
+    app.post('/v1/auth/challenge', async () => challenge);
+    app.post('/v1/auth/email/provision', async request => {
+      account = (request.body as { account: typeof account }).account;
+      return { accountId: 'account-1', teamId: null, token: terminalBearer };
+    });
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'e2ee_password_unlock', kdf: account?.envelope.kdf }));
+    app.post('/v1/auth/email/unlock', async () => ({ envelope: account?.envelope, expectedAccountId: 'account-1', challenge }));
+    app.post('/v1/auth', async () => ({ success: true, token: terminalBearer }));
+    const restore = installNativeAuthTransport(app, 'e2ee');
+    const output = captureConsoleText();
+    try {
+      await handleAuthCommand(['email', 'provision', '--email', 'person@example.test', '--mode', 'e2ee',
+        '--password', password, '--verification-token', verificationToken, ...(json ? ['--json'] : [])]);
+      const failure = output.text();
+      expect(await readStoredCredentials()).toBeNull();
+      // The refused registration also warns on stderr.
+      if (json) expect(JSON.parse(output.lines.find(line => line.startsWith('{')) ?? '')).toMatchObject({ ok: false, kind: 'auth_email_provision',
+        error: { accountCreated: true, phase: 'machine_registration', status: 503 } });
+      else expect(process.exitCode).toBe(1);
+      expect(failure).toContain('happier auth login --email');
+
+      registrationAvailable = true;
+      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', password]);
+      const credentials = await readStoredCredentials();
+      if (credentials?.encryption?.type !== 'legacy') throw new Error(`Expected the provisioned Account key: ${output.text()}`);
+      const { secret } = credentials.encryption;
+      expect(encodeBase64(tweetnacl.sign.keyPair.fromSeed(secret).publicKey)).toBe(account?.proof.publicKey);
+      for (const value of [terminalBearer, formatRecoveryKey(secret), encodeBase64(secret), password, verificationToken]) {
+        expect(failure).not.toContain(value);
+      }
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('does not claim that an Account exists when the answer is not a provisioning result', async () => {
+    const app = fastify();
+    app.post('/v1/auth/email/provision', async (_request, reply) => reply.type('text/html').send('<html>Welcome</html>'));
+    const restore = installNativeAuthTransport(app);
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand(['email', 'provision', '--email', 'person@example.test',
+        '--password', 'private-password', '--verification-token', 'V'.repeat(43), '--json']);
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'authentication_failed' } });
+      expect(output.json()).not.toMatchObject({ error: { accountCreated: true } });
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
   it('requests invitation-scoped mailbox proof before transferable invitation provisioning', async () => {
     const app = fastify();
     const invitationToken = 'I'.repeat(43);

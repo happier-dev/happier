@@ -124,6 +124,27 @@ function projectNativeCommandFailure(error: unknown, fallback: string): Readonly
   return { code: fallback, message: fallback === 'authentication_failed' ? 'Authentication failed.' : 'The operation failed.' };
 }
 
+type ProvisionFinishingPhase = 'machine_registration' | 'credential_persistence';
+
+/** The Home already holds the Account, so the person signs in instead of creating it again. */
+function projectFailureAfterProvision(error: unknown, phase: ProvisionFinishingPhase, mode: 'plain' | 'e2ee') {
+  const diagnostic = projectSafeAuthError(error);
+  const code = projectNativeCommandFailure(error, '').code || String(diagnostic.code ?? `${phase}_failed`);
+  const reason = [code, ...(diagnostic.serverCode ? [diagnostic.serverCode] : []), ...(diagnostic.status ? [`HTTP ${diagnostic.status}`] : [])].join(', ');
+  const step = phase === 'machine_registration' ? 'this computer could not be registered' : 'the sign-in could not be finished on this computer';
+  return {
+    code,
+    message: `The Account was created, but ${step} (${reason}). `
+      + 'Do not create it again. Sign in with the same email and password, and the same --server option if you used one: happier auth login --email <email>'
+      // The recovery secret left this process only inside the envelope that the password opens.
+      + (mode === 'e2ee' ? '. Keep that password: until you have signed in, nothing else opens this Account.' : ''),
+    phase,
+    accountCreated: true,
+    ...(diagnostic.status ? { status: diagnostic.status } : {}),
+    ...(diagnostic.serverCode ? { serverCode: diagnostic.serverCode } : {}),
+  };
+}
+
 type CapturedNativeAttempt = Readonly<{
   serverId: string;
   serverUrl: string;
@@ -639,6 +660,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
   const kind = 'auth_email_provision';
   const jsonRequested = wantsJson(args);
   let recoverySecret: Uint8Array | undefined;
+  let provisioned: { phase: ProvisionFinishingPhase; mode: 'plain' | 'e2ee' } | undefined;
   try {
     args = await applyServerSelectionFromArgs(args);
     signal?.throwIfAborted();
@@ -784,6 +806,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (provision.status === 404 || provision.status === 501) throw new NativeEmailCommandError('unsupported');
     if (provision.status < 200 || provision.status >= 300) throwNativeResponseFailure(provision.data);
     const created = NativeEmailPasswordProvisionResponseV1Schema.parse(provision.data);
+    provisioned = { phase: 'machine_registration', mode };
     assertStillCaptured(captured);
     if (created.accountId.trim().length === 0 || created.token.trim().length === 0) {
       throw new NativeEmailCommandError('unsupported');
@@ -799,6 +822,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     });
     signal?.throwIfAborted();
     assertStillCaptured(captured);
+    provisioned.phase = 'credential_persistence';
     if (recoverySecret) await writeCredentialsLegacy({ token: created.token, secret: recoverySecret });
     else {
       await writeCredentialsTokenOnly({ token: created.token });
@@ -819,10 +843,12 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       console.log(`  Home: ${captured.serverId}`);
     }
   } catch (error) {
-    const { code, message } = projectNativeCommandFailure(error, 'authentication_failed');
-    if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: { code, message } });
+    const failure = provisioned
+      ? projectFailureAfterProvision(error, provisioned.phase, provisioned.mode)
+      : projectNativeCommandFailure(error, 'authentication_failed');
+    if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: failure });
     else {
-      console.error(message);
+      console.error(failure.message);
       process.exitCode = 1;
     }
   } finally {
