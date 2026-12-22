@@ -116,6 +116,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
       recipientPublicKey: xWingRecipient.publicKey, kem: await loadXWingDraft11(), randomBytes });
   };
   let dataEncryptionKey = encodeBase64(await sealViewerEnvelope(), 'base64');
+  let reportedMode = encryptionMode;
   const storedState = async (value: unknown) => contentCredential
     ? encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey), 'base64') : JSON.stringify(value);
   const wireRow = async (entry: ReturnType<typeof row>) => {
@@ -145,7 +146,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         || compatibility.declaration.protocolVersion < CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION)) {
         response.statusCode = 426; response.end(JSON.stringify({ error: 'client-update-required' })); return;
       }
-      response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode, active, archivedAt,
+      response.end(JSON.stringify({ session: { id: 'session-1', encryptionMode: reportedMode, active, archivedAt,
         latestTurnId: 'other-turn', latestTurnStatus: 'in_progress',
         seq: rows.at(-1)?.seq ?? 0, createdAt: 1, updatedAt: 1, activeAt: 1,
         dataEncryptionKey: encryptionMode === 'e2ee' ? dataEncryptionKey : null,
@@ -341,6 +342,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     inactiveEmptyReads: () => inactiveEmptyReads,
     setStoredFailure(value: 'corrupt' | 'mode_mismatch') { storedFailure = value; },
     setSparseHistory() { rows = [row(8, 'sparse canonical history')]; },
+    reportPlain() { reportedMode = 'plain'; },
     corruptDataKey() { dataEncryptionKey = encodeBase64(new Uint8Array(81), 'base64'); },
     holdFirstRowReadFailure() {
       let requested = false;
@@ -819,6 +821,14 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     encrypted.corruptDataKey();
     await expect(encrypted.client.sessions.get('session-1').live()).rejects.toMatchObject({ code: 'session_content_locked' });
     expect(encrypted.requests.some((path) => path.includes('transcript.follow'))).toBe(false);
+  });
+
+  it('refuses a Session reported as Plain while its row carries an encrypted data key', async () => {
+    const server = await fixture('e2ee', true);
+    server.reportPlain();
+    await expect(server.client.sessions.get('session-1').live()).rejects.toMatchObject({
+      name: 'HappierTransportError', code: 'account_mode_downgrade_unverified' });
+    expect(server.rpc).toEqual([]);
   });
 
   it('preserves a rich Action permission response rather than changing abort to deny', async () => {

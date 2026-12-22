@@ -29,7 +29,15 @@ const legacyE2eeCurrentness = { mode: 'e2ee', version: 1, updatedAt: 1, accountS
   signingKeyFingerprint: null, contentKeyFingerprint: null };
 
 describe('CLI encrypted SDK transport through real HTTP', () => {
-  it('tells a limited token that it cannot read encrypted content', async () => {
+  it.each([
+    { refusal: 'a limited token that it cannot read encrypted content', errorCode: 're_link_required',
+      error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, machines: persistentMachineBootstrap },
+    { refusal: 'a token holding keys to be replaced when the Home reports its own Machine as Plain',
+      errorCode: 'account_mode_downgrade_unverified', error: expect.stringContaining('create a new API token'),
+      machines: [{ id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        installationId: 'installation-1', dataEncryptionKey: null, access: { custodian: { accountId: 'account-1', displayName: 'Owner' },
+          role: 'use', resourceMode: 'plain', accessState: 'ready' } }] },
+  ])('tells $refusal', async ({ errorCode, error, machines }) => {
     const contentPrivateKey = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
     const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1', tokenId: '123e4567-e89b-42d3-a456-426614174000',
       contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=' };
@@ -46,7 +54,7 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
       if (path.startsWith('/v1/actions/')) actionCalls.push(path);
       const [status, body] = path === '/v1/account/encryption/currentness' ? [403, { error: 'present_user_required' }]
         : path.endsWith('/encryption-access') ? [200, { v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess }]
-          : path === '/v1/machines' ? [200, persistentMachineBootstrap] : [404, { error: 'not_found' }];
+          : path === '/v1/machines' ? [200, machines] : [404, { error: 'not_found' }];
       response.writeHead(status as number, { 'content-type': 'application/json' });
       response.end(JSON.stringify(body));
     });
@@ -65,7 +73,7 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
           if (!credentials) throw new Error('Expected invocation credential');
           const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'cloud', serverApiUrl: endpoint, machineId: 'machine-1' });
           await expect(executor.execute('session.message.send', { sessionId: 'c123456789012345678901234', message: 'hello' }, { surface: 'cli' }))
-            .resolves.toMatchObject({ ok: false, errorCode: 're_link_required', error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL });
+            .resolves.toMatchObject({ ok: false, errorCode, error });
           expect(actionCalls).toEqual([]);
         });
       });

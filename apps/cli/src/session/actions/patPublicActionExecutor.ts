@@ -41,6 +41,7 @@ import type {
   ActionExecutorContext,
   ActionId,
 } from '@happier-dev/protocol';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionTarget, HappierClient, PublicActionInputById } from '@happier-dev/sdk';
 
 import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
@@ -771,8 +772,8 @@ export async function executePatPublicActionPlan(params: Readonly<{
     if (error instanceof sdk.HappierTransportError && error.code) {
       return {
         ...actionFailure(error.code),
-        // The SDK pairs this code with the sentence a person should read.
-        ...(error.code === 're_link_required' ? { error: error.message } : {}),
+        // The SDK pairs these codes with the sentence a person should read.
+        ...(error.code === 're_link_required' || error.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { error: error.message } : {}),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.details === undefined ? {} : { details: error.details }),
         ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),

@@ -84,6 +84,10 @@ function loadMachinesModule() {
   return machinesModulePromise;
 }
 
+function loadHomeReportedPlainModule() {
+  return import('./homeReportedPlain.js');
+}
+
 let embedModulePromise: Promise<typeof import('./fluent/embed.js')> | undefined;
 function loadEmbedModule() {
   embedModulePromise ??= import('./fluent/embed.js');
@@ -849,6 +853,9 @@ function createClient(
     const accountEncryptionMode = options?.accountEncryptionMode ?? (await apiTokens.self(options)).accountEncryptionMode;
     let label: ReturnType<typeof sealPrivateLabelV1>;
     if (accountEncryptionMode === 'plain') {
+      const { admitReportedAccountMode, PLAIN_ACCOUNT_KEYS_HELD_REFUSAL, refuseUnverifiedPlain } = await loadHomeReportedPlainModule();
+      refuseUnverifiedPlain(() => admitReportedAccountMode({ reported: 'plain',
+        custody: credential.encryption ? 'active' : 'absent' }), PLAIN_ACCOUNT_KEYS_HELD_REFUSAL);
       label = sealPrivateLabelV1({ mode: 'plain', value: parsedInput.label, binding });
     } else {
       const unavailable = () => new HappierTransportError('This API token cannot seal an encrypted child label.', {
@@ -1124,6 +1131,8 @@ function createClient(
               target: target.data,
               homeServerIdentityId: encryption.pins.serverIdentityId,
               accountId: encryption.pins.accountId,
+              // Only a credential carrying Account content keys has `encryption`.
+              accountE2eeCustody: 'active',
               accountMaterial,
             });
             let resolution = await resolveMaterial();
@@ -1600,7 +1609,13 @@ function createClient(
         execute: scopedExecute,
         release: async (leaseId) => { await executeRequest('transcript.unfollow', { sessionId: id, leaseId }, { target }, true); },
         openContent: async (session, signal) => {
-          if (session.encryptionMode === 'plain') return { context: { mode: 'plain' }, dispose: () => undefined };
+          if (session.encryptionMode === 'plain') {
+            const { admitReportedSessionMode, refuseUnverifiedPlain } = await loadHomeReportedPlainModule();
+            // The SDK keeps no Session mode record, so the row's own envelope is the witness, as in the CLI.
+            refuseUnverifiedPlain(() => admitReportedSessionMode({ reported: 'plain',
+              dataEncryptionKey: session.dataEncryptionKey, admittedE2ee: false }));
+            return { context: { mode: 'plain' }, dispose: () => undefined };
+          }
           if (!credential.encryption) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });
           const [{ createSessionContentEncryption, openSessionDataKey }, material] = await Promise.all([
             loadOpenSessionDataKeyModule(),

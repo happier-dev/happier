@@ -52,6 +52,7 @@ describe('W42-E External SDK hill-climb cost contracts', () => {
         target: { kind: 'machine', machineId: 'm_299' },
         homeServerIdentityId: 'home_1',
         accountId: 'acct_1',
+        accountE2eeCustody: 'active',
       });
       expect(resolved).toEqual({ kind: 'account', cacheable: true });
     }
@@ -82,6 +83,7 @@ describe('W42-E External SDK hill-climb cost contracts', () => {
       target: { kind: 'session', sessionId: 'sess_dup' },
       homeServerIdentityId: 'home_1',
       accountId: 'acct_1',
+      accountE2eeCustody: 'active',
     })).toEqual({ kind: 'unavailable' });
   });
 

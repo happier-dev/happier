@@ -27,7 +27,7 @@ describe('shared Machine protected Action material', () => {
           role: 'use', resourceMode: 'e2ee', accessState },
       }]),
       target: { kind: 'machine', machineId: 'alice-machine' },
-      homeServerIdentityId: 'home', accountId: 'bob', accountMaterial: material,
+      homeServerIdentityId: 'home', accountId: 'bob', accountE2eeCustody: 'active', accountMaterial: material,
     });
   }
 
@@ -53,7 +53,12 @@ describe('shared Machine protected Action material', () => {
       .toEqual({ kind: 'unavailable' });
   });
 
-  it.each(['bob', 'alice'])('selects a Plain resource independently of %s Account encryption mode', async (accountId) => {
+  it.each([
+    { caller: 'another person holding keys', accountId: 'bob', custody: 'active' as const, admitted: true },
+    { caller: 'another person without keys', accountId: 'bob', custody: 'absent' as const, admitted: true },
+    { caller: 'the owner without keys', accountId: 'alice', custody: 'absent' as const, admitted: true },
+    { caller: 'the owner holding keys', accountId: 'alice', custody: 'active' as const, admitted: false },
+  ])('admits a Machine the Home reports as Plain for $caller: $admitted', async ({ accountId, custody, admitted }) => {
     const rows = parseMachineBootstrapRows([{
       id: 'alice-machine', kind: 'persistent', active: true,
       revokedAt: null, replacedByMachineId: null, installationId: 'alice-installation',
@@ -61,10 +66,13 @@ describe('shared Machine protected Action material', () => {
       access: { custodian: { accountId: 'alice', displayName: 'Alice' },
         role: 'use', resourceMode: 'plain', accessState: 'ready' },
     }]);
-    expect(await resolveMachineProtectedActionMaterial({ rows,
+    // No material is passed: at this first resolution the SDK has not fetched it yet.
+    const resolution = resolveMachineProtectedActionMaterial({ rows,
       target: { kind: 'machine', machineId: 'alice-machine' },
-      homeServerIdentityId: 'home', accountId,
-    })).toEqual({ kind: 'plain' });
+      homeServerIdentityId: 'home', accountId, accountE2eeCustody: custody,
+    });
+    if (admitted) await expect(resolution).resolves.toEqual({ kind: 'plain' });
+    else await expect(resolution).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
   });
 
   it('requests Account material only after selecting an E2EE resource', async () => {
@@ -76,7 +84,7 @@ describe('shared Machine protected Action material', () => {
         role: 'use', resourceMode: 'e2ee', accessState: 'ready' },
     }]);
     expect(await resolveMachineProtectedActionMaterial({ rows,
-      target: { kind: 'machine', machineId: 'alice-machine' }, homeServerIdentityId: 'home', accountId: 'bob',
+      target: { kind: 'machine', machineId: 'alice-machine' }, homeServerIdentityId: 'home', accountId: 'bob', accountE2eeCustody: 'active',
     })).toEqual({ kind: 'needs_account_material' });
   });
 
@@ -89,7 +97,7 @@ describe('shared Machine protected Action material', () => {
         role: 'use', resourceMode: 'plain', accessState: 'ready' },
     }]);
     expect(await resolveMachineProtectedActionMaterial({ rows,
-      target: { kind: 'machine', machineId: 'alice-machine' }, homeServerIdentityId: 'home', accountId: 'bob',
+      target: { kind: 'machine', machineId: 'alice-machine' }, homeServerIdentityId: 'home', accountId: 'bob', accountE2eeCustody: 'active',
     })).toEqual({ kind: 'unavailable' });
   });
 

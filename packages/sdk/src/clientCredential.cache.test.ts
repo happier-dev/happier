@@ -160,7 +160,7 @@ describe('SDK persistent-machine encryption material cache', () => {
       });
       expect(machineListCalls).toBe(1);
 
-      // Machine switches to plain resource mode; the invalidated cache re-reads /v1/machines and adapts.
+      // The re-read row now reports this Account's own Machine as Plain while the token holds its keys: refused, nothing sent.
       machineRows = [{
         id: 'machine-owned-1',
         kind: 'persistent',
@@ -176,8 +176,12 @@ describe('SDK persistent-machine encryption material cache', () => {
           accessState: 'ready',
         },
       }];
-      const afterRefresh = await machineClient.actions.execute('machines.list', {});
-      expect(afterRefresh).toEqual([]);
+      const sentBefore = actionCalls;
+      await expect(machineClient.actions.execute('machines.list', {})).rejects.toMatchObject({
+        name: 'HappierTransportError', code: 'account_mode_downgrade_unverified',
+        message: expect.stringContaining('create a new API token'),
+      });
+      expect(actionCalls).toBe(sentBefore);
       expect(machineListCalls).toBe(2);
     } finally {
       await client.close();

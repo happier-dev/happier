@@ -4057,9 +4057,16 @@ plain is a Home-reported Account mode. `admitMachineRowPlainMode` applies the sa
 decision where a row resolves plain: UI Machine sync (which locks the row for every
 store-derived Machine writer), owner content-key preparation, the UI server-scoped
 Machine RPC row path (`resolveScopedMachineTransport`, shared by scoped RPC and live
-streams; custody comes from the scoped credential), and the CLI published-Machine codec
-(Machine RPC, inventory, requester projection). A foreign custodian's row keeps that
+streams; custody comes from the scoped credential), the CLI published-Machine codec
+(Machine RPC, inventory, requester projection), and the SDK's Action target
+(`resolveMachineProtectedActionMaterial`). A foreign custodian's row keeps that
 custodian's resource mode.
+
+The SDK applies the same owner to what an API token sends. A token that carries Account
+content keys counts as active custody, so it refuses a child-token label for an Account
+reported plain (`admitReportedAccountMode`), and a live Session reported plain whose row
+still carries an encrypted data key (`admitReportedSessionMode`). A token cannot
+reclassify its keys: after a real move to plain, create a new one.
 
 Custody becomes historical only through this device:
 

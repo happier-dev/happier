@@ -7,7 +7,10 @@ import { resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protoco
 import { ExternalActionMachineBootstrapListV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionMachineBootstrapV1, ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
 
+import type { AccountE2eeCustody } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
+
 import { HappierTransportError } from './errors.js';
+import { admitMachineRowPlainMode, PLAIN_ACCOUNT_KEYS_HELD_REFUSAL, refuseUnverifiedPlain } from './homeReportedPlain.js';
 import { openAccountRecipientDataKeyEnvelope } from './openAccountRecipientDataKeyEnvelope.js';
 
 export type HappierMachine = Readonly<{
@@ -137,6 +140,8 @@ export async function resolveMachineProtectedActionMaterial(params: Readonly<{
   target: ExternalActionTargetV1;
   homeServerIdentityId: string;
   accountId: string;
+  /** Whether the credential carries Account content keys, even before `accountMaterial` is fetched. */
+  accountE2eeCustody: AccountE2eeCustody;
   accountMaterial?: ProtectedActionMaterial;
 }>): Promise<MachineProtectedActionMaterialResolution> {
   const target = params.target;
@@ -170,7 +175,11 @@ export async function resolveMachineProtectedActionMaterial(params: Readonly<{
       const resolution = resolvePublishedMachineDataEncryptionKeyV1({
         machine: row, openedDataEncryptionKey: null, viewerAccountId: params.accountId,
       });
-      return resolution.status === 'plain' ? { kind: 'plain' } : { kind: 'unavailable' };
+      if (resolution.status !== 'plain') return { kind: 'unavailable' };
+      const { access } = row;
+      refuseUnverifiedPlain(() => admitMachineRowPlainMode({ access, viewerAccountId: params.accountId,
+        custody: params.accountE2eeCustody }), PLAIN_ACCOUNT_KEYS_HELD_REFUSAL);
+      return { kind: 'plain' };
     }
     if (!params.accountMaterial) return { kind: 'needs_account_material' };
     const openedDataEncryptionKey = typeof row.dataEncryptionKey === 'string'
