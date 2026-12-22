@@ -1,9 +1,9 @@
 import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterCredentialsForDestinationV1, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineAccessGrantsListResultV1Schema, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { deriveRecoveryContentKey, isRotatedContentAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
@@ -18,7 +18,16 @@ type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
         accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableSources: readonly PrincipalRefV1[] }>;
         /** Home's decision that this start carries no sign-in, whatever the access class. */
         sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
-    | Readonly<{ kind: 'refused'; accessRefusal?: MachineAccessRefusalV1; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>;
+    | RequesterSessionSpawnRefusal;
+
+type RequesterSessionSpawnRefusal = Readonly<{ kind: 'refused' }> & (
+    | Readonly<{ failure: ActionExecuteFailure }>
+    | Readonly<{ accessRefusal?: MachineAccessRefusalV1; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>
+);
+
+export function projectRequesterSessionSpawnRefusal(disposition: RequesterSessionSpawnRefusal): ActionExecuteFailure {
+    return 'failure' in disposition ? disposition.failure : projectSessionSpawnNewRefusalFailureV1(disposition.result);
+}
 
 /** The inventory owner already classifies a known own Machine; uncertain custody still needs access. */
 export async function readRequesterSessionSpawnDisposition(params: Readonly<{
@@ -29,7 +38,15 @@ export async function readRequesterSessionSpawnDisposition(params: Readonly<{
 }>): Promise<RequesterSessionSpawnDisposition> {
     if (params.publishedAccess?.accessState === 'ready'
         && params.publishedAccess.custodian.accountId === params.accountId) return { kind: 'own' };
-    return resolveRequesterSessionSpawnDisposition({ ...params, access: await params.readAccess() });
+    let access: unknown;
+    try {
+        access = await params.readAccess();
+    } catch (error) {
+        const failure = parseActionExecuteFailure(error);
+        if (failure) return { kind: 'refused', failure };
+        throw error;
+    }
+    return resolveRequesterSessionSpawnDisposition({ ...params, access });
 }
 
 /** Current Home access selects credential custody only; C41 remains the admission authority. */
@@ -39,7 +56,7 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     access: unknown;
 }>): RequesterSessionSpawnDisposition {
     const failure = readActionFailureEnvelope(params.access);
-    if (failure) throw createActionExecuteFailureError(failure);
+    if (failure) return { kind: 'refused', failure };
     const parsed = MachineAccessGrantsListResultV1Schema.safeParse(params.access);
     const unavailable = { kind: 'refused' as const, result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: true } };
     if (!parsed.success) return unavailable;

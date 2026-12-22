@@ -148,7 +148,7 @@ import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/ex
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { SessionSpawnNewMachineActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createUiSessionCapabilityActionDeps } from './sessionCapabilityActionDeps';
 import { createUiMachineRecipesRead } from './machineRecipeActionDeps';
 import { setSessionCapabilityV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
@@ -289,7 +289,7 @@ import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orches
 import { captureLazyActionAccountContext, captureApprovalSettlementAccount, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
-import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
+import { projectRequesterSessionSpawnRefusal, readRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { askBeforeFirstMachineUse } from '@/sync/ops/account/requesterMachineNotice';
 import { MachineAccessMutationResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
@@ -1185,18 +1185,12 @@ function deferActionPort<T>(create: () => T): () => T {
       if (accountContext.serverId !== serverId) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
       const machineAccessAction = scopedController ? undefined : readMachineAccessAction();
       if (!scopedController && !machineAccessAction) return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
-      let disposition: Awaited<ReturnType<typeof readRequesterSessionSpawnDisposition>> | null;
-      try {
-        disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
-          machineId: executionTarget.machineId, publishedAccess: machine?.access,
-          readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
-            input: { serverId, machineId: executionTarget.machineId, includeAccessClass: true, includeGrantAccessClass: true },
-            context: context ?? {}, ...(signal ? { signal } : {}) }) });
-      } catch (error) {
-        const failure = parseActionExecuteFailure(error);
-        if (failure) return failure;
-        throw error;
-      }
+      const disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
+        machineId: executionTarget.machineId, publishedAccess: machine?.access,
+        readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
+          input: { serverId, machineId: executionTarget.machineId, includeAccessClass: true, includeGrantAccessClass: true },
+          context: context ?? {}, ...(signal ? { signal } : {}) }) });
+      if (disposition?.kind === 'refused' && 'failure' in disposition) return disposition.failure;
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
       let startsScoped = disposition?.kind === 'requester' && disposition.sessionStart === 'scoped';
@@ -2151,17 +2145,19 @@ function deferActionPort<T>(create: () => T): () => T {
           accountContext.assertCurrent();
           const disclosures = [];
           for (const machineId of new Set(machineIds)) {
-            const access = await machineAccessAction({ actionId: 'machines.access.grants.list',
-              input: { serverId: accountContext.serverId, machineId, includeAccessClass: true }, context, ...(context.signal ? { signal: context.signal } : {}) });
+            const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
+              machineId, publishedAccess: undefined, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
+                input: { serverId: accountContext.serverId, machineId, includeAccessClass: true }, context,
+                ...(context.signal ? { signal: context.signal } : {}) }) });
             accountContext.assertCurrent();
-            const disposition = resolveRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId, access });
             if (disposition.kind === 'refused') {
-              if (actionId !== 'workflow.run.start' && disposition.accessRefusal?.code === 'access_denied') {
+              if (actionId !== 'workflow.run.start' && 'accessRefusal' in disposition
+                && disposition.accessRefusal?.code === 'access_denied') {
                 const refusal = disposition.accessRefusal;
                 return normalizeWorkflowActionThrownError(createActionExecuteFailureError({ ok: false,
                   errorCode: refusal.code, error: refusal.code, effectAttempted: false }), undefined, true, actionId);
               }
-              return projectSessionSpawnNewRefusalFailureV1(disposition.result);
+              return projectRequesterSessionSpawnRefusal(disposition);
             }
             // The class the person reviews is the one their confirmation carries to the Home.
             if (disposition.kind === 'requester') {
@@ -2186,18 +2182,12 @@ function deferActionPort<T>(create: () => T): () => T {
         || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
       const machineId = parsed.data.executionTarget.machineId;
       const machine = resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId);
-      let disposition: Awaited<ReturnType<typeof readRequesterSessionSpawnDisposition>>;
-      try {
-        disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId,
-          publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
-            input: { serverId: accountContext.serverId, machineId }, context, ...(context.signal ? { signal: context.signal } : {}) }) });
-        accountContext.assertCurrent();
-      } catch (error) {
-        const failure = parseActionExecuteFailure(error);
-        if (failure) return failure;
-        throw error;
-      }
-      if (disposition.kind === 'refused') return projectSessionSpawnNewRefusalFailureV1(disposition.result);
+      const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId,
+        publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
+          input: { serverId: accountContext.serverId, machineId }, context, ...(context.signal ? { signal: context.signal } : {}) }) });
+      if (disposition.kind === 'refused' && 'failure' in disposition) return disposition.failure;
+      accountContext.assertCurrent();
+      if (disposition.kind === 'refused') return projectRequesterSessionSpawnRefusal(disposition);
       if (disposition.kind !== 'requester') return defaultPreview;
       const [{ AGENT_IDS }, { projectSessionCredentialSignInPurposes },
         { projectConnectedServiceRegistryEntries }, { resolveQualifiedConnectedServiceRegistryDisplayName },
@@ -6371,18 +6361,13 @@ function deferActionPort<T>(create: () => T): () => T {
     if (target?.kind !== 'machine' || !accountContext || !machineAccessAction
       || context.presentUserConfirmation || context.presentUserApproval) return 'own';
     const machine = resolveServerScopedMachine(storage.getState(), accountContext.serverId, target.machineId);
-    try {
-      const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId: target.machineId,
-        publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
-          input: { serverId: accountContext.serverId, machineId: target.machineId, includeAccessClass: true }, context,
-          ...(context.signal ? { signal: context.signal } : {}) }) });
-      accountContext.assertCurrent();
-      return disposition.kind === 'refused' ? projectSessionSpawnNewRefusalFailureV1(disposition.result) : disposition.kind;
-    } catch (error) {
-      const failure = parseActionExecuteFailure(error);
-      if (failure) return failure;
-      throw error;
-    }
+    const disposition = await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId: target.machineId,
+      publishedAccess: machine?.access, readAccess: () => machineAccessAction({ actionId: 'machines.access.grants.list',
+        input: { serverId: accountContext.serverId, machineId: target.machineId, includeAccessClass: true }, context,
+        ...(context.signal ? { signal: context.signal } : {}) }) });
+    if (disposition.kind === 'refused' && 'failure' in disposition) return disposition.failure;
+    accountContext.assertCurrent();
+    return disposition.kind === 'refused' ? projectRequesterSessionSpawnRefusal(disposition) : disposition.kind;
   };
 
   /** An open Session answers its own Goal and usage-limit controls; its Machine runs them once nothing else can. */

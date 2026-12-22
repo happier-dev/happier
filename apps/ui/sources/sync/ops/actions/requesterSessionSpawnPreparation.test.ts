@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ActionExecuteFailureSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { buildRequesterSessionCreationContext, readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -8,13 +8,15 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import tweetnacl from 'tweetnacl';
 
 describe('requester Session spawn credential disposition', () => {
+    const foreignDestination = { requesterAccountId: 'bob', destinationOwnerAccountId: 'alice' };
+
     it('hands another Machine the Account content key that opens Bob\'s content, never his recovery secret', async () => {
         const secret = tweetnacl.randomBytes(32);
         const credentials = { token: 'bob-token', secret: encodeBase64(secret, 'base64url') };
-        expect(buildRequesterSessionCreationContext('plain', credentials)).toEqual({
+        expect(buildRequesterSessionCreationContext('plain', credentials, foreignDestination, undefined)).toEqual({
             v: 1, disposition: 'ordinary_requester', credentials: { token: 'bob-token' },
         });
-        const sent = buildRequesterSessionCreationContext('e2ee', credentials).credentials;
+        const sent = buildRequesterSessionCreationContext('e2ee', credentials, foreignDestination, undefined).credentials;
         const wire = JSON.stringify(sent);
         expect('secret' in sent).toBe(false);
         // Boolean assertion: a failure must not print key material.
@@ -32,7 +34,7 @@ describe('requester Session spawn credential disposition', () => {
     it('sends a content-key-only device\'s credentials unchanged', () => {
         const encryption = { publicKey: encodeBase64(new Uint8Array(32).fill(8), 'base64'),
             machineKey: encodeBase64(new Uint8Array(32).fill(7), 'base64') };
-        expect(buildRequesterSessionCreationContext('e2ee', { token: 'bob-token', encryption })).toEqual({
+        expect(buildRequesterSessionCreationContext('e2ee', { token: 'bob-token', encryption }, foreignDestination, undefined)).toEqual({
             v: 1, disposition: 'ordinary_requester', credentials: { token: 'bob-token', encryption },
         });
     });
@@ -43,7 +45,7 @@ describe('requester Session spawn credential disposition', () => {
         const contentRoot = encodeBase64(new Uint8Array(32).fill(6), 'base64');
         const scoped = buildRequesterSessionCreationContext('e2ee', {
             token: 'bob-token', encryption: { ...encryption, contentRoot },
-        });
+        }, foreignDestination, undefined);
         expect(Object.hasOwn(scoped.credentials.encryption!, 'contentRoot')).toBe(false);
         expect(scoped.credentials).toEqual({ token: 'bob-token', encryption });
     });
@@ -64,12 +66,14 @@ describe('requester Session spawn credential disposition', () => {
         const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'access_denied', error: 'access_denied',
             requestId: 'grant-read-request', effectAttempted: false, details: { reason: 'access_denied' },
             failureCause: { phase: 'machine.access', errorClass: 'RpcError', errorCode: 'access_denied', httpStatus: 403 } });
-        let thrown: unknown;
-        try {
-            await readRequesterSessionSpawnDisposition({ accountId: 'bob', machineId: 'alice-machine', publishedAccess: undefined,
-                readAccess: async () => failure });
-        } catch (error) { thrown = error; }
-        expect(parseActionExecuteFailure(thrown)).toEqual(failure);
+        const placement = { accountId: 'bob', machineId: 'alice-machine', publishedAccess: undefined };
+        const refused = { kind: 'refused', failure };
+        await expect(readRequesterSessionSpawnDisposition({
+            ...placement, readAccess: async () => failure,
+        })).resolves.toEqual(refused);
+        await expect(readRequesterSessionSpawnDisposition({
+            ...placement, readAccess: async () => { throw createActionExecuteFailureError(failure); },
+        })).resolves.toEqual(refused);
     });
 
     it('uses ready published custody for an owned Machine without reopening the grant list', async () => {
