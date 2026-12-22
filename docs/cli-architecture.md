@@ -12032,6 +12032,12 @@ bundle; obsolete per-stack runtime trees remain the runtime reaper's responsibil
 Revision installations retain the two newest completed identities and any older
 installation still mounted by a retained build or held by an active consumer.
 
+Shared compiled Server bundles capture their external runtime packages with the
+same dependency owner as the daemon, so a producer checkout can be removed after
+publication. Selection treats a missing package in the captured closure as
+unavailable. The producer rebuilds legacy Server bundles that mount checkout
+packages and completed bundles whose captured package paths have gone missing.
+
 Development installs use one pnpm content store per host user under the canonical
 Stack home (`pnpm-store`); auxiliary caches and provisioning tools remain scoped
 to their existing Stack or worker home. The pnpm installer gives POSIX child

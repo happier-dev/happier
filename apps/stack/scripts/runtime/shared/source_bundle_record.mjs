@@ -44,15 +44,28 @@ export async function readSourceRuntimeBundleRecord(entrypoint) {
     : null;
 }
 
-export async function readSelectedSourceRuntimeRecord({ stackBaseDir, component, required = true, expectedIdentity }) {
+/** A completion record can outlive the checkout or package it used to mount. */
+export function sourceRuntimeServerDependenciesAvailable(record) {
+  // Pinned source trees have their own retained installation and lifecycle.
+  if (record.sourceTree) return true;
+  const runtimeDir = record.serverDir ?? record.runtimeDir;
+  const files = record.runtimeDependencyClosure?.packageFiles;
+  // Legacy compiled Server bundles have no inventory. The producer replaces
+  // them with a closure whose dependencies have the bundle's own lifetime.
+  return Boolean(runtimeDir && Array.isArray(files)
+    && files.every(path => existsSync(join(runtimeDir, '../..', path))));
+}
+
+export async function readSelectedSourceRuntimeRecord({ stackBaseDir, component, required = true, expectedIdentity, forLaunch = true }) {
   const selected = await readOptionalJson(join(stackBaseDir, 'source-runtime', `selected-${component}.json`));
   if (!selected && !required) return null;
   const record = await readSourceRuntimeBundleRecord(selected?.entrypoint);
   // A stopped Stack's selection no longer pins its bundle; optional readers
   // select again once retention reclaimed it.
-  if (!record && !required) return null;
+  const dependenciesAvailable = !record || !forLaunch || component !== 'server' || sourceRuntimeServerDependenciesAvailable(record);
+  if ((!record || !dependenciesAvailable) && !required) return null;
   if (!record?.identity || record.entrypoint !== selected?.entrypoint || !existsSync(record.entrypoint)
-    || (expectedIdentity && record.identity !== expectedIdentity)) {
+    || !dependenciesAvailable || (expectedIdentity && record.identity !== expectedIdentity)) {
     throw Object.assign(
       new Error(`[source-bundle] selected source ${component} bundle is unavailable; explicitly restart the Stack to select current source`),
       { code: 'source_bundle_unavailable' },
@@ -91,7 +104,7 @@ export async function readSourceRuntimeCompletionMetadata({ stackBaseDir, compon
     }
     if (!identity) return null;
     const record = entrypoint ? await readSourceRuntimeBundleRecord(entrypoint)
-      : await readSelectedSourceRuntimeRecord({ stackBaseDir, component, required: false });
+      : await readSelectedSourceRuntimeRecord({ stackBaseDir, component, required: false, forLaunch: false });
     if (record?.identity !== identity) return null;
     return { sourceCapture: normalizeSourceCapture(record.sourceCapture),
       ...(record.guestPayload ? { guestPayload: record.guestPayload } : {}) };

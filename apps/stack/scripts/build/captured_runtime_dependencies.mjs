@@ -31,24 +31,28 @@ async function linkRetainedDependencyTree({ retainedRuntime, captureIdentity, ta
 /** Capture the same external package graph the source dependency owner inventories.
  * Physical packages are copied once; edges retain peer/version resolution and cycles.
  * All links terminate inside this bundle, including plugin and runner imports. */
-export async function captureRuntimeDependencies({ imports, outputDir, sourceRepoDir, manifestPath, retainedRuntime, signal }) {
+export async function captureRuntimeDependencies({ imports, outputDir, sourceRepoDir, manifestPath, retainedRuntime, server = false, signal }) {
   const started = performance.now();
   // Resolution starts in the installation; a revision's own installation holds
-  // no sources, so its CLI manifest comes from the capture (`manifestPath`).
-  const cliManifestPath = join(sourceRepoDir, 'apps/cli/package.json');
+  // no sources, so its manifest comes from the capture (`manifestPath`).
+  const projectManifestPath = join(sourceRepoDir, 'apps', server ? 'server' : 'cli', 'package.json');
   const dependencies = new Set(collectExternalRuntimeDependencies(
-    JSON.parse(readFileSync(manifestPath ?? cliManifestPath, 'utf8')),
+    JSON.parse(readFileSync(manifestPath ?? projectManifestPath, 'utf8')),
   ).map(entry => entry.name));
   // Configured optional runtimes load by file URL, outside the emitted import
   // graph. Retain their installed closure through the same dependency owner.
-  const optionalImports = [
+  const optionalImports = (server ? [
+    // Prisma and Sentry resolve these at runtime. Pino loads its development
+    // transport by name. None of those loads appear as emitted static imports.
+    '@prisma/client', 'prisma', 'prisma-migrate-cli', '@sentry/profiling-node', 'pino-pretty',
+  ] : [
     ...Object.values(CLI_OPTIONAL_NODE_RUNTIME_ENTRYPOINTS)
       .map(entry => entry.replace(/^node_modules\//, '')),
     // The native provider, Node relay and recording adapter select these by variable.
     'node-pty', '@homebridge/node-pty-prebuilt-multiarch', 'ffmpeg-static',
-  ]
+  ])
     .filter(entry => dependencies.has(packageNameOfSpecifier(entry)))
-    .map(path => ({ path, resolveFrom: cliManifestPath }));
+    .map(path => ({ path, resolveFrom: projectManifestPath }));
   imports = [...imports, ...optionalImports];
   const dependencyDir = join(outputDir, 'runtime-dependencies');
   const packages = new Map();
@@ -79,10 +83,12 @@ export async function captureRuntimeDependencies({ imports, outputDir, sourceRep
       shouldCopyPath: path => path === source || !relative(source, path).split(/[\\/]/).includes('node_modules') });
   }
   const linked = new Set();
+  const packageFiles = new Set();
   for (const { name, physical, resolveFrom } of edges) {
     const parent = packages.get(realpathSync(dirname(resolveFrom)));
-    if (reused && parent) continue; // Internal edges are already in the cloned tree.
     const link = join(parent?.modules ?? join(outputDir, 'node_modules'), name);
+    if (server) packageFiles.add(relative(outputDir, join(link, 'package.json')));
+    if (reused && parent) continue; // Internal edges are already in the cloned tree.
     const target = packages.get(physical).target;
     if (link === target) continue;
     if (linked.has(link)) continue;
@@ -95,5 +101,6 @@ export async function captureRuntimeDependencies({ imports, outputDir, sourceRep
   const identity = reused ? retainedRuntime.runtimeDependencyClosure.identity
     : readSourceRuntimeDependencyIdentity({ imports: capturedImports, identityPathFor: path => relative(outputDir, path), signal });
   console.log(`[source-bundle] phase=runtime-dependency-capture elapsedMs=${Math.round(performance.now() - started)} packages=${packages.size} status=${reused ? 'linked' : 'copied'}`);
-  return { imports: capturedImports, identity, captureIdentity, captured: true };
+  return { imports: capturedImports, identity, captureIdentity, captured: true,
+    ...(server ? { packageFiles: [...packageFiles].sort() } : {}) };
 }

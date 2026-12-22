@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { access, cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { installSourceAdmissionFixture } from '../testkit/core/source_runtime_fixture.mjs';
+import { readSourceRuntimeCompletionMetadata } from '../runtime/shared/source_bundle_record.mjs';
 import { sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { resolveRuntimeComponentSourcePaths } from './runtime_artifact_identity.mjs';
 import { buildSourceRuntimeBundle, captureSourceRuntimeSharedInputs, captureSourceWebBuildInputs, setBundleReadOnly } from './build_source_runtime.mjs';
@@ -219,6 +220,85 @@ test('server source capture retains matching default and generated provider clie
     assert.equal(loaded.defaultMarker, loaded.sourceMarker);
     assert.equal(await loaded.sqliteMarker(), loaded.sourceMarker);
   `]);
+});
+
+async function buildServerWithLazyPackage(t) {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-server-lazy-package-', registerCleanup: false });
+  t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
+  const repoDir = fixture.path('producer-checkout');
+  const server = join(repoDir, 'apps/server');
+  const dependency = join(server, 'node_modules/lazy-server-package');
+  const nested = join(dependency, 'node_modules/nested-server-package');
+  // The installed wrapper can resolve its sibling from a projected generation
+  // rather than from apps/server/node_modules.
+  const generation = join(repoDir, '.install/node_modules');
+  const prisma = join(generation, '@prisma/client');
+  const generated = join(generation, '.prisma/client');
+  for (const directory of ['sources', 'scripts', nested, prisma, generated]) {
+    await mkdir(resolve(server, directory), { recursive: true });
+  }
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  await writeFile(join(server, 'package.json'), JSON.stringify({
+    name: '@happier-dev/server', type: 'module',
+    dependencies: { 'lazy-server-package': '1.0.0', '@prisma/client': '1.0.0' },
+  }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  await writeFile(join(server, 'sources/main.light.ts'), `
+    import { createRequire } from 'node:module';
+    export async function loadPackage() { return (await import('lazy-server-package')).default; }
+    export function loadGenerated() { return createRequire(import.meta.url)('@prisma/client'); }
+    export function loadBunSqlite() { return import('bun:sqlite'); }
+  `);
+  await writeFile(join(dependency, 'package.json'), JSON.stringify({
+    name: 'lazy-server-package', main: './index.cjs', dependencies: { 'nested-server-package': '1.0.0' },
+  }));
+  await writeFile(join(dependency, 'index.cjs'), 'module.exports = require("nested-server-package");');
+  await writeFile(join(nested, 'package.json'), JSON.stringify({ name: 'nested-server-package', main: './index.cjs' }));
+  await writeFile(join(nested, 'index.cjs'), 'module.exports = "lazy package loaded";');
+  await writeFile(join(prisma, 'package.json'), JSON.stringify({ name: '@prisma/client', main: './index.cjs' }));
+  await writeFile(join(prisma, 'index.cjs'), 'module.exports = require(".prisma/client/index.cjs");');
+  await writeFile(join(generated, 'package.json'), JSON.stringify({ name: 'generated-prisma-client', main: './index.cjs' }));
+  await writeFile(join(generated, 'index.cjs'), 'module.exports = "generated client loaded";');
+  await symlink(generation, join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const stackBaseDir = fixture.path('stacks/producer');
+  const options = { repoDir, stackBaseDir, component: 'server',
+    env: { ...native?.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } };
+  const build = (overrides = {}) => (native?.build ?? buildSourceRuntimeBundle)({ ...options, ...overrides });
+  const bundle = await build();
+  const loadPackage = async built => JSON.parse((await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+    const runtime = await import(${JSON.stringify(pathToFileURL(built.entrypoint).href)});
+    console.log(JSON.stringify([await runtime.loadPackage(), runtime.loadGenerated()]));
+  `])).stdout);
+  return { repoDir, stackBaseDir, build, bundle, loadPackage };
+}
+
+test('a published Server can load a lazy package after its producer checkout is removed', async t => {
+  const { repoDir, bundle, loadPackage } = await buildServerWithLazyPackage(t);
+  assert.deepEqual(await loadPackage(bundle), ['lazy package loaded', 'generated client loaded']);
+  await rm(repoDir, { recursive: true });
+  assert.deepEqual(await loadPackage(bundle), ['lazy package loaded', 'generated client loaded']);
+});
+
+test('a published Server with a dangling package link is refused and rebuilt', async t => {
+  const { stackBaseDir, build, bundle, loadPackage } = await buildServerWithLazyPackage(t);
+  assert.equal((await build()).entrypoint, bundle.entrypoint, 'a complete publication is reusable');
+  const packageDir = dirname(createRequire(bundle.entrypoint).resolve('lazy-server-package/package.json'));
+  const logical = createRequire(bundle.entrypoint).resolve.paths('lazy-server-package')
+    .map(root => join(root, 'lazy-server-package'));
+  const link = logical.find(path => fs.existsSync(path) && fs.realpathSync(path) === packageDir);
+  await chmod(dirname(link), 0o755);
+  await rm(link, { recursive: true });
+  await symlink(join(dirname(link), 'missing-package'), link, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(build({ reuseSelected: true }), { code: 'source_bundle_unavailable' });
+  const metadata = await readSourceRuntimeCompletionMetadata({ stackBaseDir, component: 'server', identity: bundle.identity });
+  assert.equal(metadata?.sourceCapture?.inputIdentity, bundle.sourceCapture.inputIdentity);
+  const replacement = await build();
+  assert.notEqual(replacement.entrypoint, bundle.entrypoint);
+  assert.deepEqual(await loadPackage(replacement), ['lazy package loaded', 'generated client loaded']);
 });
 
 test('shared source capture bundles component imports from the same capture before a new Protocol file', async t => {
