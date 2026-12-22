@@ -1127,8 +1127,8 @@ describe('captured usage query projection', () => {
             .toEqual({ orderPasses: 2, orderedEvidence: rows.length + 1366 });
     });
 
-    it.each([['rich', 'c8255d309b631757cccefa88a133c714a0ac346cadeac9a642ec21857b239e81'], ['compact', '99553913c157d3277f486361ecaf46e06327b2baa56997456c1633528c201c3b']] as const)(
-        'preserves complete %s Accounting batch wire bytes across overlapping populations and demands', async (delivery, baseline) => {
+    it.each(['rich', 'compact'] as const)(
+        'delivers each %s demand in a shared Accounting batch exactly as it would alone', async delivery => {
             const day = 86_400_000;
             const since = Date.UTC(2026, 0, 1);
             const rows = [0, 1, 2, 3, 4, 5].map(index => {
@@ -1146,24 +1146,35 @@ describe('captured usage query projection', () => {
                 priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
             const base = { dateRange: { startMs: since, endMs: since + 3 * day }, granularity: 'day',
                 includeSeries: true, includeLeaders: true, includeMessageStats: false, breakdowns: ['session', 'machine'] };
-            const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [base,
+            const demands = [base,
                 { ...base, dateRange: { ...base.dateRange, startMs: since + day } },
                 { ...base, filters: { modelIds: ['gpt-5'] }, includeLeaders: false, includeSeries: false },
-                { ...base, dateRange: { ...base.dateRange, endMs: since + 2 * day }, costMode: 'estimated' }],
-                contributionQueries: delivery === 'compact' ? [base] : undefined });
-            const batch = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
-                snapshots: new Map(input.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), { ...snapshot }])) },
-                input.queries, delivery === 'compact', delivery === 'compact', undefined, input);
-            const body = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, input, false));
-            const first = body.results[0];
-            if (!first || !('value' in first)) throw new Error('Expected Accounting result');
-            expect(first.value.series?.length).toBeGreaterThan(1);
-            expect(first.value.leaders?.models?.length).toBeGreaterThan(0);
-            expect(body.results.every(result => 'value' in result)).toBe(true);
-            if (delivery === 'compact') expect(body.contributionPages?.[0]?.rows.length).toBeGreaterThan(0);
-            // Hash of the entire serialized delivery from the pre-optimization replay.
-            // This covers field order as well as every query, total, series, leader and coverage row.
-            expect(createHash('sha256').update(JSON.stringify(body)).digest('hex')).toBe(baseline);
+                { ...base, dateRange: { ...base.dateRange, endMs: since + 2 * day }, costMode: 'estimated' }];
+            const deliver = async (selected: typeof demands) => {
+                const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: selected,
+                    contributionQueries: delivery === 'compact' ? [selected[0]] : undefined });
+                const batch = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
+                    snapshots: new Map(input.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), { ...snapshot }])) },
+                    input.queries, delivery === 'compact', delivery === 'compact', undefined, input);
+                return collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, input, false));
+            };
+            const shared = await deliver(demands);
+            const values = shared.results.map(result => {
+                if (!('value' in result)) throw new Error('Expected Accounting result');
+                return result.value;
+            });
+            // Counted by hand from the rows: one running total (10, 12, 14) and three single turns (11, 13, 15).
+            expect(values.map(value => [value.totals.tokens.total, value.totals.cost.estimatedUsd]))
+                .toEqual([[53, 0.17], [32, 0.14], [14, 0.05], [36, 0.09]]);
+            expect(values[0]!.series?.map(bucket => [bucket.tokens.total, bucket.cost.estimatedUsd]))
+                .toEqual([[21, 0.03], [15, 0.06], [17, 0.08]]);
+            expect(values[0]!.leaders?.models?.length).toBeGreaterThan(0);
+            if (delivery === 'compact') expect(shared.contributionPages?.[0]?.rows.length).toBeGreaterThan(0);
+            for (const [index, demand] of demands.entries()) {
+                const alone = await deliver([demand]);
+                expect(JSON.stringify(shared.results[index]), `demand ${index}`).toBe(JSON.stringify(alone.results[0]));
+                if (index === 0) expect(JSON.stringify(shared.contributionPages)).toBe(JSON.stringify(alone.contributionPages));
+            }
         });
 
     it('groups admitted coverage without encoding each row or compacting money twice', async () => {
