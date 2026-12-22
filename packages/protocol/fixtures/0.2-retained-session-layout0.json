@@ -22,6 +22,16 @@
   "agentState": { "controlledByUser": true },
   "recipientSecretKeyHex": "0909090909090909090909090909090909090909090909090909090909090909",
   "recipientPublicKeyHex": "57db4b359f23ae5e146e4e2512056704722506348c150c14753d0c933d04d421",
+  "nativeAgentEnvironment": {
+    "sourceRelease": "cli-v0.2.28 (df39da7b459933c370fadf6be91bbacbb441002a)",
+    "producer": "apps/cli/src/agent/runtime/sessionNativeEnvironment.ts + apps/cli/src/api/encryption.ts",
+    "nativeAgentEnvironmentV1": {
+      "CLAUDE_CONFIG_DIR": "/retained-profile/claude",
+      "CODEX_HOME": "/retained-profile/codex",
+      "CODEX_SQLITE_HOME": "/retained-profile/codex-db"
+    },
+    "dataKeyMetadata": "AB8gISIjJCUmJygpKikisR8fVqLT144viTtXkQZTHOL7s7uiq8PiP21CP+IQGowNUPJFX6uJ5s8g4KieH9LyRqfJX79qCDIRC3q7tSqdV4jdT8hn6WiQPpDjQ2l4+UDJ5Sz0trI0mC93/xYIb9qVYF6P6amNGQwqz0gs4+NfIG+nbPlIOLR2irg7h18pe+KI2pWvNMnli2VOpsiYx3xAC9du/O2nNRkDJo/sfgqc//dGc38RbC7KN5LFEPrjgM0LHPSiG+WHHNgpRlf35Sh2EBJn+4Xfr6uCKxC5Pt+7dxwOENJIVJF+Q/1tQ5YkOqe+xukBer6LASNVP/6rOOSgIWvsRx/FLOCetnOO3qnFBJGqE8wvVHhm8Fhr9e8Tx8YhEXgYtRwZlRHWpIIFxCmO+8Gbbl+iYRUrsKAIKdYYJ3kImlDyVIXra9DzmmAs4X4Ky2f1RddF0sBjo2wdEohoXJcaOwwt8zdp7/1ZPYKqaGja7r9EAkX/1wEJdFxjGp6BFeh9nwgRYi32XVLSGnWBBW5rmQRsHEEeoo57yzSPmghKA6ds0xaEX1x0yQ=="
+  },
   "vectors": [
     {
       "variant": "legacy",

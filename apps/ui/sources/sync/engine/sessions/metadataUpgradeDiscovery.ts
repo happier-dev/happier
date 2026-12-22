@@ -2,6 +2,7 @@ import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import type { ServerFetch } from '@/sync/http/client';
 import type { ApiChangeEntry, ApiUpdateContainer } from '@/sync/api/types/apiTypes';
+import { readSessionMetadataMutationFailureCodeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { isRowLevelSessionChangeHint } from '@/sync/runtime/orchestration/changesPlanner';
 
@@ -96,10 +97,10 @@ export class SessionMetadataUpgradeDiscovery {
             // The full snapshot owner gathers this logical set once per real
             // transport chunk and applies the containing operation's work budget.
             await context.migrate([...new Set(payload.sessionIds)]);
-        } catch {
+        } catch (cause) {
             // The existing Session sync/recovery lifecycle owns the next attempt.
             this.pending = true;
-            context.log.log('Shared Session metadata discovery deferred until the next sync');
+            context.log.log(`Shared Session metadata discovery deferred until the next sync (${readSessionMetadataMutationFailureCodeV1(cause)})`);
         }
     }
 }

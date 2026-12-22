@@ -5676,6 +5676,9 @@ server persistence layer.
   layout-0 metadata and Agent state without changing their values, then applies
   an ordinary edit through a layout-1 CAS at the next revision. The server's
   plain-migration validator verifies the original private/shared projection.
+  The released CLI's `nativeAgentEnvironmentV1` directory overrides remain
+  inside the Account-owner runtime projection. The three released directory
+  keys are never projected into recipient metadata or shared display.
   Interruption between the writes leaves the Session migrated with its original
   values; a later edit uses the ordinary layout-1 path.
 - In 0.3 development, the shared tuple owner reapplies semantic mutations to

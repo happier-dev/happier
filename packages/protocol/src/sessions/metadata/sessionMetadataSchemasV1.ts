@@ -1242,7 +1242,19 @@ const SessionOwnerRollbackRangesV1Schema = lazyZodSchema(() => z.strictObject({
   }).check(z.refine((value) => value.endSeqInclusive >= value.startSeqInclusive, { path: ['endSeqInclusive'], message: 'Invalid rollback range' }))).check(z.maxLength(20_000)),
 }));
 
+// Released CLI Sessions stored only these non-secret provider directory overrides.
+// Keep them in owner runtime metadata, outside the agent contribution and recipient projections.
+const SessionOwnerNativeAgentEnvironmentV1Schema = lazyZodSchema(() => {
+  const directory = z.string().check(z.minLength(1), z.maxLength(100_000));
+  return z.strictObject({
+    CLAUDE_CONFIG_DIR: z.optional(directory),
+    CODEX_HOME: z.optional(directory),
+    CODEX_SQLITE_HOME: z.optional(directory),
+  });
+});
+
 const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
+  nativeAgentEnvironmentV1: z.optional(SessionOwnerNativeAgentEnvironmentV1Schema),
   ...AgentSessionToolPolicyShapeV1,
   sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
@@ -2186,6 +2198,7 @@ const RELEASED_NATIVE_SESSION_COMPATIBILITY_KEYS = [
 ] as const;
 
 const RUNTIME_OWNER_KEYS = [
+  'nativeAgentEnvironmentV1',
   'sideChatUiRouteV1',
   'approvalProfileId',
   'approvalProfileTeamOrGroupDerived',
