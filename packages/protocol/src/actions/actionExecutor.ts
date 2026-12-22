@@ -96,7 +96,7 @@ import { DeploymentTemplateInstantiationReviewV1Schema, areDeploymentTemplateRev
 import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPullRequestActionIds.js';
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
-import { resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
+import { SHARED_SESSION_TARGET_REASON_V1, resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
 import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
@@ -679,7 +679,7 @@ import {
 } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
 import { ExecutionRunSendRequestSchema } from '../execution/runs/index.js';
 import { ExecutionRunCancelTurnRequestSchema } from '../execution/runs/cancelTurn.js';
-import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails } from '../execution/runs/responseSchemas.js';
+import { refuseSharedSessionRunStartV1, readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails } from '../execution/runs/responseSchemas.js';
 import { ExecutionRunWaitConditionSchema } from '../execution/runs/waitForTerminal.js';
 import type {
   CheckpointCodeRollbackRequest,
@@ -4430,7 +4430,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             : declared?.target.kind === 'session' ? declared.target.sessionId : null;
           if (sessionId) {
             const target = await resolveActionAgentMachineReachTargetV1(deps, ctx, startContext, { sessionId }, true);
-            if (!target.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, target);
+            if (!target.ok) return readRecord(target.details).reason === SHARED_SESSION_TARGET_REASON_V1
+              ? refuseSharedSessionRunStartV1() : classifyExecutionRunStartPreDispatchFailure(actionId, target);
             attachedRunMachineId = target.machineId;
             if (attachedRunMachineId) ctx = { ...ctx, executionRunTargetMachineId: attachedRunMachineId,
               expectedSessionMachineId: attachedRunMachineId };

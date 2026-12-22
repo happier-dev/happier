@@ -4,6 +4,7 @@ import { readRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { readWidgetDefinitionActionSessionV1 } from '../../widgets/definitionActionsV1.js';
 import { readWidgetActionSurfaceV1, readWidgetActionDestinationV1 } from '../../widgets/actionsV1.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { readSessionAccessProjectionRoleV1 } from '../../sessions/access/sessionEffectiveAccessV1.js';
 
 export function resolveSessionIdFromInput(input: unknown, ctx: Pick<ActionExecutorContext, 'defaultSessionId'>): string | null {
   const sessionId = normalizeId(readRecord(input).sessionId);
@@ -80,20 +81,26 @@ export function resolveServerIdForSession(deps: ActionExecutorDeps, ctx: ActionE
   return deps.resolveServerIdForSessionId ? deps.resolveServerIdForSessionId(sessionId) : null;
 }
 
+/** The Session belongs to another person, so its placement is not readable here. */
+export const SHARED_SESSION_TARGET_REASON_V1 = 'shared_session';
+
 export async function resolveSessionControlTarget(
   deps: ActionExecutorDeps, ctx: ActionExecutorContext, sessionId: string,
 ): Promise<ActionExecuteFailure | Readonly<{ ok: true; sessionId: string; machineId: string; serverId: string | null }>> {
+  let shared = false;
   const serverId = ctx.expectedSessionAddress?.serverId ?? resolveServerIdForSession(deps, ctx, sessionId);
   let machineId = ctx.expectedSessionMachineId;
   if (!machineId) {
     const status = await deps.sessionStatusGet?.({ sessionId, ...(serverId ? { serverId } : {}), context: ctx, signal: ctx.signal });
     const refusal = readActionFailureEnvelope(status);
     if (refusal) return refusal;
-    machineId = normalizeId(readRecord(readRecord(status).session).machineId);
+    const session = readRecord(readRecord(status).session);
+    machineId = normalizeId(session.machineId);
+    shared = readSessionAccessProjectionRoleV1(session) === 'recipient';
   }
   return machineId
     ? { ok: true, sessionId, machineId, serverId }
-    : { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+    : { ok: false, errorCode: 'unavailable', error: 'unavailable', ...(shared ? { details: { reason: SHARED_SESSION_TARGET_REASON_V1 } } : {}) };
 }
 
 export function resolveServerIdForExecutionRunScope(

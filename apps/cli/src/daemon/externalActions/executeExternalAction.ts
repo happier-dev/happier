@@ -17,7 +17,7 @@ import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess
 import type { StoredCredentials } from '@/persistence';
 import { assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { refuseSharedSessionRunStart } from '@/rpc/handlers/executionRuns/sharedSessionRunRefusal';
+import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
@@ -1041,7 +1041,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         // The Session is not reachable for this requester. Answer as for a Run
         // that does not exist, so another person learns nothing about it.
         ? { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' }
-        : sharedSession && isExecutionRunStartActionIdV1(actionId.data) ? refuseSharedSessionRunStart()
+        : sharedSession && isExecutionRunStartActionIdV1(actionId.data) ? refuseSharedSessionRunStartV1()
         : targetNotLocal(reconciliation.target?.kind === 'session' ? 'target_session_locality' : 'target_machine_locality'),
     });
   }

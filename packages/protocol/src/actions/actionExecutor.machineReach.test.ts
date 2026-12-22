@@ -194,6 +194,23 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(startedOn).toEqual(['own']);
   });
 
+  it("tells an Agent why a Run can't start in a Session shared with its person", async () => {
+    const effects: string[] = [];
+    const start = async (share: { accessLevel: string; canApprovePermissions: boolean } | null) => await createActionExecutor({
+      resolveSessionReference: async ({ sessionId, context }) => ({ kind: 'unique', address: { serverId: context.serverId ?? 'home', sessionId: sessionId! } }),
+      // Home keeps a Session's Machine with its owner, so a recipient reads the share and no placement.
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, share } }),
+      executionRunStart: async () => { effects.push('run'); return { runId: 'run', callId: 'call', sidechainId: 'call' }; },
+    }).execute('execution.run.start', cases.find(item => item.actionId === 'execution.run.start')!.input, agent);
+
+    expect(await start({ accessLevel: 'edit', canApprovePermissions: false })).toMatchObject({ ok: false,
+      errorCode: 'execution_run_not_allowed', details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    // The person's own Session without a readable Machine is a different problem and keeps its answer.
+    expect(await start(null)).toMatchObject({ ok: false, errorCode: 'unavailable' });
+    expect(effects).toEqual([]);
+  });
+
   it('carries attached Run placement even with unrestricted reach', async () => {
     const { executor, placementReads } = fixture('other');
     const item = cases.find(item => item.actionId === 'execution.run.start')!;

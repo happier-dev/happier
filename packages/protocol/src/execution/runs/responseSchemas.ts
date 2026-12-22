@@ -205,6 +205,18 @@ export function withExecutionRunStartFailureDetails(
   };
 }
 
+/**
+ * A Run start spends the Session Account's Provider sign-in, which sharing a Session does not lend.
+ * Decided from the share alone: a Session's Machine stays private to its owner.
+ */
+export function refuseSharedSessionRunStartV1() {
+  return {
+    ok: false as const, errorCode: 'execution_run_not_allowed',
+    error: "Runs aren't available in a shared Session yet; start the Run from a Session on your own Machine.",
+    details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
+  };
+}
+
 export const ExecutionRunStatusSchema = ExecutionRunStatusSchemaBase;
 export type ExecutionRunStatus = ExecutionRunStatusBase;
 export const ExecutionRunListRequestSchema: typeof ExecutionRunListRequestSchemaBase = ExecutionRunListRequestSchemaBase;
