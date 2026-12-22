@@ -11,7 +11,7 @@ import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema,
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema, freezeRegistryWorkflowV1,
-    HAPPIER_COMMUNITY_CATALOG_URL, communityIndexListingUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
+    communityIndexCatalogUrlV1, communityIndexListingUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
 import { registerAccountPublicProfileRoutes } from '@/app/api/routes/account/registerAccountPublicProfileRoutes';
 import { registerCommunityIndexRoutes } from '@/app/api/routes/communityIndex/registerCommunityIndexRoutes';
 import { readPublicProfileForAccount } from './publicProfileRead';
@@ -378,7 +378,7 @@ describe('anonymous public-profile delivery', () => {
                 expect(listingHref).toBe('https://happier.dev/store#page-community-triage-bot');
                 const slug = readCommunityStoreListingPageSlugV1(new URL(listingHref!).hash);
                 expect(slug).toBe('triage-bot');
-                const exactUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, slug!));
+                const exactUrl = new URL(communityIndexListingUrlV1(communityIndexCatalogUrlV1(HAPPIER_CLOUD_ORIGIN), slug!));
                 const exact = await app.inject(exactUrl.pathname);
                 expect(exact.statusCode).toBe(200);
                 expect(CommunityIndexListingReadV1Schema.parse(exact.json()).summary).toMatchObject({

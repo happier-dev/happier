@@ -3,7 +3,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
     CommunityIndexListingReadV1Schema,
-    HAPPIER_COMMUNITY_CATALOG_URL,
+    communityIndexCatalogUrlV1,
     RegistryAssetPackPayloadV1Schema,
     RegistryItemV1Schema,
     projectRegistryAssetPackListingV1,
@@ -17,6 +17,8 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/
 import { freezePublishedDesignSystemV1 } from '../../../../../packages/plugins/design/src/artifacts/publishedDesignContentV1';
 
 import { HTML } from './html/store';
+
+const catalogUrl = communityIndexCatalogUrlV1('https://api.happier.dev');
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -60,7 +62,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
         sourceId: 'builtin:happier-community', kind: 'workflow', itemId: 'starlight',
         title: 'Starlight', version: '2',
     };
-    const listingUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId));
+    const listingUrl = new URL(communityIndexListingUrlV1(catalogUrl, summary.itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
     const firstGalleryKey = '1'.repeat(64);
     const coverGalleryKey = '2'.repeat(64);
@@ -68,7 +70,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
         new URL(`${listingUrl.pathname}/assets/${key}`, listingUrl).href);
     const galleryUrls = (surface: Element) => Array.from(
         surface.querySelectorAll<HTMLImageElement>('img[data-listing-media]'), image => image.src);
-    const versionUrl = communityIndexVersionUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version);
+    const versionUrl = communityIndexVersionUrlV1(catalogUrl, summary.itemId, summary.version);
     const payload = freezeRegistryWorkflowV1({
         version: summary.version,
         definition: {
@@ -124,18 +126,18 @@ it('opens an exact listing while browse is pending and restores Discover with th
         }
         if (url === versionUrl) return Response.json({ summary, payload, fetchedAt: 1 });
         for (const [summary, payload] of [[designSummary, designPayload], [assetSummary, assetPayload]] as const) {
-            const exactListing = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId));
+            const exactListing = new URL(communityIndexListingUrlV1(catalogUrl, summary.itemId));
             exactListing.searchParams.set('creatorProfile', '1');
             if (url === exactListing.href) return Response.json(CommunityIndexListingReadV1Schema.parse({
                 status: 'live', summary,
                 markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
                 versions: [{ version: summary.version, changelog: null, createdAt: 1 }],
             }));
-            if (url === communityIndexVersionUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version)) {
+            if (url === communityIndexVersionUrlV1(catalogUrl, summary.itemId, summary.version)) {
                 return Response.json(RegistryItemV1Schema.parse({ summary, payload, fetchedAt: 1 }));
             }
         }
-        if (url === HAPPIER_COMMUNITY_CATALOG_URL) {
+        if (url === catalogUrl) {
             catalogReads += 1;
             return catalogReads === 1 ? initialCatalog : pending;
         }
@@ -151,7 +153,7 @@ it('opens an exact listing while browse is pending and restores Discover with th
         expect(pageStage?.closest('[aria-hidden="true"]')).toBeNull();
         expect(transitions).toHaveBeenCalled();
         const pageIndexFacts = () => ({
-            source: document.querySelector('[data-page] .lp__meta a[href="' + HAPPIER_COMMUNITY_CATALOG_URL + '"]')?.textContent,
+            source: document.querySelector('[data-page] .lp__meta a[href="' + catalogUrl + '"]')?.textContent,
             previous: document.querySelector('[data-page] a.lp__step--prev')?.getAttribute('href'),
             next: document.querySelector('[data-page] a.lp__step--next')?.getAttribute('href'),
             related: Array.from(document.querySelectorAll('[data-page] .lp__related h3'), title => title.textContent).sort(),

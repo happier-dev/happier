@@ -34,6 +34,14 @@ export function isCommunityIndexExactReadUrlV1(url: string, source: RegistrySour
   return target.origin === new URL(source.url).origin && target.pathname.startsWith(`${listingsPath}/`);
 }
 
+/** A missing Index endpoint means the source is unavailable. Exact items retain not_found. */
+export function readCommunityIndexCatalogFailureV1(status: number, url: string, source: RegistrySourceV1 | undefined) {
+  if (status === 404 && source?.format === 'happier-catalog' && source.url === url && isCommunityIndexCatalogUrlV1(url)) {
+    return { state: 'unreachable' as const };
+  }
+  return undefined;
+}
+
 export async function readCommunityIndexHttpRefusalV1(response: Readonly<{
   status: number; json(): Promise<unknown>;
 }>) {

@@ -5,7 +5,7 @@ import type { RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 import {createActionExecuteFailureError} from '../actions/actionExecutionResult.js';
 import {readFileSync} from 'node:fs';
 import {createRegistryHostV1, detectRegistrySourceV1} from './registryHostV1.js';
-import {listRegistrySourcesV1,type RegistrySourceDescriptorV1} from './registrySourcesV1.js';
+import {createHappierCommunitySourceV1, listRegistrySourcesV1,type RegistrySourceDescriptorV1} from './registrySourcesV1.js';
 import type {RegistryHttpV1} from './formats/registryFormatAdapterV1.js';
 import {computeGitBlobShaV1,computeGitTreeShaV1} from './registryGitTreeV1.js';
 import {encodeBase64} from '../crypto/base64.js';
@@ -81,12 +81,13 @@ describe('registry link operation',()=>{
 
   it('resolves Cloud Community on a clean Account and reads the selected version directly', async () => {
     const sourceId = 'builtin:happier-community';
-    const catalogUrl = 'https://community.happier.dev/v1/community-index/catalog.json';
+    const catalogUrl = 'https://index.example.test/v1/community-index/catalog.json';
     const summary = { sourceId, kind: 'theme', itemId: 'starlight', title: 'Starlight', version: '2' };
     const urls: string[] = [];
     const forbidden = async (): Promise<never> => { throw new Error('Unexpected transport'); };
     const host = createRegistryHostV1({ host: 'web',
-      readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] }),
+      readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] },
+        pluginSources: [], communitySource: createHappierCommunitySourceV1('https://index.example.test') }),
       http: { getText: forbidden, getBytes: forbidden, getJson: async url => {
         urls.push(url);
         return { ok: true, fetchedAt: 1, value: url === catalogUrl
@@ -99,12 +100,12 @@ describe('registry link operation',()=>{
     });
     await expect(host.fetchRequest({ op: 'read', sourceId, kind: 'theme', itemId: 'starlight', version: '2' }))
       .resolves.toMatchObject({ op: 'read', item: { summary, payload: { kind: 'theme', version: '2' } } });
-    expect(urls).toEqual([catalogUrl, 'https://community.happier.dev/v1/community-index/listings/starlight/versions/2']);
+    expect(urls).toEqual([catalogUrl, 'https://index.example.test/v1/community-index/listings/starlight/versions/2']);
   });
 
   it('keeps a Store Bot pointer exact for preview and reads its current Community release for updates', async () => {
     const sourceId = 'builtin:happier-community';
-    const catalogUrl = 'https://community.happier.dev/v1/community-index/catalog.json';
+    const catalogUrl = 'https://index.example.test/v1/community-index/catalog.json';
     const pointer = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
     const publication = (version: string) => {
       const artifact = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release: { v: 1, version,
@@ -119,7 +120,8 @@ describe('registry link operation',()=>{
     };
     const urls: string[] = [];
     const host = createRegistryHostV1({ host: 'web',
-      readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] }),
+      readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] },
+        pluginSources: [], communitySource: createHappierCommunitySourceV1('https://index.example.test') }),
       http: { getText: async () => { throw new Error('Unexpected text transport'); }, getBytes: async () => { throw new Error('Unexpected byte transport'); },
         getJson: async url => {
           urls.push(url);
@@ -138,8 +140,8 @@ describe('registry link operation',()=>{
       source: { kind: 'registry', registryItem: { ...pointer, version: '1.1.0' } }, release: { version: '1.1.0' },
     });
     expect(urls).toEqual([
-      'https://community.happier.dev/v1/community-index/listings/garden-bot/versions/1.0.0',
-      'https://community.happier.dev/v1/community-index/listings/garden-bot/versions',
+      'https://index.example.test/v1/community-index/listings/garden-bot/versions/1.0.0',
+      'https://index.example.test/v1/community-index/listings/garden-bot/versions',
     ]);
   });
 

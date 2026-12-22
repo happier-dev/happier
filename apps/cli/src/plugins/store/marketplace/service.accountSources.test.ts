@@ -7,7 +7,10 @@ import { MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/ma
 import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { createMarketplaceNpmDiscoveryProjectionV1 } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 } from '@happier-dev/protocol/marketplace/internal';
-import { createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1 } from '@happier-dev/protocol/registries';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { configuration } from '@/configuration';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { HAPPIER_COMMUNITY_SOURCE_ID, createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1 } from '@happier-dev/protocol/registries';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { CliReloginRequiredError } from '@/persistence';
@@ -54,6 +57,31 @@ describe('Account marketplace sources and exact install seam', () => {
   });
   afterEach(async () => { vi.unstubAllGlobals();vi.mocked(undici.fetch).mockReset(); resetActiveAccountSettingsSnapshotForTests();
     await Promise.all(homes.splice(0).map(removeTempDir)); });
+  it('keeps Community on the build Account Service and reports a disabled Index', async () => {
+    accountSources([]);
+    const activeHome = 'https://self-hosted.example.test';
+    const catalogUrl = new URL('/v1/community-index/catalog.json',
+      configuration.buildDefaultProfile.accountService?.url ?? HAPPIER_CLOUD_ORIGIN).href;
+    let enabled = true;
+    vi.mocked(undici.fetch).mockImplementation(async url => {
+      expect(String(url)).toBe(catalogUrl);
+      return enabled
+        ? new undici.Response(JSON.stringify({ v: 1, kind: 'happier-catalog', items: [] }))
+        : new undici.Response(null, { status: 404 });
+    });
+    await runWithServerHttpBaseUrl(activeHome, async () => {
+      const read = () => createCliRegistryHostV1().execute('registries.items.list', {
+        kind: 'workflow', sourceIds: [HAPPIER_COMMUNITY_SOURCE_ID],
+      });
+      await expect(read()).resolves.toMatchObject({ pages: [{
+        sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'ok' },
+      }] });
+      enabled = false;
+      await expect(read()).resolves.toMatchObject({ pages: [{
+        sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'unreachable' },
+      }] });
+    });
+  });
   it('uses the available source catalog for listing and exact lookup with an obsolete credential', async () => {
     const home = await createTempDir('happier-marketplace-relogin-');
     homes.push(home);

@@ -1,9 +1,7 @@
-import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import {
-  COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1,
   COMMUNITY_INDEX_HTTP_PATH_V1,
   CommunityIndexFollowingV1Schema,
-  HAPPIER_COMMUNITY_SOURCE_ID,
+  findCommunityIndexRegistrySourceV1,
   REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
   type RegistryItemSummaryV1,
 } from '@happier-dev/protocol/registries';
@@ -39,18 +37,13 @@ export async function readCommunityFollowingListings(
     if (!parsed.data.listings.length) return { ok: true, listings: [] };
 
     const canonicalHomeUrl = home.canonicalServerUrl ?? home.serverUrl;
-    const customCatalogUrl = isHappierCloudServerUrl(canonicalHomeUrl) ? null
-      : new URL(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, home.publicServerUrl ?? canonicalHomeUrl).href;
     const registry = await scopedHomeActionExecutor(scope)('registries.sources.list', {}, {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal,
     });
     if (!registry.ok || !transport.accountLifetime.isCurrent()) return { ok: false, code: 'failed' };
     // The registry action validates its output before returning it.
     const { sources } = registry.result as ReturnType<typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']['parse']>;
-    const source = sources.find(candidate => candidate.enabled && (customCatalogUrl === null
-      ? candidate.id === HAPPIER_COMMUNITY_SOURCE_ID
-      : candidate.origin.kind === 'user' && candidate.format === 'happier-catalog'
-        && new URL(candidate.url).href === customCatalogUrl));
+    const source = findCommunityIndexRegistrySourceV1(sources, home.publicServerUrl ?? canonicalHomeUrl);
     if (!source) return { ok: false, code: 'failed' };
 
     return { ok: true, listings: parsed.data.listings.map(listing => ({ ...listing, sourceId: source.id })) };

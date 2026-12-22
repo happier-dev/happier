@@ -1,3 +1,4 @@
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { digest } from '@/platform/digest';
@@ -8,7 +9,7 @@ import {
     createScopedResolutionSingleFlight,
     type ScopedResolutionSingleFlight,
 } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
-import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, listRegistrySourcesV1, RegistryFetchErrorV1,
+import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistryHostV1, isCommunityIndexCatalogUrlV1, RegistryFetchErrorV1,
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     isUserGitHubRegistrySourceV1, resolveRegistryFetchPlanV1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
@@ -100,7 +101,7 @@ export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sour
         .sort(compareVisibleMachineOrder).map(row => row.id), [carrierRows]);
     const read = React.useCallback(() => {
         if (!scope || !carriers.length) return '';
-        const sources = listRegistrySourcesV1({ record: getPromptLibraryCatalogValue(scope, 'registry-sources').value
+        const sources = listAppRegistrySources({ record: getPromptLibraryCatalogValue(scope, 'registry-sources').value
             ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: projectPluginRegistrySources(
                 readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })) });
         const ready = sources.filter(source => ids === undefined || ids.includes(source.id)).flatMap(source => {
@@ -204,7 +205,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         assertAccountStillCurrent(); readSignal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
         if (read.status !== 'ready' || read.record.key !== 'registry-sources') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        return listRegistrySourcesV1({ record: read.record.value, pluginSources: projectPluginRegistrySources(
+        return listAppRegistrySources({ record: read.record.value, pluginSources: projectPluginRegistrySources(
             readCurrentAppShellPluginUiProjection({ scope: account, declarationsOnly: true })) });
     };
     const carriersForSource = (source?: RegistrySourceDescriptorV1 | null) => registryCarriersForSource(account, source,

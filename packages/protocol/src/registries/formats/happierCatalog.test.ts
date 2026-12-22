@@ -5,7 +5,7 @@ import { createRegistryHostV1 } from '../registryHostV1.js';
 import { RegistryItemV1Schema } from '../registryItemsV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registryActionsV1.js';
 import type { RegistrySourceDescriptorV1 } from '../registrySourcesV1.js';
-import { HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1 } from '../registrySourcesV1.js';
+import { createHappierCommunitySourceV1, HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1 } from '../registrySourcesV1.js';
 import { createPluginRegistrySourceDescriptorV1 } from '../registryPluginSourcesV1.js';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1, type PromptLibraryStackActionPortV1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { StoredPromptLibraryRecordV1Schema } from '../../prompts/library/promptLibraryRowsV1.js';
@@ -362,8 +362,7 @@ describe('Community Index detail', () => {
   });
 
   it.each([undefined, '1.0.0'])('opens %s in one version request', async version => {
-    const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
-      .find(entry => entry.id === HAPPIER_COMMUNITY_SOURCE_ID)!;
+    const source = createHappierCommunitySourceV1('https://index.example.test');
     const path = '/v1/community-index/listings/paper/versions';
     const reads: string[] = [];
     const selected = version ?? '2.0.0';

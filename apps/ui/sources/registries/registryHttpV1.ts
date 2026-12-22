@@ -1,6 +1,6 @@
 import type { RegistryHttpV1, RegistryHttpResultV1 } from '@happier-dev/protocol/registries';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readCommunityIndexHttpRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, readCommunityIndexCatalogFailureV1, readCommunityIndexHttpRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type RegistryFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -45,6 +45,8 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
                 requestSignal?.throwIfAborted();
                 if (refusal) return { ok: false, status: refusal };
             }
+            const catalogFailure = readCommunityIndexCatalogFailureV1(response.status, url, opts?.source);
+            if (catalogFailure) return { ok: false, status: catalogFailure };
             return { ok: false, status: { state: response.status === 401 || response.status === 403 ? 'auth_failed'
                 : response.status === 404 ? 'invalid_source' : 'unreachable' } };
         }

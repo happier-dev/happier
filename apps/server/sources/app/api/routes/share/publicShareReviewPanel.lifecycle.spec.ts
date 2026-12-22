@@ -4,7 +4,7 @@ import { createDeferred } from '@/testkit/createDeferred';
 import { webcrypto } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
-  COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID,
+  COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
 } from "@happier-dev/protocol/registries";
 import { encodeBase64, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/sharing/public-viewer";
 import { sealPublicShareDataKeyV1 } from "@happier-dev/protocol";
@@ -47,7 +47,7 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
   };
   const publicPack = encrypted ? `${HAPPIER_COMMUNITY_SOURCE_ID}/release-pack` : "release-pack";
   const exactPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/release-pack/versions/2/ship-it`;
-  const exactAsset = new URL(exactPath, encrypted ? HAPPIER_COMMUNITY_CATALOG_URL : origin).href;
+  const exactAsset = new URL(exactPath, encrypted ? "https://api.happier.dev" : origin).href;
   const commentsUrl = new URL("/v1/public-shares/link/comments", origin).href;
   const requests: { url: string; credentials?: RequestCredentials; guestHeader: string | null }[] = [];
   const assetReply = createDeferred<Response>();

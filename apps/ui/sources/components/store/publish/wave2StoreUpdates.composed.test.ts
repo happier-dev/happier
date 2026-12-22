@@ -5,7 +5,7 @@ import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
-    COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID,
+    COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
     communityIndexListingUrlV1, evaluateStoreCopyUpdateV1,
     type CommunityIndexPublishInputV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -14,6 +14,8 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+const catalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
 
 installDisconnectedServerSocketBoundary();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -59,7 +61,7 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
     disposals.push(served.dispose);
     setRuntimeFetch(async (input, init) => {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
-        if (publication && url === communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, publication.slug, publication.version)) {
+        if (publication && url === communityIndexListingUrlV1(catalogUrl, publication.slug, publication.version)) {
             return Response.json({ fetchedAt: 1,
                 summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind, itemId: publication.slug,
                     version: publication.version, title: publication.title }, payload: publication.payload });

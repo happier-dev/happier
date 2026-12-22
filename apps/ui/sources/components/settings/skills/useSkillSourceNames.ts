@@ -1,5 +1,6 @@
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import * as React from 'react';
-import { listRegistrySourcesV1, type RegistrySourcesRecordV1 } from '@happier-dev/protocol/registries';
+import { type RegistrySourcesRecordV1 } from '@happier-dev/protocol/registries';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { projectPluginRegistrySources } from '@/registries/pluginRegistrySources';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -14,7 +15,7 @@ export function useSkillSourceNames() {
   const read = React.useCallback(() => getPromptLibraryCatalogValue(scope, 'registry-sources'), [scope]);
   const snapshot = React.useSyncExternalStore(subscribePromptLibraryCatalogSnapshots, read, read);
   const registrySourcesById = useAppShellPluginUiProjection(value => value.pluginUiProjection?.registrySourcesById);
-  return React.useMemo(() => createSkillSourceNameResolver(listRegistrySourcesV1({
+  return React.useMemo(() => createSkillSourceNameResolver(listAppRegistrySources({
     record: snapshot.value ?? NO_CONFIGURED_SOURCES,
     pluginSources: projectPluginRegistrySources(registrySourcesById ? { registrySourcesById } : null),
   })), [registrySourcesById, snapshot.value]);

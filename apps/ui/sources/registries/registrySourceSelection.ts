@@ -1,5 +1,5 @@
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import {
-  listRegistrySourcesV1,
   registrySourceSupportsKindV1,
   type RegistryKindV1,
   type RegistrySourceDescriptorV1,
@@ -32,7 +32,7 @@ export function selectRegistrySources(
   resolving: boolean;
 }> {
   const { kind, selectedIds } = input;
-  const sources = listRegistrySourcesV1({
+  const sources = listAppRegistrySources({
     record: input.record ?? EMPTY_REGISTRY_SOURCES_RECORD,
     pluginSources: input.pluginSources,
   });

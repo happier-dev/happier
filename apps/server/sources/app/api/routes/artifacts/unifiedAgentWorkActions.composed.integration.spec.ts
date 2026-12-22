@@ -14,7 +14,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/ar
 import {
     COMMUNITY_INDEX_HTTP_PATH_V1,
     CommunityIndexPublishInputV1Schema,
-    HAPPIER_COMMUNITY_CATALOG_URL,
+    createHappierCommunitySourceV1,
     HAPPIER_COMMUNITY_SOURCE_ID,
     createRegistryHostV1,
     listRegistrySourcesV1,
@@ -124,6 +124,7 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         const publisher = await db.account.create({ data: { encryptionMode: 'plain' } });
         const publisherToken = await auth.createToken(publisher.id, undefined,
             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const indexOrigin = 'https://index.example.test';
         const itemId = 'weekly-review-template';
         const kind = 'designTemplate' as const;
         const source = { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId, version: '1.0.0' };
@@ -150,13 +151,16 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         expect(second.statusCode, second.body).toBe(201);
 
         const registry = createRegistryHostV1({ host: 'web',
-            readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] }),
+            readSources: async () => listRegistrySourcesV1({
+                record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [],
+                communitySource: createHappierCommunitySourceV1(indexOrigin),
+            }),
             http: {
                 getText: async () => { throw new Error('Unexpected text request'); },
                 getBytes: async () => { throw new Error('Unexpected byte request'); },
                 getJson: async url => {
                     const target = new URL(url);
-                    expect(target.origin).toBe(new URL(HAPPIER_COMMUNITY_CATALOG_URL).origin);
+                    expect(target.origin).toBe(indexOrigin);
                     const response = await app.inject(target.pathname + target.search);
                     expect(response.statusCode, response.body).toBe(200);
                     return { ok: true, fetchedAt: Date.now(), value: response.json() };

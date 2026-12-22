@@ -1,5 +1,6 @@
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import * as React from 'react';
-import { listRegistrySourcesV1, type RegistryKindV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
+import { type RegistryKindV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { selectRegistrySources } from './registrySourceSelection';
 import { usePromptLibraryCatalogSelection } from '@/sync/store/usePromptLibraryCatalog';
 import type { PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -47,7 +48,7 @@ export function useRegistrySourceDescriptor(sourceId: string, enabled = true, sc
         readPluginSources, readPluginSources);
     const pluginSources = React.useMemo(() => JSON.parse(pluginSelection) as RegistrySourceDescriptorV1[], [pluginSelection]);
     const select = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => registrySourceRevision(
-        listRegistrySourcesV1({ record: snapshot.value ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources }), [sourceId]),
+        listAppRegistrySources({ record: snapshot.value ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources }), [sourceId]),
     [pluginSources, sourceId]);
     const selection = usePromptLibraryCatalogSelection('registry-sources', select, scope, { enabled: active, rowOnly: true });
     return React.useMemo(() => (JSON.parse(selection) as RegistrySourceDescriptorV1[])[0], [selection]);

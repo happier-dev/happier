@@ -101,7 +101,7 @@ it('installs a Store asset pack as the Account pack Artifact the installed picke
 });
 
 it('posts a Store sticker with a publication identity that survives uninstall and a different Account', async () => {
-  const { HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_COMMUNITY_CATALOG_URL, COMMUNITY_INDEX_HTTP_PATH_V1 } =
+  const { HAPPIER_COMMUNITY_SOURCE_ID, COMMUNITY_INDEX_HTTP_PATH_V1 } =
     await import('@happier-dev/protocol/registries');
   const { readDiscussionAssetMembers } = await import('@/components/discussions/readDiscussionAssetMember');
   const { packExpressionItems } = await import('@/components/expressions/expressionCatalog');
@@ -138,7 +138,7 @@ it('posts a Store sticker with a publication identity that survives uninstall an
 
   const bytes = new Uint8Array([0, 0, 0]);
   const publicationUrl = new URL(`${COMMUNITY_INDEX_HTTP_PATH_V1}/assets/${source.itemId}/versions/3/shipped`,
-    HAPPIER_COMMUNITY_CATALOG_URL);
+    'https://api.happier.dev');
   mockPublishedAssetFetch.mockImplementation(async (url, init) => {
     expect(String(url)).toBe(publicationUrl.href);
     expect(init?.credentials).toBe('omit');

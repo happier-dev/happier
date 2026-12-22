@@ -10,7 +10,7 @@ import { projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1 } from '@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import {
-    COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexPublishInputV1Schema, HAPPIER_COMMUNITY_CATALOG_URL,
+    COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexPublishInputV1Schema,
     HAPPIER_COMMUNITY_SOURCE_ID, REGISTRY_ITEMS_READ_ACTION_ID_V1, communityIndexListingUrlV1,
     type CommunityIndexPublishInputV1,
 } from '@happier-dev/protocol/registries';
@@ -33,6 +33,8 @@ const { freezeArtifactForStore } = await import('./freezeArtifactForStore');
 const { buildStorePublishInput } = await import('./storePublication');
 
 const publisher = 'crew-publisher';
+const indexOrigin = 'https://api.happier.dev';
+const catalogUrl = `${indexOrigin}${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`;
 const recipient = 'crew-recipient';
 const dispositions: Array<() => void | Promise<void>> = [];
 const privateRole = { ...BUILT_IN_ROLES_V1.builder, name: 'Release coordinator', instructions: 'Read the release changelog.' };
@@ -52,7 +54,7 @@ async function setup() {
     const publicRequests: Array<{ url: string; authorization: string | null }> = [];
     const recipientArtifactWrites: string[] = [];
     const served = await serveActionHomes({
-        homes: [{ key: 'home', serverUrl: 'https://crew-publication.example.test', accountId: publisher, currentAccount: true }],
+        homes: [{ key: 'home', serverUrl: indexOrigin, accountId: publisher, currentAccount: true }],
         async route(request) {
             if (request.accountId === recipient && request.path.startsWith('/v1/artifacts')
                 && ((request.method === 'POST' && request.path === '/v1/artifacts')
@@ -77,7 +79,7 @@ async function setup() {
     setRuntimeFetch(async (input, init) => {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
         const publication = published.find(value => url === communityIndexListingUrlV1(
-            HAPPIER_COMMUNITY_CATALOG_URL, value.slug, value.version));
+            catalogUrl, value.slug, value.version));
         if (!publication) return served.fetch(input, init);
         publicRequests.push({ url, authorization: new Headers(init?.headers).get('authorization') });
         return Response.json({
@@ -151,7 +153,7 @@ it('publishes a portable Board and copies it into an unrelated recipient Account
         expect(recipientArtifactWrites).toEqual(['POST']);
         const rawBody = artifactStores.get(recipient)?.readPlainBody(copied);
         expect(WorkBoardV1Schema.parse(JSON.parse(rawBody ?? 'null'))).toMatchObject({ id: copied, name: board.name });
-        expect(publicRequests).toEqual([{ url: communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, source.itemId, source.version),
+        expect(publicRequests).toEqual([{ url: communityIndexListingUrlV1(catalogUrl, source.itemId, source.version),
             authorization: null }]);
     } finally { recipientAccount.dispose(); }
 });

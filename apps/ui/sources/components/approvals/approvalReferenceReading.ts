@@ -28,6 +28,7 @@ import { readObservedTeamInvitation } from '@/hooks/teams/useTeamInvitations';
 import { resolveTeamInvitationPresentation } from '@/components/settings/teams/invitations/teamInvitationPresentation';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
+import { APP_HAPPIER_COMMUNITY_SOURCE } from '@/registries/appRegistrySources';
 import { readBuiltinWidgetDescriptorV1 } from '@happier-dev/protocol/widgets';
 import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { projectPrivateLabelForRecipientV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -962,7 +963,8 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     }
     if (reference?.kind === 'registrySource') {
         const source = registries?.value?.sources.find(row => row.id === reference.id)
-            ?? BUILT_IN_REGISTRY_SOURCES_V1.find(row => row.id === reference.id);
+            ?? (reference.id === APP_HAPPIER_COMMUNITY_SOURCE.id
+                ? APP_HAPPIER_COMMUNITY_SOURCE : BUILT_IN_REGISTRY_SOURCES_V1.find(row => row.id === reference.id));
         return { text: source?.title ?? reference.id, named: Boolean(source) };
     }
     if (reference?.kind === 'project') {

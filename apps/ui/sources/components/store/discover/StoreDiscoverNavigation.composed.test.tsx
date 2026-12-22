@@ -4,6 +4,8 @@ import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
+const officialCatalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
+
 /** A real history under the router boundary: push adds an entry, back pops it, setParams edits the current one. */
 const nav = vi.hoisted(() => {
   type Entry = { pathname: string; params: Record<string, string> };
@@ -139,7 +141,7 @@ vi.mock('@/components/appShell/panes/details/detailsPaneAvailability', () => ({
 const { MarketplaceIndexSourceSnapshotV1Schema, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
 const {
   COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1,
-  HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, communityIndexListingUrlV1,
+  HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, communityIndexListingUrlV1,
   freezeRegistryWorkflowV1,
 } = await import('@happier-dev/protocol/registries');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
@@ -398,7 +400,7 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
     version: '2', title: 'Followed triage workflow', publisher: { name: 'Index author', accountId: 'publisher' },
   } as const;
   const customExact = communityIndexListingUrlV1(catalogUrl, summary.itemId, summary.version);
-  const cloudExact = communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version);
+  const cloudExact = communityIndexListingUrlV1(officialCatalogUrl, summary.itemId, summary.version);
   const exactReads: string[] = [];
   const creatorProfile = { profileUrl: 'https://profiles.example.test/@index-author' };
   const listing = (url: string, title: string) => {

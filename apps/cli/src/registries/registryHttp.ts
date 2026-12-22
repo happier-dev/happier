@@ -1,5 +1,5 @@
 import type { RegistryHttpV1,RegistryHttpResultV1,RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
+import { readCommunityIndexCatalogFailureV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
 import { registryTokenHeader } from './registryTokenHeader';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/release-runtime/httpRedirects';
 import { createHash } from 'node:crypto';
@@ -63,6 +63,8 @@ export function createRegistryHttpV1(input:Readonly<{signal?:AbortSignal;fetch?:
       // GitHub also returns 404 for private repositories read anonymously.
       if(anonymousStatus&&githubTarget&&target.origin==='https://api.github.com'
         &&(response.status===401||response.status===403||response.status===404))return {ok:false,status:anonymousStatus};
+      const catalogFailure = readCommunityIndexCatalogFailureV1(response.status, target.href, source);
+      if (catalogFailure) return { ok: false, status: catalogFailure };
       if(response.status===401||response.status===403)return {ok:false,status:{state:'auth_failed'}};
       if(!response.ok)return {ok:false,status:{state:response.status===404?'invalid_source':'unreachable'}};
       const bytes=new Uint8Array(await response.arrayBuffer());const fetchedAt=Date.now();

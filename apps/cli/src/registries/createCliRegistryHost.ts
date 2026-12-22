@@ -1,4 +1,6 @@
 import { webcrypto } from 'node:crypto';
+import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
+import { configuration } from '@/configuration';
 import type { createRegistryHostV1, RegistrySourceDescriptorV1, RegistryHostDepsV1, RegistryHttpResultV1, RegistryHttpV1 } from '@happier-dev/protocol/registries';
 
 type RegistriesModule = typeof import('@happier-dev/protocol/registries');
@@ -34,7 +36,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 /** One Account snapshot source projection, shared by daemon fetch and later marketplace exact review. */
 export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:StoredCredentials;serverHttpBaseUrl?:string;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;pluginRuntime?:PluginReloadController}>={}):Promise<readonly RegistrySourceDescriptorV1[]> {
   input.signal?.throwIfAborted();
-  const [{ createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, RegistryFetchErrorV1 }, snapshot] = await Promise.all([
+  const [{ createHappierCommunitySourceV1, createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1, RegistryFetchErrorV1 }, snapshot] = await Promise.all([
     loadRegistriesModule(),
     input.port ? input.port.readCatalog(input.signal, 'registry-sources') : Promise.resolve(null),
   ]);
@@ -70,7 +72,9 @@ export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:Stor
         pluginSources.set(source.id,source);
       }
     }
-    return listRegistrySourcesV1({record:read.record.value,pluginSources:[...pluginSources.values()]});
+    return listRegistrySourcesV1({ record: read.record.value, pluginSources: [...pluginSources.values()],
+      communitySource: createHappierCommunitySourceV1(resolveBuildAccountServiceUrl(configuration.buildDefaultProfile)),
+    });
   } finally { await lease?.release(); }
 }
 export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCredentials;port?:PromptLibraryStackActionPortV1;signal?:AbortSignal;

@@ -1,12 +1,14 @@
 /// <reference lib="dom" />
 
+import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
+
 import {
     decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0,
     sealPublicShareReviewEmailV1, sealSessionDataKeyBundleV0,
     DiscussionTextMessageContentV1Schema, MessageReactionV1Schema, PublicShareReviewCommentResultV1Schema, PublicShareReviewGuestCommentsV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
     formatExpressionFallbackV1, readDiscussionMessageExpressionV1, readRegistryPublishedAssetMemberAddressV1,
-    RegistryAssetMediaTypeV1Schema, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID,
+    RegistryAssetMediaTypeV1Schema, HAPPIER_COMMUNITY_SOURCE_ID,
     type MessageReactionV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
@@ -208,7 +210,7 @@ export function createPublicShareReviewClient(input: Readonly<{
             const address = expression.kind === 'pack_asset' ? readRegistryPublishedAssetMemberAddressV1(expression) : null;
             // Anonymous visitors can use the share's Home and the built-in public catalog.
             if (!address || (address.sourceId !== null && address.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID)) return [fallback];
-            const url = new URL(address.path, address.sourceId === null ? input.origin : HAPPIER_COMMUNITY_CATALOG_URL).href;
+            const url = new URL(address.path, address.sourceId === null ? input.origin : resolveBuildAccountServiceUrl()).href;
             return [{
                 fallback,
                 label: expression.label,

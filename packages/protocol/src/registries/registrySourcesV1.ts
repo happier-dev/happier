@@ -126,7 +126,21 @@ export const HAPPIER_PICKS_SOURCE_ID = deriveMarketplaceSourceId(DEFAULT_CURATED
 export const HAPPIER_COMMUNITY_SOURCE_ID = 'builtin:happier-community';
 export const COMMUNITY_INDEX_HTTP_PATH_V1 = '/v1/community-index';
 export const COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`;
-export const HAPPIER_COMMUNITY_CATALOG_URL = `https://community.happier.dev${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
+export function communityIndexCatalogUrlV1(indexUrl: string): string {
+  return new URL(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, indexUrl).href;
+}
+
+/** Resolves an Index to the enabled Registry source that can open its exact listings. */
+export function findCommunityIndexRegistrySourceV1(
+  sources: readonly RegistrySourceDescriptorV1[],
+  indexUrl: string,
+): RegistryRemoteSourceDescriptorV1 | undefined {
+  const catalogUrl = communityIndexCatalogUrlV1(indexUrl);
+  return sources.find((source): source is RegistryRemoteSourceDescriptorV1 =>
+    'url' in source && source.enabled && source.format === 'happier-catalog'
+      && (source.id === HAPPIER_COMMUNITY_SOURCE_ID || source.origin.kind === 'user')
+      && new URL(source.url).href === catalogUrl);
+}
 
 export type RegistrySourcesInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
@@ -263,11 +277,15 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
 }, {
   id: 'builtin:petdex', title: 'petdex.dev', format: 'petdex', kinds: ['pet'], url: 'https://petdex.dev',
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: HAPPIER_COMMUNITY_SOURCE_ID, title: 'Happier Community', format: 'happier-catalog',
-  kinds: [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'], url: HAPPIER_COMMUNITY_CATALOG_URL,
-  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }];
+
+export function createHappierCommunitySourceV1(indexUrl: string): RegistryRemoteSourceDescriptorV1 {
+  return {
+    id: HAPPIER_COMMUNITY_SOURCE_ID, title: 'Happier Community', format: 'happier-catalog',
+    kinds: [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'], url: communityIndexCatalogUrlV1(indexUrl),
+    enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+  };
+}
 
 /** Host-authored descriptor metadata and probes for existing catalog Domain keys. */
 export type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'loginFields' | 'firstRunSetup'> & Readonly<{
@@ -322,10 +340,15 @@ export function readBuiltInRegistryAppTemplateHintsV1(source: RegistryRemoteSour
   return builtin && { ...BUILT_IN_APP_TEMPLATE_HINTS_V1[builtin.source.id]?.[itemId],
     catalogTemplateLicense: builtin.catalogTemplateLicense };
 }
-export function listRegistrySourcesV1(input: Readonly<{ record: RegistrySourcesRecordV1; pluginSources: readonly RegistrySourceDescriptorV1[] }>): readonly RegistrySourceDescriptorV1[] {
+export function listRegistrySourcesV1(input: Readonly<{
+  record: RegistrySourcesRecordV1;
+  pluginSources: readonly RegistrySourceDescriptorV1[];
+  /** The distribution's built-in Community source, supplied by its host. */
+  communitySource?: RegistryRemoteSourceDescriptorV1;
+}>): readonly RegistrySourceDescriptorV1[] {
   const disabled = new Set(input.record.disabledSourceIds);
   const seen = new Set<string>();
-  return [...BUILT_IN_REGISTRY_SOURCES_V1, ...input.pluginSources,
+  return [...BUILT_IN_REGISTRY_SOURCES_V1, ...(input.communitySource ? [input.communitySource] : []), ...input.pluginSources,
     ...input.record.sources.map(source => ({ ...source, origin: { kind: 'user' as const }, removable: true }))]
     .filter(source => { if (seen.has(source.id)) return false; seen.add(source.id); return true; })
     // Existing plugin-only declarations also provide Agent plugin discovery.

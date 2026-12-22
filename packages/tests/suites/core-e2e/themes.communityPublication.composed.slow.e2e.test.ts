@@ -5,10 +5,11 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { parseThemeProfileDocument, type ThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { ThemeActionOutputSchemas, type ThemeActionId, type ThemeActionInput, type ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
-import { COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { freezeArtifactForStore } from '../../../../apps/ui/sources/components/store/publish/freezeArtifactForStore';
 import { buildStorePublishInput } from '../../../../apps/ui/sources/components/store/publish/storePublication';
 import { publishCommunityListingToDestination, publishCommunityListingVersionToDestination, resolveStorePublishDestinations } from '../../../../apps/ui/sources/sync/api/communityIndex/apiCommunityIndexPublisher';
+import { APP_HAPPIER_COMMUNITY_SOURCE } from '../../../../apps/ui/sources/registries/appRegistrySources';
 import { getActiveServerAccountScope } from '../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '../../../../apps/ui/sources/sync/domains/server/serverProfiles';
 
@@ -114,7 +115,7 @@ it('keeps the exact published Theme in a different E2EE Account and opens it aft
 
     // Route the built-in catalog address to the real disposable Index. Its HTTP replies still come from Home.
     const realFetch = globalThis.fetch;
-    const communityOrigin = new URL(HAPPIER_COMMUNITY_CATALOG_URL).origin;
+    const communityOrigin = new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation((request, init) => {
         const address = new URL(request instanceof Request ? request.url : String(request));
         if (address.origin !== communityOrigin || !address.pathname.startsWith(`${COMMUNITY_INDEX_HTTP_PATH_V1}/`)) {

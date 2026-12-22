@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { createStoreData } from '../src/r11/storeData.js';
 
 const mcpId = 'builtin:mcp-registry';
@@ -16,6 +16,27 @@ const published = (name, title = name, updatedAt = '2026-11-01') => ({
     remotes: [{ type: 'streamable-http', url: 'https://mcp.example.com/mcp',
       headers: [{ name: 'Authorization', isRequired: true, isSecret: true }] }] },
   _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', updatedAt } },
+});
+
+test('exports Community from the build Account Service', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'website-store-community-'));
+  try {
+    const { exportStore } = await import('./export-store.mjs');
+    const editorialFile = join(root, 'catalog.source.json');
+    await writeFile(editorialFile, JSON.stringify({ discovery: { items: [], categories: [], jobs: [] } }));
+    const catalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
+    const { manifest } = await exportStore({
+      output: join(root, 'store'), editorialFile, sourceIds: [HAPPIER_COMMUNITY_SOURCE_ID],
+      http: { getJson: async url => {
+        assert.equal(url, catalogUrl);
+        return success({ v: 1, kind: 'happier-catalog', items: [] });
+      } },
+    });
+    assert.equal(manifest[HAPPIER_COMMUNITY_SOURCE_ID]?.url, catalogUrl);
+    assert.equal(manifest[HAPPIER_COMMUNITY_SOURCE_ID]?.error, null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('exports the published native plugin contents separately from import metadata', async () => {
