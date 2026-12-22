@@ -5,6 +5,7 @@ import type { HomeGovernanceProjectionV1, HomeSettingEntryV1 } from '@happier-de
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -20,6 +21,7 @@ import { t } from '@/text';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
 import { homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { HomeIrohModeRow } from '../../governance/HomeIrohModeRow';
 import { homeAdmissionModeLabel } from '../../governance/homeGovernanceLabels';
 import type { HomeSettingDraftValue } from '../../governance/homeSettingDraft';
@@ -375,7 +377,7 @@ function NewAccountsSection(props: SectionProps) {
             ) : null}
             <Text style={styles.hint}>
                 {admission ? `${t('homeGovernance.certificate.whoCanJoin', { who: homeAdmissionModeLabel(admission) })} ` : null}
-                <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.changeInPolicies')} href={homeAdministrationPoliciesPath(serverId)} />
+                <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.changeInPolicies')} href={buildSettingHref(homeAdministrationPoliciesPath(serverId), HOME_AUTHENTICATION_SETTINGS.settings.admission)} />
             </Text>
         </>
     );
@@ -391,7 +393,7 @@ function AccountTypeSection(props: SectionProps) {
             </Text>
             <Text style={styles.hint}>
                 {`${t('homeGovernance.certificate.accountTypeApplies')} `}
-                <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.seePolicies')} href={homeAdministrationPoliciesPath(serverId)} />
+                <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.seePolicies')} href={buildSettingHref(homeAdministrationPoliciesPath(serverId), HOME_AUTHENTICATION_SETTINGS.settings.permittedAccountModes)} />
             </Text>
         </>
     );

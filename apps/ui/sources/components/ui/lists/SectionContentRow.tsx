@@ -5,7 +5,7 @@ import { happierPageRowDividerWidth, useHappierPageSection } from '@happier-dev/
 
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
 import { MENU_ROW_METRICS } from './itemDensityMetrics';
-import { MenuSectionRowsContext } from './listPresentation';
+import { MenuSectionRowsContext, usePageRowLeadingSpanPx } from './listPresentation';
 import { PAGE_LIST_METRICS } from './pageListMetrics';
 
 /**
@@ -14,13 +14,15 @@ import { PAGE_LIST_METRICS } from './pageListMetrics';
  * `continuesRow` places it directly under the row above (which then draws no divider), for content
  * that belongs to that row, such as a preview of its choice. `leading` (an identity mark or glyph)
  * sits in the page row's leading column, so the content's text starts on the same edge as the titles
- * of the `Item` rows around it.
+ * of the `Item` rows around it. `inset="text"` starts content with no mark of its own on that same edge, for the
+ * body of an open row whose title it belongs under.
  */
 export function SectionContentRow(props: Readonly<{
     children: React.ReactNode;
     showDivider?: boolean;
     continuesRow?: boolean;
     leading?: React.ReactNode;
+    inset?: 'text';
     testID?: string;
 }>) {
     const bleedStyle = useSectionRowBleedStyle();
@@ -32,7 +34,10 @@ export function SectionContentRow(props: Readonly<{
     // own hairlines do.
     const section = useHappierPageSection();
     const flatRule = showDivider && section?.framed === false;
-    const textStartPx = props.leading ? PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx : 0;
+    const leadingSpanPx = usePageRowLeadingSpanPx();
+    const textInset = !props.leading && props.inset === 'text';
+    const textStartPx = props.leading ? PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx
+        : textInset ? leadingSpanPx : 0;
     const row = (
         <View
             testID={props.testID}
@@ -43,7 +48,7 @@ export function SectionContentRow(props: Readonly<{
                     <View style={styles.leading}>{props.leading}</View>
                     <View style={styles.content}>{props.children}</View>
                 </View>
-            ) : props.children}
+            ) : textInset ? <View style={{ paddingLeft: leadingSpanPx }}>{props.children}</View> : props.children}
             {flatRule ? (
                 <View role="separator" style={[styles.flatRule, { left: section.rowInsetPx + textStartPx, right: section.rowInsetPx, backgroundColor: section.rowDividerColor }]} />
             ) : null}

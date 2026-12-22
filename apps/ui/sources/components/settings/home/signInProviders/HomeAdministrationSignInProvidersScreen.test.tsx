@@ -708,6 +708,30 @@ describe('Certificate on Sign-in platforms', () => {
         expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
     });
 
+    it('opens Policies at the setting each Certificate link is about', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-policies.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries() }) });
+        const { homeAdministrationPoliciesPath } = await import('../governance/homeAdministrationRoutes');
+        const { HOME_AUTHENTICATION_SETTINGS } = await import('../governance/homeAuthenticationSettings');
+        const policies = homeAdministrationPoliciesPath(serverId);
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        routerPush.mockClear();
+
+        await screen.pressByTestIdAsync(`${ROW}.policies`);
+        await screen.pressByTestIdAsync(`${ROW}.section:newAccounts.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:newAccounts.body.policies`);
+        await screen.pressByTestIdAsync(`${ROW}.section:accountType.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:accountType.body.policies`);
+        expect(routerPush.mock.calls.map(([href]) => href)).toEqual([
+            buildSettingHref(policies, HOME_AUTHENTICATION_SETTINGS.settings.enabledMethodIds),
+            buildSettingHref(policies, HOME_AUTHENTICATION_SETTINGS.settings.admission),
+            buildSettingHref(policies, HOME_AUTHENTICATION_SETTINGS.settings.permittedAccountModes),
+        ]);
+    });
+
     it('tests the saved setup on this connection and says what it found, one answer per result', async () => {
         // Test reads the certificate on the HTTPS connection itself, so the Home is one whose identity this device has
         // verified: without it the request never leaves the device and the answer is "not through your gateway".
@@ -731,10 +755,16 @@ describe('Certificate on Sign-in platforms', () => {
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNewAccount');
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.testScope');
         expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(1);
+        // A pass never reaches the state line.
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.stateLastTestFailed');
 
         harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'not_eligible' } });
         await screen.pressByTestIdAsync(`${ROW}.test`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNotEligibleTitle'));
         expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.testRecognisedTitle');
+        // HC1: the failed answer stays on the Certificate row's state line after the card closes.
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        expect(screen.findByTestId(`${ROW}.test`)).toBeNull();
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateLastTestFailed');
     });
 });

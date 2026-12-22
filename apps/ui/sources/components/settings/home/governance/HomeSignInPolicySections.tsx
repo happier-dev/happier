@@ -114,10 +114,11 @@ function methodEffectivelyOn(method: AuthenticationMethod): boolean {
 
 /**
  * A method's switch: a deployment lock or a missing prerequisite answers first,
- * then the stored list, then what the Home offers today.
+ * then the stored list, then what the Home offers today. A method that lacks its
+ * prerequisite reads as the stored list has it, so one left on can be turned off.
  */
 function methodOn(method: AuthenticationMethod, draft: SignInPolicyDraft): boolean {
-    if (method.unavailable) return false;
+    if (method.unavailable) return draft.enabledMethodIds?.includes(method.id) === true;
     if (method.fixedBy) return methodEffectivelyOn(method);
     return draft.enabledMethodIds ? draft.enabledMethodIds.includes(method.id) : methodEffectivelyOn(method);
 }
@@ -202,6 +203,14 @@ function wideningAnchor(intent: HomePolicyWideningIntent): WideningAnchor {
             return 'form';
     }
 }
+
+/** The Home's typed refusals of a save that turns a method off: said at that method's row. */
+const METHOD_WITHDRAWAL_REFUSALS: ReadonlySet<string> = new Set([
+    'account_would_lose_all_login_routes',
+    'home_policy_certificate_required_by_team',
+]);
+
+type MethodRefusal = Readonly<{ methodId: string; title: string; body: string }>;
 
 type PendingWidening = Readonly<{
     anchor: WideningAnchor;
@@ -290,6 +299,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const [saving, setSaving] = React.useState(false);
     const [admissionOpen, setAdmissionOpen] = React.useState(false);
     const [widening, setWidening] = React.useState<PendingWidening | null>(null);
+    const [refusal, setRefusal] = React.useState<MethodRefusal | null>(null);
     const wideningRef = React.useRef<PendingWidening | null>(null);
     const operationInFlightRef = React.useRef<symbol | null>(null);
 
@@ -308,6 +318,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     React.useEffect(() => {
         operationInFlightRef.current = null;
         setDraft(null);
+        setRefusal(null);
         setSaving(false);
         // A question asked for another Home or Account, or a page that goes away, is a "no".
         return () => answerWidening(false);
@@ -334,15 +345,21 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const offered = new Set(options.methods.map((method) => method.id));
     const methodRows = methodRowsFor(options, selected);
     const onIds = onMethodIds(methodRows, selected, offered);
+    const committedOnIds = onMethodIds(methodRows, committed, offered);
+    // The last way in is the last method that works: one left on without its prerequisite does not count.
+    const workingOnIds = onIds.filter((id) => methodRows.find((method) => method.id === id)?.unavailable === undefined);
     const modes = accountModesView(selected, options);
     const valid = (selected.enabledMethodIds === null || selected.enabledMethodIds.length > 0)
         && modes.length > 0
         && (selected.recommendedProvisioningMode === null || modes.includes(selected.recommendedProvisioningMode));
 
-    const patch = (values: Partial<SignInPolicyDraft>) => setDraft({ ...selected, ...values });
+    const patch = (values: Partial<SignInPolicyDraft>) => {
+        setRefusal(null);
+        setDraft({ ...selected, ...values });
+    };
     const toggleMethod = (method: AuthenticationMethod) => {
         const on = onIds.includes(method.id);
-        if (on && onIds.length === 1) return;
+        if (on && method.unavailable === undefined && workingOnIds.length === 1) return;
         patch({ enabledMethodIds: on ? onIds.filter((id) => id !== method.id) : [...onIds, method.id] });
     };
 
@@ -383,6 +400,20 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             if (outcome.failure.code === 'home_policy_revision_conflict') {
                 await Modal.alertAsync(t('homeGovernance.revisionConflictTitle'), t('homeGovernance.revisionConflictBody'));
                 context.refresh();
+                return;
+            }
+            // Turning a method off was refused for a reason that belongs to it (a Team needs it, an Account would
+            // be left without a way in): say so at its row and show it on again, as the Home still has it.
+            const withdrawn = committedOnIds.filter((id) => !onMethodIds(methodRows, draft, offered).includes(id));
+            if (outcome.failure.code !== null && METHOD_WITHDRAWAL_REFUSALS.has(outcome.failure.code) && withdrawn.length > 0) {
+                const restored: SignInPolicyDraft = {
+                    ...draft,
+                    enabledMethodIds: draft.enabledMethodIds
+                        ? [...draft.enabledMethodIds, ...withdrawn.filter((id) => !draft.enabledMethodIds?.includes(id))]
+                        : null,
+                };
+                setDraft(sameDraft(restored, committed) ? null : restored);
+                setRefusal({ methodId: withdrawn[0]!, ...homeGovernanceFailureNotice(outcome.failure) });
                 return;
             }
             // The Home's own verdict, not one generic sentence: a save whose
@@ -431,6 +462,14 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
         />
     ) : null);
 
+    const refusalCard = (methodId: string) => (refusal?.methodId === methodId ? (
+        <HomeConsequenceNotice
+            testID={`home-policy-auth-refusal:${methodId}`}
+            title={refusal.title}
+            lines={[refusal.body]}
+        />
+    ) : null);
+
     const companyProviderNames = (context.projection.identityServices?.deploymentOidcProviders ?? [])
         .map((provider) => provider.displayName)
         .join(' · ');
@@ -448,8 +487,11 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                 {methodRows.map((method) => {
                     const on = onIds.includes(method.id);
                     const retained = !offered.has(method.id);
-                    const locked = method.fixedBy !== undefined || method.unavailable !== undefined;
-                    const canToggle = interactive && !locked && (!retained || on) && !(on && onIds.length === 1);
+                    // A method without its prerequisite can only go back to how it is saved: off, or on again.
+                    const committedOn = committedOnIds.includes(method.id);
+                    const locked = method.fixedBy !== undefined || (method.unavailable !== undefined && !on && !committedOn);
+                    const canToggle = interactive && !locked && (!retained || on)
+                        && !(on && method.unavailable === undefined && workingOnIds.length === 1);
                     const missingKeys = method.fixedBy ? [] : method.unavailable?.requires ?? [];
                     // Keys this Home can set itself lead to the row that sets them (DR-03); only keys
                     // the deployment alone provides are named, as chips.
@@ -467,8 +509,17 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                                 subtitleLines={0}
                                 detail={t('homeGovernance.signInPolicy.setUp')}
                                 onPress={() => router.push(homeSignInPlatformHref(context.scope.serverId, setUp) as never)}
+                                rightElement={on || committedOn ? (
+                                    <Switch
+                                        testID={`home-policy-auth-method:${method.id}-switch`}
+                                        value={on}
+                                        disabled={!canToggle}
+                                        onValueChange={() => toggleMethod(method)}
+                                    />
+                                ) : undefined}
                             />
                             {wideningCard(`method:${method.id}`)}
+                            {refusalCard(method.id)}
                             </React.Fragment>
                         );
                     }
@@ -505,6 +556,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             showChevron={false}
                         />
                         {wideningCard(`method:${method.id}`)}
+                        {refusalCard(method.id)}
                         </React.Fragment>
                     );
                 })}

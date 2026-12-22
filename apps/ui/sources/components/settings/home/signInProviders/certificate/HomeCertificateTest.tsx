@@ -38,6 +38,8 @@ export function HomeCertificateTest(props: Readonly<{
     entries: HomeCertificateEntries;
     restartPending: boolean;
     onOpenSection: (section: HomeCertificateSectionId) => void;
+    /** What the last answer this session says failed, or null once one passes or the setup it checked changes. */
+    onLastFailure?: (title: string | null) => void;
     testID: string;
 }>) {
     const { theme } = useUnistyles();
@@ -63,6 +65,14 @@ export function HomeCertificateTest(props: Readonly<{
     const current = (state.kind === 'answered' || state.kind === 'failed') && state.setup === setup ? state : null;
     const answer = current?.kind === 'answered' ? homeCertificateTestAnswer(current.result, context.homeName) : null;
     const testing = state.kind === 'testing';
+    // Only an answer about the certificate counts; a read that never reached the Home says nothing about it, and a
+    // Test not yet run this time (the row was closed and opened again) keeps what the row already says.
+    const stale = (state.kind === 'answered' || state.kind === 'failed') && state.setup !== setup;
+    const lastFailure = stale ? null : answer ? (answer.tone === 'success' ? null : answer.title) : undefined;
+    const { onLastFailure } = props;
+    React.useEffect(() => {
+        if (lastFailure !== undefined) onLastFailure?.(lastFailure);
+    }, [lastFailure, onLastFailure]);
     const footnote = props.restartPending
         ? t('homeGovernance.certificate.testRestartFirst')
         : testing ? t('homeGovernance.certificate.testing')
@@ -97,13 +107,13 @@ export function HomeCertificateTest(props: Readonly<{
                     </ItemGroup>
                 </View>
             ) : null}
-            <SectionContentRow showDivider={false}>
+            <SectionContentRow showDivider={false} inset="text">
                 <SectionButtonRow
                     trailing={(
                         <RoundButton
                             testID={`${testID}.test`}
                             size="small"
-                            display="inverted"
+                            display="secondary"
                             title={t(current ? 'homeGovernance.certificate.testAgain' : 'homeGovernance.certificate.testAction')}
                             loading={testing}
                             disabled={props.restartPending || testing}

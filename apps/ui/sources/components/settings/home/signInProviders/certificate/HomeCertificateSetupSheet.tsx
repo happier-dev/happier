@@ -12,15 +12,18 @@ import { Modal } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { ModalCardFooterActions, type ModalCardFlowBack } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { t } from '@/text';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
-import { homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { SignInProvidersRestartBanner } from '../SignInProvidersRestartBanner';
 import { homeCertificateSectionValue } from './homeCertificatePresentation';
-import { draftedIssuers, draftedTrustedProxies, type HomeCertificateEntries } from './homeCertificateSettings';
+import { draftedIssuers, draftedTrustedProxies, draftedValue, type HomeCertificateEntries, type HomeCertificateSectionId } from './homeCertificateSettings';
 import { HomeCertificateSetupBody, type HomeCertificateSetupStep } from './HomeCertificateSections';
+import { HomeCertificateTest } from './HomeCertificateTest';
 import { useHomeCertificateEditor, type HomeCertificateEditor } from './useHomeCertificateEditor';
 
 type SheetStep = HomeCertificateSetupStep | 'saved';
@@ -45,10 +48,17 @@ function heading(step: SheetStep, restart: boolean): Readonly<{ title: string; s
     }
 }
 
-/** Only your gateway's own addresses let the setup go on: an empty list or "every address" is not a gateway. */
-function gatewayAddressed(entries: HomeCertificateEntries, values: HomeCertificateEditor['values']): boolean {
+/**
+ * What still stops the gateway step: the gateway's own addresses (an empty list or "every address" is not a gateway),
+ * then forwarded certificates turned on, which a deployment that fixes them off never allows. Null when it can go on.
+ */
+function gatewayBlocker(entries: HomeCertificateEntries, values: HomeCertificateEditor['values']): string | null {
+    const trust = entries.trustForwardedHeaders;
+    if (trust?.fixed === true && trust.value !== true) return t('homeGovernance.certificate.setupTrustFixedOff');
     const proxies = draftedTrustedProxies(entries, values);
-    return proxies.kind === 'list' && proxies.addresses.length > 0;
+    if (proxies.kind !== 'list' || proxies.addresses.length === 0) return t('homeGovernance.certificate.setupTrustNeedsAddress');
+    if (trust && draftedValue(trust, values) !== true) return t('homeGovernance.certificate.setupTrustNeedsForwarded');
+    return null;
 }
 
 /** What was saved, one fact per line, as step 5 reads it back. */
@@ -108,7 +118,13 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
     }, [save]);
     const openPolicies = React.useCallback(() => {
         onClose();
-        router.push(homeAdministrationPoliciesPath(context.scope.serverId) as never);
+        router.push(buildSettingHref(homeAdministrationPoliciesPath(context.scope.serverId), HOME_AUTHENTICATION_SETTINGS.settings.enabledMethodIds) as never);
+    }, [context.scope.serverId, onClose, router]);
+
+    // A Test answer's link leaves the setup for the setting it points to.
+    const openSection = React.useCallback((section: HomeCertificateSectionId) => {
+        onClose();
+        router.push(homeAdministrationCertificateSectionPath(context.scope.serverId, section) as never);
     }, [context.scope.serverId, onClose, router]);
 
     const back = React.useMemo((): ModalCardFlowBack | undefined => {
@@ -116,7 +132,8 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
         return { onPress: () => setStep(STEPS[index - 1]!), testID: `${TESTID}.back`, disabled: writing };
     }, [index, step, writing]);
 
-    const canContinue = entries !== null && (step !== 'trust' || gatewayAddressed(entries, editor.values));
+    const blocker = entries !== null && step === 'trust' ? gatewayBlocker(entries, editor.values) : null;
+    const canContinue = entries !== null && blocker === null;
     const footer = React.useMemo(() => step === 'saved' ? (
         <ModalCardFooterActions
             lead={(
@@ -132,7 +149,7 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
             cancel={index === 0 ? { onPress: onClose, testID: `${TESTID}.cancel` } : undefined}
             note={step === 'opening'
                 ? t('homeGovernance.certificate.setupNothingUntilSave')
-                : step === 'trust' && !canContinue ? t('homeGovernance.certificate.setupTrustNeedsAddress') : null}
+                : blocker}
             noteTestID={`${TESTID}.note`}
         >
             {step === 'opening' ? (
@@ -152,7 +169,7 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
                 />
             )}
         </ModalCardFooterActions>
-    ), [canContinue, editable, index, onClose, openPolicies, saveAndContinue, step, writing]);
+    ), [blocker, canContinue, editable, index, onClose, openPolicies, saveAndContinue, step, writing]);
 
     React.useLayoutEffect(() => {
         setChrome?.({
@@ -174,6 +191,13 @@ export function HomeCertificateSetupSheet(props: CustomModalInjectedProps & Read
                 <>
                     <SavedSummary editor={editor} entries={entries} context={context} />
                     {restart ? <SignInProvidersRestartBanner context={context} home={home} /> : null}
+                    <HomeCertificateTest
+                        context={context}
+                        entries={entries}
+                        restartPending={restart}
+                        onOpenSection={openSection}
+                        testID={`${TESTID}.test`}
+                    />
                 </>
             ) : (
                 <>

@@ -114,6 +114,9 @@ describe('Certificate first setup', () => {
         await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
         const trust = screen.findByTestId(`${SHEET}.trust.forwarded-trust`);
         expect(trust?.props.value).toBe(false);
+        // An address alone is not enough: with forwarded certificates off the gateway cannot sign anyone in.
+        expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsForwarded');
         await act(async () => { trust?.props.onValueChange(true); });
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).not.toBe(true);
         await screen.pressByTestIdAsync(`${SHEET}.continue`);
@@ -139,6 +142,29 @@ describe('Certificate first setup', () => {
         });
         expect(screen.findByTestId(`${SHEET}.save`)).toBeNull();
         expect(screen.findByTestId(`${SHEET}.finish`)).not.toBeNull();
+        // Step 5 carries the saved Test, which waits for the restart the saved proxy list needs.
+        expect(screen.findByTestId(`${SHEET}.test.test`)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.testRestartFirst');
+    });
+
+    it('stops at the gateway step when the deployment turns forwarded certificates off', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-setup-fixed.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 3, entries: notSetUp({
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: false, fixed: true },
+        }) }) });
+        const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.set-up`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${SHEET}.ready`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${SHEET}.continue`);
+        await screen.pressByTestIdAsync(`${SHEET}.trust.proxies.add`);
+        await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
+
+        expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustFixedOff');
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
     });
 
     it('asks before closing with unsaved answers, and Discard ends the draft without a write', async () => {

@@ -18,12 +18,14 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
+import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWorkflowCardModal } from '@/components/workflows/run/useWorkflowCardModal';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
 import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { HOME_AUTHENTICATION_SETTINGS } from '../../governance/homeAuthenticationSettings';
 import { useHomeSettingsDraft } from '../../governance/HomeSettingsDraftBoundary';
 import { homeCertificateDraftActions, useHomeCertificateDraft } from './homeCertificateDraft';
 import {
@@ -120,6 +122,8 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
     const editor = useHomeCertificateEditor(context, home);
     const open = useHomeCertificateDraft(editor.store, (state) => state.open);
     const [expanded, setExpanded] = React.useState(false);
+    // HC1: a failed Test this session stays on the state line as its own fact, closed or open; a pass never shows there.
+    const [lastTestFailure, setLastTestFailure] = React.useState<string | null>(null);
     useHomeSettingsDraft(editor.editable && editor.dirty, editor.cancel);
     // First setup opens as a flow sheet over this page; it binds the same draft and Save as the card.
     const [setupOpen, setSetupOpen] = React.useState(false);
@@ -147,7 +151,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
     const notSetUp = state.kind === 'not_set_up';
     const serverId = context.scope.serverId;
     const owner = context.projection.capabilities.manageHomeSettings;
-    const policiesHref = homeAdministrationPoliciesPath(serverId);
+    const policiesHref = buildSettingHref(homeAdministrationPoliciesPath(serverId), HOME_AUTHENTICATION_SETTINGS.settings.enabledMethodIds);
     const lead = state.kind === 'locked'
         ? t('homeGovernance.certificate.deploymentSetsIt')
         : null;
@@ -171,7 +175,9 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                     {...headerState.headerProps}
                     icon={<Icon name="seal-check" />}
                     title={t('homeGovernance.certificate.title')}
-                    subtitle={homeCertificateStateLine(state)}
+                    subtitle={lastTestFailure
+                        ? `${homeCertificateStateLine(state)}\n${t('homeGovernance.certificate.stateLastTestFailed', { reason: lastTestFailure })}`
+                        : homeCertificateStateLine(state)}
                     subtitleLeading={state.kind === 'not_set_up' || state.kind === 'off' ? undefined : <StateLeading state={state} />}
                     subtitleLines={0}
                 />
@@ -179,7 +185,8 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
         >
             {expanded ? (
                 <>
-                    <SectionContentRow>
+                    {/* What it is for, the settings card, Test and Save all stand on the title's text edge. */}
+                    <SectionContentRow inset="text">
                         <Text style={styles.purpose}>
                             {`${t('homeGovernance.certificate.purpose')} `}
                             {lead ?? (
@@ -198,7 +205,7 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                         ) : null}
                     </SectionContentRow>
                     {notSetUp && editor.editable ? (
-                        <SectionContentRow showDivider={false}>
+                        <SectionContentRow showDivider={false} inset="text">
                             <SectionButtonRow
                                 trailing={(
                                     <RoundButton
@@ -278,10 +285,11 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                                     entries={entries}
                                     restartPending={state.kind === 'restart_needed'}
                                     onOpenSection={openSection}
+                                    onLastFailure={setLastTestFailure}
                                     testID={TESTID}
                                 />
                             ) : null}
-                            <SectionContentRow showDivider={false}>
+                            <SectionContentRow showDivider={false} inset="text">
                                 <HomeCertificateSaveBar editor={editor} testID={TESTID} />
                             </SectionContentRow>
                         </>
