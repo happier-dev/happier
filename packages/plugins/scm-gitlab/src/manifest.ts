@@ -1,6 +1,7 @@
 import { gitlabRepositoryPublishing } from './repositoryPublishing.js';
 import { GITLAB_HOSTING_OPERATION_ACTIONS_V1 } from './hostingActions.js';
 import { GITLAB_HOSTING_OPERATION_ACTION_IDS_V1 } from './hostingActionIds.js';
+import { GITLAB_RESOLVE_REF_ACTION_ID } from './actions/resolveRefActionIds.js';
 import { gitlabPortableAuthentication } from './auth/connectedAccountRuntime.js';
 import { GITLAB_ACCOUNT_ACTIONS, readGitlabActionDeclaration } from './accountActions.js';
 import { definePlugin } from '@happier-dev/plugin-sdk';
@@ -111,6 +112,7 @@ export const GITLAB_PLUGIN = definePlugin({
         kind: 'gitlab',
         authService: GITLAB_CONNECTED_ACCOUNT_ID,
         operationActions: GITLAB_HOSTING_OPERATION_ACTION_IDS_V1,
+        resolveRefAction: GITLAB_RESOLVE_REF_ACTION_ID,
         capabilities: ['detect', 'clone', 'fetch', 'push', 'pullRequest'],
       },
       runtime: {

@@ -6,6 +6,7 @@ import { listGitlabScopeUnitsAction } from './triage/sourceScopeUnits.js';
 import { listGitlabActivityEvents, listGitlabChanges, listGitlabDiscussions, listGitlabNotes, listGitlabPipelines, readGitlabRawDiff, readGitlabApprovals, readGitlabOverview, readGitlabPullRequestStatus } from './triage/detailOperations.js';
 import { getGitlabSourceEntryAction, listGitlabInstancesAction, scanGitlabSourceAction } from './triage/operations.js';
 import { assignGitlabIssue, changeGitlabIssueLabels, changeGitlabMergeRequestReviewers, closeGitlabIssue, closeGitlabMergeRequest, markGitlabMergeRequestReady, mergeGitlabMergeRequest, publishGitlabIssueComment, publishGitlabMergeRequestReview, publishGitlabMergeRequestReviewComment, publishGitlabMergeRequestThreadReply, reopenGitlabIssue, reopenGitlabMergeRequest, resolveGitlabMergeRequestDiscussion } from './triage/mutations/operations.js';
+import { GITLAB_RESOLVE_REF_ACTIONS_V1 } from './actions/resolveRef.js';
 
 export const GITLAB_ACTION_DECLARATIONS = [
   ...GITLAB_TRIAGE_ACTION_DECLARATIONS,
@@ -36,10 +37,8 @@ function readGitlabAccountActionDeclaration(id:
 type GitlabAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> &
   Readonly<{ execution: typeof GITLAB_ACCOUNT_EXECUTION; run: PluginAccountActionHandler }>;
 
-export const GITLAB_ACCOUNT_ACTIONS: Readonly<Record<
-  Parameters<typeof readGitlabAccountActionDeclaration>[0],
-  GitlabAccountAction
->> = {
+export const GITLAB_ACCOUNT_ACTIONS = {
+    ...GITLAB_RESOLVE_REF_ACTIONS_V1,
     [GITLAB_TRIAGE_ACTION_IDS.listScopeUnits]: {
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_ACTION_IDS.listScopeUnits),
       run: listGitlabScopeUnitsAction,
@@ -153,4 +152,4 @@ export const GITLAB_ACCOUNT_ACTIONS: Readonly<Record<
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueComment),
       run: publishGitlabIssueComment,
     }
-};
+} satisfies Readonly<Record<string, GitlabAccountAction>>;
