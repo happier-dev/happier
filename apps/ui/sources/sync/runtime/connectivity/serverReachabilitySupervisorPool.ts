@@ -198,8 +198,6 @@ type ReachabilitySupervisorEntry = {
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     /** A start supplied an explicit transport (origin or carrier), as the carrier policy selected it. */
     transportSelected: boolean;
-    /** The carrier admission starting this entry has just compared the Home's identity; its first probe need not. */
-    homeJustChecked: boolean;
     token: string | null;
     readToken?: () => string | null;
     state: ManagedConnectionState;
@@ -289,7 +287,6 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null, cer
         homeCarrier: null,
         certificateEndpoint: certificate,
         transportSelected: false,
-        homeJustChecked: false,
         token,
         state: {
             phase: 'idle',
@@ -690,9 +687,7 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
     }
     // Every probe starts or restarts a connection. The machine at a plain-HTTP address can have changed
     // since the last one, so it is asked who it is before the bearer goes there.
-    const homeJustChecked = entry.homeJustChecked;
-    entry.homeJustChecked = false;
-    if (!homeJustChecked && token && !entry.homeCarrier && networkAllowed) {
+    if (token && !entry.homeCarrier && networkAllowed) {
         const answer = await checkPlainHttpHome({
             ...readEntryAddress(entry), signal: entry.probeLifetime.signal,
         });
@@ -972,8 +967,6 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
     /** Semantic carrier for a Home with no reachable URL origin (browser Iroh). */
     homeCarrier?: HomeCarrier | null;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
-    /** The caller compared this Home's identity immediately before this start. */
-    homeJustChecked?: true;
     signal?: AbortSignal;
 }>): Promise<void> {
     throwIfAborted(params.signal);
@@ -1021,7 +1014,6 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
         }
 
         if (entry.state.phase === 'idle' || entry.state.phase === 'shutting_down') {
-            entry.homeJustChecked = params.homeJustChecked === true;
             await startEntrySupervisor(entry);
         } else if (transportChanged && entry.state.phase === 'online') {
             // Tracked, so a caller that arrives meanwhile waits for this address's answer.
@@ -1057,7 +1049,6 @@ export async function acquireServerReachabilitySupervisor(params: Readonly<{
     runtimeOrigin?: string;
     homeCarrier?: HomeCarrier | null;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
-    homeJustChecked?: true;
     signal?: AbortSignal;
 }>): Promise<ServerReachabilityLease> {
     throwIfAborted(params.signal);
