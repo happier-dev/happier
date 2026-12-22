@@ -331,13 +331,14 @@ describe('Vercel internal platform producer', () => {
     expect(searchUrl.searchParams.get('installationId')).toBe('888');
   });
 
-  it('resolves the Vercel GitHub namespace via git-namespaces when search-repo returns installation_not_found for project.link.repoOwnerId', async () => {
+  it('resolves the Vercel GitHub namespace via git-namespaces without teamId when search-repo returns installation_not_found for project.link.repoOwnerId', async () => {
     const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
     const orgProject = {
       id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
       link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
     };
-    const h = boundary([
+    const requests: HttpRequest[] = [];
+    const responses = [
       { body: orgProject },
       { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
       { body: [
@@ -345,18 +346,32 @@ describe('Vercel internal platform producer', () => {
         { id: 88000002, provider: 'github', slug: 'Hapier-QA', name: 'Hapier QA', ownerType: 'team' },
       ] },
       { body: { repos: [{ id: 1491350774, provider: 'github', namespace: 'hapier-qa', slug: 'platforms-qa-1210-fork-133454' }] } },
-    ]);
-    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    ];
+    const http = createPluginHttpFixture({ async request(request) {
+      requests.push(request);
+      const parsed = new URL(request.url);
+      if (parsed.pathname === '/v1/integrations/git-namespaces' && parsed.searchParams.has('teamId')) {
+        return { status: 400, finalUrl: request.url, headers: {},
+          body: new TextEncoder().encode(JSON.stringify({ error: { code: 'bad_request', message: 'Invalid query parameter teamId' } })) };
+      }
+      const response = responses[requests.length - 1]!;
+      return { status: response.status ?? 200, finalUrl: request.url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(response.body)) };
+    } });
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo },
+      { http, signal: new AbortController().signal, now: () => 1000 });
     expect(prepared).toMatchObject({
       repositoryAccess: { status: 'ready', repository: orgRepo },
       gitSource: { type: 'github', repoId: '1491350774' },
     });
-    expect(h.requests.map(r => [r.method, r.url])).toEqual([
+    expect(requests.map(r => [r.method, r.url])).toEqual([
       ['GET', 'https://api.vercel.com/v9/projects/prj_exact?teamId=team_exact'],
       ['GET', 'https://api.vercel.com/v1/integrations/search-repo?teamId=team_exact&provider=github&query=platforms-qa-1210-fork-133454&namespaceId=21000001'],
-      ['GET', 'https://api.vercel.com/v1/integrations/git-namespaces?teamId=team_exact&provider=github'],
+      ['GET', 'https://api.vercel.com/v1/integrations/git-namespaces?provider=github'],
       ['GET', 'https://api.vercel.com/v1/integrations/search-repo?teamId=team_exact&provider=github&query=platforms-qa-1210-fork-133454&namespaceId=88000002'],
     ]);
+    expect(new URL(requests[2]!.url).searchParams.has('teamId')).toBe(false);
+    expect(new URL(requests[3]!.url).searchParams.get('teamId')).toBe('team_exact');
   });
 
   it('fails closed with installation_not_found when git-namespaces has no matching namespace or the retried search-repo also fails', async () => {

@@ -335,9 +335,10 @@ function hasInstallationNotFoundBody(response: HttpResponse): boolean {
   return record(result) && record(result.error) && result.error.code === 'installation_not_found';
 }
 
-async function resolveVercelGitHubNamespaceId(accountId: string, owner: string, triedNamespaceId: string,
+async function resolveVercelGitHubNamespaceId(owner: string, triedNamespaceId: string,
   context: VercelPlatformContext): Promise<string | undefined> {
-  const url = new URL(endpoint('/v1/integrations/git-namespaces', accountId));
+  // Vercel rejects teamId on GET /v1/integrations/git-namespaces with 400 bad_request.
+  const url = new URL('/v1/integrations/git-namespaces', origin);
   url.searchParams.set('provider', 'github');
   let response: HttpResponse;
   try {
@@ -405,7 +406,7 @@ async function resolveVercelLinkedRepositoryAccess(accountId: string, repository
   let [settled] = await initialRead;
   // GET /v9/projects returns GitHub's repoOwnerId without an installationId; Vercel's
   // GitHub integration namespaceId can differ. On installation_not_found, resolve the
-  // team-scoped namespace once via /v1/integrations/git-namespaces and retry once.
+  // namespace once via /v1/integrations/git-namespaces (without teamId) and retry once.
   const canResolveGitHubNamespace = repository.kind === 'github'
     && linked.namespaceId !== undefined && !linked.installationId
     && (settled.status === 'rejected'
@@ -416,7 +417,7 @@ async function resolveVercelLinkedRepositoryAccess(accountId: string, repository
     const slash = repository.repository.indexOf('/');
     const owner = slash > 0 ? repository.repository.slice(0, slash) : undefined;
     const discoveredNamespaceId = owner
-      ? await resolveVercelGitHubNamespaceId(accountId, owner, linked.namespaceId, context)
+      ? await resolveVercelGitHubNamespaceId(owner, linked.namespaceId, context)
       : undefined;
     if (discoveredNamespaceId) {
       isRetry = true;
