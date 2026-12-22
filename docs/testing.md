@@ -211,7 +211,10 @@ outputs against the new parent and retry.
 
 ### Routed development worktrees
 
-Start each new packet in a detached sparse worktree. Run this from the
+Keep one detached sparse worktree per writer and reuse it across fixes, retries
+and reviews. Hold a second one only when it lets independent work proceed. When
+you need newer source, release the old worktree once its work has landed or is
+parked, then create its replacement. Run this from the
 coordinating checkout and include any additional folders the packet needs.
 
 ```bash
@@ -274,7 +277,8 @@ keep the write turn.
 
 Submit the tested GREEN patch with `node scripts/git/commitFromPrivateIndex.mjs
 --message-file <file> --patch-file <green.patch>` in its own systemd user unit
-from the coordinating checkout. Verify the commit on origin, then run
+from the coordinating checkout. Verify the commit on origin, then continue with
+your next change. When your work ends, run
 `node scripts/workspaces/laneWorktree.mjs release "$lane_path"`. After three
 days without a landing, park the patch before releasing the checkout.
 
@@ -2616,7 +2620,7 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 - A run counts only when every requested spec executed and reached its assertions. A setup failure, or a run with zero relevant assertions, is no verdict.
 - After the change lands, cancel your own queued exact units for it. Keep a healthy pending request that still provides unique evidence.
 - Read test-unit logs one named unit at a time (`journalctl --user -u <unit> -n 200 -o cat`). Never run `journalctl` over a unit glob or with `-g` across units, and never poll journals in a loop. On 2026-12-22, about 290 concurrent scans overloaded the controller.
-- Do not run heavy test work on the controller. Release your lane worktree, App seat and scratch files as soon as the change lands.
+- Do not run heavy test work on the controller. Release your App seat and scratch files as soon as you no longer need them, and your lane worktree when your work ends.
 
 ## Run tests against an exact tree
 
