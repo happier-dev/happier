@@ -459,12 +459,26 @@ test('bundled regeneration allows quiet CPU work but stops an idle renderer and 
     `,
   });
   let now = Math.floor(performance.now());
-  let cpu = 0;
+  let cpuTicks = 0;
+  let procUnavailable = false;
   let workerPid, rendererPid, custodyPid;
   const original = execFileSync;
   const ps = t.mock.method(childProcess, 'execFileSync', (command, args, ...rest) => {
+    if (command === 'getconf' && args[0] === 'CLK_TCK') return '100\n';
     if (command !== 'ps' || !args.includes('pid=,ppid=,time=')) return original(command, args, ...rest);
+    const cpu = process.platform === 'linux' ? Math.floor(cpuTicks / 100) : cpuTicks / 100;
     return `${rendererPid} ${custodyPid} 00:00:00\n${workerPid} ${rendererPid} 00:00:${cpu}\n`;
+  });
+  const readFile = fs.readFileSync;
+  const proc = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path !== `/proc/${workerPid}/stat` && path !== `/proc/${rendererPid}/stat`) return readFile(path, ...args);
+    if (procUnavailable) throw Object.assign(new Error('process counters unavailable'), { code: 'EACCES' });
+    const bytes = readFile(path, ...args);
+    const end = bytes.lastIndexOf(')') + 2;
+    const fields = bytes.slice(end).split(' ');
+    fields[11] = path === `/proc/${workerPid}/stat` ? String(cpuTicks) : '0';
+    fields[12] = '0';
+    return bytes.slice(0, end) + fields.join(' ');
   });
   let custodyExit;
   const fork = childProcess.fork;
@@ -474,12 +488,13 @@ test('bundled regeneration allows quiet CPU work but stops an idle renderer and 
     return child;
   });
   syncBuiltinESMExports();
-  t.after(() => { ps.mock.restore(); observeExit.mock.restore(); syncBuiltinESMExports(); });
+  t.after(() => { ps.mock.restore(); proc.mock.restore(); observeExit.mock.restore(); syncBuiltinESMExports(); });
   t.mock.method(performance, 'now', () => now);
   t.mock.timers.enable({ apis: ['setInterval'] });
   const tick = () => { now += STALL_CPU_SAMPLE_MS; t.mock.timers.tick(STALL_CPU_SAMPLE_MS); };
   for (const outcome of ['healthy', 'stalled', 'exited']) {
-    cpu = 0;
+    cpuTicks = 0;
+    procUnavailable = outcome === 'healthy';
     const connected = once(server, 'connection');
     const rendered = regenerateCommitOutputs({ repo, tree, outputs: [asset], env: process.env });
     const [socket] = await Promise.race([connected, rendered]);
@@ -488,8 +503,13 @@ test('bundled regeneration allows quiet CPU work but stops an idle renderer and 
     socket.once('data', () => { finished = true; });
     const closed = new Promise(resolve => socket.once('close', resolve));
     socket.on('error', error => { if (!['EPIPE', 'ECONNRESET'].includes(error.code)) throw error; });
-    for (let ms = 0; ms <= STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) { cpu++; tick(); }
-    if (outcome === 'stalled') for (let ms = 0; ms < STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) tick();
+    for (let ms = 0; ms <= STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) { cpuTicks += 100; tick(); }
+    // esbuild pings consume about four ticks a minute. Linux ps reports a
+    // whole second on rollover even though no sample reached 1% of a core.
+    if (outcome === 'stalled') for (let ms = 0; ms < STALL_CPU_WINDOW_MS; ms += STALL_CPU_SAMPLE_MS) {
+      cpuTicks += 4;
+      tick();
+    }
     if (outcome === 'exited') {
       socket.write('exit');
       await custodyExit;

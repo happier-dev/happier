@@ -2194,6 +2194,7 @@ test('committed bundled renderer custody cannot execute an unpublished process l
   const current = name => readFileSync(new URL('../../' + name, import.meta.url));
   const { repo } = committedToolingFixture(t, {
     [proc]: current(proc),
+    'apps/stack/scripts/perf/host-cpu.mjs': current('apps/stack/scripts/perf/host-cpu.mjs'),
     'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs': current('apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'),
     'scripts/workspaces/workerRowsProgress.mjs': current('scripts/workspaces/workerRowsProgress.mjs'),
     [gatePath]: current(gatePath) + `

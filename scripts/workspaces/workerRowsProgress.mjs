@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { readLinuxProcessCpuUsec } from '../../apps/stack/scripts/perf/host-cpu.mjs';
 import { LONG_LIVED_SSH_SERVER_ALIVE } from '../../apps/stack/scripts/utils/dev_targets/ssh_liveness.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from '../../apps/stack/scripts/utils/proc/admission_stall_policy.mjs';
 
@@ -41,7 +42,13 @@ function sampleDescendants(rootPid, observe) {
     let advanced = 0;
     try {
       const current = workerRowsCpuTimes(execFileSync('ps', ['-A', '-o', 'pid=,ppid=,time='], { encoding: 'utf8' }), rootPid);
-      for (const [pid, time] of current) advanced += Math.max(0, time - (previous.get(pid) ?? 0));
+      for (const [pid, psTime] of current) {
+        // Linux ps rounds down to seconds. A single rollover from idle
+        // service pings exceeds the CPU threshold for a one-minute sample.
+        const time = readLinuxProcessCpuUsec(pid) ?? psTime;
+        current.set(pid, time);
+        advanced += Math.max(0, time - (previous.get(pid) ?? 0));
+      }
       previous = current;
     } catch {
       // Only observations advance the deadline. The launcher's idle signal
