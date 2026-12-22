@@ -17,12 +17,10 @@ import {
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
-import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { CLI_API_TOKEN_ENV } from '@/auth/cliApiToken';
 import { createLocalInferenceService, type DaemonLocalInferenceService } from '@/daemon/inference/createLocalInferenceService';
-import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createVoiceInferenceWorkerLifecycle } from '@/daemon/voiceInference/voiceInferenceWorker.lifecycle';
 import { BIREFNET_LITE_MODEL_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 import { configuration } from '@/configuration';
@@ -259,23 +257,25 @@ async function setup(requester: Requester, options: Readonly<{
   const machineWrites: MachineWrite[] = [];
   const localTransfers: string[] = [];
   const installedSession = sessionsByToken.get(installed.token)!;
+  const homeAuthorizations: string[] = [];
 
   home.addHook('onRequest', async (request) => {
+    homeAuthorizations.push(`${request.url} ${String(request.headers.authorization ?? request.headers['x-pat-effect'] ?? '')}`);
     if (request.method !== 'GET') {
       homeWrites.push(String(request.headers.authorization ?? '').replace(/^Bearer /u, ''));
     }
   });
   home.get('/v1/account/encryption/currentness', async (request) =>
     (await createAccountEncryptionCurrentnessRequestFixture(
-      request.headers.authorization === `Bearer ${requesterHeld.token}` ? requesterHeld : installed,
+      request.headers.authorization === `Bearer ${requesterHeld.token}` || request.headers['x-pat-signed'] ? requesterHeld : installed,
     )()).data,
   );
   home.get('/v2/sessions/:sessionId', async (request, reply) => {
-    const bearer = String(request.headers.authorization ?? '').replace(
-      /^Bearer /u,
-      '',
-    );
-    sessionReads.push(bearer);
+    // A signed API-token child read is the token's own requester; it carries no bearer.
+    const bearer = request.headers['x-pat-signed']
+      ? requesterCredentials.token
+      : String(request.headers.authorization ?? '').replace(/^Bearer /u, '');
+    sessionReads.push(request.headers['x-pat-signed'] ? `signed:${String(request.headers['x-pat-effect'])}` : bearer);
     const sessionId = (request.params as { sessionId: string }).sessionId;
     // A view-only share lets the requester read the installed Account's Session.
     const readable = sessionsByToken.get(bearer) === sessionId
@@ -360,25 +360,25 @@ async function setup(requester: Requester, options: Readonly<{
     requester === 'foreign' ? identities.foreign.accountId : identities.requester.accountId;
   const authorization = rootFor(actorAccountId, requester);
   let requesterCurrent = true;
+  let releasePatProjection: (() => void) | undefined;
   if (requester === 'pat') {
-    const isCurrent = async () => requesterCurrent;
-    Object.defineProperty(authorization, 'requesterAccountProjection', {
+    // The real producer builds the token's projection from its signed HTTP projection; Home HTTP is the boundary.
+    Object.defineProperty(authorization, 'requesterHttpProjection', {
       value: {
         accountId: actorAccountId,
         serverId: 'sessions-requester-home',
+        serverIdentityId: 'srv_sessions_requester',
+        serverHttpBaseUrl: homeUrl,
         accountEncryptionMode: 'plain',
-        projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'plain' }),
-        readArtifact: async () => null,
-        isCurrent,
-        [requesterActionContext]: {
-          authorization,
-          credentials: requesterHeld,
-          serverHttpBaseUrl: homeUrl,
-          isCurrent,
-          resolveEncryption: async () => null,
-        } satisfies RequesterAccountActionTransportContext,
+        isCurrent: async () => requesterCurrent,
+        createRequestHeaders: async (request: { effectActionId: string }) => requesterCurrent && request.effectActionId === 'action.invoke'
+          ? { 'x-pat-signed': 'pat-credential', 'x-pat-effect': request.effectActionId }
+          : null,
       },
     });
+    const prepared = await prepareApiTokenDeploymentAccountProjection(authorization);
+    expect(prepared).not.toBeNull();
+    releasePatProjection = () => prepared?.dispose();
   }
   const approvalContext =
     requester === 'none'
@@ -396,6 +396,7 @@ async function setup(requester: Requester, options: Readonly<{
   return {
     retireRequester: () => { requesterCurrent = false; },
     sessionReads,
+    homeAuthorizations,
     homeWrites,
     machineWrites,
     localTransfers,
@@ -421,6 +422,7 @@ async function setup(requester: Requester, options: Readonly<{
       try {
         await runtime.dispose();
       } finally {
+        releasePatProjection?.();
         restoreHttp();
         await home.close();
       }
@@ -454,11 +456,25 @@ it('uses current admitted PAT requester custody for exact Session reads', async 
     const requesterSession = sessionsByToken.get(requesterCredentials.token)!;
     const installedSession = sessionsByToken.get(installed.token)!;
     expect(await subject.invoke('read', requesterSession)).toEqual({ found: true });
+    // The installed Account's Session is not the token's to read: Home answers the signed read with not found.
     expect(await subject.invoke('read', installedSession)).toEqual({ found: false });
 
     subject.retireRequester();
     expect(await subject.invoke('read', requesterSession)).toEqual({ refused: 'plugin_sessions_not_authenticated' });
-    expect(subject.sessionReads).toEqual([requesterCredentials.token, requesterCredentials.token]);
+    // Only the token's signed child read reached Home; neither the installed Account's bearer nor the execution token did.
+    expect(subject.sessionReads).toEqual(['signed:action.invoke', 'signed:action.invoke']);
+    // The runtime's own change feed (below) is the only installed-Account request; none is made for the token's read.
+    expect(subject.homeAuthorizations.filter(value => value.includes(' Bearer ') && !value.startsWith('/v2/changes'))).toEqual([]);
+  } finally {
+    await subject.dispose();
+  }
+});
+
+it('control: the runtime change feed carries the installed token with no token read', async () => {
+  const subject = await setup('pat');
+  try {
+    await vi.waitFor(() => expect(subject.homeAuthorizations.some(value => value.startsWith('/v2/changes') && value.includes(' Bearer '))).toBe(true));
+    expect(subject.sessionReads).toEqual([]);
   } finally {
     await subject.dispose();
   }

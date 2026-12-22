@@ -522,6 +522,60 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('admits an API-token action.invoke root\'s exact signed Session read and currentness, and refuses ungranted, foreign and revoked reads', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        const sibling = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        const otherAccount = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const foreign = await db.session.create({ data: { accountId: otherAccount.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const issue = (token: string) => mint(app, fixture, 'action.invoke', { ...fixture.envelope, requestId: crypto.randomUUID(),
+                input: { action: { pluginId: 'happier.triage', localId: 'entries/prepare-pull-request-review-v1' },
+                    input: { sessionId: session.id } } }, token);
+            // The exact request the CLI's token Session read signs: the root action is the effect.
+            const get = (root: Awaited<ReturnType<typeof issue>>, path: string) => app.inject({ method: 'GET', url: path,
+                headers: machineHeaders({ authorizationToken: root.token, effectActionId: root.binding.actionId,
+                    method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey }) });
+            const root = await issue(fixture.pat.token);
+            expect(root.binding).toMatchObject({ actionId: 'action.invoke', target: { kind: 'machine' } });
+            expect(root.binding).not.toHaveProperty('authentication');
+
+            const currentness = await get(root, '/v1/account/encryption/currentness');
+            expect(currentness.statusCode, currentness.body).toBe(200);
+            const detail = await get(root, `/v2/sessions/${session.id}`);
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect(detail.json()).toMatchObject({ session: { id: session.id } });
+            // The session summary read repeats the same exact detail GET (with the projection version Home may require).
+            const projected = await get(root, `/v2/sessions/${session.id}?accessProjectionVersion=1`);
+            expect(projected.statusCode, projected.body).toBe(200);
+
+            // Another person's Session is refused by the route's own access check.
+            const other = await get(root, `/v2/sessions/${foreign.id}`);
+            expect(other.statusCode, other.body).not.toBe(200);
+            // A token restricted to one Session keeps that ceiling for the signed read.
+            const scopedPat = await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Session only'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [session.id], machines: [fixture.machine.id] } } });
+            const scoped = await issue(scopedPat.token);
+            expect((await get(scoped, `/v2/sessions/${session.id}`)).statusCode).toBe(200);
+            const ungranted = await get(scoped, `/v2/sessions/${sibling.id}`);
+            // The root declares only its own Session operand; Home refuses any other Session before route access.
+            expect(ungranted.statusCode, ungranted.body).toBe(401);
+            expect(ungranted.json()).toMatchObject({ authorizationRefusal: 'resolved_target' });
+            // Only the exact detail read: messages are not part of this purpose.
+            const messages = await get(root, `/v2/sessions/${session.id}/messages?limit=1`);
+            expect(messages.statusCode, messages.body).not.toBe(200);
+
+            await auth.revokeApiToken({ accountId: fixture.account.id, tokenId: fixture.pat.tokenId });
+            const revoked = await get(root, `/v2/sessions/${session.id}`);
+            expect([401, 403], revoked.body).toContain(revoked.statusCode);
+        } finally { await app.close(); }
+    });
+
     it('lets an API-token Run root read its own Run and invocations for a step, and no other Run effect', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');

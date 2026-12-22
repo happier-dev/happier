@@ -2007,6 +2007,13 @@ Ordinary PAT roots cannot substitute unrelated effect ids. Existing composite PA
 which must still match its canonical transport and authority. Explicit native phases retain their
 named child read effects.
 
+A plugin Action started with an API token reads the Session it names through the token's own signed
+projection: the exact Session detail GET and Account encryption currentness, signed with the root
+Action as the effect. The plugin Sessions service supports that one read for a token root; list,
+watch, attachments, messages and mutations stay unavailable. Home applies the token's captured
+Session and Machine ceiling and its current revocation to each signed read; no Account credential
+is invented for the token and the installed Account's credentials are not used.
+
 In 0.3 development, the shared daemon Action execution owner projects a verified
 root's `admittedMachineRole` into the ordinary Machine admission context when the
 receiving transport has no separate admission carrier. Identity, installation

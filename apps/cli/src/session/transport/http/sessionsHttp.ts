@@ -353,7 +353,7 @@ async function getSessionByIdResponse(params: Readonly<{
   authorizationHeaders?: Readonly<Record<string, string>>;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET'; path: string;
-  }>) => Readonly<Record<string, string>> | null;
+  }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   sessionId: string;
   serverUrl?: string;
   reason: SessionSnapshotRefreshReason;
@@ -365,7 +365,7 @@ async function getSessionByIdResponse(params: Readonly<{
   const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
   const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection);
   const sessionDetailUrl = `${serverUrl}${requestPath}`;
-  const resolvedAuthorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
+  const resolvedAuthorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
     ?? (params.resolveAuthorizationHeaders ? null : params.authorizationHeaders);
   if (params.resolveAuthorizationHeaders && !resolvedAuthorizationHeaders) {
     throw createExternalActionHeaderRefusalError();
@@ -444,7 +444,7 @@ type SessionByIdRequest = Readonly<{
   authorizationHeaders?: Readonly<Record<string, string>>;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET'; path: string;
-  }>) => Readonly<Record<string, string>> | null;
+  }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   sessionId: string;
   serverUrl?: string;
   reason: SessionSnapshotRefreshReason;
@@ -514,8 +514,8 @@ export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByI
   const { resolveAuthorizationHeaders, ...request } = params;
   const result = await readSessionByIdPayload({
     ...request,
-    ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: (target) => {
-      const proof = resolveAuthorizationHeaders(target);
+    ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: async (target) => {
+      const proof = await resolveAuthorizationHeaders(target);
       return proof ? { ...proof, Authorization: `Bearer ${params.token}` } : null;
     } } : {}),
   });

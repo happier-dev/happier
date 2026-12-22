@@ -53,6 +53,7 @@ import type { ManagedServicesInvocationOwner } from './invocation/services/manag
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readPluginInvocationRequester, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import {
@@ -4321,10 +4322,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     // Session reads use the admitted requester's custody. Only work for this
                     // runtime's own Account may borrow its ambient credential (same owner as
                     // the contributed Session read set); another person's root reads nothing.
-                    const { carried } = readPluginInvocationRequester(
+                    const { carried, authorization: requesterAuthorization } = readPluginInvocationRequester(
                         seed.approvalContext, seed.externalActionContext?.externalActionExecutionAuthorization,
                     );
                     const requester = carried ?? seed.requesterAccount;
+                    // An API-token root has no Account credential: it reads its exact Session through its own signed projection.
+                    const tokenReads = requester ? null : createPluginTokenSessionReadPorts(requesterAuthorization, seed.signal);
                     const requesterCredentials = requester?.credentials;
                     const ambientAuthority = { ...seed.approvalContext,
                         ...(seed.approvalContext?.externalActionExecutionAuthorization
@@ -4343,6 +4346,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     };
                     const readInventoryCredentials = requester
                         ? async () => await requester.isCurrent(seed.signal) ? requester.credentials : null
+                        : tokenReads ? tokenReads.readCredentials!
                         : async () => await isOwnRuntimeAccountWork() ? await readSessionCredentials() : null;
                     return createPluginSessionsInventory({
                         materializeAttachment: async (input) => {
@@ -4385,7 +4389,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         credentials: requesterCredentials ?? sessionCredentials,
                         signal: seed.signal,
                         readCredentials: readInventoryCredentials,
-                        serverUrl: requester?.serverHttpBaseUrl ?? notificationServerUrl,
+                        ...(tokenReads ? { fetchById: tokenReads.fetchById, fetchPage: tokenReads.fetchPage, fetchByIds: tokenReads.fetchByIds,
+                            readAccountEncryptionCurrentness: tokenReads.readAccountEncryptionCurrentness } : {}),
+                        serverUrl: requester?.serverHttpBaseUrl ?? tokenReads?.serverUrl ?? notificationServerUrl,
                         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
                         currentSessionId: seed.session?.id ?? null,
                         sessionScopes: binding.sessionScopes ?? Object.freeze([]),
