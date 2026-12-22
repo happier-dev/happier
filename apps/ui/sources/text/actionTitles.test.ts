@@ -2,9 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { resolveActionTitle } from './actionTitles';
-import { t } from '@/text';
+import { getTranslationValue, preloadTranslations, t } from '@/text';
+import { SUPPORTED_LANGUAGE_CODES } from './_all';
+import { resolveActionTitleKey } from './translations/actionTitleKeys';
 
 describe('resolveActionTitle', () => {
+    it.each(SUPPORTED_LANGUAGE_CODES)(
+        'resolves every host Action to an authored title in %s',
+        async (language) => {
+            await preloadTranslations(language);
+            const missing = listActionSpecs().flatMap(({ id }) => {
+                const key = resolveActionTitleKey(id);
+                const title = key ? getTranslationValue(key, language) : undefined;
+                return typeof title === 'string' && title.trim() ? [] : [id];
+            });
+            expect(missing, `Missing Action titles: ${missing.slice(0, 10).join(', ')}`).toHaveLength(0);
+        },
+    );
+
     it('derives a title key for every canonical host Action', () => {
         const missing = listActionSpecs().filter(({ titleKey }) => !titleKey).map(({ id }) => id);
         expect(missing).toEqual([]);
