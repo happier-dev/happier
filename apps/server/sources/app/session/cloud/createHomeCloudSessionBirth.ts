@@ -78,7 +78,9 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
         dataEncryptionKey: null,
         requestedEncryptionMode: undefined,
         requestedStorageState: undefined,
-        organizationPlacement: undefined,
+        organizationPlacement: input.organizationPlacement && {
+            folderId: input.organizationPlacement.sectionId, tagIds: input.organizationPlacement.tagIds,
+        },
     });
     if (!preparation.ok) return { kind: 'rejected', rejection: preparation.rejection };
     return await createOrRejoinLayout1SessionByTag({

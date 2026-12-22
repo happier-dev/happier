@@ -66,6 +66,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
+import { hashSessionOrganizationKey } from '@/app/session/organization/hashKeys';
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { db } from '@/storage/db';
@@ -588,6 +589,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'keeps a quiet Home publisher active until the API exits', branch: 'quiet' },
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
         { name: 'starts Cursor with owner Default', branch: 'default' },
+        { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -697,6 +699,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
             });
             expect(saved.statusCode, saved.body).toBe(200);
             expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            // The person picked a Section before starting on Home cloud compute.
+            const section = branch === 'filed' ? await db.sessionOrganizationFolder.create({ data: {
+                accountId: owner.id, folderKey: 'release', folderHash: hashSessionOrganizationKey('release'),
+            } }) : null;
             const startInput = {
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
                 directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
@@ -709,6 +715,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
                 } },
                 initialInput: { text: 'first prompt' },
+                ...(section ? { organizationPlacement: { sectionId: section.id, tagIds: [] } } : {}),
             };
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
@@ -728,6 +735,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 active: true, accountId: owner.id,
                 runtimeMachineTarget: { ...start.executionTarget, accountId: owner.id, sessionId },
             });
+            if (section) {
+                expect(start.organizationPlacement).toEqual({ sectionId: section.id, tagIds: [] });
+                await expect(db.sessionFolderAssignment.findUnique({ where: { accountId_sessionId: { accountId: owner.id, sessionId } },
+                    select: { folderId: true } })).resolves.toEqual({ folderId: section.id });
+                const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+                expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { sessionId, stopped: true } } });
+                return;
+            }
             if (branch === 'cancel') {
                 const turnWhere = { sessionId, agentTurnId: 'run-1' };
                 await vi.waitFor(async () => {

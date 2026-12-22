@@ -297,6 +297,7 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     unlistedTools,
     directory: ManagedSessionDirectoryIntentV1Schema,
     sessionPlacement: SessionSpawnNewHomePlacementV1Schema,
+    organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
   }).check(z.superRefine((input, context) => {
     if (!readAgentSessionCloudLaunchV1(input.configuration)) {
       context.addIssue({ code: 'custom', path: ['configuration'], message: 'Home execution requires a Cloud Agent selection' });
