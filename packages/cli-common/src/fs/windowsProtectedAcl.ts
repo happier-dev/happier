@@ -84,7 +84,10 @@ const WINDOWS_ACL_APPLY_SCRIPT = [
   '$inheritance = if ($Kind -eq "directory") { "OICI" } else { "" }',
   '$sddl = "D:P(A;$inheritance;FA;;;$Sid)(A;$inheritance;FA;;;$SystemSid)"',
   '$acl.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)',
-  'Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop',
+  // Persist only the modified DACL. The PowerShell file-system provider can
+  // attempt to write the audit ACL even when callers have changed only access rules.
+  '$item = if ($Kind -eq "directory") { [System.IO.DirectoryInfo]::new($Path) } else { [System.IO.FileInfo]::new($Path) }',
+  '$item.SetAccessControl($acl)',
   '}',
 ].join('\n');
 

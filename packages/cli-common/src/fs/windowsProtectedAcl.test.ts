@@ -202,7 +202,6 @@ describe('Windows protected ACL boundary', () => {
       if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
       if (command === 'icacls.exe') return { exitCode: 0, stdout: 'processed', stderr: '' };
       if (args[3]?.includes('SetSecurityDescriptorSddlForm')) {
-        expect(args[3]).toContain('Set-Acl');
         expect(args).toContain('directory');
         rules = expectedRules;
         return { exitCode: 0, stdout: '', stderr: '' };
@@ -231,7 +230,6 @@ describe('Windows protected ACL boundary', () => {
       if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
       if (command === 'icacls.exe') return { exitCode: 0, stdout: 'processed', stderr: '' };
       if (args[3]?.includes('SetSecurityDescriptorSddlForm')) {
-        expect(args[3]).toContain('Set-Acl');
         expect(args).toContain('file');
         rules = expectedRules;
         return { exitCode: 0, stdout: '', stderr: '' };
@@ -303,6 +301,12 @@ describe('Windows protected ACL boundary', () => {
       await writeFile(join(securityModule, 'Security.psm1'), 'throw "Incompatible synthetic distribution module"');
       vi.stubEnv('PSModulePath', moduleRoot);
       await boundary.applyAndVerify({ path: root, kind: 'directory' });
+      const fileDirectory = join(root, 'a'.repeat(90), 'b'.repeat(90), 'c'.repeat(90));
+      const file = join(fileDirectory, 'private.json');
+      await mkdir(fileDirectory, { recursive: true });
+      await writeFile(file, 'fixture');
+      await boundary.applyAndVerify({ path: file, kind: 'file' });
+      await boundary.applyAndVerify({ path: file, kind: 'file' });
       await promisify(execFile)(win32.join(systemRoot, 'System32', 'icacls.exe'), [
         root, '/grant', '*S-1-5-32-545:R',
       ]);
@@ -368,7 +372,9 @@ describe('Windows protected ACL boundary', () => {
         return { exitCode: 3, stdout: '', stderr: `${target}: The system cannot find the path specified.` };
       }
       opened.push(target);
-      if (command === 'icacls.exe' || args[3]?.includes('Set-Acl')) return { exitCode: 0, stdout: '', stderr: '' };
+      if (command === 'icacls.exe' || args[3]?.includes('SetSecurityDescriptorSddlForm')) {
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
       return { exitCode: 0, stdout: JSON.stringify({ ownerSid: 'S-1-5-21-123', protected: true, reparsePoint: false, rules: [
         { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
         { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
