@@ -10,6 +10,8 @@ export function describeMachineShareTrust(
     recipient: boolean,
     machine: string,
     isolation?: MachineAuthorityPresentationV1['isolation'],
+    /** This Machine is known to run its Home: working as the owner here then reaches the Home's own files. */
+    hostsHome = false,
 ): Readonly<{ lead: string; detail: string }> {
     if (placement === 'member' && !recipient && isolation != null && isolation.kind !== 'effective') return {
         lead: t('machines.sharing.memberUsersPendingLead', { machine }),
@@ -25,7 +27,8 @@ export function describeMachineShareTrust(
     };
     // Isolation off (owner ruling 2026-11-23): the share step tells the owner, each time, that the people they add work as them.
     return placement === 'daemon' ? {
-        lead: t(recipient ? 'machines.sharing.recipientTrustLead' : 'machines.sharing.fallback.ownerLead', { machine }),
+        lead: recipient ? t('machines.sharing.recipientTrustLead', { machine })
+            : [t('machines.sharing.fallback.ownerLead', { machine }), ...(hostsHome ? [t('machines.sharing.fallback.ownerHome', { machine })] : [])].join(' '),
         detail: recipient
             ? `${t('machines.sharing.fallback.lead', { machine })} ${t('machines.sharing.fallback.detail', { machine })}`
             : t('machines.sharing.fallback.detail', { machine }),

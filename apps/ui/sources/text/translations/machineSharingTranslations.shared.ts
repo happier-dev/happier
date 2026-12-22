@@ -26,7 +26,9 @@ export type MachineSharingCopy = Readonly<{
     /** Guest execution without separate users: the people added run as the owner. */
     fallback: Readonly<{ lead: string;
         /** Said to the owner when sharing a Machine whose isolation is off: the people added work as them. */
-        ownerLead: string; detail: string; offer: string; turnOn: string; previewing: string;
+        ownerLead: string;
+        /** Follows `ownerLead` when this Machine also runs the owner's Home. */
+        ownerHome: string; detail: string; offer: string; turnOn: string; previewing: string;
         reviewUsers: string; reviewFolders: string; reviewSessions: string; reviewAdmin: string; confirm: string;
         applying: string; alreadyOn: string; changed: string; reviewAgain: string; failed: string; locked: string;
         unknown: string; unavailable: string; approval: string;
@@ -87,7 +89,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             scopedStartContinue: copy.accessClass.scopedStartContinue,
         },
         fallback: {
-            lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),
+            lead: machine(copy.fallback.lead), ownerLead: machine(copy.fallback.ownerLead), ownerHome: machine(copy.fallback.ownerHome), detail: machine(copy.fallback.detail), offer: machine(copy.fallback.offer),
             turnOn: copy.fallback.turnOn, previewing: machine(copy.fallback.previewing), reviewUsers: machine(copy.fallback.reviewUsers),
             reviewFolders: copy.fallback.reviewFolders, reviewSessions: machine(copy.fallback.reviewSessions),
             reviewAdmin: machine(copy.fallback.reviewAdmin), confirm: copy.fallback.confirm, applying: machine(copy.fallback.applying),

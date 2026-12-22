@@ -346,6 +346,53 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         } finally { await screen?.unmount(); await home.dispose(); }
     });
 
+    it('says the Home\'s files are reachable too, only on this computer, only when it runs the Home, only with isolation off', async () => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-home.test', accountId: 'alice', serverIdentityId: 'srv_home_here' }],
+            route: request => /^\/v1\/machines\/(machine|elsewhere)\/access$/.test(request.path) && request.method === 'GET'
+                ? Response.json({ ...initial, machineId: request.path.split('/')[3], grants: [] }) : undefined });
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showMachineShareSheet } = await import('./MachineSharingSection');
+        const { adoptPersonalHomeProfileAndComplete } = await import('@/sync/domains/server/serverProfiles');
+        const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
+        const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+        const homeSentence = t('machines.sharing.fallback.ownerHome', { machine: 'Devbox' });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const { id: serverId, serverUrl } = home.homes.machine!;
+            const scope = { serverId, accountId: 'alice' };
+            const apply = (machineId: string, enabled: boolean) => act(async () => {
+                const base = createMachineFixture({ id: machineId });
+                getStorage().getState().applyMachines([{ ...base, metadata: { ...base.metadata!, platform: 'linux',
+                    agentIsolation: { version: 1, enabled } } }], true, { sourceServerId: serverId });
+            });
+            const open = (machineId: string) => act(async () => showMachineShareSheet({ machineId, machineName: 'Devbox', scope, shared: false }));
+            const ownerLead = t('machines.sharing.fallback.ownerLead', { machine: 'Devbox' });
+            await apply('machine', false);
+            await act(async () => publishLocalDaemonStatus(getSystemTasksRunner(), { machineId: 'machine' }));
+            screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+            await open('machine');
+            // This computer, but its Home was not set up here: nothing is claimed.
+            await vi.waitFor(() => expect(screen!.getTextContent()).toContain(ownerLead));
+            expect(screen.getTextContent()).not.toContain(homeSentence);
+            await act(async () => { await adoptPersonalHomeProfileAndComplete({
+                descriptor: { serverUrl, homeServerIdentityId: 'srv_home_here' }, source: 'desktop-personal-home' }); });
+            await vi.waitFor(() => expect(screen!.getTextContent()).toContain(`${ownerLead} ${homeSentence}`));
+            // The way out stays where it is: the existing separate-users offer.
+            expect(screen.findByTestId('machine-share-separate-users-turn-on')).not.toBeNull();
+            await apply('machine', true);
+            await vi.waitFor(() => expect(screen!.getTextContent()).not.toContain(homeSentence));
+            await act(async () => Modal.hideAll());
+            await apply('elsewhere', false);
+            await open('elsewhere');
+            await vi.waitFor(() => expect(screen!.getTextContent()).toContain(ownerLead));
+            expect(screen.getTextContent()).not.toContain(homeSentence);
+        } finally {
+            await act(async () => { Modal.hideAll(); publishLocalDaemonStatus(getSystemTasksRunner(), null); });
+            await screen?.unmount();
+            await home.dispose();
+        }
+    });
+
     it.each(['asleep', 'starting'] as const)('keeps the mounted share modal on native %s instead of Offline', async state => {
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-native.test', accountId: 'alice' }],
             route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });

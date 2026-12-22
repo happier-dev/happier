@@ -3,6 +3,7 @@ import { describeMachineWorkCounts } from './MachineWorkSummarySection';
 import { machineWorkSummaryKey, useMachineWorkSummaries } from './machineWorkSummary';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecution';
+import { useMachineHostsHome } from '@/hooks/machine/useMachineHostsHome';
 import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -149,9 +150,10 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         ? groupDisplayNames.get(source.principal.groupId) ?? null
         : source.displayName;
     const guestExecution = useMachineGuestExecution({ machineId, scope, execute, canManage: response?.canManage === true });
+    const hostsHome = useMachineHostsHome(scope?.serverId ?? null, machineId);
     // The grant confirmation is worded after commit; it reads the current placement, not a render-time copy.
-    const guestExecutionRef = React.useRef(guestExecution);
-    guestExecutionRef.current = guestExecution;
+    const trustRef = React.useRef({ guestExecution, hostsHome });
+    trustRef.current = { guestExecution, hostsHome };
     const stateRef = React.useRef(state);
     stateRef.current = state;
     // The Action policy decides whether a confirmation shows; this only words it. A grant names the
@@ -167,7 +169,8 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             : t('machines.sharing.accessClass.firstUseBody', { machine: machineName,
                 owner: stateRef.current.response?.custodian.displayName || t('shareSheet.person') });
         else if (grant?.success && grant.data.level) {
-            const trust = describeMachineShareTrust(guestExecutionRef.current.placement, false, machineName, guestExecutionRef.current.isolation);
+            const trust = describeMachineShareTrust(trustRef.current.guestExecution.placement, false, machineName,
+                trustRef.current.guestExecution.isolation, trustRef.current.hostsHome);
             message = [[names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? t('shareSheet.person'), levelLabel(grant.data.level),
                 ...(grant.data.accessClass ? [`${t('machines.sharing.accessClass.grantLabel')}: ${accessClassLabel(grant.data.accessClass)}`] : [])].join(' · '),
                 trust.lead, trust.detail].join('\n\n');
@@ -563,7 +566,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         }
         return names;
     }, [canWrite, response, grantDisplayName]);
-    return { model, actions, response, grantCount: response?.grants.length, guestExecution, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
+    return { model, actions, response, grantCount: response?.grants.length, guestExecution, hostsHome, viewerRow, inherited, canLeave, accessClass, loading: scope !== null && (state.phase === 'initial' || readSettling), issue: scope === null || readSettling ? undefined : state.issue,
         audience, audienceNames,
         notice: unknownOperation?.kind === 'error' ? unknownOperation.error : notice, retryContent: load, approvalId: approval.approvalId,
         prepareKeys: (ref: PrincipalRefV1) => { if (canWrite && response?.grants.some(row =>
