@@ -18,11 +18,10 @@ import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-de
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MANAGED_MACHINE_PRESET_PAGE_SIZE_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import {
   collectRenderedTestIds,
   renderScreen,
@@ -31,7 +30,7 @@ import {
   teamSummaryFixture,
 } from '@/dev/testkit';
 import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
   createAccountTokenForTests,
   createHomeGovernanceHarness,
@@ -183,34 +182,28 @@ describe('Team shared kind list', () => {
   ] as const)('$title', async ({ continuationFailure }) => {
     const homeId = 'srv_shared_machine_presets';
     const teamId = 'team-1';
+    const secret = new Uint8Array(32).fill(33);
     const credentials = {
       token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true }),
-      secret: encodeBase64(new Uint8Array(32).fill(33), 'base64url'),
+      secret: encodeBase64(secret, 'base64url'),
     };
     const encryption = await createEncryptionFromAuthCredentials(credentials);
     const serverId = await addHome([], { serverIdentityId: homeId, accountEncryptionMode: 'e2ee', credentials });
-    const recipient = {
-      account: { kind: 'account' as const, accountId: ACCOUNT_ID, name: null, firstName: 'Ada', lastName: null, username: null, avatarUrl: null },
-      readiness: {
-        status: 'available' as const,
-        contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
-        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
-      },
-      envelopeStatus: 'missing' as const,
-    };
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: ACCOUNT_ID, homeId, secret });
+    const recipient = createManagedPresetRecipientCensusFixture({ accountId: ACCOUNT_ID, currentness, contentPublicKey: encryption.contentDataKey });
     const archivedAt = Date.UTC(2026, 10, 21, 12);
-    const presets = ['preset-1', 'preset-2', 'preset-3'].map((id, index) => {
-      const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
-        content: { v: 1, name: `Private Team setup ${index + 1}`, setup: { scripts: [{ body: 'echo ready' }] } }, recipientCensus: [recipient], randomBytes });
+    const presets = await Promise.all(['preset-1', 'preset-2', 'preset-3'].map(async (id, index) => {
+      const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: ACCOUNT_ID, encryption, preset: { presetId: id,
+        content: { v: 1, name: `Private Team setup ${index + 1}`, setup: { scripts: [{ body: 'echo ready' }] } }, recipientCensus: [recipient], randomBytes } });
       return {
         id, homeId, revision: 0, setupRevision: 0, owner: { kind: 'team', teamId }, contentEncryptionMode: 'e2ee',
         content: sealed.content, recipients: sealed.recipients, ...(index === 2 ? { archivedAt } : {}),
       };
-    });
+    }));
     let listBodies = 0;
     let detailBodies = 0;
     let nextContinuationFailure = continuationFailure;
-    harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    harness.answer(serverId, '/v1/account/encryption/currentness', { body: currentness });
     harness.answer(serverId, '/v1/machines/presets/list', { select: input => {
       const { cursor } = input as { cursor?: string };
       if (cursor !== undefined && nextContinuationFailure) {

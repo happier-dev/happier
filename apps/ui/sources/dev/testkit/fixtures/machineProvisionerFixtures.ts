@@ -1,7 +1,8 @@
 import type { MachineProvisionerOptionsResultV1, MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachinePresetV1Schema, type ManagedMachinePresetV1, type ManagedMachinePresetUpdateInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { ManagedMachinePresetContentV1Schema, sealManagedMachinePresetContentV1,
-    type ManagedMachinePresetContentSealParamsV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+    type ManagedMachinePresetContentSealParamsV1, type ManagedMachinePresetContentV1,
+    type ManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedControllerAccessV1Schema, type ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -45,6 +46,22 @@ export async function sealManagedPresetForFixtureAccount(input: Readonly<{
 }>) {
     return await sealManagedMachinePresetContentV1({ ...input.preset, mode: 'e2ee', homeId: input.homeId,
         actor: { accountId: input.accountId, readXWingPublicKey: () => input.encryption.readOwnAccountXWingPublicKey() } });
+}
+
+/** Borrow the fixture resource key through the same purpose-scoped opener as Action custody. */
+export async function withManagedPresetFixtureDataKey<T>(input: Readonly<{
+    serverId: string;
+    accountId: string;
+    encryption: Encryption;
+    projection: ManagedMachinePresetRecipientProjectionV1;
+}>, use: (dataKey: Uint8Array) => T | Promise<T>): Promise<T> {
+    const envelope = input.projection.recipientEnvelope;
+    const key = envelope && await input.encryption.decryptEncryptionKey(envelope.encryptedDataKey, {
+        serverId: input.serverId, accountId: input.accountId, dataKeyPurpose: 'machine-preset', workClass: 'interactive',
+    });
+    if (!key) throw new Error('Expected the fixture Account to open its managed preset key');
+    try { return await use(key); }
+    finally { key.fill(0); }
 }
 
 /** Account preset editors consume portable declarations, not a controller's live catalog. */

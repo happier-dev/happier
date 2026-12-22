@@ -71,3 +71,14 @@ export async function addSealingAccountHomeForTests(homes: HomeGovernanceHarness
     homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: currentness });
     return { serverId, currentness };
 }
+
+/** Publishes the real vault-backed lifetime for tests entering below the Account Action front door. */
+export async function captureFixtureServerCredentialScope(serverId: string) {
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+        await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const bound = await resolveServerCredentialAccountScope(serverId);
+    if (bound.kind !== 'bound') throw new Error(`Expected fixture Home credential to bind, got ${bound.kind}`);
+    const lifetime = captureServerCredentialAccountScopeLifetime(bound);
+    if (!lifetime.isCurrent()) throw new Error('Expected the fixture Home credential lifetime to be current');
+    return lifetime;
+}

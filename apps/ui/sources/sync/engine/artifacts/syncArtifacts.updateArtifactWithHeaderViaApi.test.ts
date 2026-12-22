@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
 import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -10,12 +11,11 @@ import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { signAccountContentKeyBindingV1, verifyAccountContentKeyBindingV1} from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
   type ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { decodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -23,6 +23,8 @@ import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/wor
 
 const fileReference: ArtifactBlobReferenceV1 = { blobId: 'b6a4bb92-8b93-4b18-b8b4-230041388a62',
   mime: 'application/zip', sizeBytes: 3, sha256: 'a'.repeat(64) };
+const homes = createHomeGovernanceHarness();
+afterEach(() => homes.reset());
 
 describe('updateArtifactWithHeaderViaApi', () => {
   it('refuses private pins with only an active public link and preserves safe writes when its audience cannot be observed', async () => {
@@ -124,26 +126,33 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const ownerSecret = new Uint8Array(32).fill(15);
     const editorSecret = new Uint8Array(32).fill(16);
-    const editorEncryption = await Encryption.createFromContentKeyPair({ publicKey: x25519.getPublicKey(editorSecret), machineKey: editorSecret });
-    const ownerEncryption = await Encryption.createFromContentKeyPair({ publicKey: x25519.getPublicKey(ownerSecret), machineKey: ownerSecret });
+    const editorEncryption = await Encryption.create(editorSecret);
+    const ownerEncryption = await Encryption.create(ownerSecret);
     const encryption = callerId === 'owner' ? ownerEncryption : editorEncryption;
+    const homeId = 'srv_legacy_artifact_provenance';
+    const credentials = { token: createAccountTokenForTests(callerId, { currentAccount: true }),
+      secret: encodeBase64(callerId === 'owner' ? ownerSecret : editorSecret, 'base64url') };
+    const { serverId, currentness } = await addSealingAccountHomeForTests(homes, { name: 'Artifact provenance',
+      serverUrl: 'https://legacy-artifact-provenance.test', serverIdentityId: homeId, accountId: callerId, credentials, active: false });
+    await captureFixtureServerCredentialScope(serverId);
     const dataKey = new Uint8Array(32).fill(17);
     const codec = new ArtifactEncryption(dataKey);
     const ownerContentEnvelope = encodeBase64(await ownerEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
     const editorContentEnvelope = encodeBase64(await editorEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
     const callerContentEnvelope = callerId === 'owner' ? ownerContentEnvelope : editorContentEnvelope;
-    const recipients = [ ['owner', ownerSecret], ['editor', editorSecret] ] as const;
-    const recipientRows = recipients.map(([recipientAccountId, contentSecret], index) => {
+    const recipients = [ ['owner', ownerSecret, ownerEncryption], ['editor', editorSecret, editorEncryption] ] as const;
+    const recipientRows = await Promise.all(recipients.map(async ([recipientAccountId, recoverySecret, recipientEncryption], index) => {
       const signingSecret = new Uint8Array(32).fill(30 + index);
       const signingPublic = ed25519.getPublicKey(signingSecret);
-      const contentPublic = x25519.getPublicKey(contentSecret);
+      const contentPublic = recipientEncryption.contentDataKey;
       const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic });
       const fingerprint = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: signingPublic, contentPublicKey: contentPublic, signature })!.contentPublicKeyFingerprint;
-      return { recipientAccountId, contentKey: { status: 'available' as const, accountSigningPublicKey: encodeHex(signingPublic),
-        contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signature) }, contentPublicKeyFingerprint: fingerprint,
+      const { projection, verified } = await makeSignedAccountResourceRecipient({ homeId, accountId: recipientAccountId, recoverySecret });
+      return { recipientAccountId, ...projection, contentKey: { status: 'available' as const, accountSigningPublicKey: encodeHex(signingPublic),
+        contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signature) }, contentPublicKeyFingerprint: verified.bindingFingerprint,
         encryptedDataKey: recipientAccountId === 'owner' ? ownerContentEnvelope : editorContentEnvelope,
         recipientContentPublicKeyFingerprint: fingerprint, encryptedProvenanceDataKey: null as string | null };
-    });
+    }));
     let stored = { id: artifactId, ownerAccountId: 'owner', access: callerId === 'owner' ? 'owner' as const : 'edit' as const, encryptionMode: 'e2ee' as const,
       header: await codec.encryptHeader({ title: 'Legacy' }), body: await codec.encryptBody({ body: 'Before' }),
       dataEncryptionKey: callerContentEnvelope, provenance: null as string | null, provenanceDataEncryptionKey: null as string | null,
@@ -154,6 +163,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     let refused = false;
     let write: ArtifactUpdateRequest | undefined;
     const request = async (path: string, init?: RequestInit) => {
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(currentness);
       if (path.endsWith('/recipients')) return Response.json({ artifactId, ownerAccountId: 'owner', access: stored.access, encryptionMode: 'e2ee',
         dataEncryptionKey: ownerContentEnvelope, callerDataEncryptionKey: callerContentEnvelope,
         provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
@@ -175,7 +185,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
       return Response.json({ success: true, headerVersion: 1, bodyVersion: 2 });
     };
     const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
-    const save = () => updateArtifactWithHeaderViaApi({ credentials: { token: createAccountTokenForTests(callerId) }, artifactId,
+    const save = () => updateArtifactWithHeaderViaApi({ credentials, serverId, artifactId,
       header: { title: 'Legacy' }, body: 'After', savedBy: { kind: 'person', accountId: callerId }, encryption,
       artifactDataKeys: cache, request, getArtifact: () => current, updateArtifact: row => { current = row; } });
     if (refuseFirst) {
@@ -184,11 +194,15 @@ describe('updateArtifactWithHeaderViaApi', () => {
     }
     await save();
     expect(stored.provenanceDataEncryptionKey).toBeTruthy();
-    const privateKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(stored.provenanceDataEncryptionKey!), recipientSecretKeyOrSeed: ownerSecret });
+    const privateKey = await ownerEncryption.decryptEncryptionKey(stored.provenanceDataEncryptionKey!, {
+      serverId, accountId: 'owner', dataKeyPurpose: 'artifact-provenance',
+    });
     expect(privateKey).not.toBeNull();
     await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 2, provenance: stored.provenance,
       dataKey: privateKey })).resolves.toEqual({ savedBy: { kind: 'person', accountId: callerId } });
-    const editorPrivateKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(recipientRows[1]!.encryptedProvenanceDataKey!), recipientSecretKeyOrSeed: editorSecret });
+    const editorPrivateKey = await editorEncryption.decryptEncryptionKey(recipientRows[1]!.encryptedProvenanceDataKey!, {
+      serverId, accountId: 'editor', dataKeyPurpose: 'artifact-provenance',
+    });
     expect(editorPrivateKey).toEqual(privateKey);
   });
   it('skips E2EE provenance initialization when savedBy is explicitly null while preserving it for ordinary document writes', async () => {
