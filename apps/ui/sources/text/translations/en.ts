@@ -9127,7 +9127,7 @@ const enErrors = {
   apiTokenEncryptedContentRefusal: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
   pqAccountForeignMachine: "This Machine belongs to another person and can’t open this Account’s post-quantum encrypted data. Start on one of your own Machines.",
   machineKeyPending: "This Machine doesn’t have your Account’s key yet. If your Account still uses its original encryption key, open Happier where you signed in with your recovery key, or sign in with it again, so it upgrades. The Machine owner’s Happier then delivers your key the next time it’s online. Start again after that.",
-  sessionOnOthersMachineUnavailable: "Not available on someone else’s computer yet",
+  sessionOnOthersMachineUnavailable: "This session runs on someone else’s computer without your sign-in. If it has stopped, start a new session to continue.",
   apiTokenPresentUserRefusal: API_TOKEN_PRESENT_USER_REFUSAL,
   secretSaveClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry saving the secret.',
   secretUseClientRequired: 'Open this action on a signed-in device with this account’s encryption keys, then retry using the secret.',
