@@ -94,6 +94,19 @@ function resolveRowStatusLabel(row: AgentCollectionRow): string | undefined {
  * Opens a custom ACP agent (or a new draft) in the collection. Beside the rail it replaces the shown
  * detail, like selecting an agent; where the list is the page it pushes the editor.
  */
+/**
+ * The one state line under an Agent in the phone grid: trouble in its tone, "Ready" only for a known ready Agent, a
+ * known state's own word otherwise, and no line at all when the state is unknown (a failed check, or an offline
+ * Machine on a first visit), as the desktop list shows no word for it.
+ */
+export function resolveAgentGridCellState(row: AgentCollectionRow): CardGridSheetCell['state'] {
+    const label = resolveRowStatusLabel(row);
+    const trouble = resolveRowStatus(row, label);
+    if (trouble) return { label: trouble.label, ...(trouble.status === 'signIn' ? { tone: 'attention' as const } : {}) };
+    if (row.status === 'ready' || row.status === 'updateAvailable') return { label: t('settingsAgents.collection.ready') };
+    return label ? { label } : null;
+}
+
 export function openCustomAcpEditor(router: ReturnType<typeof useRouter>, backendId: string | null, replace: boolean) {
     const href = createCustomAcpAgentSettingsRoute(backendId) as never;
     const result = runGuardedNavigation(() => (replace ? router.replace(href) : router.push(href)));
@@ -570,11 +583,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     // holds the Agents as a grid of marks, names and states. The machine chip and "+" are the page's own controls,
     // so Add's menu never nests in the navigation overflow.
     const gridCellOf = (row: AgentCollectionRow): CardGridSheetCell => {
-        const trouble = resolveRowStatus(row, resolveRowStatusLabel(row));
-        const ready = row.status === 'ready' || row.status === 'updateAvailable';
-        const state = trouble
-            ? { label: trouble.label, ...(trouble.status === 'signIn' ? { tone: 'attention' as const } : {}) }
-            : { label: ready ? t('settingsAgents.collection.ready') : resolveRowStatusLabel(row) ?? t('settingsAgents.collection.ready') };
+        const state = resolveAgentGridCellState(row);
         const dimmed = row.status === 'notInstalled' || row.status === 'installsOnFirstUse';
         const definition = row.definition;
         return definition ? {

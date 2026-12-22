@@ -13,7 +13,7 @@ import { applyAcpCatalogSnapshot, getAcpCatalogSnapshot, resetAcpCatalogSnapshot
 installUiListsCommonModuleMocks();
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
-const { AgentCollectionList } = await import('./AgentCollectionList');
+const { AgentCollectionList, resolveAgentGridCellState } = await import('./AgentCollectionList');
 const { useAgentAdministrationCatalog } = await import('./useAgentAdministrationCatalog');
 
 const scope = { serverId: 'partial-agents-home', accountId: 'partial-agents-account' };
@@ -66,5 +66,14 @@ describe('Agents collection partial inventory', () => {
         const workingText = working.findAll(node => typeof node.type === 'string').flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
         expect(workingText).toContain('Working agent');
         expect(workingText).toContain('agent');
+    });
+});
+
+describe('Agents grid cell state', () => {
+    const row = (status: 'ready' | 'unknown') => ({ key: 'codex', entry: { agentId: 'codex', title: 'Codex' }, status, signIn: null, trouble: false }) as unknown as Parameters<typeof resolveAgentGridCellState>[0];
+    it('says Ready only for a known ready Agent, and nothing for one whose state is unknown', () => {
+        expect(resolveAgentGridCellState(row('ready'))?.label).toBe('settingsAgents.collection.ready');
+        // A failed check or an offline Machine on a first visit leaves the state unknown: no status line, never "Ready".
+        expect(resolveAgentGridCellState(row('unknown'))).toBeNull();
     });
 });
