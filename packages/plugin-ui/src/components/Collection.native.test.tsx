@@ -5,10 +5,15 @@ import { StyleSheet, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
+const platform = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'web' }));
+
 // The native SDK is the boundary. Keep the real host barrel, Collection row,
 // virtualizer adapter and the author's accessibility callback beneath it.
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios', select: <T,>(values: { ios?: T; native?: T; default?: T }) => values.ios ?? values.native ?? values.default },
+  Platform: {
+    get OS() { return platform.os; },
+    select: <T,>(values: { ios?: T; web?: T; native?: T; default?: T }) => values[platform.os] ?? values.native ?? values.default,
+  },
   Easing: { bezier: () => (value: number) => value },
   PanResponder: { create: (handlers: Record<string, unknown>) => ({ panHandlers: handlers }) },
   StyleSheet: {
@@ -28,13 +33,39 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 
-import { Collection, HostCollection, useHappierCollection } from '../index.js';
+import { Collection, HostCollection, NavigationList, useHappierCollection } from '../index.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { Row } from './Layout.js';
 
 let renderer: ReactTestRenderer | undefined;
-afterEach(() => { act(() => renderer?.unmount()); renderer = undefined; vi.unstubAllGlobals(); });
+afterEach(() => {
+  act(() => renderer?.unmount());
+  renderer = undefined;
+  platform.os = 'ios';
+  vi.unstubAllGlobals();
+});
+
+it('opens a compound NavigationList row in a web renderer without DOM nodes', () => {
+  platform.os = 'web';
+  vi.stubGlobal('HTMLElement', undefined);
+  const context = createSurfaceContext({ platform: 'web' });
+  const open = vi.fn();
+
+  act(() => {
+    renderer = create(
+      <PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
+        <NavigationList title="Database" rovingFocus>
+          <NavigationList.Row title="Overview" onPress={open} testID="db-overview" />
+        </NavigationList>
+      </PluginUiProvider>,
+      { createNodeMock: () => ({}) },
+    );
+  });
+  const control = renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'db-overview');
+  act(() => control.props.onPress());
+  expect(open).toHaveBeenCalledOnce();
+});
 
 it.each([['public', Collection], ['host', HostCollection]] as const)(
   'mounts the %s Collection from the host barrel on native and announces its row',
