@@ -374,29 +374,36 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
     if (command) {
         if (block && block.cause === dismissedCause) return null;
         const input = inputs[0]!;
+        const showEntry = busy || (props.isOpen && !started.current && !blocked);
+        const consequence = <Text variant="meta" style={styles.commandConsequence}>{t('approvals.confidential.commandConsequence')}</Text>;
+        const consentControl = <HappierPressable accessibilityRole="checkbox" checked={consent}
+            onPress={() => setConsent(previous => !previous)} disabled={disabled}
+            testID="approvals.secret-command-consent" style={styles.commandCheckbox}
+            accessibilityLabel={joinHappierFacts(t('approvals.confidential.commandConsent'), t('approvals.confidential.commandConsequence'))}>
+            <SelectionCheckGlyph state={consent ? 'checked' : 'unchecked'} />
+            <Text variant="meta" emphasis="medium" style={styles.commandConsentLabel}>{t('approvals.confidential.commandConsent')}</Text>
+        </HappierPressable>;
         const body = <View style={styles.commandBody}>
             {/* In the tray the purpose is the request's subtitle; the variable its commands read is one quiet fact. */}
             {props.tray ? <Text variant="meta" style={styles.commandVariable}>
                 {joinHappierFacts(t('approvals.confidential.commandVariable'), command.variable)}</Text>
                 : <Item title={command.purpose} subtitle={t('approvals.confidential.commandVariable')} detail={command.variable}
                     titleLines={0} mode="info" showChevron={false} />}
-            {busy || (props.isOpen && !started.current && !blocked) ? <>
-                {entry(input, 0)}
-                <View style={styles.commandConsent}>
-                    <Text variant="meta" style={styles.commandConsequence}>{t('approvals.confidential.commandConsequence')}</Text>
-                    <HappierPressable accessibilityRole="checkbox" checked={consent} onPress={() => setConsent(previous => !previous)}
-                        disabled={disabled} testID="approvals.secret-command-consent" style={styles.commandCheckbox}
-                        accessibilityLabel={joinHappierFacts(t('approvals.confidential.commandConsent'), t('approvals.confidential.commandConsequence'))}>
-                        <SelectionCheckGlyph state={consent ? 'checked' : 'unchecked'} />
-                        <Text variant="meta" emphasis="medium" style={styles.commandConsentLabel}>{t('approvals.confidential.commandConsent')}</Text>
-                    </HappierPressable>
-                </View>
-            </> : null}
+            {showEntry ? entry(input, 0) : null}
+            {showEntry && !props.tray ? <View style={styles.commandConsent}>{consequence}{consentControl}</View> : null}
             {unavailableRow}
             {outcomeRow}
             {rememberedRow(input, 0)}
         </View>;
-        return props.tray ? props.tray.render(body, decisions, command.purpose) : <><ItemGroup>{body}</ItemGroup>{decisionBar}</>;
+        if (!props.tray) return <><ItemGroup>{body}</ItemGroup>{decisionBar}</>;
+        const footer = showEntry ? <View style={styles.commandBody}>
+            {consequence}
+            <View style={styles.commandDecisionRow}>
+                {consentControl}
+                <View style={styles.commandDecisions}>{decisions}</View>
+            </View>
+        </View> : decisions;
+        return props.tray.render(body, footer, command.purpose);
     }
     if (!fill) {
         // One section per requested input, titled by what the Action calls it; the privacy promise is said once.
@@ -440,12 +447,12 @@ export type ConfidentialSecretTrayPresentation = Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     commandBody: { gap: theme.space.s8 },
-    // The consequence and its consent sit in the tray's own neutral flow (same chrome as every composer request):
-    // the consequence reads as a quiet fact, and only the consent the person must give carries the amber.
     commandConsent: {
         alignItems: 'flex-start',
         gap: theme.space.s6,
     },
+    commandDecisionRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+    commandDecisions: { flexGrow: 1, maxWidth: '100%' },
     commandConsequence: { color: theme.colors.text.secondary },
     commandVariable: { color: theme.colors.text.secondary },
     commandConsentLabel: { color: theme.colors.state.warning.foreground, flexShrink: 1 },

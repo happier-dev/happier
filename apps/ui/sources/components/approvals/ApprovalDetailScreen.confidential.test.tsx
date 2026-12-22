@@ -1196,6 +1196,20 @@ describe('confidential approval human continuation', () => {
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
     });
 
+    it('keeps the consequence and required consent in the private-entry decision foot', async () => {
+        const { screen } = await renderSecretTray(applyCommandSecretRequest());
+        await settleTray(screen);
+        await enterOnceValue(screen);
+
+        const foot = screen.findByTestId('approval-prompt-decision');
+        expect(foot?.findAllByProps({ testID: 'approvals.secret-continue' }).length).toBeGreaterThan(0);
+        expect(foot?.findAllByProps({ testID: 'approvals.secret-command-consent' }).length).toBeGreaterThan(0);
+        expect(foot?.findAllByProps({ children: 'approvals.confidential.commandConsequence' }).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('approvals.secret-command-consent');
+        expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false);
+    });
+
     it.each(['machine offline', 'Session stopped'] as const)('answers the agent with a refusal while its %s', async state => {
         const request = applyCommandSecretRequest();
         home = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
