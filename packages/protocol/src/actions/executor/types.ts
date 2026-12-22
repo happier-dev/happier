@@ -3694,6 +3694,7 @@ export type ActionExecutorDeps = Readonly<{
     input: z.infer<typeof AccountSignInsListInputSchema>;
     context: ActionExecutorContext;
     signal?: AbortSignal;
+    includeCurrentSignInMachineAccess?: true;
   }>) => Promise<z.infer<typeof AccountSignInsListOutputSchema> | ActionExecuteFailure>;
 
   accountSignInsRevokeAction?: (args: Readonly<{

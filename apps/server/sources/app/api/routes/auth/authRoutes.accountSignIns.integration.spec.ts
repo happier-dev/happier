@@ -1,12 +1,12 @@
 import { createDeferred } from '@/testkit/createDeferred';
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { Expo } from "expo-server-sdk";
 import { io as ioClient } from "socket.io-client";
 import { Server as SocketServer } from "socket.io";
-import { box } from "tweetnacl";
+import { box, sign } from "tweetnacl";
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 
 import { startSocket } from "@/app/api/socket";
@@ -15,13 +15,20 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { listAccountSignIns } from "@/app/auth/accountSignIns";
 import { db } from "@/storage/db";
 import { createDbMaintenanceClient, createDefaultPrismaClient, onDbClientQuery } from "@/storage/prismaClientConstruction";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { AccountSignInsListOutputSchema } from "@happier-dev/protocol/auth/accountSignIns";
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from "@happier-dev/protocol/auth/accountSignIns";
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
+import { encodeBase64 as encodeProtocolBase64 } from "@happier-dev/protocol/crypto/base64";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol/machines/machineStoredContent";
 import { AccountNoticeArtifactHeaderV1Schema, AccountNoticePushDataV1Schema, readAccountNoticeArtifactV1 } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
 import { ArtifactBodyEnvelopeV1StoredSchema } from "@happier-dev/protocol/artifacts/artifactBinaryV1";
 import { decodePlainArtifactStoredContent, openEncryptedDataKeyEnvelopeV1, openSessionDataKeyBundleV0 } from "@happier-dev/protocol";
@@ -297,6 +304,104 @@ it("lists and signs out only the caller's devices, closes their live access, and
         send.mockRestore();
         stopObserving();
         socket.disconnect();
+        await app.close();
+    }
+});
+
+it("reports the opt-in access class of the caller's current live Machine sign-in", async () => {
+    const account = await db.account.create({ data: { encryptionMode: "plain" } });
+    const approver = await auth.createToken(account.id, undefined, {
+        kind: "account", authority: "present_user", signIn: "new",
+    });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    authRoutes(app);
+    machinesRoutes(app);
+
+    const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+    const optedIn = `${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}?includeCurrentSignInMachineAccess=1`;
+    const list = async (token: string, url = optedIn) => {
+        const response = await app.inject({ method: "POST", url, headers: bearer(token), payload: {} });
+        expect(response.statusCode, response.body).toBe(200);
+        return { body: response.body, output: AccountSignInsListOutputSchema.parse(response.json()) };
+    };
+
+    try {
+        const { publicKey } = box.keyPair();
+        const publicKeyBase64 = encodeBase64(publicKey);
+        const claimSecret = randomBytes(32);
+        const request = await app.inject({
+            method: "POST", url: "/v1/auth/request",
+            payload: { publicKey: publicKeyBase64, supportsV2: true,
+                claimSecretHash: createHash("sha256").update(claimSecret).digest("base64url") },
+        });
+        expect(request.statusCode, request.body).toBe(200);
+        const approved = await app.inject({
+            method: "POST", url: "/v1/auth/response", headers: bearer(approver),
+            payload: {
+                publicKey: publicKeyBase64, responseKind: "tokenOnly",
+                response: encodeBase64(new Uint8Array(sealTerminalProvisioningV3TokenOnlyPayload({
+                    terminalEphemeralPublicKey: publicKey,
+                    pairingSecret: new Uint8Array(randomBytes(32)),
+                    createdAtMs: Date.now(),
+                    expiresAtMs: Date.now() + 60_000,
+                    randomBytes: length => new Uint8Array(randomBytes(length)),
+                }))),
+            },
+        });
+        expect(approved.statusCode, approved.body).toBe(200);
+        const claimed = await app.inject({
+            method: "POST", url: "/v1/auth/request/claim",
+            payload: { publicKey: publicKeyBase64, claimSecret: claimSecret.toString("base64url") },
+        });
+        expect(claimed.statusCode, claimed.body).toBe(200);
+        const terminal = claimed.json<{ token: string }>().token;
+        expect((await list(terminal)).output).not.toHaveProperty("currentSignInMachineAccess");
+
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const installation = sign.keyPair();
+        const registration = await app.inject({
+            method: "POST", url: "/v1/machines",
+            headers: { ...bearer(terminal),
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+            payload: {
+                id: machineId, metadata: encodePlainMachineStoredContent({ host: "terminal", platform: "linux" }),
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId,
+                installationPublicKey: encodeProtocolBase64(installation.publicKey, "base64url"),
+                installationProof: signMachineInstallationProof({
+                    payload: { version: 1, machineId, installationId, accountId: account.id },
+                    privateKey: installation.secretKey,
+                }),
+            },
+        });
+        expect(registration.statusCode, registration.body).toBe(200);
+
+        const ordinary = await list(terminal, ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1);
+        expect(ordinary.output.signIns[0]).toMatchObject({ kind: "terminal", current: true, machineId });
+        expect(ordinary.output).not.toHaveProperty("currentSignInMachineAccess");
+        const ownerView = (await list(approver)).output;
+        expect(ownerView.signIns).toContainEqual(expect.objectContaining({ machineId, current: false }));
+        expect(ownerView).not.toHaveProperty("currentSignInMachineAccess");
+
+        const full = (await list(terminal)).output;
+        expect(full).toHaveProperty("currentSignInMachineAccess", "full");
+        expect(ordinary.body).toBe(JSON.stringify({ signIns: full.signIns, legacySignIns: full.legacySignIns }));
+
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        await db.machine.update({ where: { id: machineId }, data: { accountId: outsider.id } });
+        expect((await list(terminal)).output).not.toHaveProperty("currentSignInMachineAccess");
+
+        await db.machine.update({ where: { id: machineId }, data: { accountId: account.id, accessClass: "restricted" } });
+        expect((await list(terminal)).output).toHaveProperty("currentSignInMachineAccess", "restricted");
+
+        await db.machine.update({ where: { id: machineId }, data: { replacedByMachineId: randomUUID() } });
+        expect((await list(terminal)).output).not.toHaveProperty("currentSignInMachineAccess");
+        await db.machine.update({ where: { id: machineId }, data: { replacedByMachineId: null, revokedAt: new Date() } });
+        expect((await list(terminal)).output).not.toHaveProperty("currentSignInMachineAccess");
+    } finally {
         await app.close();
     }
 });

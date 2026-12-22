@@ -411,7 +411,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       return scopeDenial ?? { ok: true, response };
     };
     try {
-      input.onRequestIssued?.();
+      if (mutation) input.onRequestIssued?.();
       requestIssued = true;
       return await issueRequest();
     } catch (error) {
@@ -459,15 +459,17 @@ export function createAccountServerActionDeps(input: Readonly<{
     outputSchema: TOutputSchema;
     context: ActionExecutorContext;
     signal?: AbortSignal;
+    includeCurrentSignInMachineAccess?: true;
   }>): Promise<z.output<TOutputSchema> | ActionExecuteFailure> => {
     const mismatch = await accountServerTargetMismatch(params.context);
     if (mismatch) return mismatch;
     const spec = getActionSpec(params.actionId);
-    const { method, path, body } = bindHomeDomainHttpRequestV1({
+    const { method, path: actionPath, body } = bindHomeDomainHttpRequestV1({
       transport: spec.serverTransport!,
       inputSchema: spec.inputSchema,
       input: params.actionInput,
     });
+    const path = params.includeCurrentSignInMachineAccess ? `${actionPath}?includeCurrentSignInMachineAccess=1` : actionPath;
     const access = resolveRequestHeaders({ context: params.context, effectActionId: params.actionId, method, path, body });
     if (!access.ok) return externalActionHeaderRefusalFailure(access);
     const dispatch = await dispatchAccountServerActionHttpRequest({
@@ -2385,8 +2387,9 @@ export function createAccountServerActionDeps(input: Readonly<{
         return accountHttpOutcomeUnknown('acknowledgement_schema');
       }
     },
-    accountSignInsListAction: ({ input: actionInput, context, signal }) => executeAccountSignInsAction({
+    accountSignInsListAction: ({ input: actionInput, context, signal, includeCurrentSignInMachineAccess }) => executeAccountSignInsAction({
       actionId: ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, actionInput, context, signal, outputSchema: AccountSignInsListOutputSchema,
+      includeCurrentSignInMachineAccess,
     }),
     accountSignInsRevokeAction: ({ input: actionInput, context, signal }) => executeAccountSignInsAction({
       actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, actionInput, context, signal, outputSchema: AccountSignInsRevokeOutputSchema,

@@ -37,6 +37,7 @@ import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } 
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
 import { isApprovalRuleChangeActionId, SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from './actionPolicyActionIds.js';
+import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { normalizeId } from './executor/inputReading.js';
 import { resolveSessionIdFromInput } from './executor/sessionScope.js';
 export { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
@@ -161,6 +162,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   defaultUiConfirmation?: boolean;
   /** An admitted shared request's outward effect; still subject to Settings Require/Waive. */
   defaultConfirmation?: boolean;
+  /** Current access class of the person's terminal sign-in, resolved by its Home. */
+  tokenCreateMachineAccess?: MachineAccessClassV1;
   /** Fresh computer-owner consent, never a caller-authored grant. */
   computerConsentGranted?: boolean;
   /** Private evidence retained by the exact Home-signed Prepare delivery. */
@@ -650,6 +653,10 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const explicitComputerApproval = computerConsent && settings?.actions[policyActionId]?.approvalRequiredSurfaces
     .some(surface => surface === args.context?.surface) === true;
   const readSettingsApproval = (currentSettings: ActionsSettingsV1 | null | undefined) => {
+    if (args.tokenCreateMachineAccess === 'full') {
+      return currentSettings != null
+        && readExplicitActionApprovalPreferenceV1(policyActionId, currentSettings, args.context, args.approvalScope) === true;
+    }
     const hasPolicyContext = Boolean(currentSettings || args.approvedOperation || args.context?.externalActionCredential);
     if (!hasPolicyContext) return args.defaultConfirmation === true
       || resolveUnwiredApprovalDefault(args.spec, args.context, args.defaultSafety, args.input);

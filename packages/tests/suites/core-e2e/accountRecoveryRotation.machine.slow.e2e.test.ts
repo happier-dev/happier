@@ -6,11 +6,10 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { connectUiActionClient } from '@happier-tests/ui-action-client';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_LIST_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ActionOperationGetV1ResponseSchema, ActionOperationRevisionEphemeralV1Schema, ActionOperationSnapshotV1Schema, type ActionOperationRevisionEphemeralV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
@@ -250,16 +249,8 @@ describe('real Machine re-pair after Account recovery rotation', () => {
   beforeAll(async () => { fixture = await startRotatedMachine(); }, 420_000);
   afterAll(async () => { await fixture?.close(); });
 
-  it('creates a usable API token from the re-paired own terminal after recovery rotation', async () => {
-    const { accountId, baseUrl, cliHomeDir, credentials, request, sourceOptions, testDir } = fixture;
-    const app = await connectUiActionClient({ serverUrl: baseUrl, credentials });
-    try {
-      const policy = await app.executeConfirmed('actions.policy.set', {
-        actionId: ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, audience: 'cli', mode: 'allowed',
-      });
-      if (!policy.ok) throw new Error(`The App waiver was refused (${policy.errorCode})`);
-      expect(readRecord(policy.result).mode).toBe('allowed');
-    } finally { await app.close(); }
+  it('creates a usable API token directly from the re-paired own Full terminal after recovery rotation', async () => {
+    const { accountId, baseUrl, cliHomeDir, request, sourceOptions, testDir } = fixture;
 
     const env = sanitizeCliTestEnv({ ...process.env, CI: '1', NODE_OPTIONS: sourceOptions,
       HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: baseUrl, HAPPIER_WEBAPP_URL: baseUrl,

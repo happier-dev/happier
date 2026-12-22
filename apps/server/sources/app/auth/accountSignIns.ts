@@ -1,5 +1,6 @@
 import type { AccountSignIn, LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import type { MachineAccessClassV1 } from "@happier-dev/protocol/machines/machineAccessV1";
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
@@ -87,18 +88,22 @@ export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: str
     return true;
 }
 
-export async function listAccountSignIns(accountId: string, currentSignInId: string | undefined): Promise<{
-    signIns: AccountSignIn[]; legacySignIns: LegacySignInsStatus;
+export async function listAccountSignIns(
+    accountId: string,
+    currentSignInId: string | undefined,
+    options?: Readonly<{ includeCurrentSignInMachineAccess?: boolean }>,
+): Promise<{
+    signIns: AccountSignIn[];
+    legacySignIns: LegacySignInsStatus;
+    currentSignInMachineAccess?: MachineAccessClassV1;
 }> {
     const { sql, identifier } = accountSignInSql();
+    const readMachineAccessClass = options?.includeCurrentSignInMachineAccess && currentSignInId
+        ? (await import("@/app/machines/machineAccess")).resolveEffectiveMachineAccessClassInTx
+        : undefined;
     // Anchor on Account so legacy status is available even before the first recorded sign-in.
     // A revoked, replaced, or other Account's Machine leaves the sign-in unlinked.
-    const rows = await inReadSnapshot(tx => tx.$queryRaw<Array<Readonly<{
-        legacySignInsRevoked: boolean | number | bigint;
-    }> & ({ id: null } | {
-        id: string; kind: string; method: string | null; label: string | null;
-        createdAt: SignInTimestamp; lastSeenAt: SignInTimestamp | null; machineId: string | null;
-    })>>(sql`
+    const query = sql`
         SELECT a.${identifier("legacySignInsRevoked")}, s.id, s.kind, s.method, s.label,
             s.${identifier("createdAt")}, s.${identifier("lastSeenAt")},
             m.id AS ${identifier("machineId")}
@@ -110,7 +115,20 @@ export async function listAccountSignIns(accountId: string, currentSignInId: str
         WHERE a.id = ${accountId}
         ORDER BY CASE WHEN s.${identifier("lastSeenAt")} IS NULL THEN 1 ELSE 0 END,
             s.${identifier("lastSeenAt")} DESC, s.${identifier("createdAt")} DESC, s.id ASC
-    `), { singleStatementRead: true });
+    `;
+    const { rows, currentSignInMachineAccess } = await inReadSnapshot(async tx => {
+        const rows = await tx.$queryRaw<Array<Readonly<{
+            legacySignInsRevoked: boolean | number | bigint;
+        }> & ({ id: null } | {
+            id: string; kind: string; method: string | null; label: string | null;
+            createdAt: SignInTimestamp; lastSeenAt: SignInTimestamp | null; machineId: string | null;
+        })>>(query);
+        const currentSignIn = readMachineAccessClass ? rows.find(row => row.id === currentSignInId) : undefined;
+        const currentSignInMachineAccess = readMachineAccessClass && currentSignIn?.id && currentSignIn.machineId
+            ? await readMachineAccessClass(tx, { actorAccountId: accountId, machineId: currentSignIn.machineId })
+            : null;
+        return { rows, currentSignInMachineAccess };
+    }, { singleStatementRead: readMachineAccessClass === undefined });
     const account = rows[0];
     if (!account) throw new Error("Account unavailable while listing sign-ins");
     const legacySignIns = account.legacySignInsRevoked ? "none" : currentSignInId ? "possible" : "sign_in_required";
@@ -126,7 +144,11 @@ export async function listAccountSignIns(accountId: string, currentSignInId: str
         machineId: row.machineId,
         current: row.id === currentSignInId,
     }]);
-    return { signIns, legacySignIns };
+    return {
+        signIns,
+        legacySignIns,
+        ...(currentSignInMachineAccess ? { currentSignInMachineAccess } : {}),
+    };
 }
 
 type SignedAccountSignInRawRow = Readonly<{

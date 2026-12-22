@@ -11928,12 +11928,15 @@ and a safe observation projection, which the spec schema enforces. Examples incl
   summary for the artifact.
 - `account.apiTokens.create`. The API token is shown once and stored only as a digest, so like
   the external key it stays on the admitted invocation and never enters approval history.
-  In current 0.3 development, creating a PAT is a human-only UI action.
+  In 0.3 development, a person can create a PAT from the App or the CLI.
+  The CLI's ordinary default uses the current sign-in's Full Machine access
+  from the signed-in Home. Unbound terminal sign-ins ask by default, and
+  an explicit Ask-first setting applies on a Full Machine too.
   Agent/MCP creation, including Session-origin requests, is refused as
   `action_disabled` before approval or execution, so a new bearer never enters
   an agent flow. Agents/MCP may request PAT revocation through the normal
   approval card; the effect runs after the person approves. The creating
-  person's live UI invocation receives the once-shown bearer, while approval
+  person's original live App or CLI invocation receives the once-shown bearer, while approval
   history, observers and repeated decisions retain only the non-secret summary.
 - `plugin.webhook.endpoint.ensure`. In 0.3 development, Agent/MCP can request endpoint
   setup as a person-class Action with a user-waivable approval default; a waived

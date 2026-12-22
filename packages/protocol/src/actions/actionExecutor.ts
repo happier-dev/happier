@@ -5,7 +5,7 @@ import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTIO
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
-import { MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { MACHINE_DETAIL_ACTION_ID_V1, SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import type { McpAppResourceReadInputV1, McpAppToolCallInputV1 } from '../mcp/apps/mcpAppSessionV1.js';
 import { MachineDetailInputSchema } from './specs/machine/discovery.js';
@@ -5072,6 +5072,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && options?.approvalReplay !== true
         && readRecord(readRecord(deploymentReview).removal).volumeRemoval !== undefined;
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    const tokenCreateSignIn = actionId === ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
+      && !existingAdmission && options?.approvalReplay !== true && !ctx.approvedActionReplay
+      && ctx.surface === 'cli' && isPresentUserHostInvocation(ctx)
+      ? await deps.accountSignInsListAction?.({
+        input: {}, context: ctx, signal: ctx.signal, includeCurrentSignInMachineAccess: true,
+      })
+      : undefined;
+    if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    const tokenCreateMachineAccess = tokenCreateSignIn && !('ok' in tokenCreateSignIn)
+      ? tokenCreateSignIn.currentSignInMachineAccess : undefined;
     const resolveBaseApprovalRouting = (executionContext: ActionExecutorContext,
       approvedOperation?: Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>, 'parent' | 'steps'> | null) => {
       const context = actionPolicyContext(actionId, childReviewRequired
@@ -5088,6 +5098,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         deciderRequirement: creatorDeciderRequirement,
         ...(childrenPreparation.deciderRequirement === 'person' ? { requiresPreparedPersonDecision: true } : {}),
         settings: approvalSettings ?? readInvocationSettings(context),
+        ...(tokenCreateMachineAccess === undefined ? {} : { tokenCreateMachineAccess }),
         ...(admittedRequesterPolicy ? { externalRequesterPolicy: admittedRequesterPolicy } : {}),
         ...(actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1 ? {
           unattendedPresetPreparation: readUnattendedPresetPreparationEvidenceV1(context.externalActionExecutionAuthorization),

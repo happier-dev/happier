@@ -138,12 +138,14 @@ Revoke or edit the token when its saved access should change.
 
 ## Use a token from the CLI
 
-With a direct, current terminal sign-in for the selected Home, use
-`hdev auth api-tokens create --label "Build automation"` and confirm when
-prompted. A terminal bound to a Machine requires Full custody on that Account.
-The command shows the new token once. To revoke one, run
-`hdev auth api-tokens revoke <token-id>`. Decide any Ask-first request in the
-Happier app's Inbox.
+With a current terminal sign-in for the selected Home, run
+`hdev auth api-tokens create --label "Build automation"`. In 0.3 development,
+creation runs directly by default when the Home confirms that this sign-in
+is bound to your own current Full Machine. Other eligible terminal sign-ins
+follow their Action approval setting and ask by default. If asked, approve
+in the Happier app's Inbox while the original command is open. The command
+shows the new token once. To revoke one, run
+`hdev auth api-tokens revoke <token-id>`.
 
 Pass a token for one command with the global, prefix-only `--api-token` flag:
 
