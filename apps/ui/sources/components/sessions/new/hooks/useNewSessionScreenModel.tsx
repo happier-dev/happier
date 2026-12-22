@@ -5064,10 +5064,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedPath,
         lastKnownPath: rememberedPath || displayedMachineHomeDir,
         machineHomeDir: displayedMachineHomeDir,
+        machineRequired: !selectedMachineId && !cloudCode && !managedWake,
         machineUnavailableReason,
         directoryReadFailure: !managedWake && ownIsolation.failed ? t('newSession.requesterFoldersFailed') : null,
         launchPreparable: ownIsolation.launchPreparable,
-    }), [cloudCode, cloudEnvironmentId, cloudUsesCheckout, cloudUsesManagedDirectory, launchDirectoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, selectedPath]);
+    }), [cloudCode, cloudEnvironmentId, cloudUsesCheckout, cloudUsesManagedDirectory, launchDirectoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, selectedMachineId, selectedPath]);
     const removeFolder = offersNoFolder && !cloudSelected ? selectNoFolder : undefined;
 
     // Auto-persist watches the composer text out of render: a keystroke re-arms the debounce
