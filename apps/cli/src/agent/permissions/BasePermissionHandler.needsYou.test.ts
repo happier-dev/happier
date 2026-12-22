@@ -54,12 +54,14 @@ class QuestionSession {
         return { sessionId, accountId: 'account', managerSessionId: sessionId === 'worker' ? 'manager' : null,
             available: true, answersWorkerQuestions: true };
     }
-    async yieldQuestionTurn(turnId: string) {
-        // Model the runtime boundary only: ending a turn cannot precede persistence.
-        expect(Object.values(this.state.requests ?? {}).some(request => request.turnId === turnId)).toBe(true);
-        this.yielded.push(turnId);
-        this.waitingTurnId = turnId;
-        return true;
+    prepareQuestionTurnYield(turnId: string) {
+        return async () => {
+            // Model the runtime boundary only: ending a turn cannot precede persistence.
+            expect(Object.values(this.state.requests ?? {}).some(request => request.turnId === turnId)).toBe(true);
+            this.yielded.push(turnId);
+            this.waitingTurnId = turnId;
+            return true;
+        };
     }
     async call(input: unknown, context: RpcHandlerContext) {
         const handler = this.rpcHandlerManager.handlers.get('session.needs_you.raise');
@@ -192,9 +194,11 @@ describe('needs-you at the registered question owner', () => {
                     return new Promise<void>(resolve => { releasePublication = resolve; });
                 }
             }
-            override async yieldQuestionTurn(turnId: string) {
-                this.yielded.push(turnId);
-                return true;
+            override prepareQuestionTurnYield(turnId: string) {
+                return async () => {
+                    this.yielded.push(turnId);
+                    return true;
+                };
             }
         }
         const session = new PublishingSession();

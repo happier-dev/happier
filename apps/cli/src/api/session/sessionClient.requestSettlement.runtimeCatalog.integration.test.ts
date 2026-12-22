@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -290,6 +291,39 @@ describe('ApiSessionClient exact request settlement recovery', () => {
     for (const gate of connectGates.splice(0)) gate.resolve();
     await Promise.all(clients.splice(0).map(client => client.close()));
     vi.unstubAllGlobals();
+  });
+
+  it('refuses an asking turn without a cancellation control before publishing its wait question', async () => {
+    const session = createOwnerSession({ id: 'question-before-runtime-controls', agentState: {} });
+    const row = createOwnerRow(session);
+    serveSession(row);
+    const features = FeaturesResponseSchema.parse({ ...currentFeatures, capabilities: {
+      ...currentFeatures.capabilities,
+      accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 4,
+        declarationTransport: 'http-header-and-socket-auth-v1' },
+    } });
+    const client = createClient(session, [createSocket()], {
+      getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+    });
+    const permissions = new ProviderEnforcedPermissionHandler(client, { logPrefix: '[Wait Before Controls]' });
+    const requestId = 'wait-before-controls';
+    const turnId = 'source-turn';
+    client.observeHostTurnFacts({ turnId, facts: { initiator: 'user', workDepth: 0 } });
+    const ask = (mode: 'wait' | 'continue') => client.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE, {
+      mode, type: 'decision', questions: [{ id: 'revision', type: 'text', prompt: 'Which revision should I use?' }],
+      ...(mode === 'continue' ? { assumption: 'Use the current revision' } : {}),
+    }, { rpcContext: { sessionActionOrigin: {
+      v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+      sourceTurnId: turnId, callerPermissionMode: 'default', requestId,
+    } } });
+    try {
+      await expect(ask('wait')).resolves.toMatchObject({ ok: false, errorCode: 'question_turn_yield_unavailable' });
+      expect(JSON.parse(row.agentState ?? '{}').requests?.[requestId]).toBeUndefined();
+      await expect(ask('continue')).resolves.toMatchObject({ ok: true, mode: 'continue', requestId });
+      expect(JSON.parse(row.agentState ?? '{}').requests?.[requestId]).toMatchObject({ turnId, questionV1: { mode: 'continue' } });
+    } finally {
+      await permissions.abortPendingRequestsAndFlush('test cleanup');
+    }
   });
 
   it.each(['plain', 'e2ee'] as const)('cleans a hostless archived question after owner %s runner attach following Unarchive', async mode => {

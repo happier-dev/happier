@@ -88,7 +88,7 @@ export interface SessionClientPort {
   sessionId: string;
   rpcHandlerManager: RpcHandlerManagerLike;
   readQuestionSessionSnapshot?(sessionId: string): Promise<QuestionSessionSnapshot | null>;
-  yieldQuestionTurn?(sourceTurnId: string): Promise<boolean>;
+  prepareQuestionTurnYield?(sourceTurnId: string): (() => Promise<boolean>) | null;
   readQuestionWaitTurnId?(): string | null;
   /** Re-evaluates one completed-turn candidate on Home publication or reconnect. */
   observeFinishedTurn?(turnId: string, onFinished: () => void): () => void;

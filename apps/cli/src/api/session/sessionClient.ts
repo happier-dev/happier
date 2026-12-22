@@ -2839,22 +2839,25 @@ export class ApiSessionClient extends EventEmitter {
         this.publishSessionRuntimeControlCapabilities({ hadGoalControls, hadCancellationControl, runtimeInstalled: controls !== null });
     }
 
-    /** End the asking turn without recording a person's explicit Stop. */
-    async yieldQuestionTurn(sourceTurnId: string): Promise<boolean> {
-        if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return true;
+    /** Admit the yield before question publication and dispatch after its acknowledgement. */
+    prepareQuestionTurnYield(sourceTurnId: string): (() => Promise<boolean>) | null {
+        if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return async () => true;
         const cancelActiveTurn = this.sessionRuntimeControls.cancelActiveTurn;
-        if (!cancelActiveTurn) return false;
-        // The host lifecycle reads this intent before a native synchronous
-        // completion/cancellation can otherwise publish a terminal outcome.
-        this.questionWaitTurnId = sourceTurnId;
-        try {
-            await cancelActiveTurn();
-        } catch (error) {
-            if (this.hostCurrentTurnFacts?.turnId === sourceTurnId
-                && this.questionWaitTurnId === sourceTurnId) this.questionWaitTurnId = null;
-            throw error;
-        }
-        return true;
+        if (!cancelActiveTurn) return null;
+        return async () => {
+            if (this.hostCurrentTurnFacts?.turnId !== sourceTurnId) return true;
+            if (this.sessionRuntimeControls.cancelActiveTurn !== cancelActiveTurn) return false;
+            // The host lifecycle reads this intent before native cancellation can publish a terminal outcome.
+            this.questionWaitTurnId = sourceTurnId;
+            try {
+                await cancelActiveTurn();
+            } catch (error) {
+                if (this.hostCurrentTurnFacts?.turnId === sourceTurnId
+                    && this.questionWaitTurnId === sourceTurnId) this.questionWaitTurnId = null;
+                throw error;
+            }
+            return true;
+        };
     }
 
     readQuestionWaitTurnId(): string | null {

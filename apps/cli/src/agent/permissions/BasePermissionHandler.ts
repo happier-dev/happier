@@ -1779,7 +1779,7 @@ export abstract class BasePermissionHandler {
                 ? snapshot.features.capabilities.accountStoredContentCompatibility?.currentProtocolVersion : undefined;
             // This is wire admission, not a feature toggle: older strict Homes
             // cannot persist the wait mutation after the native turn has ended.
-            if (typeof this.session.yieldQuestionTurn !== 'function'
+            if (typeof this.session.prepareQuestionTurnYield !== 'function'
                 || wireVersion === undefined || wireVersion < ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION) {
                 return { ok: false, errorCode: 'question_turn_yield_unavailable' } as const;
             }
@@ -1794,9 +1794,11 @@ export abstract class BasePermissionHandler {
                 if (prior.source !== SESSION_NEEDS_YOU_REQUEST_SOURCE) {
                     return { ok: false, errorCode: 'question_request_conflict', requestId } as const;
                 }
-                if (existing?.questionV1?.mode === 'wait'
-                    && (!existing.turnId || !await this.session.yieldQuestionTurn(existing.turnId))) {
-                    return { ok: false, errorCode: 'question_turn_yield_unavailable', requestId } as const;
+                if (existing?.questionV1?.mode === 'wait') {
+                    const yieldTurn = existing.turnId && this.session.prepareQuestionTurnYield?.(existing.turnId);
+                    if (!yieldTurn || !await yieldTurn()) {
+                        return { ok: false, errorCode: 'question_turn_yield_unavailable', requestId } as const;
+                    }
                 }
                 return { ok: true, requestId, mode: prior.questionV1?.mode ?? data.mode } as const;
             }
@@ -1811,6 +1813,11 @@ export abstract class BasePermissionHandler {
                         readSession: sessionId => this.session.readQuestionSessionSnapshot(sessionId) })
                     : { kind: 'person' as const };
                 assertCurrent();
+                const yieldTurn = data.mode === 'wait'
+                    ? this.session.prepareQuestionTurnYield?.(origin.sourceTurnId) : null;
+                if (data.mode === 'wait' && !yieldTurn) {
+                    return { ok: false, errorCode: 'question_turn_yield_unavailable' } as const;
+                }
                 const form = normalizeInteractionTransientQuestionsV1({ kind: 'questions',
                     questions: data.questions, ...(data.title === undefined ? {} : { title: data.title }) });
                 await this.requestStore.publishRequestAndWait({ requestId, toolName: 'AskUserQuestion',
@@ -1822,7 +1829,7 @@ export abstract class BasePermissionHandler {
                 });
                 assertCurrent();
                 this.pendingRequests.delete(requestId);
-                if (data.mode === 'wait' && !await this.session.yieldQuestionTurn(origin.sourceTurnId)) {
+                if (yieldTurn && !await yieldTurn()) {
                     // The durable question remains recoverable; never claim a turn ended when it did not.
                     return { ok: false, errorCode: 'question_turn_yield_unavailable', requestId } as const;
                 }
