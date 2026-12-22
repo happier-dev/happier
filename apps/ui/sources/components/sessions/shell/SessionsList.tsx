@@ -4,9 +4,12 @@ import React from 'react';
 import { View, Platform, RefreshControl } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
+import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
+import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { sessionListStyles } from './sessionListStyles';
 import { SessionListDropOverlay } from './drag/SessionListDropOverlay';
 import { SessionListVirtualizedContent } from './sessionListVirtualizedContent';
@@ -373,6 +376,11 @@ function SessionsListViewContent(props: SessionsListViewContentProps) {
 const NO_MY_WORK_HOMES: readonly string[] = Object.freeze([]);
 const MIXED_FIRST_ANSWER_PENDING = Object.freeze({ kind: 'initial_loading' } as const);
 
+function SessionListExtensionDemand() {
+    const scope = useActiveServerAccountScopeLifetime()?.scope ?? null;
+    return <PluginSurfaceProjectionDemand accountScope={scope} sections={LIST_EXTENSION_PROJECTION_SECTIONS} />;
+}
+
 function VisibleSessionsListViewContent(
     props: Omit<SessionsListViewContentProps, 'surfaceOwnership'> & Readonly<{
         surfaceOwnership: SessionListSurfaceOwnership;
@@ -675,6 +683,7 @@ function VisibleSessionsListViewContent(
         <SessionListSelectionStoreProvider store={viewState.sessionListSelectionStore}>
         <SessionListOrganizeModeProvider>
         <SessionListStagedMoveProvider handleRowKey={viewState.stagedMove.handleRowKey}>
+            {surfaceOwnership.dataActive && show.includes('sessions') ? <SessionListExtensionDemand /> : null}
             <SessionListViewportDemandPublisher {...viewState.viewportDemand} />
             {viewState.actionCommands}
         <KeyboardAwareScreen

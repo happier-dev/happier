@@ -47,6 +47,11 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionsList } from '@/components/discussions/DiscussionsList';
 import { SessionConversationsBody } from '@/components/sessions/conversations/SessionConversationsBody';
+import { SessionsList } from '@/components/sessions/shell/SessionsList';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
@@ -128,7 +133,7 @@ afterEach(async () => {
 
 const storeKindSections = ['familiesById.storeKinds'] as const;
 
-it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details', 'discussion-home', 'discussion-people'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
+it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details', 'session-row-mark', 'discussion-home', 'discussion-people'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
     const accountId = 'presented-demand-account';
     const serverIdentityId = `srv_presented_demand_${surface}`;
     const starterSurface = surface === 'starter' || surface === 'starter-warm';
@@ -137,6 +142,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     const skillsSurface = surface === 'skills';
     const servicesSurface = surface === 'services';
     const workflowSurface = surface === 'workflow-row-details';
+    const sessionsSurface = surface === 'session-row-mark';
     const discussionSurface = surface === 'discussion-home' || surface === 'discussion-people';
     viewport.showDiscussionRows = discussionSurface;
     const sessionId = 'discussion-parent';
@@ -144,7 +150,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     const serviceManifest = servicesSurface ? PluginManifestV2Schema.parse(createServiceColumnSource().manifest) : null;
     const machine = createMachineFixture({
         id: 'presented-machine',
-        activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface || discussionSurface ? Date.now() : 0,
+        activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface || sessionsSurface || discussionSurface ? Date.now() : 0,
         storageMode: 'plain',
         ...(collectorPreparation ? { installationId: 'collector-guest-installation' } : {}),
     });
@@ -188,6 +194,13 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                 id: 'run-result', title: 'Result detail', source: { factKey: 'result' }, value: { kind: 'set' },
             }], rowMark: { fieldId: 'run-result', slot: 'context' } },
         ] } },
+    }) : sessionsSurface ? PluginManifestV2Schema.parse({
+        schemaVersion: 2, id: pluginId, version: pluginVersion, displayName: 'Local row details',
+        engines: { happier: '^1.0.0' }, contributes: { ui: { listExtensions: [{
+            id: 'session-branch', entity: 'sessionWork', filterFields: [{
+                id: 'branch', title: 'Release branch', source: { factKey: 'branch' }, value: { kind: 'set' },
+            }], rowMark: { fieldId: 'branch', slot: 'mark' },
+        }] } },
     }) : discussionSurface ? PluginManifestV2Schema.parse({
         schemaVersion: 2, id: pluginId, version: pluginVersion, displayName: 'Local row details',
         engines: { happier: '^1.0.0' }, contributes: { ui: { listExtensions: [{
@@ -293,7 +306,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     let serviceInstalled = false;
     let serviceEnabled = false;
     const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://presented-${surface}.test`,
-        serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface || discussionSurface }], route: async request => {
+        serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface || sessionsSurface || discussionSurface }], route: async request => {
         if ((workflowSurface || discussionSurface) && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
             return Response.json(features);
         }
@@ -352,6 +365,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         observeMachinePresenceForTest({ serverId, accountId }, fleet.map(entry => entry.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
+        const sessionListCredentials = sessionsSurface ? await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl) : null;
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const installedDirectory = readPluginAccountAvailability(lifetime.scope).readInstalledPlugins();
         if (declaredDirectory) {
@@ -406,6 +420,11 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             if (workflowSurface) return <AppShellPluginUiProjectionProvider>
                 {visible ? <WorkflowsColumn /> : null}
             </AppShellPluginUiProjectionProvider>;
+            if (sessionsSurface) return <AppShellPluginUiProjectionProvider>
+                {visible ? <InjectedAuthProvider credentials={sessionListCredentials}>
+                    <AppPaneProvider><CommandPaletteProvider><SessionsList /></CommandPaletteProvider></AppPaneProvider>
+                </InjectedAuthProvider> : null}
+            </AppShellPluginUiProjectionProvider>;
             if (discussionSurface) return <AppShellPluginUiProjectionProvider>
                 {visible && (surface === 'discussion-home'
                     ? <DiscussionsList address={{ serverId }} scope={lifetime.scope} presentation="column" />
@@ -439,6 +458,23 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         expect(requests).toEqual([]);
         if (surface === 'store' || surface === 'store-directory') expect(tree.tree.root.findAllByProps({ testID: storeKind.id })).toHaveLength(0);
         await tree.update(<Presented visible />);
+        if (sessionsSurface) {
+            await waitForHomeGovernance(() => {
+                const extension = readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true })
+                    ?.listExtensionsById[`listExtension:${pluginId}:session-branch`];
+                expect(readPluginUiContributionSupplies(extension)).toMatchObject([{ machineId: machine.id, occurrenceId: widget.occurrenceId }]);
+            });
+            const pluginUiDigest = deferred.manifest.sections['familiesById.pluginUi'];
+            expect(requests.filter(request => request.sectionRead?.digest === pluginUiDigest)).toHaveLength(1);
+            const unrelated = new Set(Object.entries(deferred.manifest.sections)
+                .filter(([section]) => !['base', 'installedPackagesById', 'familiesById.pluginUi'].includes(section)).map(([, digest]) => digest));
+            expect(requests.filter(request => unrelated.has(request.sectionRead?.digest ?? ''))).toEqual([]);
+            const settledReads = requests.length;
+            await tree.update(<Presented visible={false} />);
+            await flushHookEffects();
+            expect(requests).toHaveLength(settledReads);
+            return;
+        }
         if (discussionSurface) {
             const row = () => tree!.tree.root.findAllByProps({ testID: `session-discussion-row-${discussionId}` })
                 .find(node => typeof node.props.accessibilityLabel === 'string');
