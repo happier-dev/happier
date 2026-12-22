@@ -349,7 +349,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         },
         listRefundsForOrder: async (orderId) => await listAll("/v1/refunds/", [["order_id", orderId]], PolarRefundSchema, POLAR_API_VERSION),
         async createRefund({ orderId, amountCents }) {
-            const parsed = PolarRefundSchema.safeParse(await request("/v1/refunds", {
+            const parsed = PolarRefundSchema.safeParse(await request("/v1/refunds/", {
                 version: POLAR_API_VERSION, method: "POST",
                 body: { order_id: orderId, reason: "customer_request", amount: amountCents },
             }));

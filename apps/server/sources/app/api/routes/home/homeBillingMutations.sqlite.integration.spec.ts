@@ -350,8 +350,8 @@ describe("Home billing mutations", () => {
             if (path === `/v1/orders/${orderId}`) return Response.json(paidOrder);
             if (path === `/v1/orders/${voicePack.id}`) return Response.json(voicePack);
             if (path === "/v1/orders/") return Response.json({ items: [voicePack, paidOrder], pagination: { total_count: 2, max_page: 1 } });
-            if (path === "/v1/refunds/" && init?.method !== "POST") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
-            if (path === "/v1/refunds" && init?.method === "POST") {
+            if (path === "/v1/refunds/" && (init?.method ?? "GET") === "GET") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+            if (path === "/v1/refunds/" && init?.method === "POST") {
                 const refund = JSON.parse(String(init.body));
                 if (refund.amount !== 1200) {
                     return Response.json({ detail: "Invalid refundable subtotal" }, { status: 422 });
@@ -413,9 +413,9 @@ describe("Home billing mutations", () => {
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "DELETE")).toBe(true);
             expect(await db.planGrant.findUniqueOrThrow({ where: { id: grant.id }, select: { revokedAt: true } }))
                 .toEqual({ revokedAt: null });
-            expect(fetchImpl.mock.calls.filter(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")).toHaveLength(1);
+            expect(fetchImpl.mock.calls.filter(([input, init]) => new URL(String(input)).pathname === "/v1/refunds/" && init?.method === "POST")).toHaveLength(1);
             const refundRequest = fetchImpl.mock.calls.find(([input, init]) =>
-                new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST");
+                new URL(String(input)).pathname === "/v1/refunds/" && init?.method === "POST");
             expect(JSON.parse(String(refundRequest?.[1]?.body))).toMatchObject({ order_id: orderId, amount: 1200 });
             for (const providerStatus of [402, 409]) {
                 rejectNextPatch = providerStatus;
