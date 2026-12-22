@@ -72,6 +72,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfiguration';
+import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SelectedMcpFactsSchema } from '@/agent/runtime/session/process/selectedSessionMcpFacts';
 import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -1483,8 +1484,22 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       indexItems: [{ skillId: 'selected', name: 'guest-private-review', digest: 'a'.repeat(64), description: 'Guest only',
         disableModelInvocation: false, userInvocable: true }],
     });
-    const readAdmittedFacts = vi.fn(async (demand: { kind: string }) =>
-      demand.kind === 'selected_skills' ? guestSelectedSkills : guestSelectedMcp);
+    const readAdmittedFacts = vi.fn(async (demand: RunnerAdmittedFactsDemand): Promise<RunnerAdmittedFacts> => {
+      switch (demand.kind) {
+        case 'selected_run_capabilities':
+          return {
+            kind: demand.kind,
+            ...(demand.executionRunOccurrenceId ? { mcp: guestSelectedMcp } : {}),
+            ...(demand.skills ? { skills: guestSelectedSkills } : {}),
+          };
+        case 'selected_skills':
+          return guestSelectedSkills;
+        case 'selected_mcp':
+          return guestSelectedMcp;
+        default:
+          throw new Error(`Unexpected admitted-facts request: ${demand.kind}`);
+      }
+    });
     const guestSettingsRead = vi.fn(async (): Promise<never> => {
       throw new Error('An attached Run must not reopen the protected requester settings');
     });
