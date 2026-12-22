@@ -126,8 +126,9 @@ async function replayQuota() {
         )).toBeVisible();
         console.log(JSON.stringify({ totalBytes: loaded.totalBytes, billedBytes: loaded.artifactBilledBytes, capBytes: loaded.artifactLimitBytes }));
     } finally {
-        try {
-            if (signer) {
+        for (const [failureMessage, cleanup] of [
+            ['Disposable Account erasure failed', async () => {
+                if (!signer) return;
                 const headers = { authorization: `Bearer ${signer.token}`, 'content-type': 'application/json' };
                 const erased = await fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, home), {
                     redirect: 'error', method: 'POST', headers,
@@ -136,18 +137,16 @@ async function replayQuota() {
                 assert.equal(erased.status, 200);
                 const retired = await fetch(new URL('/v1/account/profile', home), { redirect: 'error', headers });
                 assert.equal(retired.status, 401);
-            }
-        } catch (error) {
-            process.exitCode = 1;
-            console.error('Disposable Account erasure failed', error);
-        }
-        try {
-            await context?.close();
-        } finally {
+            }],
+            ['Browser context close failed', () => context?.close()],
+            ['Browser close failed', () => browser?.close()],
+            ['Temporary directory removal failed', () => rm(testDir, { recursive: true, force: true })],
+        ]) {
             try {
-                await browser?.close();
-            } finally {
-                await rm(testDir, { recursive: true, force: true });
+                await cleanup();
+            } catch (error) {
+                process.exitCode = 1;
+                console.error(failureMessage, error);
             }
         }
     }
