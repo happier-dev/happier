@@ -24513,7 +24513,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         failedSentence: 'Завершённая работа сохранена.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' и ')} ${lanes.length === 1 ? 'продолжает' : 'продолжают'} работу.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} начнётся после завершения всех веток (${count}).`,
-        reviewing: 'Проверяется',
+        reviewing: 'Проверка открыта',
         machineUnavailable: ({ machine }) => `Этот запуск потерял связь с ${machine}.`,
         machineUnavailableBody: 'Варианты продолжения появятся, когда станет известно текущее состояние.',
         completedCount: ({ count }) => (count === 1 ? 'единственный шаг завершён.' : `все шаги (${count}) завершены.`),

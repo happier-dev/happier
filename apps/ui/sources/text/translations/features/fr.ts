@@ -24554,7 +24554,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         failedSentence: 'Le travail terminé est conservé.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' et ')} ${lanes.length === 1 ? 'continue' : 'continuent'}.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} commence lorsque les ${count} branches sont terminées.`,
-        reviewing: 'En cours de vérification',
+        reviewing: 'Vérification ouverte',
         machineUnavailable: ({ machine }) => `Cette exécution a perdu le contact avec ${machine}.`,
         machineUnavailableBody: 'Les options de reprise apparaîtront quand l’état actuel sera connu.',
         completedCount: ({ count }) => (count === 1 ? 'son unique étape est terminée.' : `les ${count} étapes sont toutes terminées.`),

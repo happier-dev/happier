@@ -24370,7 +24370,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         failedSentence: '已完成的工作會保留。',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join('和')}繼續執行。`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `全部 ${count} 條分支完成後，${step}開始。`,
-        reviewing: '正在審閱',
+        reviewing: '已開啟審閱',
         machineUnavailable: ({ machine }) => `這次執行與 ${machine} 失去了聯繫。`,
         machineUnavailableBody: '確認目前狀態後，就會顯示可用的繼續方式。',
         completedCount: ({ count }) => (count === 1 ? '唯一的步驟已完成。' : `全部 ${count} 個步驟已完成。`),

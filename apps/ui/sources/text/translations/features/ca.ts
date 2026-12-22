@@ -24492,7 +24492,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         failedSentence: 'La feina completada es conserva.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' i ')} ${lanes.length === 1 ? 'continua' : 'continuen'}.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} comença quan acabin les ${count} branques.`,
-        reviewing: 'Revisant',
+        reviewing: 'Revisió oberta',
         machineUnavailable: ({ machine }) => `Aquesta execució ha perdut el contacte amb ${machine}.`,
         machineUnavailableBody: 'Les opcions per reprendre apareixeran quan se sàpiga l’estat actual.',
         completedCount: ({ count }) => (count === 1 ? 'el seu únic pas ha acabat.' : `tots els ${count} passos han acabat.`),

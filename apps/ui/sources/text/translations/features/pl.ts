@@ -24502,7 +24502,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         failedSentence: 'Ukończona praca zostaje zachowana.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' i ')} ${lanes.length === 1 ? 'kontynuuje' : 'kontynuują'} pracę.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} rozpocznie się po zakończeniu wszystkich gałęzi (${count}).`,
-        reviewing: 'Weryfikujesz',
+        reviewing: 'Otwarty przegląd',
         machineUnavailable: ({ machine }) => `To uruchomienie straciło kontakt z ${machine}.`,
         machineUnavailableBody: 'Możliwości wznowienia pojawią się, gdy poznamy bieżący stan.',
         completedCount: ({ count }) => (count === 1 ? 'jedyny krok jest gotowy.' : `wszystkie kroki (${count}) są gotowe.`),

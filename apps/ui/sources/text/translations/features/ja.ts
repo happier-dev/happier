@@ -24410,7 +24410,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         failedSentence: '完了した作業は保持されます。',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join('と')}は続行します。`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${count}個のレーンがすべて完了すると、${step}が始まります。`,
-        reviewing: '確認中',
+        reviewing: 'レビューを表示中',
         machineUnavailable: ({ machine }) => `この実行は ${machine} との接続を失いました。`,
         machineUnavailableBody: '現在の状態がわかると、再開の選択肢が表示されます。',
         completedCount: ({ count }) => (count === 1 ? '1つのステップを終えました。' : `すべての ${count} ステップを終えました。`),

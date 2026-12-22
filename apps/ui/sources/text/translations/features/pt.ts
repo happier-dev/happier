@@ -24460,7 +24460,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         failedSentence: 'O trabalho concluído é mantido.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' e ')} ${lanes.length === 1 ? 'continua' : 'continuam'}.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} começa quando os ${count} ramos terminarem.`,
-        reviewing: 'Revisando',
+        reviewing: 'Revisão aberta',
         machineUnavailable: ({ machine }) => `Esta execução perdeu o contato com ${machine}.`,
         machineUnavailableBody: 'As opções para retomar vão aparecer quando o estado atual for conhecido.',
         completedCount: ({ count }) => (count === 1 ? 'a sua única etapa terminou.' : `todas as ${count} etapas terminaram.`),

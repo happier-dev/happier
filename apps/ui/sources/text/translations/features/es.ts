@@ -24414,7 +24414,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         failedSentence: 'El trabajo completado se conserva.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' y ')} ${lanes.length === 1 ? 'sigue' : 'siguen'} trabajando.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} comienza cuando terminan las ${count} ramas.`,
-        reviewing: 'Revisando',
+        reviewing: 'Revisión abierta',
         machineUnavailable: ({ machine }) => `Esta ejecución ha perdido el contacto con ${machine}.`,
         machineUnavailableBody: 'Las opciones para reanudar aparecerán cuando se conozca el estado actual.',
         completedCount: ({ count }) => (count === 1 ? 'su único paso terminó.' : `los ${count} pasos terminaron.`),

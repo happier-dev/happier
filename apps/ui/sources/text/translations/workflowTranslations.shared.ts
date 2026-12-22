@@ -1096,7 +1096,7 @@ export const en = {
         failedSentence: 'Completed work is kept.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' and ')} ${lanes.length === 1 ? 'keeps' : 'keep'} going.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} starts when all ${count} lanes finish.`,
-        reviewing: 'Reviewing',
+        reviewing: 'Review open',
         machineUnavailable: ({ machine }: { machine: string }) => `This run lost contact with ${machine}.`,
         machineUnavailableBody: 'Resume choices will appear when the current state is known.',
         // Follows the word "Completed —", so it never repeats it.

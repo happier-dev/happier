@@ -24350,7 +24350,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         failedSentence: '已完成的工作会保留。',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join('和')}继续运行。`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `全部 ${count} 条分支完成后，${step}开始。`,
-        reviewing: '正在审阅',
+        reviewing: '已打开审阅',
         machineUnavailable: ({ machine }) => `这次运行与 ${machine} 失去了联系。`,
         machineUnavailableBody: '弄清当前状态后，会显示可选的恢复方式。',
         completedCount: ({ count }) => (count === 1 ? '唯一的步骤已完成。' : `全部 ${count} 个步骤已完成。`),

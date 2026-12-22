@@ -23986,7 +23986,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         failedSentence: 'Abgeschlossene Arbeit bleibt erhalten.',
         consequenceLanes: ({ lanes }: { lanes: readonly string[] }) => `${lanes.join(' und ')} ${lanes.length === 1 ? 'läuft' : 'laufen'} weiter.`,
         consequenceJoin: ({ step, count }: { step: string; count: number }) => `${step} beginnt, wenn alle ${count} Zweige fertig sind.`,
-        reviewing: 'Wird geprüft',
+        reviewing: 'Prüfung geöffnet',
         machineUnavailable: ({ machine }) => `Dieser Lauf hat den Kontakt zu ${machine} verloren.`,
         machineUnavailableBody: 'Möglichkeiten zum Fortsetzen erscheinen, sobald der aktuelle Stand bekannt ist.',
         completedCount: ({ count }) => (count === 1 ? 'der einzige Schritt ist fertig.' : `alle ${count} Schritte sind fertig.`),
