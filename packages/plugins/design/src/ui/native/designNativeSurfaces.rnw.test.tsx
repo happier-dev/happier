@@ -610,19 +610,24 @@ describe('Design Home (native)', () => {
     }
   });
 
-  it('admits a waiting cover when one of the active reads settles', async () => {
-    const reads = new Map<string, ReturnType<typeof Promise.withResolvers<unknown>>>();
+  it('reads each visible cover even when two earlier cover reads are still pending', async () => {
+    const pending = new Map<string, ReturnType<typeof Promise.withResolvers<unknown>>>();
     const view = await mount(renderHome, (id, input) => {
-      if (id !== 'artifact.get') return catalog(id, input);
+      if (id !== 'artifact.get' || pending.size === 2) return catalog(id, input);
       const read = Promise.withResolvers<unknown>();
-      reads.set(String(input.artifactId), read);
+      pending.set(String(input.artifactId), read);
       return read.promise;
     });
-    expect(reads.size).toBe(2);
-    const first = reads.keys().next().value!;
-    await act(async () => reads.get(first)!.resolve(catalog('artifact.get', { artifactId: first })));
+    const reads = () => view.calls.filter((call) => call.id === 'artifact.get')
+      .map((call) => (call.input as { artifactId: string }).artifactId).sort();
+    expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
+    await act(async () => {
+      for (const [artifactId, read] of pending) read.resolve(catalog('artifact.get', { artifactId }));
+    });
     await view.settle();
-    expect(reads.size).toBe(3);
+    expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
+    expect(testIds('design.home.cover.pricing.frame')).toHaveLength(3);
+    expect(testIds('design.home.cover.northstar.swatch.')).toHaveLength(5);
   });
 
   it('keeps a cover blank when the saved Work changed between listing and reading', async () => {
