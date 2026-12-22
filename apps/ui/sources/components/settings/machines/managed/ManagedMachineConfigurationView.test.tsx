@@ -13,6 +13,7 @@ import {
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import * as React from 'react';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -2981,6 +2982,84 @@ describe('mounted managed configurator', () => {
     expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toEqual([]);
     await screen.unmount();
   });
+
+  it.each(['setup-only', 'creation-backed'] as const)(
+    'preserves the %s Store draft revision when its selected read finds a newer preset', async mode => {
+      const homeId = 'srv_add_server';
+      const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://continuation-newer-read-${mode}.example.test`,
+        serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+      const creation = mode === 'creation-backed'
+        ? { launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Research bot', choices: { cpu: 2 } }, controller: defaultController }
+        : undefined;
+      const base = { id: 'research', homeId, revision: 2, name: 'Research bot',
+        owner: { kind: 'account', accountId: 'owner' }, ...creation,
+        setup: MachineSetupV1Schema.parse({ scripts: [{ body: 'echo original', affects: 'none' }] }),
+      } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
+      const peerSetup = MachineSetupV1Schema.parse({ scripts: [{ body: 'echo peer', affects: 'none' }] });
+      const peerControllerName = 'Peer controller';
+      const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 3, setup: peerSetup,
+        ...(creation ? { controllerDisplayName: peerControllerName } : {}) });
+      const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+      let stored: ManagedMachinePresetV1 = creation ? createPlainManagedMachinePresetFixture(base) : peer;
+      harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+      harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+        const request = ManagedMachinePresetUpdateInputV1Schema.parse(value);
+        if (request.expectedRevision !== stored.revision) {
+          return { status: 409, body: { kind: 'conflict', currentRevision: stored.revision } };
+        }
+        stored = applyManagedMachinePresetUpdateFixture(stored, request);
+        return { body: { kind: 'saved', preset: stored } };
+      } });
+      if (creation) await publishPresetEditorDeclaration(serverId,
+        createMachineProvisionerEditorManifestFixture({ pluginId: provisioner.contribution.pluginId, descriptor: provisioner.descriptor }));
+      const onReturn = vi.fn();
+      const continuation = { item: softwareItem, draft: { name: base.name, setup: base.setup, ...(creation ? { creation } : {}) },
+        preset: { id: base.id, revision: base.revision }, onReturn };
+      const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+      const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+        provisioner={creation ? buildQualifiedPluginContributionKey(provisioner.contribution) : ''}
+        presetId={base.id} presetOnly presetContinuation={continuation}
+        {...(creation ? { initialController: defaultController } : {})} />);
+      try {
+        const setup = () => screen.tree.findAll(node => node.props.testID === 'managed-config.setup'
+          && typeof node.props.onChange === 'function')[0]?.props.setup;
+        const expected = { ...base.setup, items: [softwareItem] };
+        await waitForHomeGovernance(() => expect(setup(), screen.getTextContent()).toEqual(expected));
+        if (creation) {
+          // The creation draft is mounted when Home reports the peer's edit. Its controller label
+          // can only appear after the editor has applied the newer selected row.
+          const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+          stored = peer;
+          await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true }));
+          await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(peerControllerName));
+        }
+        const presetReads = () => harness.requestsFor('/v1/machines/presets/get');
+        const selectedPreset = expect.objectContaining({ serverId, input: { homeId, id: base.id } });
+        expect(presetReads()).toContainEqual(selectedPreset);
+        expect(setup()).toEqual(expected);
+        expect(presetWrites()).toHaveLength(0);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+        const readsBeforeSave = presetReads().length;
+        await act(async () => screen.pressByTestId('managed-config.create'));
+        // A stale Save selects the incumbent at admission and settles before any write.
+        await waitForHomeGovernance(() => expect(
+          screen.findByTestId('managed-config.error') !== null || presetWrites().length > 0,
+          screen.getTextContent(),
+        ).toBe(true));
+        expect(presetReads().slice(readsBeforeSave)).toContainEqual(selectedPreset);
+        expect(presetWrites()).toHaveLength(0);
+        expect(screen.getTextContent()).toContain(t('machinePresets.conflict'));
+        expect(screen.findByTestId('managed-config.error-action')).toBeTruthy();
+        expect(setup()).toEqual(expected);
+        expect(stored).toEqual(peer);
+        expect(onReturn).not.toHaveBeenCalled();
+        await act(async () => screen.pressByTestId('managed-config.continuation-cancel'));
+        expect(onReturn).toHaveBeenCalledTimes(1);
+        expect(presetWrites()).toHaveLength(0);
+      } finally {
+        await screen.unmount();
+      }
+    });
 
   it('returns from a setup-only preset continuation on Cancel without writing anything', async () => {
     const initial = await mountAddRoute('setup-only-continuation-cancel');

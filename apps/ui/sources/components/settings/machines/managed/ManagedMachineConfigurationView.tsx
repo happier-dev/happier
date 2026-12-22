@@ -999,7 +999,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         try {
         const result = await presetClient.saveDraft({ draft: saveDraft, ...(props.presetOnly && preset ? {
             preset: { ...preset, id: preset.id,
-                revision: continuation?.preset?.id === preset.id ? draft?.preset?.revision ?? preset.revision : preset.revision },
+                // A continued draft keeps the revision of the content it was composed from.
+                revision: continuation?.preset?.id === preset.id ? continuation.preset.revision : preset.revision },
         } : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
             : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
         if (!abort.signal.aborted) { if (result.kind === 'succeeded') { completedSave(result.value); return true; } else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail); }
