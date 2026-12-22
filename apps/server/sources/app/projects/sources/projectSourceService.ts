@@ -193,10 +193,13 @@ async function validateAudienceInTx(tx: Tx, actorAccountId: string, audience: re
         principal.kind === 'account' && principal.accountId !== actorAccountId ? [principal.accountId] : []);
     const retained = new Set(accountIds(previousAudience));
     const requested = accountIds(audience);
-    const resolutions = await Promise.all([false, true].map(hasExistingGrant => resolveShareAccountSubjectsInTx(tx, {
-        actorAccountId, resourceOwnerAccountId: actorAccountId, hasExistingGrant,
-        subjectAccountIds: requested.filter(accountId => retained.has(accountId) === hasExistingGrant),
-    })));
+    const resolutions = [];
+    for (const hasExistingGrant of [false, true] as const) {
+        resolutions.push(await resolveShareAccountSubjectsInTx(tx, {
+            actorAccountId, resourceOwnerAccountId: actorAccountId, hasExistingGrant,
+            subjectAccountIds: requested.filter(accountId => retained.has(accountId) === hasExistingGrant),
+        }));
+    }
     if (!resolutions.flat().every(resolution => resolution.ok)) return false;
     const groups: Extract<ProjectSourceGrantV1['principal'], { kind: 'group' }>[] = [];
     for (const { principal } of audience) {
@@ -587,10 +590,8 @@ async function applyAttachmentInTx(tx: Tx, actorAccountId: string, serverId: str
             if (existing?.purpose === 'setup' && isDeepStrictEqual(existing.contentRevision, intent.attachment.contentRevision)) {
                 return { ok: true as const, attachments };
             }
-            const [publisher, publishedAt] = await Promise.all([
-                tx.account.findUnique({ where: { id: actorAccountId }, select: { name: true, username: true } }),
-                readTransactionDatabaseTime(tx),
-            ]);
+            const publisher = await tx.account.findUnique({ where: { id: actorAccountId }, select: { name: true, username: true } });
+            const publishedAt = await readTransactionDatabaseTime(tx);
             const publication = { ...intent.attachment, publishedAt: publishedAt.getTime(),
                 publishedBy: { accountId: actorAccountId, displayName: publisher ? resolveAccountDisplayLabelV1(publisher) : null } };
             return { ok: true as const, attachments: [...attachments.filter(item => item.purpose !== 'setup'), publication] };

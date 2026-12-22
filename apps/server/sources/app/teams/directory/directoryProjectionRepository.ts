@@ -1101,24 +1101,22 @@ async function readWorkosNativeTargetsInTx(
     if (replacementGroupIds.length > 0) {
         const existingContributionsByGroup = new Map<string, Set<string>>();
         for (const ids of portableQueryChunks({ values: replacementGroupIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-            const [changedPeople, bindings] = await Promise.all([
-                tx.teamDirectoryGroupMember.findMany({
-                    where: {
-                        directorySourceId,
-                        externalGroupId: { in: [...ids] },
-                        lastSeenReconcileRunId: params.reconcileRunId,
-                        identity: { lastSeenReconcileRunId: params.reconcileRunId, boundAccountId: { not: null } },
-                    },
-                    select: { externalUserId: true },
-                }),
-                tx.teamExternalGroupBinding.findMany({
-                    where: { directorySourceId, externalGroupId: { in: [...ids] } },
-                    select: {
-                        externalGroupId: true,
-                        contributions: { select: { membership: { select: { teamMembership: { select: { accountId: true } } } } } },
-                    },
-                }),
-            ]);
+            const changedPeople = await tx.teamDirectoryGroupMember.findMany({
+                where: {
+                    directorySourceId,
+                    externalGroupId: { in: [...ids] },
+                    lastSeenReconcileRunId: params.reconcileRunId,
+                    identity: { lastSeenReconcileRunId: params.reconcileRunId, boundAccountId: { not: null } },
+                },
+                select: { externalUserId: true },
+            });
+            const bindings = await tx.teamExternalGroupBinding.findMany({
+                where: { directorySourceId, externalGroupId: { in: [...ids] } },
+                select: {
+                    externalGroupId: true,
+                    contributions: { select: { membership: { select: { teamMembership: { select: { accountId: true } } } } } },
+                },
+            });
             for (const person of changedPeople) userIds.add(person.externalUserId);
             for (const binding of bindings) {
                 existingContributionsByGroup.set(
@@ -1177,22 +1175,20 @@ async function readWorkosNativeTargetsInTx(
     const lifetimeAccountIds = new Set([...userIds].flatMap(userId => accountByUser.get(userId) ?? []));
     for (const accountId of lifetimeAccountIds) accountIds.add(accountId);
     for (const ids of portableQueryChunks({ values: [...lifetimeAccountIds], bindingsPerValue: 1, fixedBindings: 3 })) {
-        const [projected, native] = await Promise.all([
-            tx.teamDirectoryGroupMember.findMany({
-                where: { directorySourceId, identity: { boundAccountId: { in: [...ids] } } },
-                select: { externalGroupId: true, identity: { select: { boundAccountId: true } } },
-            }),
-            tx.teamGroupMembershipExternalContribution.findMany({
-                where: {
-                    binding: { directorySourceId },
-                    membership: { teamMembership: { teamId, accountId: { in: [...ids] } } },
-                },
-                select: {
-                    binding: { select: { externalGroupId: true } },
-                    membership: { select: { teamMembership: { select: { accountId: true } } } },
-                },
-            }),
-        ]);
+        const projected = await tx.teamDirectoryGroupMember.findMany({
+            where: { directorySourceId, identity: { boundAccountId: { in: [...ids] } } },
+            select: { externalGroupId: true, identity: { select: { boundAccountId: true } } },
+        });
+        const native = await tx.teamGroupMembershipExternalContribution.findMany({
+            where: {
+                binding: { directorySourceId },
+                membership: { teamMembership: { teamId, accountId: { in: [...ids] } } },
+            },
+            select: {
+                binding: { select: { externalGroupId: true } },
+                membership: { select: { teamMembership: { select: { accountId: true } } } },
+            },
+        });
         for (const member of projected) {
             if (member.identity.boundAccountId) includeEdge(member.externalGroupId, member.identity.boundAccountId);
         }
@@ -1258,19 +1254,38 @@ async function applyNativeDirectoryFactsInTx(
     const userBatches = event
         ? portableQueryChunks({ values: [...event.userIds], bindingsPerValue: 1, fixedBindings: 2 })
         : [null];
-    const identities = (await Promise.all(userBatches.map(userIds => tx.teamProvisionedIdentity.findMany({
-        where: {
-            directorySourceId: sourceId,
-            boundAccountId: scope && !event ? { in: [...scope.accountIds] } : { not: null },
-            ...(userIds === null ? {} : { externalUserId: { in: [...userIds] } }),
-        },
-        select: { externalUserId: true, boundAccountId: true, state: true, teamMembershipId: true },
-    })))).flat();
+    const identities: Array<{
+        externalUserId: string;
+        boundAccountId: string | null;
+        state: string;
+        teamMembershipId: string | null;
+    }> = [];
+    for (const userIds of userBatches) {
+        const batch = await tx.teamProvisionedIdentity.findMany({
+            where: {
+                directorySourceId: sourceId,
+                boundAccountId: scope && !event ? { in: [...scope.accountIds] } : { not: null },
+                ...(userIds === null ? {} : { externalUserId: { in: [...userIds] } }),
+            },
+            select: { externalUserId: true, boundAccountId: true, state: true, teamMembershipId: true },
+        });
+        identities.push(...batch);
+    }
     const groupBatches = event
         ? portableQueryChunks({ values: [...event.groups.keys()], bindingsPerValue: 1, fixedBindings: 1 })
         : [null];
     const bindingSelect = { id: true, teamGroupId: true, externalGroupId: true, bindingMode: true } as const;
-    const bindings = (await Promise.all(groupBatches.map(async groupIds => {
+    const bindings: Array<{
+        id: string;
+        teamGroupId: string;
+        externalGroupId: string;
+        bindingMode: string;
+        group: {
+            archivedAt: Date | null;
+            memberships: Array<{ teamMembership: { accountId: string } }> | null;
+        };
+    }> = [];
+    for (const groupIds of groupBatches) {
         const where = {
             directorySourceId: sourceId,
             ...(groupIds === null ? {} : { externalGroupId: { in: [...groupIds] } }),
@@ -1283,24 +1298,28 @@ async function applyNativeDirectoryFactsInTx(
                     group: { select: { archivedAt: true } },
                 },
             });
-            return selected.map(binding => ({
-                ...binding,
-                group: { archivedAt: binding.group.archivedAt, memberships: null },
-            }));
-        }
-        return tx.teamExternalGroupBinding.findMany({
-            where,
-            select: {
-                ...bindingSelect,
-                group: {
-                    select: {
-                        archivedAt: true,
-                        memberships: { select: { teamMembership: { select: { accountId: true } } } },
+            for (const binding of selected) {
+                bindings.push({
+                    ...binding,
+                    group: { archivedAt: binding.group.archivedAt, memberships: null },
+                });
+            }
+        } else {
+            const selected = await tx.teamExternalGroupBinding.findMany({
+                where,
+                select: {
+                    ...bindingSelect,
+                    group: {
+                        select: {
+                            archivedAt: true,
+                            memberships: { select: { teamMembership: { select: { accountId: true } } } },
+                        },
                     },
                 },
-            },
-        });
-    }))).flat();
+            });
+            bindings.push(...selected);
+        }
+    }
     if (identities.length === 0 && bindings.length === 0) {
         return { published: false, pendingSeatRequestId: null };
     }
@@ -1377,12 +1396,28 @@ async function applyNativeDirectoryFactsInTx(
     ): Promise<Map<string, Readonly<{ desiredAccountIds: Set<string>; existingAccountIds: Set<string> }>>> => {
         const result = new Map<string, Readonly<{ desiredAccountIds: Set<string>; existingAccountIds: Set<string> }>>();
         if (targetBindings.length === 0) return result;
-        if (!scope) {
-            for (const binding of targetBindings) {
-                result.set(binding.id, { desiredAccountIds: new Set<string>(), existingAccountIds: new Set<string>() });
+        for (const binding of targetBindings) {
+            result.set(binding.id, { desiredAccountIds: new Set<string>(), existingAccountIds: new Set<string>() });
+        }
+        const unscopedBindings: (typeof bindings)[number][] = [];
+        const scopedBindings: Array<Readonly<{ binding: (typeof bindings)[number]; accounts: ReadonlySet<string> }>> = [];
+        const scopeAccountSet = scope && !event ? new Set(scope.accountIds) : null;
+        for (const binding of targetBindings) {
+            const selectedAccounts = !scope
+                ? null
+                : event
+                    ? event.groups.get(binding.externalGroupId) ?? null
+                    : scopeAccountSet;
+            if (!selectedAccounts) {
+                unscopedBindings.push(binding);
+            } else if (selectedAccounts.size > 0) {
+                scopedBindings.push({ binding, accounts: selectedAccounts });
             }
+        }
+
+        if (unscopedBindings.length > 0) {
             const byExternalGroupId = new Map<string, string[]>();
-            for (const binding of targetBindings) {
+            for (const binding of unscopedBindings) {
                 const list = byExternalGroupId.get(binding.externalGroupId) ?? [];
                 list.push(binding.id);
                 byExternalGroupId.set(binding.externalGroupId, list);
@@ -1404,7 +1439,7 @@ async function applyNativeDirectoryFactsInTx(
                     }
                 }
             }
-            const bindingIds = targetBindings.map(binding => binding.id);
+            const bindingIds = unscopedBindings.map(binding => binding.id);
             for (const bindingChunk of portableQueryChunks({ values: bindingIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 const currentContributions = await tx.teamGroupMembershipExternalContribution.findMany({
                     where: { externalGroupBindingId: { in: [...bindingChunk] } },
@@ -1417,43 +1452,76 @@ async function applyNativeDirectoryFactsInTx(
                     result.get(row.externalGroupBindingId)?.existingAccountIds.add(row.membership.teamMembership.accountId);
                 }
             }
-            return result;
         }
-        for (const binding of targetBindings) {
-            const selectedAccounts = event ? event.groups.get(binding.externalGroupId) : scope?.accountIds;
-            const accountBatches = selectedAccounts
-                ? portableQueryChunks({ values: [...selectedAccounts], bindingsPerValue: 1, fixedBindings: 4 })
-                : [null];
-            const desiredAccountIds = new Set<string>();
-            const existingAccountIds = new Set<string>();
-            for (const accounts of accountBatches) {
-                const accountWhere = accounts === null ? undefined : { in: [...accounts] };
-                const [projectedMembers, currentContributions] = await Promise.all([
-                    tx.teamDirectoryGroupMember.findMany({
+
+        if (scopedBindings.length > 0) {
+            const allowedByBindingId = new Map<string, ReadonlySet<string>>();
+            const byExternalGroupId = new Map<string, string[]>();
+            const unionAccounts = new Set<string>();
+            for (const { binding, accounts } of scopedBindings) {
+                allowedByBindingId.set(binding.id, accounts);
+                const list = byExternalGroupId.get(binding.externalGroupId) ?? [];
+                list.push(binding.id);
+                byExternalGroupId.set(binding.externalGroupId, list);
+                for (const accountId of accounts) unionAccounts.add(accountId);
+            }
+            const scopedExtGroupIds = [...byExternalGroupId.keys()];
+            const scopedAccountIds = [...unionAccounts];
+            // Reserve half the portable bind budget for the outer IN clause so the inner
+            // account IN clause always fits cleanly within the portable SQL bind ceiling.
+            for (const groupChunk of portableQueryChunks({ values: scopedExtGroupIds, bindingsPerValue: 2, fixedBindings: 4 })) {
+                for (const accountChunk of portableQueryChunks({
+                    values: scopedAccountIds,
+                    bindingsPerValue: 1,
+                    fixedBindings: 4 + groupChunk.length,
+                })) {
+                    const projectedMembers = await tx.teamDirectoryGroupMember.findMany({
                         where: {
                             directorySourceId: sourceId,
-                            externalGroupId: binding.externalGroupId,
+                            externalGroupId: { in: [...groupChunk] },
                             identity: {
                                 ...directoryGroupContributorIdentityWhere(),
-                                ...(accountWhere ? { boundAccountId: accountWhere } : {}),
+                                boundAccountId: { in: [...accountChunk] },
                             },
                         },
-                        select: { identity: { select: { boundAccountId: true } } },
-                    }),
-                    tx.teamGroupMembershipExternalContribution.findMany({
-                        where: {
-                            externalGroupBindingId: binding.id,
-                            ...(accountWhere ? { membership: { teamMembership: { accountId: accountWhere } } } : {}),
-                        },
-                        select: { membership: { select: { teamMembership: { select: { accountId: true } } } } },
-                    }),
-                ]);
-                for (const { identity } of projectedMembers) {
-                    if (identity.boundAccountId) desiredAccountIds.add(identity.boundAccountId);
+                        select: { externalGroupId: true, identity: { select: { boundAccountId: true } } },
+                    });
+                    for (const row of projectedMembers) {
+                        const accountId = row.identity.boundAccountId;
+                        if (!accountId) continue;
+                        for (const bindingId of byExternalGroupId.get(row.externalGroupId) ?? []) {
+                            if (allowedByBindingId.get(bindingId)?.has(accountId)) {
+                                result.get(bindingId)!.desiredAccountIds.add(accountId);
+                            }
+                        }
+                    }
                 }
-                for (const { membership } of currentContributions) existingAccountIds.add(membership.teamMembership.accountId);
             }
-            result.set(binding.id, { desiredAccountIds, existingAccountIds });
+            const scopedBindingIds = scopedBindings.map(({ binding }) => binding.id);
+            for (const bindingChunk of portableQueryChunks({ values: scopedBindingIds, bindingsPerValue: 2, fixedBindings: 2 })) {
+                for (const accountChunk of portableQueryChunks({
+                    values: scopedAccountIds,
+                    bindingsPerValue: 1,
+                    fixedBindings: 2 + bindingChunk.length,
+                })) {
+                    const currentContributions = await tx.teamGroupMembershipExternalContribution.findMany({
+                        where: {
+                            externalGroupBindingId: { in: [...bindingChunk] },
+                            membership: { teamMembership: { accountId: { in: [...accountChunk] } } },
+                        },
+                        select: {
+                            externalGroupBindingId: true,
+                            membership: { select: { teamMembership: { select: { accountId: true } } } },
+                        },
+                    });
+                    for (const row of currentContributions) {
+                        const accountId = row.membership.teamMembership.accountId;
+                        if (allowedByBindingId.get(row.externalGroupBindingId)?.has(accountId)) {
+                            result.get(row.externalGroupBindingId)?.existingAccountIds.add(accountId);
+                        }
+                    }
+                }
+            }
         }
         return result;
     };
