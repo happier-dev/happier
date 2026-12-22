@@ -132,6 +132,7 @@ function createHomeHubLayoutActionSpecs() {
   {
     id: 'home.hub.layout.get', returnsContent: 'none', approval: {result: 'required'}, title: 'Read Home customization',
     description: 'Read this Home and Account’s section order, visibility, configured widget and group items and available widgets.',
+    requesterAccountContentDemandForInput: () => 'own-account',
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'home_hub_layout_get', voiceClientToolName: 'readHomeLayout', rpcMethod: 'home.hub.layout.get' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },

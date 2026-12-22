@@ -951,6 +951,13 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       options: undefined,
       expectsContentAccess: false,
     },
+    {
+      caseName: 'saved Home customization on the requester’s own Machine',
+      actionId: 'home.hub.layout.get',
+      input: {},
+      options: undefined,
+      expectsContentAccess: true,
+    },
   ] as const)('projects requester Account content access for $caseName only when its owner consumes content', async ({
     actionId, input, options, expectsContentAccess,
   }) => {
