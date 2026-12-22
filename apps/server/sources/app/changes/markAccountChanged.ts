@@ -460,7 +460,7 @@ export async function acquireAccountChangePublicationLocksInTx(
     tx: Tx,
     recipientAccountIds: readonly string[],
     options?: Readonly<{ includeSingleAccount?: boolean; intent?: AccountAdmissionIntent;
-        sqliteWriterAlreadyHeld?: true; serializingAccountIds?: ReadonlySet<string> }>,
+        sqliteWriterAlreadyHeld?: true; serializingAccountIds?: ReadonlySet<string>; replayWhenBusy?: true }>,
 ): Promise<void> {
     const accountIds = [...new Set(recipientAccountIds)].sort();
     if (accountIds.length === 0) return;
@@ -472,7 +472,7 @@ export async function acquireAccountChangePublicationLocksInTx(
     recordPublicationAudience(state, accountIds);
     if (options?.sqliteWriterAlreadyHeld && getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return;
     await acquireAccountSessionOwnerMetadataFencesInTx(
-        tx, accountIds, options?.intent ?? 'content', undefined, options?.serializingAccountIds,
+        tx, accountIds, options?.intent ?? 'content', undefined, options?.serializingAccountIds, options?.replayWhenBusy,
     );
 }
 

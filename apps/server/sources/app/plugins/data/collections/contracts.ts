@@ -518,8 +518,8 @@ export function preparePluginCollectionWritableContractsTx(input: Readonly<{
     return prepareWritableContractsInTx(input);
 }
 
-/** Shares Account reads across distinct plugins in one SQLite write attempt. */
-export function createSqliteCollectionWriterContractPreparer(tx: Tx, accountId: string) {
+/** Shares Account reads across distinct plugins in one claim batch attempt. */
+export function createCollectionWriterContractPreparer(tx: Tx, accountId: string) {
     let accountPresent = false;
     let usage: PluginCollectionAccountActivationUsage | undefined;
     return (

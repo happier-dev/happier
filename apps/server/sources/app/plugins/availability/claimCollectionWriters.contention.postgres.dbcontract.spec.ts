@@ -240,79 +240,62 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         });
     });
 
-    it("keeps an unrelated Account write moving when one plugin aborts the startup batch", async () => {
+    it.each([false, true])("holds no connection while a startup batch waits for its busy Account (one refusal: %s)", async refused => {
         const { account, manifest, headers } = await fixture(false);
-        const unrelated = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
-        accountIds.push(unrelated.id);
         const claims = Array.from({ length: 16 }, (_, index) => ({ manifest: {
             ...manifest, id: `${manifest.id}-${String(index).padStart(2, "0")}`, contributes: {},
         } }));
-        await db.accountPluginIntent.create({ data: {
+        if (refused) await db.accountPluginIntent.create({ data: {
             accountId: account.id, pluginId: claims[0]!.manifest.id,
             desiredVersion: manifest.version, enabled: true, writableCollections: [],
         } });
-
         const observer = await createDbMaintenanceClient("postgres");
-        const locked = Promise.withResolvers<void>();
+        const locked = Promise.withResolvers<number>();
         const release = Promise.withResolvers<void>();
         const holder = observer.$transaction(async tx => {
+            const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
             await tx.$queryRaw`SELECT id FROM "Account" WHERE id = ${account.id} FOR NO KEY UPDATE`;
-            locked.resolve();
+            locked.resolve(pid);
             await release.promise;
         });
         void holder.catch(locked.reject);
+        // Genuine transaction boundary: observe when a claim attempt gives its connection back.
+        const transaction = db.$transaction;
+        const returned = Promise.withResolvers<"connection returned">();
         try {
-            await locked.promise;
+            const pid = await locked.promise;
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
-                const firstWaiter = Promise.withResolvers<void>();
-                const competingWaiter = Promise.withResolvers<void>();
-                let claimsWaitingForAccount = 0;
-                await observeTransactions(tx => new Proxy(tx, {
-                    get(target, key, receiver) {
-                        if (key !== "$queryRawUnsafe") return Reflect.get(target, key, receiver);
-                        return (query: string, ...args: unknown[]) => {
-                            if (/FROM "Account".*FOR NO KEY UPDATE/s.test(query)) {
-                                claimsWaitingForAccount++;
-                                if (claimsWaitingForAccount === 1) firstWaiter.resolve();
-                                else competingWaiter.resolve();
-                            }
-                            return target.$queryRawUnsafe(query, ...args);
-                        };
-                    },
-                }), async () => {
-                    const batch = app.inject({
-                        method: "POST",
-                        url: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
-                        headers, payload: { claims },
-                    }).then(response => response);
-                    const first = await Promise.race([
-                        firstWaiter.promise.then(() => "claim waiting"),
-                        batch.then(() => "batch settled"),
-                    ]);
-                    const write = inTx(tx => tx.account.update({
-                        where: { id: unrelated.id }, data: { seq: { increment: 1 } }, select: { seq: true },
-                    }));
-                    let winner: string;
-                    try {
-                        winner = await Promise.race([
-                            competingWaiter.promise.then(() => "competing claim"),
-                            write.then(() => "unrelated write committed"),
-                        ]);
-                    } finally {
-                        release.resolve();
-                        await holder;
-                    }
-                    const [response, updated] = await Promise.all([batch, write]);
-                    expect(first).toBe("claim waiting");
-                    expect(winner).toBe("unrelated write committed");
-                    expect(updated.seq).toBe(unrelated.seq + 1);
-                    expect(response.statusCode, response.body).toBe(200);
-                    expect(response.json()).toEqual({ results: claims.map(({ manifest }, index) => index === 0
-                        ? { pluginId: manifest.id, error: "plugin_intent_release_selected" }
-                        : { pluginId: manifest.id }) });
-                });
+                db.$transaction = new Proxy(transaction, { apply(target, _receiver, args: unknown[]) {
+                    const attempt = Promise.resolve(Reflect.apply(target, db, args));
+                    if (typeof args[0] === "function") void attempt.catch(() => returned.resolve("connection returned"));
+                    return attempt;
+                } });
+                const batch = app.inject({
+                    method: "POST", url: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+                    headers, payload: { claims },
+                }).then(response => response);
+                let outcome: string | undefined;
+                void Promise.race([returned.promise, batch.then(() => "batch settled")]).then(value => { outcome ??= value; });
+                while (outcome === undefined) {
+                    const [{ blocked }] = await db.$queryRaw<Array<{ blocked: boolean }>>`
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))) AS blocked
+                    `;
+                    if (blocked) outcome ??= "connection waiting for the Account";
+                }
+                release.resolve();
+                await holder;
+                const response = await batch;
+                expect(outcome).toBe("connection returned");
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual({ results: claims.map(({ manifest }, index) => refused && index === 0
+                    ? { pluginId: manifest.id, error: "plugin_intent_release_selected" }
+                    : { pluginId: manifest.id }) });
+                expect(await db.accountPluginIntent.count({ where: { accountId: account.id, desiredVersion: null } }))
+                    .toBe(refused ? 15 : 16);
             });
         } finally {
+            db.$transaction = transaction;
             release.resolve();
             await holder.catch(() => undefined);
             await observer.$disconnect();

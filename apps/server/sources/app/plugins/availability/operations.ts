@@ -48,7 +48,7 @@ import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '@
 import {
     PluginCollectionContractMaterializationError,
     PluginCollectionWriterReadinessError,
-    createSqliteCollectionWriterContractPreparer,
+    createCollectionWriterContractPreparer,
     materializePluginCollectionContractsTx,
     type MaterializedPluginCollectionContract,
     preparePluginCollectionWritableContractsTx,
@@ -309,6 +309,7 @@ type StoredIntentRow = Readonly<{
 }>;
 
 const AVAILABILITY_CHANGE_ACTION = "availability" as const;
+const CLAIM_BATCH_TRANSACTION_CLASS = "plugin-availability.collection-writers-claim-batch";
 
 function availabilityChangeHint(pluginId: string) {
     return {
@@ -598,11 +599,11 @@ const INTENT_METADATA_SELECT = {
 
 const INTENT_ROW_SELECT = { ...INTENT_METADATA_SELECT, releaseLessDeclaration: true } as const;
 
-type SqliteClaimBatch = Readonly<{
+type ClaimBatch = Readonly<{
     declarationWrites: PluginDeclarationWrite[];
     changedPluginIds: string[];
     fencedAccountIds: Set<string>;
-    prepareContracts: ReturnType<typeof createSqliteCollectionWriterContractPreparer>;
+    prepareContracts: ReturnType<typeof createCollectionWriterContractPreparer>;
     readAudience(pluginId: string): Promise<readonly string[]>;
     readCleanupCandidates(): Promise<{
         staged: ReadonlySet<string>;
@@ -610,7 +611,7 @@ type SqliteClaimBatch = Readonly<{
     }>;
 }>;
 
-function createSqliteClaimBatch(tx: Tx, accountId: string, pluginIds: readonly string[]): SqliteClaimBatch {
+function createClaimBatch(tx: Tx, accountId: string, pluginIds: readonly string[]): ClaimBatch {
     // All admitted claim IDs are distinct. A claim can promote or retire its
     // own stages and archives, but cannot create them for another claim.
     const readCleanupCandidates = async () => {
@@ -645,7 +646,7 @@ function createSqliteClaimBatch(tx: Tx, accountId: string, pluginIds: readonly s
         declarationWrites: [],
         changedPluginIds: [],
         fencedAccountIds: new Set(),
-        prepareContracts: createSqliteCollectionWriterContractPreparer(tx, accountId),
+        prepareContracts: createCollectionWriterContractPreparer(tx, accountId),
         async readAudience(pluginId) {
             return (await (audiences ??= readAudiences())).get(pluginId) ?? [];
         },
@@ -665,8 +666,7 @@ async function transitionIntentTx(input: Readonly<{
     accountId: string;
     pluginId: string;
     current: StoredIntentRow | null;
-    sqliteBatch?: SqliteClaimBatch;
-    declarationWrites?: PluginDeclarationWrite[];
+    batch?: ClaimBatch;
     materialized?: readonly MaterializedPluginCollectionContract[];
     next: Readonly<{
         desiredVersion: string | null;
@@ -678,11 +678,11 @@ async function transitionIntentTx(input: Readonly<{
         declarationChange?: PluginDeclarationChange;
     }>;
 }>): Promise<PluginAvailabilityIntentSetActionOutputV1> {
-    const { tx, accountId, pluginId, current, next, sqliteBatch, materialized } = input;
+    const { tx, accountId, pluginId, current, next, batch, materialized } = input;
     if (next.desiredVersion !== null && next.releaseLessDeclaration !== null) {
         throw new TypeError("A selected release cannot carry a release-less declaration");
     }
-    const cleanup = await sqliteBatch?.readCleanupCandidates();
+    const cleanup = await batch?.readCleanupCandidates();
     const promotion = await promotePluginCollectionCandidatePreparationInTx({
         tx,
         accountId,
@@ -694,8 +694,8 @@ async function transitionIntentTx(input: Readonly<{
         materialized,
     });
     const resolvedContracts = promotion?.contracts ?? materialized;
-    const prepared = sqliteBatch
-        ? await sqliteBatch.prepareContracts(pluginId, next.writableCollections, resolvedContracts, promotion?.promoted === true)
+    const prepared = batch
+        ? await batch.prepareContracts(pluginId, next.writableCollections, resolvedContracts, promotion?.promoted === true)
         : await preparePluginCollectionWritableContractsTx({
             tx, accountId, pluginId, contracts: next.writableCollections, materialized: resolvedContracts,
         });
@@ -712,8 +712,7 @@ async function transitionIntentTx(input: Readonly<{
     const persistDeclaration = async () => {
         if (!next.declarationChange && !clearsSplitDeclaration) return;
         const write = { pluginId, change: next.declarationChange, clear: clearsSplitDeclaration };
-        const declarationWrites = input.declarationWrites ?? sqliteBatch?.declarationWrites;
-        if (declarationWrites) declarationWrites.push(write);
+        if (batch) batch.declarationWrites.push(write);
         else await applyPluginDeclarationWritesTx(tx, accountId, [write]);
     };
     const data = {
@@ -739,7 +738,7 @@ async function transitionIntentTx(input: Readonly<{
                 tx, accountId, pluginId, selectedVersion: next.desiredVersion, priorSelectedVersion: null,
             });
         }
-        if (sqliteBatch) sqliteBatch.changedPluginIds.push(pluginId);
+        if (batch) batch.changedPluginIds.push(pluginId);
         else await markAvailabilityChangedTx(tx, accountId, pluginId);
         return { intent: intentFromRow(created) };
     }
@@ -762,7 +761,7 @@ async function transitionIntentTx(input: Readonly<{
             priorSelectedVersion: current.desiredVersion,
         });
     }
-    if (sqliteBatch) sqliteBatch.changedPluginIds.push(pluginId);
+    if (batch) batch.changedPluginIds.push(pluginId);
     else await markAvailabilityChangedTx(tx, accountId, pluginId);
     return { intent: intentFromRow({ ...current, ...data, projectScope, revision: current.revision + BigInt(1) }) };
 }
@@ -2316,25 +2315,16 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             let failedClaim: { claim: AdmittedCollectionWriterClaim; error: unknown } | undefined;
             if ((sqlite || postgresPublicationBatch) && claims.length > 1) {
                 try {
+                    if (postgresPublicationBatch) {
+                        return complete(await publishPostgresCollectionWriterClaims(params, claims, failure => {
+                            failedClaim = failure;
+                        }));
+                    }
                     const results = await inTx(async tx => {
                         failedClaim = undefined;
-                        if (postgresPublicationBatch) {
-                            return publishPostgresCollectionWriterClaimsTx(tx, params, claims, (claim, error) => {
-                                failedClaim = { claim, error };
-                            });
-                        }
-                        const currentRows = new Map<string, StoredIntentRow>();
-                        for (const chunk of portableQueryChunks({ values: claims, bindingsPerValue: 1, fixedBindings: 1 })) {
-                            const rows = await readIntentRows(tx, {
-                                accountId: params.accountId, pluginIds: chunk.map(claim => claim.pluginId),
-                                list: true, includeDisabled: true,
-                            });
-                            for (const row of rows) {
-                                if (row.pluginId) currentRows.set(row.pluginId, decodeClaimIntentRow(row));
-                            }
-                        }
+                        const currentRows = await readClaimIntentRows(tx, params.accountId, claims);
                         const results: ClaimBatchResult[] = [];
-                        const batch = createSqliteClaimBatch(tx, params.accountId, claims.map(claim => claim.pluginId));
+                        const batch = createClaimBatch(tx, params.accountId, claims.map(claim => claim.pluginId));
                         for (const claim of claims) {
                             // Fast synchronous statements still starve I/O when
                             // only Prisma's promise continuations run between them.
@@ -2351,16 +2341,12 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                                 throw error;
                             }
                         }
-                        await applyPluginDeclarationWritesTx(tx, params.accountId, batch.declarationWrites);
-                        await markPluginAvailabilityChanges(tx, params.accountId, batch.changedPluginIds.map(availabilityChangeHint));
+                        await publishClaimBatchTx(tx, params.accountId, batch);
                         // Let unrelated requests run between SQLite's synchronous
                         // declaration insert and the transaction's durable commit.
                         if (batch.declarationWrites.length > 0) await yieldToEventLoop();
                         return results;
-                    }, {
-                        transactionClass: "plugin-availability.collection-writers-claim-batch",
-                        ...(postgresPublicationBatch ? { isolationLevel: "ReadCommitted" as const } : {}),
-                    });
+                    }, { transactionClass: CLAIM_BATCH_TRANSACTION_CLASS });
                     return complete(results);
                 } catch (error) {
                     // Only a failure inside a claim is attributable. Let the
@@ -2408,47 +2394,117 @@ export function createPluginAvailabilityOperations(options: Readonly<{
 
     type PreparedCollectionWriterClaim = Readonly<{
         audience: readonly string[];
-        apply(declarationWrites?: PluginDeclarationWrite[]): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1>;
+        /** The incumbent this preparation read; publication admits only the same one. */
+        revision: bigint | undefined;
+        apply(tx: Tx, batch?: ClaimBatch): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1>;
     }>;
 
-    async function publishPostgresCollectionWriterClaimsTx(
+    async function readClaimIntentRows(
         tx: Tx,
+        accountId: string,
+        claims: readonly AdmittedCollectionWriterClaim[],
+    ): Promise<Map<string, StoredIntentRow>> {
+        const current = new Map<string, StoredIntentRow>();
+        for (const chunk of portableQueryChunks({ values: claims, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await readIntentRows(tx, {
+                accountId, pluginIds: chunk.map(claim => claim.pluginId), list: true, includeDisabled: true,
+            });
+            for (const row of rows) {
+                if (row.pluginId) current.set(row.pluginId, decodeClaimIntentRow(row));
+            }
+        }
+        return current;
+    }
+
+    async function publishClaimBatchTx(tx: Tx, accountId: string, batch: ClaimBatch): Promise<void> {
+        await applyPluginDeclarationWritesTx(tx, accountId, batch.declarationWrites);
+        await markPluginAvailabilityChanges(tx, accountId, batch.changedPluginIds.map(availabilityChangeHint));
+    }
+
+    /**
+     * Prepare every claim before opening the publication transaction: a busy
+     * event loop must not hold a pooled connection or the Account lock while
+     * claims are read, compared and serialized. Immutable contracts are global,
+     * so materializing them here also keeps other Accounts from waiting on this
+     * Account's lock. A busy Account or a changed incumbent replays through inTx,
+     * which holds no connection between attempts.
+     */
+    async function publishPostgresCollectionWriterClaims(
         params: CollectionWriterClaimAccount,
         claims: readonly AdmittedCollectionWriterClaim[],
-        onFailure: (claim: AdmittedCollectionWriterClaim, error: unknown) => void,
+        onFailure: (failure: { claim: AdmittedCollectionWriterClaim; error: unknown } | undefined) => void,
     ): Promise<ClaimBatchResult[]> {
+        const { accountId } = params;
         const settled = new Map<string, ClaimBatchResult>();
-        const changed: { claim: AdmittedCollectionWriterClaim; preparation: PreparedCollectionWriterClaim }[] = [];
-        let currentClaim: AdmittedCollectionWriterClaim | undefined;
-        try {
-            // Materialize immutable contracts in one order before taking any Account lock.
+        const changed = new Map<AdmittedCollectionWriterClaim, PreparedCollectionWriterClaim>();
+        let prepared = false;
+        const prepareClaims = async () => {
+            settled.clear();
+            changed.clear();
+            const current = await readClaimIntentRows(db, accountId, claims);
+            const batch = createClaimBatch(db, accountId, claims.map(claim => claim.pluginId));
+            // Concurrent batches materialize shared contracts in one order.
             for (const claim of [...claims].sort((a, b) => comparePluginIds(a.pluginId, b.pluginId))) {
-                currentClaim = claim;
                 await yieldToEventLoop();
-                const preparation = await prepareCollectionWriterClaimTx(tx, params, claim, { fromBatch: true });
-                if ("apply" in preparation) changed.push({ claim, preparation });
-                else settled.set(claim.pluginId, preparation instanceof PluginAvailabilityOperationError
-                    ? collectionWriterClaimFailure(claim.pluginId, preparation) : { pluginId: claim.pluginId });
-            }
-            currentClaim = undefined;
-            if (changed.length > 0) {
-                await acquireAccountChangePublicationLocksInTx(tx, changed.flatMap(({ preparation }) => preparation.audience), {
-                    includeSingleAccount: true, intent: "serializing",
-                });
-                const declarationWrites: PluginDeclarationWrite[] = [];
-                for (const { claim, preparation } of changed) {
-                    currentClaim = claim;
-                    await preparation.apply(declarationWrites);
-                    settled.set(claim.pluginId, { pluginId: claim.pluginId });
+                try {
+                    const preparation = await prepareCollectionWriterClaimTx(db, params, claim, {
+                        current: current.get(claim.pluginId) ?? null, batch,
+                    });
+                    if (preparation instanceof PluginAvailabilityOperationError) throw preparation;
+                    if ("apply" in preparation) changed.set(claim, preparation);
+                    else settled.set(claim.pluginId, { pluginId: claim.pluginId });
+                } catch (error) {
+                    // Nothing is published yet, so one plugin's refusal settles alone.
+                    if (!(intentTransitionError(error) instanceof PluginAvailabilityOperationError)) throw error;
+                    settled.set(claim.pluginId, collectionWriterClaimFailure(claim.pluginId, error));
                 }
-                currentClaim = undefined;
-                await applyPluginDeclarationWritesTx(tx, params.accountId, declarationWrites);
             }
-            return claims.map(({ pluginId }) => settled.get(pluginId)!);
-        } catch (error) {
-            if (currentClaim) onFailure(currentClaim, error);
-            throw error;
-        }
+            prepared = true;
+        };
+        const complete = () => claims.map(({ pluginId }) => settled.get(pluginId)!);
+        await prepareClaims();
+        if (changed.size === 0) return complete();
+        await inTx(async tx => {
+            const pluginIds = [...changed.keys()].map(claim => claim.pluginId);
+            const admitted = new Map<string, bigint>();
+            for (const values of portableQueryChunks({ values: pluginIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                const rows = await tx.accountPluginIntent.findMany({
+                    where: { accountId, pluginId: { in: [...values] } }, select: { pluginId: true, revision: true },
+                });
+                for (const row of rows) admitted.set(row.pluginId, row.revision);
+            }
+            const batch = createClaimBatch(tx, accountId, pluginIds);
+            for (const [claim, preparation] of changed) {
+                assertClaimedIntentUnchanged(admitted.get(claim.pluginId), preparation.revision);
+                try {
+                    await preparation.apply(tx, batch);
+                } catch (error) {
+                    onFailure({ claim, error });
+                    throw error;
+                }
+                settled.set(claim.pluginId, { pluginId: claim.pluginId });
+            }
+            await publishClaimBatchTx(tx, accountId, batch);
+        }, {
+            isolationLevel: "ReadCommitted", transactionClass: CLAIM_BATCH_TRANSACTION_CLASS,
+            prepare: async () => {
+                onFailure(undefined);
+                if (!prepared) await prepareClaims();
+                return async tx => {
+                    await acquireAccountChangePublicationLocksInTx(tx, [...changed.values()].flatMap(({ audience }) => audience), {
+                        includeSingleAccount: true, intent: "serializing", replayWhenBusy: true,
+                    });
+                    // A later replay means a prepared fact changed under this lock; waiting for the lock does not.
+                    prepared = false;
+                };
+            },
+        });
+        return complete();
+    }
+
+    /** The CAS that lets a claim be prepared before its Account lock; a loser replays through inTx. */
+    function assertClaimedIntentUnchanged(admitted: bigint | undefined, prepared: bigint | undefined): void {
+        if (admitted !== prepared) throw new TransactionReplayRequiredError("plugin-intent-changed");
     }
 
     function admitCollectionWriterClaim(
@@ -2514,7 +2570,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         tx: Tx,
         params: CollectionWriterClaimAccount,
         claim: AdmittedCollectionWriterClaim,
-        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
+        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: ClaimBatch } | { fromBatch: true }>,
     ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1 | PluginAvailabilityOperationError> {
         const preparation = await prepareCollectionWriterClaimTx(tx, params, claim, batchContext);
         // A returned digest miss is settled by the intent snapshot before any mutation.
@@ -2529,26 +2585,33 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         if (unfenced.length > 0) {
             await acquireAccountChangePublicationLocksInTx(tx, unfenced, {
                 includeSingleAccount: true, intent: claim.input.prepare ? "content" : "serializing",
+                ...(batchContext && !batch ? { replayWhenBusy: true as const } : {}),
             });
             for (const id of unfenced) batch?.fencedAccountIds.add(id);
         }
-        return preparation.apply();
+        if (!batch) {
+            const admitted = await tx.accountPluginIntent.findUnique({
+                where: { accountId_pluginId: { accountId: params.accountId, pluginId: claim.pluginId } },
+                select: { revision: true },
+            });
+            assertClaimedIntentUnchanged(admitted?.revision, preparation.revision);
+        }
+        return preparation.apply(tx, batch);
     }
 
     async function prepareCollectionWriterClaimTx(
         tx: Tx,
         params: CollectionWriterClaimAccount,
         { input, pluginId, ingested }: AdmittedCollectionWriterClaim,
-        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch } | { fromBatch: true }>,
+        batchContext?: Readonly<{ current: StoredIntentRow | null; batch: ClaimBatch } | { fromBatch: true }>,
     ): Promise<PreparedCollectionWriterClaim | PluginAvailabilityCollectionWritersClaimActionOutputV1 | PluginAvailabilityOperationError> {
-        const sqliteBatch = batchContext && "batch" in batchContext ? batchContext : undefined;
+        const batched = batchContext && "batch" in batchContext ? batchContext : undefined;
         const { prepare } = input;
         const carriesBody = "manifest" in input;
-        // A grouped SQLite writer already holds the snapshot for all
-        // distinct plugins. Otherwise read the exact body-free incumbent here.
+        // A batch has already read every distinct plugin's incumbent. Otherwise read the exact body-free incumbent here.
         let current: StoredIntentRow | null;
-        if (sqliteBatch) {
-            current = sqliteBatch.current;
+        if (batched) {
+            current = batched.current;
         } else {
             const [row] = await readIntentRows(tx, { accountId: params.accountId, pluginId, list: true, includeDisabled: true });
             current = row?.pluginId ? decodeClaimIntentRow(row) : null;
@@ -2682,25 +2745,13 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         // them before occupying this Account's publication fence, in
         // the same Contract→Account order as release publication.
         // Preparation only reads the incumbent. Actual intent/quota
-        // promotion retains self-serializing admission; failed admission
-        // still rolls materialization back atomically.
+        // promotion retains self-serializing admission. A refused single claim
+        // rolls materialization back; a batch keeps the immutable contracts.
         const collectionAudience = prepare ? []
-            : sqliteBatch ? await sqliteBatch.batch.readAudience(pluginId)
+            : batched ? await batched.batch.readAudience(pluginId)
                 : await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId });
         const audience = [params.accountId, ...collectionAudience];
-        const apply: PreparedCollectionWriterClaim["apply"] = async declarationWrites => {
-            if (!sqliteBatch) {
-                // Preserve the admission/CAS contract without fetching or
-                // decoding manifests while holding the Account lock. A changed
-                // incumbent replays through the existing transaction owner.
-                const admitted = await tx.accountPluginIntent.findUnique({
-                    where: { accountId_pluginId: { accountId: params.accountId, pluginId } },
-                    select: { revision: true },
-                });
-                if (admitted?.revision !== current?.revision) {
-                    throw new TransactionReplayRequiredError("plugin-intent-changed");
-                }
-            }
+        const apply: PreparedCollectionWriterClaim["apply"] = async (tx, batch) => {
             const { currentIntent, writableCollections, releaseLessDeclaration } = resolved;
             if (prepare && currentIntent) {
                 // Preparation reads the incumbent and materializes the target,
@@ -2762,8 +2813,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 accountId: params.accountId,
                 pluginId,
                 current,
-                ...(sqliteBatch ? { sqliteBatch: sqliteBatch.batch } : {}),
-                declarationWrites,
+                ...(batch ? { batch } : {}),
                 materialized,
                 next: {
                     desiredVersion: null,
@@ -2775,7 +2825,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 },
             });
         };
-        return { audience, apply };
+        return { audience, revision: current?.revision, apply };
     }
 
     async function publishUiArtifact(params: Readonly<{
