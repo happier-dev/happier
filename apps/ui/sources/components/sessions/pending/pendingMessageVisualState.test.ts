@@ -218,6 +218,19 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
+    it('can send a steering-policy row during background work once provider custody clears', () => {
+        const row = pendingMessage({ pendingRequestedAction: { v: 1, kind: 'steer_if_active' } });
+        const activity = {
+            hasEarlierRow: true,
+            foregroundState: 'ready',
+            deliveryTiming: 'after_runtime_idle',
+            runtimeActivity: 'active',
+        } as const;
+        expect(getPendingMessageVisualState(row, activity)).not.toHaveProperty('queuedReason');
+        expect(getPendingMessageVisualState(row, { ...activity, hasProviderDeliveryInFlight: true }))
+            .toMatchObject({ queuedReason: 'waiting_for_predecessor' });
+    });
+
     it('shows saving only for local outbound rows that are not yet accepted', () => {
         expect(getPendingMessageVisualState(pendingMessage({
             source: 'local_outbound',

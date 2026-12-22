@@ -104,7 +104,7 @@ describe('selectPendingProviderInvocation', () => {
         })).toEqual(expected);
     });
 
-    it('treats a later steer-if-active row as exact only while the foreground is steerable', () => {
+    it('admits steering past an ordinary row waiting for background work, while preserving eligible FIFO order', () => {
         const rows = [row('fifo', 'enqueue', 1), row('selected', 'steer_if_active', 2)];
         expect(selectPendingProviderInvocation({
             rows,
@@ -112,6 +112,18 @@ describe('selectPendingProviderInvocation', () => {
             deliveryTiming: 'after_runtime_idle',
             readRuntimeActivity: () => 'active',
         })).toEqual({ localId: 'selected', providerAction: 'steer' });
+        expect(selectPendingProviderInvocation({
+            rows,
+            foregroundState: 'ready',
+            deliveryTiming: 'after_runtime_idle',
+            readRuntimeActivity: () => 'active',
+        })).toEqual({ localId: 'selected', providerAction: 'send' });
+        expect(selectPendingProviderInvocation({
+            rows,
+            foregroundState: 'ready',
+            deliveryTiming: 'after_runtime_idle',
+            readRuntimeActivity: () => 'idle',
+        })).toEqual({ localId: 'fifo', providerAction: 'send' });
         expect(selectPendingProviderInvocation({
             rows,
             foregroundState: 'ready',
@@ -148,7 +160,7 @@ describe('selectPendingProviderInvocation', () => {
         ['enqueue', 'active_steerable', 'after_foreground_ready', true, { deferredReason: 'waiting_for_foreground_turn' }],
         ['steer_if_active', 'active_steerable', 'after_runtime_idle', false, { localId: 'x', providerAction: 'steer' }],
         ['steer_if_active', 'ready', 'after_foreground_ready', false, { localId: 'x', providerAction: 'send' }],
-        ['steer_if_active', 'ready', 'after_runtime_idle', false, { deferredReason: 'waiting_for_runtime_activity' }],
+        ['steer_if_active', 'ready', 'after_runtime_idle', false, { localId: 'x', providerAction: 'send' }],
         ['steer_now', 'active_steerable', 'after_runtime_idle', false, { localId: 'x', providerAction: 'steer' }],
         ['steer_now', 'ready', 'after_runtime_idle', false, { localId: 'x', providerAction: 'send' }],
         ['steer_now', 'active_unsteerable', 'after_runtime_idle', false, { localId: 'x', providerAction: 'steer' }],

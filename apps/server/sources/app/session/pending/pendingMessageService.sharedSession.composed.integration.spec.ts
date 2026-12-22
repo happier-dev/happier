@@ -68,6 +68,8 @@ import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
 import { eventRouter } from "@/app/events/eventRouter";
 import { activityCache } from "@/app/presence/sessionCache";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { drainHomeCloudPendingInputs } from "@/app/session/cloud/drainHomeCloudPendingInputs";
+import { freshHomeCloudPendingClaim } from "./materializeNextPendingMessage";
 import { homeCloudPendingRequester } from './homeCloudPendingRequester';
 import { reconcileSessionPendingQueueStateInTx } from "./reconcileSessionPendingQueueState";
 import { inTx } from "@/storage/inTx";
@@ -726,6 +728,51 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     };
 
+    it("publishes a Home drain's blocked conflict without dispatching the conflicting input", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await createSession(owner.id);
+        const homeId = await getOrCreateServerIdentityId();
+        const publisher = { kind: "home", homeId, accountId: owner.id, sessionId: session.id, publisherGeneration: 4n } as const;
+        const activeAt = new Date(4_000);
+        await db.session.update({ where: { id: session.id }, data: {
+            encryptionMode: "plain", active: true, runtimeMachineTarget: {
+                kind: publisher.kind, homeId, accountId: owner.id, sessionId: session.id,
+            },
+            lastActiveAt: activeAt, publisherGeneration: publisher.publisherGeneration, publisherGenerationLastActiveAt: activeAt,
+        } });
+        const localId = "conflicting-home-input";
+        const pending = { t: "plain" as const, v: {
+            role: "user", content: { type: "text", text: "pending input" },
+        } };
+        const existing = { t: "plain" as const, v: {
+            role: "user", content: { type: "text", text: "committed transcript" },
+        } };
+        await expect(enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId, content: pending }))
+            .resolves.toMatchObject({ ok: true, didWrite: true });
+        await db.sessionMessage.create({ data: { sessionId: session.id, localId, seq: 1, messageRole: "user", content: existing } });
+
+        const events = vi.spyOn(eventRouter, "emitUpdate");
+        const dispatchTurn = vi.fn(async () => { throw new Error("Conflicting input reached the provider"); });
+        const reportPublicationFailure = vi.fn();
+        try {
+            await expect(drainHomeCloudPendingInputs({
+                publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default",
+                dispatchTurn, reportPublicationFailure,
+            })).resolves.toBeUndefined();
+            expect(dispatchTurn).not.toHaveBeenCalled();
+            expect(reportPublicationFailure).not.toHaveBeenCalled();
+            const pushes = events.mock.calls.map(([event]) => event).filter(event => event.payload.body.t === "pending-changed");
+            expect(pushes).toEqual([expect.objectContaining({ userId: owner.id, payload: expect.objectContaining({
+                body: expect.objectContaining({ t: "pending-changed", sessionId: session.id, pendingCount: 1, pendingBlockedCount: 1 }),
+            }) })]);
+            await expect(db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
+                .resolves.toMatchObject({ content: existing });
+        } finally {
+            events.mockRestore();
+        }
+    });
+
     it("keeps a Home Cloud editor's Pending input across Stop and gives it to the reopened publisher", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -785,6 +832,11 @@ describe("pendingMessageService (shared sessions)", () => {
             accountId: editor.id, sessionActionOrigin, authentication: { authority: 'account_automation' },
         });
         expect(JSON.stringify(claimed)).not.toContain(sessionActionOrigin.requestId);
+        expect(claimed[freshHomeCloudPendingClaim]).toBe(true);
+        const rejoined = await claim(4n);
+        expect(rejoined).toMatchObject({ ok: true, didMaterialize: true, message: { localId, content } });
+        expect(rejoined[homeCloudPendingRequester]).toEqual(claimed[homeCloudPendingRequester]);
+        expect(rejoined[freshHomeCloudPendingClaim]).toBeUndefined();
         const settle = (publisherGeneration: bigint) => {
             const publisherAuthority = { ...placement, publisherGeneration };
             return settlePendingInputAdmission({
@@ -1253,21 +1305,34 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
-    it("refuses main materialization rejoin against an existing run-sidechain user anchor", async () => {
+    it("blocks a main claim rejoin against an existing run-sidechain user anchor", async () => {
         const owner = await createAccount("main-sidechain-rejoin-owner");
         const session = await createSession(owner.id);
         const localId = "main-sidechain-rejoin";
         await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId, ciphertext: "same-cipher", messageRole: "user" });
+        const claim = { actorUserId: owner.id, sessionId: session.id };
+        await expect(materializeNextPendingMessage(claim)).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: true,
+            message: { localId },
+        });
         await createCommittedTranscriptMessage({ sessionId: session.id, localId, seq: 1, ciphertext: "same-cipher", messageRole: "user" });
         await db.sessionMessage.update({
             where: { sessionId_localId: { sessionId: session.id, localId } },
             data: { sidechainId: "run-sidechain" },
         });
 
-        expect(await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({
-            ok: false,
-            error: "transcript-conflict",
+        await expect(materializeNextPendingMessage(claim)).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: false,
+            pendingStateChanged: true,
+            localId,
+            pendingCount: 1,
+            pendingBlockedCount: 1,
         });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId } },
+        })).resolves.toMatchObject({ deliveryState: "blocked", deliveryBlockedReason: "unknown" });
         expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } })).toMatchObject({ sidechainId: "run-sidechain" });
     });
 
@@ -1560,7 +1625,7 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
-    it("keeps a same-sidechain target with divergent transcript content queued as a transcript conflict", async () => {
+    it.each(["fresh", "rejoined"] as const)("blocks a %s target claim with divergent same-sidechain transcript content", async (claim) => {
         const owner = await createAccount("target-content-conflict-owner");
         const session = await createSession(owner.id);
         const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
@@ -1578,6 +1643,20 @@ describe("pendingMessageService (shared sessions)", () => {
             targetExecutionRunId: "run-a",
             targetMachineId: publisherAuthority.machineId,
         })).toMatchObject({ ok: true });
+        const targetClaim = {
+            actorUserId: owner.id,
+            sessionId: session.id,
+            targetExecutionRunId: "run-a",
+            expectedSidechainId: "sidechain-a",
+            publisherAuthority,
+        } as const;
+        if (claim === "rejoined") {
+            await expect(materializeNextPendingMessage(targetClaim)).resolves.toMatchObject({
+                ok: true,
+                didMaterialize: true,
+                message: { localId, providerAction: "send" },
+            });
+        }
         await createCommittedTranscriptMessage({
             sessionId: session.id,
             localId,
@@ -1591,25 +1670,34 @@ describe("pendingMessageService (shared sessions)", () => {
         });
         const before = await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingVersion: true } });
 
-        const result = await materializeNextPendingMessage({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            targetExecutionRunId: "run-a",
-            expectedSidechainId: "sidechain-a",
-            publisherAuthority,
+        const pendingVersion = before.pendingVersion + 1;
+        await expect(materializeNextPendingMessage(targetClaim)).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: false,
+            pendingStateChanged: true,
+            localId,
+            pendingCount: 1,
+            pendingBlockedCount: 1,
+            pendingVersion,
+            sessionPendingStateForPublication: { pendingCount: 0, pendingBlockedCount: 0, pendingVersion },
         });
-
-        expect(result).toMatchObject({ ok: false, error: "transcript-conflict" });
-        await expect(db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingVersion: true } }))
-            .resolves.toEqual(before);
+        const repeatedClaim = await materializeNextPendingMessage(targetClaim);
+        expect(repeatedClaim).toMatchObject({
+            ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 1, pendingVersion,
+        });
+        expect(repeatedClaim).not.toHaveProperty("pendingStateChanged", true);
+        await expect(db.sessionMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId } },
+            select: { sidechainId: true, content: true },
+        })).resolves.toEqual({ sidechainId: "sidechain-a", content: { t: "encrypted", c: "cipher-stale-transcript" } });
         await expect(db.sessionPendingMessage.findUniqueOrThrow({
             where: { sessionId_localId: { sessionId: session.id, localId } },
             select: { status: true, deliveryState: true, deliveryBlockedReason: true, providerAction: true, content: true },
         })).resolves.toEqual({
             status: "queued",
-            deliveryState: null,
-            deliveryBlockedReason: null,
-            providerAction: null,
+            deliveryState: "blocked",
+            deliveryBlockedReason: "unknown",
+            providerAction: claim === "rejoined" ? "send" : null,
             content: { t: "encrypted", c: "cipher-pending-authoritative" },
         });
     });
@@ -6704,10 +6792,11 @@ describe("pendingMessageService (shared sessions)", () => {
     });
 
     it.each([
-        ["ready", "send"],
-        ["active_steerable", "steer"],
-        ["active_unsteerable", "steer"],
-    ] as const)("claims an exact later steer-now row with %s foreground while leaving its ordinary FIFO neighbor queued", async (foregroundState, providerAction) => {
+        ["steer_now", "ready", "send"],
+        ["steer_now", "active_steerable", "steer"],
+        ["steer_now", "active_unsteerable", "steer"],
+        ["steer_if_active", "ready", "send"],
+    ] as const)("claims a later %s row with %s foreground while leaving its ordinary FIFO neighbor queued", async (kind, foregroundState, providerAction) => {
         const owner = await createAccount("owner");
         const session = await createSession(owner.id);
         const earlierLocalId = `exact-earlier-${randomUUID()}`;
@@ -6727,7 +6816,7 @@ describe("pendingMessageService (shared sessions)", () => {
             localId: exactLocalId,
             ciphertext: "cipher-exact-target",
             messageRole: "user",
-            requestedAction: { v: 1, kind: "steer_now" },
+            requestedAction: { v: 1, kind },
         });
         await db.session.updateMany({
             where: { id: session.id },
@@ -6752,7 +6841,7 @@ describe("pendingMessageService (shared sessions)", () => {
             didWriteMessage: false,
             message: {
                 localId: exactLocalId,
-                requestedAction: { v: 1, kind: "steer_now" },
+                requestedAction: { v: 1, kind },
                 providerAction,
             },
         });
@@ -7072,7 +7161,7 @@ describe("pendingMessageService (shared sessions)", () => {
         ]);
     });
 
-    it("leaves provider materialization pending when it collides with divergent transcript content", async () => {
+    it("blocks a main queue claim with divergent transcript content", async () => {
         const owner = await createAccount("owner");
         const session = await createSession(owner.id);
         const localId = `provider-materialize-conflict-${randomUUID()}`;
@@ -7092,14 +7181,20 @@ describe("pendingMessageService (shared sessions)", () => {
             ciphertext: "cipher-provider-stale-transcript",
         });
 
-        const materialized = await materializeNextPendingMessage({
+        const before = await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingVersion: true } });
+        await expect(materializeNextPendingMessage({
             actorUserId: owner.id,
             sessionId: session.id,
             deliveryState: "provider",
-        } as Parameters<typeof materializeNextPendingMessage>[0] & { deliveryState: "provider" });
-        expect(materialized.ok).toBe(false);
-        if (materialized.ok) throw new Error("expected materialization conflict");
-        expect(materialized.error).toBe("transcript-conflict");
+        })).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: false,
+            pendingStateChanged: true,
+            localId,
+            pendingCount: 1,
+            pendingBlockedCount: 1,
+            pendingVersion: before.pendingVersion + 1,
+        });
 
         await expect(db.sessionMessage.findUniqueOrThrow({
             where: { sessionId_localId: { sessionId: session.id, localId } },
@@ -7110,8 +7205,8 @@ describe("pendingMessageService (shared sessions)", () => {
             select: { status: true, deliveryState: true, deliveryBlockedReason: true, content: true },
         })).resolves.toEqual({
             status: "queued",
-            deliveryState: null,
-            deliveryBlockedReason: null,
+            deliveryState: "blocked",
+            deliveryBlockedReason: "unknown",
             content: { t: "encrypted", c: "cipher-provider-pending-authoritative" },
         });
     });

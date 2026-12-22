@@ -2,6 +2,7 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -62,7 +63,7 @@ export type PendingMessageQueuedStateOptions = Readonly<{
     hasBlockedEarlierRow?: boolean;
     hasProviderDeliveryInFlight?: boolean;
     runtimeReachable?: boolean;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
     deliveryTiming?: 'after_foreground_ready' | 'after_runtime_idle';
     runtimeActivity?: 'idle' | 'active' | 'unknown';
 }>;
@@ -562,11 +563,9 @@ function derivePendingMessageQueuedReason(
     if (!context.runtimeReachable) return 'waiting_for_runtime';
 
     const action = message.pendingRequestedAction?.kind ?? 'enqueue';
-    const isUrgent = action === 'send_now'
-        || action === 'steer_now'
-        || (action === 'steer_if_active' && context.foregroundState === 'active_steerable');
     if (context.hasProviderDeliveryInFlight) return 'waiting_for_predecessor';
-    if (isUrgent) return undefined;
+    const waitsForBackground = context.deliveryTiming === 'after_runtime_idle' && context.runtimeActivity === 'active';
+    if (resolvePendingPriorityInvocation(action, context.foregroundState, waitsForBackground)) return undefined;
     if (context.hasBlockedEarlierRow) return 'waiting_for_blocked_predecessor';
     if (context.hasEarlierRow) return 'waiting_for_predecessor';
     if (context.foregroundState !== 'ready') {

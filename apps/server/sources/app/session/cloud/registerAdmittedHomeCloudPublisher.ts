@@ -6,6 +6,7 @@ import type { HomeSessionRuntimePlacement } from '@/app/session/messages/session
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 
+import { dispatchAdmittedHomeCloudPendingTurn } from './dispatchAdmittedHomeCloudPendingTurn';
 import { drainHomeCloudPendingInputs } from './drainHomeCloudPendingInputs';
 import type { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher';
@@ -74,7 +75,11 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                     while (pendingWake && !signal.aborted) {
                         pendingWake = false;
                         await drainHomeCloudPendingInputs({
-                            publisher, opened, signal, wakePendingMaterialization: wakePending,
+                            publisher, signal,
+                            dispatchTurn: turn => dispatchAdmittedHomeCloudPendingTurn({
+                                ...turn, publisher, opened, signal, wakePendingMaterialization: wakePending,
+                                reportPublicationFailure: reportCleanupFailure,
+                            }),
                             readPermissionCeiling: () => opened.permissionCeiling,
                             reportPublicationFailure: reportCleanupFailure,
                         }).catch(error => {

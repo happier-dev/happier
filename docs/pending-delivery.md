@@ -75,6 +75,9 @@ same Pending path, so they show as the same choice, and no stored pair changes h
 a message is sent. An explicit per-message **Steer now** keeps its `steer_now`
 action when the Session is inactive or offline. A `steer_if_active` row that cannot
 steer the active turn shows the `steer_unavailable_waiting_for_turn` wait reason.
+When an ordinary Session is ready for a foreground turn and tracked background
+work is still active, a `steer_if_active` message can start the foreground turn
+ahead of automatic inputs waiting for the background work to finish.
 Automatic resume lives in its own **Inactive sessions** group.
 
 Composer shortcuts in development source use the platform modifier: Command on
@@ -238,6 +241,13 @@ the existing native steer pipeline. The hint does not retire a Pending row.
 Inherited or unknown claims, retained context and exact Run input use their
 existing recovery. Older servers can ignore the optional field and rejoin the
 held row; the publisher keeps its existing settlement without invoking it again.
+
+The claim transaction blocks an input when the same local ID already identifies
+different transcript content or a different transcript target. It keeps both
+the committed transcript and the blocked Pending input, and publishes the
+updated queue state. A reopened Home Cloud publisher retains the original
+requester when it rejoins a claim. Only a fresh Home claim allows a vendor
+dispatch.
 
 ## First-input admission and storage failures (development)
 

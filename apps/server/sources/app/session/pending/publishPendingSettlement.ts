@@ -5,6 +5,7 @@ import { publishSessionReadyProjectionUpdate } from '@/app/session/ready/publish
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 
 import type { BlockPendingDeliveryResult, EnqueuePendingMessageResult, ResolveAcceptedPendingDeliveryResult, SettlePendingInputAdmissionResult } from './pendingMessageService';
+import type { MaterializeNextPendingMessageResult } from './materializeNextPendingMessage';
 import { emitPendingChanged } from './publishPendingMutation';
 
 export async function emitPublicationSafePendingChanged(params: Readonly<{
@@ -12,6 +13,30 @@ export async function emitPublicationSafePendingChanged(params: Readonly<{
     recipientCursors: readonly Readonly<{ accountId: string; cursor: number }>[];
 }>): Promise<void> {
     await emitPendingChanged({ ...params.data, recipientCursors: [...params.recipientCursors] });
+}
+
+export async function publishPendingMaterializationState(params: Readonly<{
+    actorUserId: string;
+    sessionId: string;
+    result: Extract<MaterializeNextPendingMessageResult, { ok: true }>;
+}>): Promise<void> {
+    const { actorUserId, sessionId, result } = params;
+    const state = result.sessionPendingStateForPublication ?? result;
+    await emitPublicationSafePendingChanged({
+        data: {
+            sessionId,
+            pendingCount: state.pendingCount,
+            pendingBlockedCount: state.pendingBlockedCount,
+            pendingVersion: state.pendingVersion,
+            changedByAccountId: actorUserId,
+            ...(result.didMaterialize ? { meaningfulActivityAt: result.meaningfulActivityAt } : {}),
+        },
+        recipientCursors: result.recipientCursorsPending ?? [],
+    });
+    scheduleTrackedSessionBadgeRefresh({
+        badgeAttentionChanged: result.badgeAttentionChanged ?? false,
+        sessionId,
+    });
 }
 
 export async function publishAcceptedPendingSettlement(params: Readonly<{

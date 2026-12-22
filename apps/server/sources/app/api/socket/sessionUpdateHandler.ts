@@ -1,3 +1,4 @@
+import { isPendingForegroundState, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readPrismaDriverErrorCause } from "@/storage/prismaErrors";
@@ -66,7 +67,6 @@ import {
     blockPendingDelivery,
     mapPendingMaterializationError,
     materializeNextPendingMessageInTx,
-    readPendingCustodyDeliveryStatusesInTx,
     readSessionPendingState,
     resolveAcceptedPendingDelivery,
     settlePendingInputAdmission,
@@ -75,6 +75,7 @@ import {
     emitPublicationSafePendingChanged,
     publishAcceptedPendingSettlement,
     publishPendingInputAdmissionSettlement,
+    publishPendingMaterializationState,
 } from '@/app/session/pending/publishPendingSettlement';
 import { serializePendingMaterializedMessage } from "@/app/session/pending/serializePendingMaterializedMessage";
 import { emitPendingChanged } from "@/app/session/pending/publishPendingMutation";
@@ -212,12 +213,10 @@ function resolvePendingMaterializeDeliveryTiming(data: unknown): "after_foregrou
     return deliveryTiming === "after_runtime_idle" || deliveryTiming === "after_foreground_ready" ? deliveryTiming : undefined;
 }
 
-function resolvePendingMaterializeForegroundState(data: unknown): "ready" | "active_steerable" | "active_unsteerable" | undefined {
+function resolvePendingMaterializeForegroundState(data: unknown): PendingForegroundState | undefined {
     if (!data || typeof data !== "object") return undefined;
     const foregroundState = (data as { foregroundState?: unknown }).foregroundState;
-    return foregroundState === "ready" || foregroundState === "active_steerable" || foregroundState === "active_unsteerable"
-        ? foregroundState
-        : undefined;
+    return isPendingForegroundState(foregroundState) ? foregroundState : undefined;
 }
 
 function toPendingSocketState(value: { pendingCount: number; pendingBlockedCount?: number; pendingVersion: number }) {
@@ -2405,8 +2404,6 @@ export function sessionUpdateHandler(
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
-                    const { custodyLocalIds } = claimCustody.data;
-                    const custodyReply: { statuses: Awaited<ReturnType<typeof readPendingCustodyDeliveryStatusesInTx>> | null } = { statuses: null };
                     const materialize = (
                         publisherAuthority: import("@/app/presence/sessionPublisherPresence").CurrentSessionPublisherAuthority,
                         tx: import("@/storage/inTx").Tx,
@@ -2429,16 +2426,8 @@ export function sessionUpdateHandler(
                         ? null
                         : await publisher.presence.runAsCurrentPublisherInTx({
                             socket,
-                            operation: async (publisherAuthority, tx) => {
-                                const claimed = await materialize(publisherAuthority, tx);
-                                custodyReply.statuses = custodyLocalIds
-                                    ? await readPendingCustodyDeliveryStatusesInTx(tx, { sessionId: sid, localIds: custodyLocalIds })
-                                    : null;
-                                return claimed;
-                            },
+                            operation: materialize,
                         });
-                    const custody = custodyReply.statuses ? { custodyDeliveryStatuses: custodyReply.statuses } : {};
-
                     if (result === null) {
                         respond({ ok: false, error: "forbidden" });
                         return;
@@ -2452,6 +2441,8 @@ export function sessionUpdateHandler(
                         });
                         return;
                     }
+                    const { custodyDeliveryStatuses } = result;
+                    const custody = custodyDeliveryStatuses ? { custodyDeliveryStatuses } : {};
 
                     if (!result.didMaterialize) {
                         const response = {
@@ -2465,23 +2456,10 @@ export function sessionUpdateHandler(
                             ...custody,
                         } as const;
                         respond(response);
-                        if (result.pendingStateChanged === true) await publishSessionAfterCommit(sid, "Pending materialization", async () => {
-                            const recipientCursorsPending = result.recipientCursorsPending ?? [];
-                            await emitPublicationSafePendingChanged({
-                                data: {
-                                    sessionId: sid,
-                                    pendingCount: executionRunTarget ? result.sessionPendingStateForPublication!.pendingCount : result.pendingCount,
-                                    pendingBlockedCount: executionRunTarget ? result.sessionPendingStateForPublication!.pendingBlockedCount : result.pendingBlockedCount,
-                                    pendingVersion: result.pendingVersion,
-                                    changedByAccountId: userId,
-                                },
-                                recipientCursors: recipientCursorsPending,
-                            });
-                            scheduleTrackedSessionBadgeRefresh({
-                                badgeAttentionChanged: result.badgeAttentionChanged ?? false,
-                                sessionId: sid,
-                            });
-                        });
+                        if (result.pendingStateChanged) {
+                            await publishSessionAfterCommit(sid, "Pending materialization", () =>
+                                publishPendingMaterializationState({ actorUserId: userId, sessionId: sid, result }));
+                        }
                         return;
                     }
 
@@ -2527,21 +2505,7 @@ export function sessionUpdateHandler(
                         });
                     }
 
-                    await emitPublicationSafePendingChanged({
-                        data: {
-                            sessionId: sid,
-                            pendingCount: executionRunTarget ? result.sessionPendingStateForPublication!.pendingCount : result.pendingCount,
-                            pendingBlockedCount: executionRunTarget ? result.sessionPendingStateForPublication!.pendingBlockedCount : result.pendingBlockedCount,
-                            pendingVersion: result.pendingVersion,
-                            changedByAccountId: userId,
-                            meaningfulActivityAt: result.meaningfulActivityAt,
-                        },
-                        recipientCursors: result.recipientCursorsPending,
-                    });
-                    scheduleTrackedSessionBadgeRefresh({
-                        badgeAttentionChanged: result.badgeAttentionChanged,
-                        sessionId: sid,
-                    });
+                    await publishPendingMaterializationState({ actorUserId: userId, sessionId: sid, result });
                     });
                 } catch (error) {
                     if (

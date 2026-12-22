@@ -28,6 +28,7 @@ import { resolveSessionAccountChangePublications } from "@/app/session/changeTra
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { readPendingQueueCountsInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
+import { buildVisiblePendingDiscardedWhere } from './pendingQueueVisibility';
 import { mapPendingMessageRow, projectPendingDeliveryRecovery } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
@@ -57,7 +58,7 @@ import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isT
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isConditionalPendingSteerClaim, normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -595,33 +596,6 @@ const PENDING_MESSAGE_ROW_SELECT = {
     inputAdmissionReceipt: true,
 } as const;
 
-/**
- * Delivery statuses of a claiming host's held main-route localIds, as the Pending list reports
- * them (queued and visible discarded rows); a localId without such a row is omitted (absent).
- */
-export async function readPendingCustodyDeliveryStatusesInTx(tx: Tx, params: Readonly<{
-    sessionId: string;
-    localIds: readonly string[];
-}>): Promise<Array<{ localId: string; deliveryStatus: PendingMessageRow["deliveryStatus"] }>> {
-    if (params.localIds.length === 0) return [];
-    const rows = await tx.sessionPendingMessage.findMany({
-        where: {
-            sessionId: params.sessionId,
-            targetExecutionRunId: null,
-            localId: { in: [...new Set(params.localIds)] },
-            OR: [
-                { status: "queued" },
-                { status: "discarded", OR: [
-                    { discardedReason: null },
-                    { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
-                ] },
-            ],
-        },
-        select: PENDING_MESSAGE_ROW_SELECT,
-    });
-    return rows.map(row => ({ localId: row.localId, deliveryStatus: mapPendingMessageRow(row).deliveryStatus }));
-}
-
 export type PendingMessageListProjection = "full" | "localIds";
 
 export type PendingMessageLocalIdRow = Readonly<{ localId: string }>;
@@ -651,18 +625,6 @@ const PENDING_DISCARDED_ORDER_BY = [
 
 const PENDING_MESSAGE_LOCAL_ID_SELECT = { localId: true } as const;
 const PENDING_MESSAGE_EXECUTION_RUN_LOCAL_ID_SELECT = { localId: true, deliveryState: true } as const;
-
-function buildVisiblePendingDiscardedWhere(sessionId: string, targetExecutionRunId: string | null) {
-    return {
-        sessionId,
-        status: "discarded" as const,
-        targetExecutionRunId,
-        OR: [
-            { discardedReason: null },
-            { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
-        ],
-    };
-}
 
 export async function listPendingMessages(
     params: ListPendingMessagesParams & { projection: "localIds" },

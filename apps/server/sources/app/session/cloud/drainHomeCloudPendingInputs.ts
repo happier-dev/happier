@@ -10,21 +10,23 @@ import { blockPendingDelivery, settlePendingInputAdmission } from '@/app/session
 import {
     publishBlockedPendingDelivery,
     publishPendingInputAdmissionSettlement,
+    publishPendingMaterializationState,
 } from '@/app/session/pending/publishPendingSettlement';
 
-import { dispatchAdmittedHomeCloudPendingTurn } from './dispatchAdmittedHomeCloudPendingTurn';
-import type { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher';
+import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
+
+import type { dispatchAdmittedHomeCloudPendingTurn } from './dispatchAdmittedHomeCloudPendingTurn';
 import { prepareProtectedHomeCloudPendingTurn } from './prepareProtectedHomeCloudPendingTurn';
 
-type OpenedPublisher = Awaited<ReturnType<typeof openAdmittedHomeCloudPublisher>>;
+type DispatchTurn = (params: Pick<Parameters<typeof dispatchAdmittedHomeCloudPendingTurn>[0],
+    'turn' | 'localId' | 'userMessageSeq'>) => Promise<void>;
 
 /** The active publisher alone drains its normal Pending queue, one vendor Turn at a time. */
 export async function drainHomeCloudPendingInputs(params: Readonly<{
     publisher: HomeSessionPublisherAuthority;
-    opened: OpenedPublisher;
+    dispatchTurn: DispatchTurn;
     readPermissionCeiling(): AgentPermissionIntentV1;
     signal: AbortSignal;
-    wakePendingMaterialization(): void;
     reportPublicationFailure(error: unknown): void;
 }>): Promise<void> {
     const { publisher, signal, reportPublicationFailure } = params;
@@ -35,7 +37,13 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             ...target, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
         });
         if (!claim.ok) throw new PluginError({ code: claim.error, effectAttempted: false });
-        if (!claim.didMaterialize || signal.aborted) return;
+        if (!claim.didMaterialize) {
+            if (!claim.pendingStateChanged) return;
+            await publishSessionAfterCommit(sessionId, 'Pending materialization', () =>
+                publishPendingMaterializationState({ actorUserId, sessionId, result: claim }));
+            continue;
+        }
+        if (signal.aborted) return;
 
         const { localId } = claim.message;
         if (!claim[freshHomeCloudPendingClaim]) {
@@ -59,6 +67,6 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             throw new PluginError({ code: 'session_input_unauthorized', effectAttempted: false });
         }
         if (signal.aborted) return;
-        await dispatchAdmittedHomeCloudPendingTurn({ ...params, turn, localId, userMessageSeq });
+        await params.dispatchTurn({ turn, localId, userMessageSeq });
     }
 }
