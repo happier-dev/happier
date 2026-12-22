@@ -22,7 +22,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import type { XWingBoxOpener } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
-import type { HomeTargetInput } from '../homeTarget/homeTarget.js';
+import { matchesObservedHomeCredentialDestination, type HomeTargetInput } from '../homeTarget/homeTarget.js';
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
 export type EffectiveSignInService =
@@ -335,10 +335,14 @@ export function verifyAccountServiceAuthenticatedHomeObservation(input: Readonly
     return { kind: 'verification_failed', reason: 'home_identity_mismatch' };
   }
   try {
-    if (
-      createHomeCredentialDestinationDigestV1(input.observation.connectionDescriptor)
-      !== input.assertion.credentialDestinationDigestBase64Url
-    ) {
+    const { home, observation, assertion } = input;
+    const assertionBoundDescriptor = observation.provenance === 'public'
+      ? home.connectionDescriptor
+      : observation.connectionDescriptor;
+    if (createHomeCredentialDestinationDigestV1(assertionBoundDescriptor) !== assertion.credentialDestinationDigestBase64Url
+      || (observation.provenance === 'public' && !matchesObservedHomeCredentialDestination(
+        createHomeCredentialDestinationV1(assertionBoundDescriptor), observation.connectionDescriptor, observation.provenance,
+      ))) {
       return { kind: 'verification_failed', reason: 'credential_destination_mismatch' };
     }
   } catch {

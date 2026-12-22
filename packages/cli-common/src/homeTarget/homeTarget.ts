@@ -162,6 +162,19 @@ export function parseHomeTargetInput(value: unknown): HomeTargetInput {
   throw new HomeTargetResolutionError('invalid_target', 'Unknown Home target kind');
 }
 
+export function matchesObservedHomeCredentialDestination(
+  retained: HomeCredentialDestinationV1,
+  descriptor: HomeConnectionDescriptorV1,
+  provenance: 'public' | 'authenticated',
+): boolean {
+  const observed = createHomeCredentialDestinationV1(descriptor);
+  if (provenance === 'authenticated') return sameStrictJsonValue(observed, retained);
+  // Public discovery can omit private Iroh endpoints. Every advertised endpoint
+  // must be pinned, and HTTPS destinations still match exactly.
+  return observed.irohEndpointIds.every(id => retained.irohEndpointIds.includes(id))
+    && sameStrictJsonValue({ ...observed, irohEndpointIds: retained.irohEndpointIds }, retained);
+}
+
 export function resolveHomeTargetFromDescriptor(params: Readonly<{
   descriptor: HomeConnectionDescriptorV1;
   authority: HomeTargetDescriptorAuthority | 'saved_profile';

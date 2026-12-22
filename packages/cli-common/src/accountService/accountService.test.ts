@@ -5,6 +5,8 @@ import {
   type HomeLoginAssertionV1,
   type HomeLoginRedemptionResultV1,
 } from '@happier-dev/protocol';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 
 import {
   continueAccountServiceHomeEnrollment,
@@ -22,6 +24,9 @@ const HOME_A = createHome('srv_home_a', false);
 const HOME_B = createHome('srv_home_b', true);
 const HOME_C = createHome('srv_home_c', false);
 const ACCOUNT_SUBJECT = { accountId: 'account-1', encryptionMode: 'e2ee' } as const;
+const REQUESTER_PUBLIC_KEY = encodeBase64((await createHomeEnrollmentTokenRecipient(
+  'box-bundle', length => new Uint8Array(length).fill(7),
+)).publicKey, 'base64');
 
 function createHome(
   homeServerIdentityId: string,
@@ -59,7 +64,7 @@ function createAssertion(
     credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(
       home.connectionDescriptor,
     ),
-    clientBoxPublicKeyBase64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+    clientBoxPublicKeyBase64: REQUESTER_PUBLIC_KEY,
     issuedAtMs: 1_700_000_000_000,
     expiresAtMs: 1_700_000_120_000,
     keyId: 'a'.repeat(64),
@@ -83,7 +88,7 @@ function createEnrollmentHarness(options: Readonly<{
   };
   const adapters: AccountServiceHomeEnrollmentAdapters<string, typeof transport, string, string> = {
     createRequesterKeyPair: vi.fn(async () => ({
-      publicKeyBase64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      publicKeyBase64: REQUESTER_PUBLIC_KEY,
       secretKey: 'requester-secret',
     })),
     requestAssertion: vi.fn(async () => options.assertion ?? createAssertion()),
@@ -190,7 +195,7 @@ describe('Account Service deterministic domain operations', () => {
     expect(adapters.requestAssertion).toHaveBeenCalledOnce();
     expect(adapters.requestAssertion).toHaveBeenCalledWith({
       homeServerIdentityId: HOME_B.homeServerIdentityId,
-      clientBoxPublicKeyBase64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      clientBoxPublicKeyBase64: REQUESTER_PUBLIC_KEY,
     });
     expect(adapters.openHomeTransport).toHaveBeenCalledOnce();
     expect(adapters.redeemAssertion).toHaveBeenCalledOnce();
@@ -367,6 +372,50 @@ describe('Account Service deterministic domain operations', () => {
       reason: 'authenticated_reconciliation_failed',
     });
     expect(harness.adapters.commitHomeCredential).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { testCase: 'public observation omits private Iroh', pre: 'redacted', post: 'full', reached: 'enrolled' },
+    { testCase: 'public observation moves HTTPS', pre: 'different_https', post: 'full', reached: 'pre_refused' },
+    { testCase: 'public observation adds unbound Iroh', pre: 'different_iroh', post: 'full', reached: 'pre_refused' },
+    { testCase: 'authenticated observation omits pinned Iroh', pre: 'redacted', post: 'redacted', reached: 'post_refused' },
+  ] as const)('checks the assertion-bound destination when $testCase', async ({ pre, post, reached }) => {
+    const { adapters } = createEnrollmentHarness();
+    const full = {
+      ...HOME_B.connectionDescriptor,
+      endpoints: [
+        ...HOME_B.connectionDescriptor.endpoints,
+        { kind: 'iroh' as const, endpointId: 'a'.repeat(64), directAddresses: ['127.0.0.1:1234'] },
+      ],
+    };
+    const home = { ...HOME_B, connectionDescriptor: full };
+    const observed = {
+      full,
+      redacted: HOME_B.connectionDescriptor,
+      different_https: { ...HOME_B.connectionDescriptor, endpoints: HOME_A.connectionDescriptor.endpoints },
+      different_iroh: { ...full, endpoints: [...HOME_B.connectionDescriptor.endpoints, { kind: 'iroh' as const, endpointId: 'b'.repeat(64) }] },
+    };
+    vi.mocked(adapters.observeHomeBeforeRedemption).mockResolvedValueOnce({
+      homeServerIdentityId: home.homeServerIdentityId, connectionDescriptor: observed[pre], provenance: 'public',
+    });
+    vi.mocked(adapters.observeAuthenticatedHome).mockResolvedValueOnce({
+      homeServerIdentityId: home.homeServerIdentityId, connectionDescriptor: observed[post], provenance: 'authenticated',
+    });
+
+    const result = await continueAccountServiceHomeEnrollment({
+      home, assertion: createAssertion(home), requesterSecretKey: 'requester-secret', adapters, nowMs: 1_700_000_002_000,
+    });
+
+    if (reached === 'enrolled') {
+      expect(result).toEqual({ kind: 'enrolled', commit: 'committed-profile-b' });
+    } else {
+      expect(result).toEqual({
+        kind: 'verification_failed', reason: 'credential_destination_mismatch',
+        ...(reached === 'post_refused' ? { stage: 'post_redemption' } : {}),
+      });
+    }
+    expect(adapters.redeemAssertion).toHaveBeenCalledTimes(reached === 'pre_refused' ? 0 : 1);
+    expect(adapters.commitHomeCredential).toHaveBeenCalledTimes(reached === 'enrolled' ? 1 : 0);
   });
 
   it('keeps a pre-redemption destination contradiction terminal and distinct from retryable post-redemption failures', async () => {
