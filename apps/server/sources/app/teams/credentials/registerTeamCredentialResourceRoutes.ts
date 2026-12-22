@@ -863,7 +863,7 @@ export function registerTeamCredentialResourceRoutes(
             });
             if (withdrawn.ok && withdrawn.changed) await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
             return withdrawn;
-        }, { isolationLevel: "ReadCommitted" /* Exclusive complete Account admission precedes withdrawal's Team/resource and source-version checks. */ });
+        }, { transactionClass: "teams.credentials.direct-material.withdraw", isolationLevel: "ReadCommitted" /* Exclusive complete Account admission precedes withdrawal's Team/resource and source-version checks. */ });
         if (!result.ok) return fail(reply, result.reason === 'source_changed' || result.reason === 'resource_changed'
             ? 'source_replaced_or_missing' : result.reason);
         return reply.send(TeamCredentialDirectMaterialWithdrawResponseV1Schema.parse({ status: 'withdrawn' }));
@@ -898,7 +898,7 @@ export function registerTeamCredentialResourceRoutes(
                 ...params.data,
                 cursor: queryData.cursor ?? null,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
-            }));
+            }), { transactionClass: "teams.credentials.direct-material.census" });
             if (!result.ok) {
                 if (result.reason === "team_authentication_required"
                     || result.reason === "team_authentication_policy_unavailable") return fail(reply, result.reason);
@@ -919,7 +919,7 @@ export function registerTeamCredentialResourceRoutes(
             sourceMemberKey: queryData.sourceMemberKey,
             cursor: queryData.cursor ?? null,
             authentication: readTeamOperationAuthenticationFromRequest(request),
-        }), { isolationLevel: "Serializable" /* Recipient material preparation composes resource, audience and recipient epoch currentness. */ });
+        }), { transactionClass: "teams.credentials.direct-material.prepare", isolationLevel: "Serializable" /* Recipient material preparation composes resource, audience and recipient epoch currentness. */ });
         if (!result.ok) {
             if (result.reason === "team_authentication_required"
                 || result.reason === "team_authentication_policy_unavailable") return fail(reply, result.reason);
@@ -961,7 +961,7 @@ export function registerTeamCredentialResourceRoutes(
             const result = await inTx(tx => readManagedNativeCredentialBindingForGuestInTx(tx, {
                 actorAccountId: request.userId, homeId, request: native.data,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
-            }), { isolationLevel: 'Serializable' });
+            }), { transactionClass: "teams.credentials.native-binding.read", isolationLevel: 'Serializable' });
             return reply.send(TeamCredentialNativeBindingReadResponseV1Schema.parse(result));
         }
         const body = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(request.body);
@@ -1019,7 +1019,7 @@ export function registerTeamCredentialResourceRoutes(
                 },
             sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
             authentication: readTeamOperationAuthenticationFromRequest(request),
-        }), { isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
+        }), { transactionClass: "teams.credentials.direct-material.open", isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
         if (!result.ok) {
             if (result.outcome === "operation_error") return fail(reply, result.error);
             if (result.reason === 'team_seat_required') return reply.code(403).send({ error: result.reason });
@@ -1090,7 +1090,7 @@ export function registerTeamCredentialResourceRoutes(
                 await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
             }
             return { ok: true as const, results: itemResults };
-        }, { isolationLevel: "ReadCommitted" /* Complete batch Account admission precedes the Team guard and fresh tuple currentness checks. */ });
+        }, { transactionClass: "teams.credentials.direct-material.upsert", isolationLevel: "ReadCommitted" /* Complete batch Account admission precedes the Team guard and fresh tuple currentness checks. */ });
         if (!results.ok) return fail(reply, results.error);
         return reply.send(TeamCredentialDirectMaterialUpsertResponseV1Schema.parse({ results: results.results }));
     });
