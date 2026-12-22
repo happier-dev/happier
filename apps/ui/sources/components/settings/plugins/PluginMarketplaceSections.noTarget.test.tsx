@@ -64,6 +64,26 @@ describe('Plugins page without a chosen machine', () => {
         expect(text).not.toContain('settingsPlugins.developmentEmpty');
     });
 
+    it('leaves out the development list when the Home has no Machine, and says none only for a chosen one', async () => {
+        const { DevelopmentPluginsSection } = await import('./PluginMarketplaceSections');
+        const noop = () => {};
+        const view = (targetNeed: { kind: 'noMachine' } | null) => (
+            <DevelopmentPluginsSection developmentPlugins={[]} targetNeed={targetNeed}
+                createAvailable={false} sourceInstallAvailable={false} canRunActions={false} createdPlugin={null}
+                operationSettlement={null} isPluginActionInFlight={() => false} onCreate={noop} onCreateWithAgent={noop}
+                onStartCreatedDevelopment={noop} onCreateWithAgentFromCreated={noop} onDevelopSourceRoot={noop}
+                onEditWithAgent={noop} onRunAction={noop} />
+        );
+        const screen = await renderScreen(view({ kind: 'noMachine' }));
+        // No list can exist, so neither its heading nor its "reported by this machine" description stands over nothing.
+        expect(screen.getTextContent()).not.toContain('settingsPlugins.surfaces.developmentSourcesTitle');
+        expect(screen.getTextContent()).not.toContain('settingsPlugins.developmentFooter');
+        expect(screen.findByTestId('settings.plugins.management.development.action.create')).not.toBeNull();
+        await screen.update(view(null));
+        expect(screen.getTextContent()).toContain('settingsPlugins.surfaces.developmentSourcesTitle');
+        expect(screen.findByTestId('settings.plugins.management.development.empty')).not.toBeNull();
+    });
+
     it('keeps visible loading rows until the machine answers about development sources', async () => {
         const { DevelopmentPluginsSection } = await import('./PluginMarketplaceSections');
         const { HappierSkeletonBlock } = await import('@happier-dev/plugin-ui/presentation');

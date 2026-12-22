@@ -756,7 +756,7 @@ export function DevelopmentPluginsSection(props: Readonly<{
     developmentPlugins: readonly DevelopmentPluginEntry[];
     /**
      * No machine is chosen: nothing was asked, so the empty list must not claim the machine reported nothing. With no
-     * Machine in the Home the page notice leads to adding one, so the list says nothing more.
+     * Machine in the Home there is no list to have, and the page notice leads to adding one, so the group is left out.
      */
     targetNeed?: PluginNoTargetNeed | null;
     createAvailable: boolean;
@@ -830,6 +830,7 @@ export function DevelopmentPluginsSection(props: Readonly<{
                 }}
             />
         </ItemGroup>
+        {props.targetNeed?.kind === 'noMachine' ? null : (
         <ItemGroup title={t('settingsPlugins.surfaces.developmentSourcesTitle')} description={t('settingsPlugins.developmentFooter')}>
             {createdPlugin ? (
                 <View
@@ -993,14 +994,14 @@ export function DevelopmentPluginsSection(props: Readonly<{
                 // Not answered yet: nothing is known, so the rows wait rather than claim none were reported.
                 <SkeletonRows rows={3} />
             ) : (
-                props.targetNeed ? (props.targetNeed.kind === 'noMachine' ? null : (
+                props.targetNeed ? (
                     <Item
                         testID="settings.plugins.management.development.noTarget"
                         title={t('settingsPlugins.surfaces.chooseMachineDevelopment')}
                         showChevron={false}
                         mode="info"
                     />
-                )) : (
+                ) : (
                     <Item
                         testID="settings.plugins.management.development.empty"
                         title={t('settingsPlugins.developmentEmpty')}
@@ -1011,6 +1012,7 @@ export function DevelopmentPluginsSection(props: Readonly<{
                 )
             )}
         </ItemGroup>
+        )}
         </>
     );
 }
