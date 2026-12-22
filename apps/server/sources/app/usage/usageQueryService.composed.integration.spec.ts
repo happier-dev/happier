@@ -1337,6 +1337,8 @@ describe('native usage producer → ingest → query', () => {
                     agentsList: async () => [],
                     sessionReadAgent: async () => null,
                     sessionMessages: async () => fromHistory ? [{ info, parts: [] }] : [],
+                    permissionList: async () => [],
+                    questionList: async () => [],
                     subscribeGlobalEvents: async ({ signal }) => new Promise<void>(resolve =>
                         signal.addEventListener('abort', () => resolve(), { once: true })),
                 } satisfies Partial<OpenCodeServerClient>;
