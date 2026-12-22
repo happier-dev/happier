@@ -98,18 +98,20 @@ describe('machine contribution registry projection ops', () => {
             occurrenceId: 'source-current',
             sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
         };
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({
+        // A wire response carries schema bytes without the authoring process's admission identity.
+        machineRpcWithServerScopeMock.mockResolvedValueOnce(structuredClone({
             status: 'sourceDeclarations', pluginId: mountedTarget.pluginId, sourceDeclarations: [row],
-        });
+        }));
         const { machinePluginUiTargetedContributionsRead } = await import('./machineContributionRegistryProjection');
-        const result = await machinePluginUiTargetedContributionsRead('machine-1', {
-            serverId: serverAId, pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations',
-        });
-        expect(result).toEqual({ supported: true, sourceDeclarations: [row] });
-        if (!result.supported) throw new Error('Expected acquired declarations');
-        const protocol = result.sourceDeclarations[0]!.manifest.contributes.pluginContributionPoints[0]!.protocols[0]!;
         const schemaParses = vi.spyOn(PluginJsonSchemaV2Schema, 'safeParse');
         try {
+            const result = await machinePluginUiTargetedContributionsRead('machine-1', {
+                serverId: serverAId, pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations',
+            });
+            expect(result).toEqual({ supported: true, sourceDeclarations: [row] });
+            if (!result.supported) throw new Error('Expected acquired declarations');
+            const protocol = result.sourceDeclarations[0]!.manifest.contributes.pluginContributionPoints[0]!.protocols[0]!;
+            expect(schemaParses).not.toHaveBeenCalled();
             expect(rehydratePluginContributionPointSemanticsV1(protocol)?.descriptor?.safeParse({ authority: 'first' }).success).toBe(true);
             expect(schemaParses.mock.calls.length).toBe(1);
             schemaParses.mockClear();
@@ -125,8 +127,8 @@ describe('machine contribution registry projection ops', () => {
                     pluginContributionPoints: [{ ...row.manifest.contributes.pluginContributionPoints[0]!,
                         protocols: [{ ...protocol, descriptor }] }],
                 } } };
-                machineRpcWithServerScopeMock.mockResolvedValueOnce({ status: 'sourceDeclarations',
-                    pluginId: mountedTarget.pluginId, sourceDeclarations: [replacement] });
+                machineRpcWithServerScopeMock.mockResolvedValueOnce(structuredClone({ status: 'sourceDeclarations',
+                    pluginId: mountedTarget.pluginId, sourceDeclarations: [replacement] }));
                 schemaParses.mockClear();
                 const fresh = await machinePluginUiTargetedContributionsRead(machineId, {
                     serverId: serverAId, pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations',
