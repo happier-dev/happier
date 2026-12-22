@@ -1,5 +1,4 @@
 import { PluginChangePendingReviewResultSchema, type PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
-import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { PluginInstallActionInputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { describePluginContentOmissions, projectPendingInstallationReview } from '@/components/settings/plugins/model/pluginMarketplaceModel';
@@ -19,15 +18,6 @@ function readPendingReview(row: ApprovalFieldRow) {
   } catch {
     return null;
   }
-}
-
-/**
- * The evaluated review identifies an installation or an update with changed scope.
- */
-export function readPluginInstallApprovalChange(preview: unknown): 'install' | 'update' | null {
-  const pendingReview = readPluginInstallApprovalPendingReview(preview);
-  if (!pendingReview) return null;
-  return pendingReview.reason === 'authorityExpansion' ? 'update' : 'install';
 }
 
 /**

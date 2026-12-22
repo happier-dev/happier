@@ -4,10 +4,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 
-import {
-  listPluginInstallConsentFacts,
-  readPluginInstallApprovalChange,
-} from '@/components/approvals/pluginInstallApprovalFacts';
+import { readPluginInstallApprovalChange } from '@/components/approvals/actionApprovalPresentation';
+import { listPluginInstallConsentFacts } from '@/components/approvals/pluginInstallApprovalFacts';
 import { readApprovalActionTitle } from '@/components/approvals/approvalRequestTitle';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { readApprovalAutomaticChecksShown } from '@/components/approvals/ApprovalAutomaticChecks';

@@ -9,7 +9,7 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { readActionApprovalSubject } from './actionApprovalPresentation';
+import { presentActionApproval, readActionApprovalSubject } from './actionApprovalPresentation';
 import { readActionApprovalReview } from './actionApprovalReview';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 
@@ -138,6 +138,10 @@ describe('resolveApprovalRequestTitle', () => {
         expect(readActionApprovalReview(update).approveVerb).toBe('Update');
         expect(titleOf(install)).toBe('Install plugin · Acme Storage');
         expect(readActionApprovalReview(install).approveVerb).toBe('Install');
+        // The review opened where Update was pressed says the same as the retained request.
+        const confirm = ({ actionId, actionArgs, preview }: typeof update) => presentActionApproval({ actionId, actionArgs, preview, kind: 'confirmation' });
+        expect(confirm(update)).toMatchObject({ title: 'Update plugin', summary: null, confirmLabel: 'Update' });
+        expect(confirm(install)).toMatchObject({ title: 'Install plugin', summary: null, confirmLabel: 'Install' });
     });
 
     it('does not name the subject by the value the request sets', () => {

@@ -16,7 +16,7 @@ import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inp
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
-import { describeApprovalActionFields, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation,
+import { describeApprovalActionFields, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
@@ -183,10 +183,18 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
         (best, reference) => best === undefined || rank(reference) < rank(best) ? reference : best, undefined);
 }
 
+/** A plugin Update travels as `plugins.install`; its evaluated review says whether it installs or updates. */
+export function readPluginInstallApprovalChange(preview: unknown): 'install' | 'update' | null {
+    const pendingReview = readPluginInstallApprovalPendingReview(preview);
+    if (!pendingReview) return null;
+    return pendingReview.reason === 'authorityExpansion' ? 'update' : 'install';
+}
+
 /** Shared by immediate confirmation and retained decisions without rebuilding the consequence body. */
-export function readActionApprovalConfirmLabel(actionId: string): string | null {
+export function readActionApprovalConfirmLabel(actionId: string, preview: unknown): string | null {
     const parsed = ActionIdSchema.safeParse(actionId);
     if (!parsed.success) return null;
+    if (parsed.data === 'plugins.install' && readPluginInstallApprovalChange(preview) === 'update') return t('common.update');
     if (parsed.data === 'scm.diffSummary.result.clear') return t('walkthroughSettings.clear');
     if (parsed.data === REGISTRY_SOURCE_DELETE_ACTION_ID_V1) return t('capabilities.registries.detail.remove');
     if (parsed.data === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) return t('common.remove');
@@ -263,7 +271,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             confirmLabel: input.kind === 'confirmation' ? title : resolveActionConfirmVerb(undefined),
         };
     }
-    const confirmLabel = readActionApprovalConfirmLabel(spec.id)
+    const confirmLabel = readActionApprovalConfirmLabel(spec.id, input.preview)
         ?? (input.kind === 'confirmation' ? resolveActionTitle(spec.id, spec) : resolveActionConfirmVerb(undefined));
     const incoming = readIncomingDiscussionApprovalSource(input);
     if (incoming) {
@@ -338,7 +346,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             confirmLabel, destructive: true };
     }
     const botDraftTitle = draft?.isBot ? resolveBotDraftActionTitle(spec.id) : null;
-    const titleSource = botDraftTitle ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const pluginUpdateTitle = spec.id === 'plugins.install' && readPluginInstallApprovalChange(input.preview) === 'update'
+        ? t('settingsPlugins.updatePluginTitle') : null;
+    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1

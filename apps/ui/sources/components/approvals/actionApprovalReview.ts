@@ -20,7 +20,6 @@ import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDe
 import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
 import { readActionApprovalConfirmLabel, readActionApprovalSubject } from './actionApprovalPresentation';
 import { useApprovalAccountSignInReading } from './approvalReferenceReading';
-import { readPluginInstallApprovalChange } from './pluginInstallApprovalFacts';
 import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
 /** Review reads protocol admission, executor availability and the retained setup fact used at decision time. */
@@ -156,9 +155,7 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
     return { admission, confidentialAction, confidential, confidentialInputs, capabilityEnable, petImport, promptDocUpdate, docEditProposal, resourceProposal,
         visualPreview, simple, workspaceFileSource: readApprovalFileSource(request),
         approveVerb: petImport ? t('settingsPets.store.add')
-            : spec?.id === 'plugins.install' && readPluginInstallApprovalChange(request.preview) === 'update'
-            ? t('common.update')
             : describeDeploymentBackupConfigureDecision(request.actionId, request.actionArgs)?.approve
-            ?? (spec ? readActionApprovalConfirmLabel(spec.id) : null),
+            ?? (spec ? readActionApprovalConfirmLabel(spec.id, request.preview) : null),
         irreversible: spec?.irreversible === true };
 }
