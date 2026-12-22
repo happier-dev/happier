@@ -346,7 +346,11 @@ async function stopEntryIfUnused(entry: ReachabilitySupervisorEntry): Promise<vo
     if (entryHasConsumers(entry)) return;
 
     const stop = (async () => {
-        await entry.supervisor.stop();
+        const retiredProbe = replaceProbeLifetime(entry);
+        const stopped = entry.supervisor.stop();
+        // Retire this entry's shared probe after invalidating the supervisor's verdict.
+        retiredProbe.abort();
+        await stopped;
         if (entriesByScopeKey.get(entry.scopeKey) !== entry) return;
         if (entryHasConsumers(entry)) {
             await startEntrySupervisor(entry);
