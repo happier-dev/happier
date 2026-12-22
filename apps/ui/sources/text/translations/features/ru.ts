@@ -809,7 +809,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Использовать настройку аккаунта', useBuiltin: 'Использовать настройку Happier', sectionDeploys: 'Развёртывания', resetBuiltin: 'Сбросить к настройкам Happier', resetAccount: 'Сбросить к настройкам аккаунта', retention: 'Версии для отката',
         clearToInherit: 'Очистите, чтобы наследовать настройку', projectTitle: 'Настройки развёртывания', alertChannels: 'Каналы уведомлений', accountLink: 'Настройки развёртывания вашего аккаунта',
         triggersTitle: "Триггеры", triggersDescription: "У каждого окружения свои триггеры. Откройте окружение, чтобы посмотреть или добавить их.",
-    askedAtSetup: "Выбирается при настройке каждого окружения",
+    askedAtSetup: "Спрашивать каждый раз",
     linkConnectedAccounts: 'Подключённые аккаунты',
     linkSavedSecrets: 'Сохранённые секреты',
     linkCatalogSources: 'Каталоги приложений',

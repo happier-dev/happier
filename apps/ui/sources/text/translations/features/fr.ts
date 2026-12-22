@@ -822,7 +822,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Utiliser la valeur du compte', useBuiltin: 'Utiliser la valeur de Happier', sectionDeploys: 'Déploiements', resetBuiltin: 'Rétablir les valeurs de Happier', resetAccount: 'Rétablir les valeurs du compte', retention: 'Versions gardées pour revenir en arrière',
         clearToInherit: 'Effacer pour hériter de la valeur', projectTitle: 'Réglages des déploiements', alertChannels: 'Canaux de notification', accountLink: 'Valeurs de déploiement de ton compte',
         triggersTitle: "Déclencheurs", triggersDescription: "Chaque environnement a ses propres déclencheurs. Ouvrez-en un pour les voir ou en ajouter.",
-    askedAtSetup: "Choisi lors de la configuration de chaque environnement",
+    askedAtSetup: "Demander à chaque fois",
     linkConnectedAccounts: 'Comptes connectés',
     linkSavedSecrets: 'Secrets enregistrés',
     linkCatalogSources: 'Catalogues d’apps',

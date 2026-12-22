@@ -801,7 +801,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Usa il valore dell’account', useBuiltin: 'Usa il valore di Happier', sectionDeploys: 'Rilasci', resetBuiltin: 'Ripristina i valori di Happier', resetAccount: 'Ripristina i valori dell’account', retention: 'Versioni conservate per il ripristino',
         clearToInherit: 'Svuota per ereditare il valore', projectTitle: 'Impostazioni dei deployment', alertChannels: 'Canali di notifica', accountLink: 'Valori di deployment del tuo account',
         triggersTitle: "Trigger", triggersDescription: "Ogni ambiente esegue i propri trigger. Aprine uno per vederli o aggiungerli.",
-    askedAtSetup: "Scelto quando configuri ogni ambiente",
+    askedAtSetup: "Chiedi ogni volta",
     linkConnectedAccounts: 'Account collegati',
     linkSavedSecrets: 'Segreti salvati',
     linkCatalogSources: 'Cataloghi di app',

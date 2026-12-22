@@ -802,7 +802,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Usar el valor de la cuenta', useBuiltin: 'Usar el valor de Happier', sectionDeploys: 'Despliegues', resetBuiltin: 'Restablecer los valores de Happier', resetAccount: 'Restablecer los valores de la cuenta', retention: 'Versiones conservadas para revertir',
         clearToInherit: 'Borra para heredar el valor', projectTitle: 'Configuración de despliegues', alertChannels: 'Canales de notificaciones', accountLink: 'Valores de despliegue de tu cuenta',
         triggersTitle: "Disparadores", triggersDescription: "Cada entorno ejecuta sus propios disparadores. Abre uno para verlos o añadirlos.",
-    askedAtSetup: "Se elige al configurar cada entorno",
+    askedAtSetup: "Preguntar cada vez",
     linkConnectedAccounts: 'Cuentas conectadas',
     linkSavedSecrets: 'Secretos guardados',
     linkCatalogSources: 'Catálogos de apps',

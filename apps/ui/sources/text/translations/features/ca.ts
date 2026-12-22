@@ -803,7 +803,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Fes servir el valor del compte', useBuiltin: 'Fes servir el valor de Happier', sectionDeploys: 'Desplegaments', resetBuiltin: 'Restableix els valors de Happier', resetAccount: 'Restableix els valors del compte', retention: 'Versions conservades per desfer',
         clearToInherit: 'Buida-ho per heretar el valor', projectTitle: 'Configuració dels desplegaments', alertChannels: 'Canals de notificacions', accountLink: 'Valors de desplegament del teu compte',
         triggersTitle: "Activadors", triggersDescription: "Cada entorn executa els seus propis activadors. Obre’n un per veure’ls o afegir-ne.",
-    askedAtSetup: "Es tria en configurar cada entorn",
+    askedAtSetup: "Preguntar cada vegada",
     linkConnectedAccounts: 'Comptes connectats',
     linkSavedSecrets: 'Secrets desats',
     linkCatalogSources: 'Catàlegs d’apps',

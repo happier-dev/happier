@@ -799,7 +799,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Kontovorgabe verwenden', useBuiltin: 'Happier-Vorgabe verwenden', sectionDeploys: 'Bereitstellungen', resetBuiltin: 'Auf Happier-Vorgaben zurücksetzen', resetAccount: 'Auf Kontovorgaben zurücksetzen', retention: 'Für Rollback aufbewahrte Versionen',
         clearToInherit: 'Leeren, um die Vorgabe zu übernehmen', projectTitle: 'Bereitstellungseinstellungen', alertChannels: 'Benachrichtigungskanäle', accountLink: 'Bereitstellungsvorgaben deines Kontos',
         triggersTitle: "Auslöser", triggersDescription: "Jede Umgebung hat ihre eigenen Auslöser. Öffne eine, um sie zu sehen oder hinzuzufügen.",
-    askedAtSetup: "Wird beim Einrichten jeder Umgebung gewählt",
+    askedAtSetup: "Jedes Mal fragen",
     linkConnectedAccounts: 'Verbundene Konten',
     linkSavedSecrets: 'Gespeicherte Secrets',
     linkCatalogSources: 'App-Kataloge',

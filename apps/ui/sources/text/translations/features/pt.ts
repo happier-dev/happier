@@ -803,7 +803,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Usar padrão da conta', useBuiltin: 'Usar padrão do Happier', sectionDeploys: 'Implementações', resetBuiltin: 'Repor os padrões do Happier', resetAccount: 'Repor os padrões da conta', retention: 'Versões mantidas para reverter',
         clearToInherit: 'Limpe para herdar o padrão', projectTitle: 'Configurações de implantação', alertChannels: 'Canais de notificação', accountLink: 'Padrões de implantação da sua conta',
         triggersTitle: "Gatilhos", triggersDescription: "Cada ambiente executa os próprios gatilhos. Abra um para vê-los ou adicioná-los.",
-    askedAtSetup: "Escolhido ao configurar cada ambiente",
+    askedAtSetup: "Perguntar sempre",
     linkConnectedAccounts: 'Contas ligadas',
     linkSavedSecrets: 'Segredos guardados',
     linkCatalogSources: 'Catálogos de apps',

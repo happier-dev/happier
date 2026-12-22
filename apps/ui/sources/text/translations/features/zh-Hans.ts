@@ -795,7 +795,7 @@ const deploymentDefaultsTranslations = {
         useAccount: '使用账号默认值', useBuiltin: '使用 Happier 默认值', sectionDeploys: '部署', resetBuiltin: '重置为 Happier 默认值', resetAccount: '重置为账号默认值', retention: '为回滚保留的版本数',
         clearToInherit: '清空以继承默认值', projectTitle: '部署设置', alertChannels: '通知渠道', accountLink: '你的账号部署默认设置',
         triggersTitle: "触发器", triggersDescription: "每个环境运行自己的触发器。打开一个环境即可查看或添加。",
-    askedAtSetup: "在设置每个环境时选择",
+    askedAtSetup: "每次询问",
     linkConnectedAccounts: '已连接的账户',
     linkSavedSecrets: '已保存的密钥',
     linkCatalogSources: '应用目录',

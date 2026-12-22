@@ -800,7 +800,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'Użyj ustawienia konta', useBuiltin: 'Użyj ustawienia Happier', sectionDeploys: 'Wdrożenia', resetBuiltin: 'Przywróć ustawienia Happier', resetAccount: 'Przywróć ustawienia konta', retention: 'Wersje zachowane do wycofania',
         clearToInherit: 'Wyczyść, aby odziedziczyć ustawienie', projectTitle: 'Ustawienia wdrożeń', alertChannels: 'Kanały powiadomień', accountLink: 'Domyślne ustawienia wdrożeń konta',
         triggersTitle: "Wyzwalacze", triggersDescription: "Każde środowisko ma własne wyzwalacze. Otwórz je, aby je zobaczyć lub dodać.",
-    askedAtSetup: "Wybierane przy konfigurowaniu każdego środowiska",
+    askedAtSetup: "Pytaj za każdym razem",
     linkConnectedAccounts: 'Połączone konta',
     linkSavedSecrets: 'Zapisane sekrety',
     linkCatalogSources: 'Katalogi aplikacji',

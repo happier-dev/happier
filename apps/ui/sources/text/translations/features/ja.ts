@@ -800,7 +800,7 @@ const deploymentDefaultsTranslations = {
         useAccount: 'アカウントの既定値を使う', useBuiltin: 'Happierの既定値を使う', sectionDeploys: 'デプロイ', resetBuiltin: 'Happierの既定値に戻す', resetAccount: 'アカウントの既定値に戻す', retention: 'ロールバック用に保持するリリース数',
         clearToInherit: '空にすると既定値を継承します', projectTitle: 'デプロイ設定', alertChannels: '通知チャンネル', accountLink: 'アカウントのデプロイ既定値',
         triggersTitle: "トリガー", triggersDescription: "トリガーは環境ごとに動きます。環境を開いて確認・追加できます。",
-    askedAtSetup: "各環境の設定時に選択します",
+    askedAtSetup: "毎回確認する",
     linkConnectedAccounts: '接続済みアカウント',
     linkSavedSecrets: '保存済みシークレット',
     linkCatalogSources: 'アプリカタログ',
