@@ -26,6 +26,7 @@ import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 
 type SessionListSessionItemProps = Readonly<{
     item: Extract<SessionListIndexItem, { type: 'session' }>;
+    serverName?: string | null;
     rowViewModel: SessionListRowViewModel | null | undefined;
     rowHeight: number;
     dragEnabled: boolean;
@@ -116,7 +117,7 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             inAttentionShelf={props.item.occurrenceRole === 'needsYou'}
             leavingLabel={leavingLabel}
             serverId={props.item.serverId}
-            serverName={props.item.serverName}
+            serverName={props.serverName === undefined ? props.item.serverName : props.serverName ?? undefined}
             currentUserId={props.currentUserId}
             showServerBadge={rowViewModel.showServerBadge}
             pinned={rowViewModel.pinned}

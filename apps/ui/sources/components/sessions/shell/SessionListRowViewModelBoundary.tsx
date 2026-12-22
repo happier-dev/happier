@@ -72,6 +72,7 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     /** The active Account scope whose drafts this row shows; the row observes its own draft. */
     draftScope: ServerAccountScope | null;
     item: Extract<SessionListIndexItem, { type: 'session' }>;
+    serverName?: string | null;
     unscopedSelectionIsUnique: boolean;
     nativeContextMenuOpen: boolean;
     onDragCancel?: (event: UseSessionInlineDragCancelEvent) => void;
@@ -283,6 +284,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     const sessionItem = (
         <SessionListSessionItem
             item={props.item}
+            serverName={props.serverName}
             rowViewModel={previewRowViewModel}
             agentSwitchingEnabled={props.agentSwitchingEnabled}
             rowHeight={props.rowHeight}

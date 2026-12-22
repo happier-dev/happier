@@ -31,7 +31,7 @@ import {
     useWorkspaceFocusedPathnameSelector,
 } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getSessionListScrollActive, subscribeSessionListScrollActivity } from '@/sync/domains/session/listing/sessionListScrollActivity';
 import {
     buildOlderSessionIntrinsicScreening,
@@ -140,7 +140,7 @@ import { useSessionListSourceShortcut } from './search/useSessionListSourceShort
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { TranslationKey } from '@/text';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { TreeDropMeasurableRef } from '@/components/ui/treeDragDrop';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
@@ -2571,6 +2571,16 @@ export function useSessionListViewStateFromPaneState(
         return { firstInSectionHeaders: headers, rowHomeIds: [...homes] };
     }, [renderedListItems]);
     const agentSwitchingByServerId = useSessionListFeatureHomeSupportByServerId('sessions.agentSwitching', rowHomeIds, true);
+    // A row's Home comes from its address. Index labels can retain an earlier active Home or
+    // come from different sources, so project one peer qualifier per Home for mounted rows.
+    const serverNameByRowHomeId = React.useMemo(() => {
+        const resolveScopeId = captureServerProfileScopeResolver();
+        return new Map(rowHomeIds.map(serverId => [serverId,
+            areServerProfileIdentifiersEquivalent(serverId, activeOrganizationServerId, resolveScopeId)
+                ? null
+                : resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId, activeOrganizationServerId),
+        ]));
+    }, [activeOrganizationServerId, rowHomeIds]);
     const firstInSectionHeadersRef = React.useRef(firstInSectionHeaders);
     firstInSectionHeadersRef.current = firstInSectionHeaders;
     const renderHeaderItemRef = React.useRef(renderHeaderItem);
@@ -2600,9 +2610,10 @@ export function useSessionListViewStateFromPaneState(
         webPointerDragActive,
         sessionTags: normalizedShellState.sessionTags,
         attentionStandingPolicy: attentionStanding.policy,
+        serverNameByRowHomeId,
     }), [agentSwitchingByServerId, attentionStanding.policy, draggedTreeRowId, normalizedShellState.sessionTags, orderingPersistenceState.pinnedKeySet,
         renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
-        rowInteractions.nativeContextMenuRowId, selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique, webPointerDragActive]);
+        rowInteractions.nativeContextMenuRowId, selectedSessionId, selectedSessionServerId, serverNameByRowHomeId, unscopedSelectionIsUnique, webPointerDragActive]);
     const virtualizedRowExtraData = React.useMemo(() => ({
         allKnownTagsSignature,
         attentionStandingEnabled: attentionStanding.actionEnabled,

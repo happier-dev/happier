@@ -59,14 +59,18 @@ function record(id: string, active: boolean, manager?: { sessionId: string }, fl
 it.each([
     { source: 'ordinary', filteredListing: false },
     { source: 'query', filteredListing: true },
-])('uses the compact unnamed peer qualifier on the mounted $source source', async ({ filteredListing }) => {
+])('uses Home qualifiers only for peers on the mounted $source source', async ({ filteredListing }) => {
     const peerHost = 'unnamed-session-peer.test:9443';
     const peerSession = record('session-from-unnamed-peer', true);
+    const firstPage = record('current-home-first-page', false);
+    const laterPage = record('current-home-later-page', true);
+    const q8Inactive = record('current-home-q8-inactive', false);
+    const nextCursor = encodeV2SessionListCursorV2({ sessionId: firstPage.id, meaningfulActivityAt: 1 });
     const homes = await serveSessionActionHome({
         homes: [
             { key: 'peer', serverUrl: 'https://' + peerHost, accountId: 'peer' },
             { key: 'current', serverUrl: 'https://session-current-home.test', accountId: 'current', currentAccount: true,
-                settings: { sessionSpacesEnabled: false } },
+                settings: { sessionSpacesEnabled: false, sessionListLayoutV1: 'recent_activity' } },
         ],
         route(request) {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
@@ -75,9 +79,11 @@ it.each([
                 }));
             }
             if (['/v2/sessions', '/v2/sessions/active', '/v2/sessions/query'].includes(request.path)) {
+                const query = request.path === '/v2/sessions/query' ? SessionListQueryV1Schema.parse(request.body) : null;
+                const hasNext = request.home === 'current' && query !== null && !query.cursor;
                 return Response.json(createSessionListSourceFixture({
-                    sessions: request.home === 'peer' ? [peerSession] : [record('session-from-current-home', true)],
-                    hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+                    sessions: request.home === 'peer' ? [peerSession] : query?.cursor ? [laterPage] : [firstPage, q8Inactive],
+                    hasNext, nextCursor: hasNext ? nextCursor : null, attentionNextCursor: null, attentionHasNext: false,
                 }));
             }
             return serveEmptyRunWindow(request, request.home)
@@ -112,14 +118,38 @@ it.each([
                 </CommandPaletteProvider>
             </CorePluginUiPresentationScope>, { withModalProvider: true });
             try {
-                const occurrence = buildSessionListIndexNodeId({ type: 'session', serverId: peer.id, sessionId: peerSession.id });
+                const nodeId = (serverId: string, sessionId: string) => buildSessionListIndexNodeId({ type: 'session', serverId, sessionId });
+                const occurrence = nodeId(peer.id, peerSession.id);
                 const badge = () => screen.findHostByTestId('session-list-row-home-' + occurrence);
+                const ownRows = [firstPage.id, q8Inactive.id];
+                const ownRow = (id: string) => screen.findHostByTestId('session-list-item-' + nodeId(current.id, id));
                 await waitForHomeGovernance(async () => {
                     await measureMountedCollections(screen);
                     expect(badge(), screen.getTextContent()).not.toBeNull();
+                    for (const id of ownRows) expect(ownRow(id), id).not.toBeNull();
                 });
                 const queryReads = homes.httpRequests.filter(request => request.home === 'peer' && request.path === '/v2/sessions/query');
                 expect(queryReads.length > 0).toBe(filteredListing);
+                if (filteredListing) {
+                    const list = screen.root.find(node => String(node.type) === 'LegendList' && typeof node.props.onEndReached === 'function');
+                    await act(async () => {
+                        list.props.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 0 } } });
+                        list.props.onEndReached();
+                    });
+                    await waitForHomeGovernance(async () => {
+                        await measureMountedCollections(screen);
+                        expect(ownRow(laterPage.id), 'the current Home continuation row').not.toBeNull();
+                    });
+                    expect(homes.httpRequests.some(request => request.home === 'current' && request.path === '/v2/sessions/query'
+                        && SessionListQueryV1Schema.parse(request.body).cursor === nextCursor)).toBe(true);
+                    ownRows.push(laterPage.id);
+                }
+                for (const id of ownRows) {
+                    expect.soft(screen.findHostByTestId('session-list-row-home-' + nodeId(current.id, id)),
+                        `current Home row ${id} must have no Home badge`).toBeNull();
+                    expect.soft(ownRow(id)?.props.accessibilityLabel, `current Home row ${id} must have no Home qualifier`)
+                        .not.toContain(t('settingsAccount.thisHomeTitle'));
+                }
                 const row = screen.findHostByTestId('session-list-item-' + occurrence);
                 expect(row?.props.accessibilityLabel).toContain(peerHost);
                 expect.soft(row?.props.accessibilityLabel, 'ordinary or query qualifier').not.toContain('https://');
