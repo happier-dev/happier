@@ -63,8 +63,9 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   installAxiosProxySupport({ axios, env: process.env });
   const signal = config?.signal instanceof AbortSignal ? config.signal : undefined;
   const url = client.getUri(config);
-  if (purpose === 'home' && Object.keys(config?.headers ?? {}).some(name => name.toLowerCase() === 'authorization')) {
-    await assertSavedHttpHomeAnswering(url, { signal, timeoutMs: config?.timeout });
+  const authorization = Object.entries(config?.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization');
+  if (purpose === 'home' && authorization) {
+    await assertSavedHttpHomeAnswering(url, { signal, timeoutMs: config?.timeout, token: String(authorization[1]).replace(/^Bearer /u, '') });
   }
   const homeTransport = purpose === 'accountService'
     ? await prepareConfiguredManagedCertificateForUrl(url, purpose, { signal })

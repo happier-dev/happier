@@ -8,7 +8,7 @@ export function createHomeSocket(
   params: CreateHappierSocketParams, readEnv: () => NodeJS.ProcessEnv,
 ): ReturnType<typeof createHappierSocket> {
   const connection = createHappierSocket({
-    ...params, resolveSocketTransport: signal => resolveHomeSocketTransport(params.endpoint, readEnv(), signal),
+    ...params, resolveSocketTransport: signal => resolveHomeSocketTransport(params.endpoint, readEnv(), signal, params.token),
   });
   // A Home that names itself can still refuse the socket, for example while it restarts.
   connection.socket.on('connect_error', () => forgetSavedHttpHomeAnswer(params.endpoint));

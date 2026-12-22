@@ -8,9 +8,8 @@ import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarg
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
-import { readSavedHttpHomeIdentityId } from '@/persistence';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
-import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -66,12 +65,14 @@ function readHomeProbeFailure(
 export function createLoopbackHomeIdentityProbe(params: Readonly<{
   serverUrl: string;
   expectedServerIdentityId?: string;
-  /** Home saved for a plain http address. Another Home there is a mismatch, anything else an outage; both retry. */
-  savedServerIdentityId?: string | null;
+  /** Homes saved for a plain http address. Another Home there is a mismatch, anything else an outage; both retry. */
+  savedServerIdentityIds?: readonly string[];
   signal?: AbortSignal;
 }>): () => Promise<ReadinessProbeResult> {
   const serverUrl = resolveLoopbackHttpUrl(params.serverUrl).replace(/\/+$/, '');
-  const homeReadinessRefusal: typeof refuseHomeReadiness = params.savedServerIdentityId ? savedHomeUnreachable : refuseHomeReadiness;
+  const saved = params.savedServerIdentityIds ?? [];
+  const homeReadinessRefusal: typeof refuseHomeReadiness = saved.length > 0 ? savedHomeUnreachable : refuseHomeReadiness;
+  let answeringIdentityId: string | undefined;
 
   const probe = async (): Promise<ReadinessProbeResult> => {
     try {
@@ -121,21 +122,22 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
           };
         }
       }
-      if (params.savedServerIdentityId) {
+      if (saved.length > 0) {
         const observedIdentity = snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim();
         // A Home can omit its identity while its database is busy, so that is not another Home.
         if (!observedIdentity) return savedHomeUnreachable();
-        if (observedIdentity !== params.savedServerIdentityId) return savedHomeMismatch();
+        if (!saved.includes(observedIdentity)) return savedHomeMismatch();
+        answeringIdentityId = observedIdentity;
       }
       return { status: 'ready' };
     } catch (error) {
       return readHomeProbeFailure(error, serverUrl, homeReadinessRefusal);
     }
   };
-  if (!params.savedServerIdentityId) return probe;
+  if (saved.length === 0) return probe;
   return async () => {
     const readiness = await probe();
-    recordSavedHttpHomeAnswer(serverUrl, readiness);
+    recordSavedHttpHomeAnswer(serverUrl, readiness, answeringIdentityId);
     return readiness;
   };
 }
@@ -146,9 +148,9 @@ export async function probeSavedHttpHome(params: Readonly<{
   serverUrl: string;
   signal?: AbortSignal;
 }>): Promise<ReadinessProbeResult> {
-  const savedServerIdentityId = readSavedHttpHomeIdentityId(params.serverId, params.serverUrl);
-  return savedServerIdentityId
-    ? await createLoopbackHomeIdentityProbe({ serverUrl: params.serverUrl, savedServerIdentityId, signal: params.signal })()
+  const savedServerIdentityIds = readSavedHttpHomeIdentityIds(params.serverId, params.serverUrl);
+  return savedServerIdentityIds.length > 0
+    ? await createLoopbackHomeIdentityProbe({ serverUrl: params.serverUrl, savedServerIdentityIds, signal: params.signal })()
     : { status: 'ready' };
 }
 
@@ -181,8 +183,8 @@ export function createLoopbackReadinessProbe(params: Readonly<{
     const expectedServerIdentityId = params.expectedServerIdentityId ?? restrictedScope?.homeId;
     const identity = await createLoopbackHomeIdentityProbe({
       ...params, serverUrl, expectedServerIdentityId,
-      savedServerIdentityId: expectedServerIdentityId ? null
-        : readSavedHttpHomeIdentityId(configuration.activeServerId, serverUrl),
+      savedServerIdentityIds: expectedServerIdentityId ? []
+        : readSavedHttpHomeIdentityIds(configuration.activeServerId, serverUrl),
     })();
     if (identity.status !== 'ready') return identity;
 

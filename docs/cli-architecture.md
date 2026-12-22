@@ -1760,7 +1760,9 @@ available when an older Home has no authenticated descriptor projection. For a p
 `persistence.ts#saveHttpHomeIdentityId`. `createLoopbackReadinessProbe.ts#probeSavedHttpHome`
 compares it before the daemon's Home transport sends the sign-in; the Machine, Session
 and registration readiness probes make the same comparison. Startup does not wait for
-that Home, so local control stays available. `daemon status`
+that Home, so local control stays available. When several entries save one address,
+an entry without its own identity expects the Home of the others, and entries that saved
+different Homes are told apart by the sign-in being sent. `daemon status`
 reports `homeRoute.waitingReason` as `home_unreachable` or `home_identity_mismatch`.
 
 CLI Action target resolution reads that persisted exact identity for explicit and

@@ -237,9 +237,9 @@ export async function prepareHomeCertificateTrial(
   });
 }
 
-export async function resolveHomeSocketTransport(targetUrl: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+export async function resolveHomeSocketTransport(targetUrl: string, env: NodeJS.ProcessEnv, signal?: AbortSignal, token?: string) {
   // Every Home socket sends the sign-in in its handshake.
-  await assertSavedHttpHomeAnswering(targetUrl, { signal });
+  await assertSavedHttpHomeAnswering(targetUrl, { signal, token });
   const transport = await resolveConfiguredHomeTransportForUrl(targetUrl, signal, env, true);
   if (transport) return {
     agent: 'managed' in transport ? undefined : transport.socketAgent,
@@ -259,8 +259,9 @@ function retireCertificateRoutes(routes: NonNullable<typeof activeCertificate>['
 async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckFiles: boolean) {
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-  if (new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).has('authorization')) {
-    await assertSavedHttpHomeAnswering(url, { signal });
+  const authorization = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization');
+  if (authorization !== null) {
+    await assertSavedHttpHomeAnswering(url, { signal, token: authorization.replace(/^Bearer /u, '') });
   }
   const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckFiles);
   return transport ? transport.fetch(input, init) : fetch(input, init);

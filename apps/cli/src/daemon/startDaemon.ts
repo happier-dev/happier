@@ -107,7 +107,6 @@ import {
   acquireDaemonLock,
   clearDaemonStateForLockOwner,
   releaseDaemonLock,
-  readSavedHttpHomeIdentityId,
   readStoredCredentials,
   readStoredCredentialsForServerId,
   sameStoredCredentials,
@@ -226,6 +225,7 @@ import { createProjectWorkerMemorySource } from '@/workspaces/execution/projectW
 import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerAction';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { readProjectFiniteIngressRefusal } from '@/workspaces/projectSetup/projectFiniteAction';
+import { readSavedHttpHomeIdentityIds } from '@/api/client/savedHttpHomeAnswer';
 import { captureServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readInstallationIdentityIfExistsSync } from './identity/store';
 import { prepareDaemonPluginRemoval } from './startup/prepareDaemonPluginRemoval';
@@ -510,7 +510,7 @@ export async function startDaemon(
     readiness: ReadinessProbeResult,
   ): readiness is Extract<ReadinessProbeResult, { status: 'server_unreachable' | 'retry_later' }> =>
     (readiness.status === 'server_unreachable' || readiness.status === 'retry_later')
-    && readSavedHttpHomeIdentityId(configuration.activeServerId, resolveActiveHomeHttpBaseUrl()) !== null;
+    && readSavedHttpHomeIdentityIds(configuration.activeServerId, resolveActiveHomeHttpBaseUrl()).length > 0;
   const observeProtectedHomeRefusal = (readiness: ReadinessProbeResult): void => {
     if (isWaitingForSavedHttpHome(readiness)) publishHomeRoute(readSavedHttpHomeWait(readiness));
     if (readiness.status !== 'server_unreachable') return;

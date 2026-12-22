@@ -17,6 +17,7 @@ import { writeAppliedMachineRoles } from '@/daemon/roles/machineRolesRuntime';
 import {
   prepareCredentialsTokenOnlyForServerId,
   readStoredCredentialCustodyForServerId,
+  saveHttpHomeIdentityId,
   writeCredentialsDataKey,
   writeCredentialsTokenOnly,
   writeRotatedTerminalCredentials,
@@ -32,6 +33,8 @@ type TerminalEnrollmentCredentialInput = Readonly<{
   opened: OpenTerminalProvisioningResponseResult;
   previousAccountId?: string | null;
   runtimeOrigin?: string;
+  /** Home the person signs in to without a connection descriptor; a plain http address remembers it. */
+  httpHomeIdentityId?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
 }>;
@@ -78,6 +81,9 @@ export async function prepareTerminalEnrollmentCredential(
     }
     const credentials = await readStoredCredentialCustodyForServerId(serverId);
     if (!credentials || credentials.token !== params.token) throw new Error('Stored credential changed during terminal enrollment');
+    if (params.httpHomeIdentityId && params.runtimeOrigin) {
+      await saveHttpHomeIdentityId({ serverId, serverUrl: params.runtimeOrigin, homeServerIdentityId: params.httpHomeIdentityId, replace: true });
+    }
     return await renewStoredCredentialsForServerId(serverId, {
       ...(params.runtimeOrigin ? { serverHttpBaseUrl: params.runtimeOrigin } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
@@ -123,6 +129,7 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
   token: string;
   opened: OpenTerminalProvisioningResponseResult;
   runtimeOrigin: string;
+  httpHomeIdentityId?: string;
   managedEnrollment: MachineEnrollmentCorrelationV1;
   pairingMachineId?: string;
   machineDisplayName?: string;

@@ -9,6 +9,7 @@ import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
+import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { decodeBase64 } from '@/api/encryption';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { configuration } from '@/configuration';
@@ -327,6 +328,9 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
           + 'Credentials were not changed; create a new request for the intended Home.',
         );
       }
+      const httpHomeIdentityId = target.descriptor ? undefined : claimedServerIdentityId;
+      // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
+      if (httpHomeIdentityId) recordSavedHttpHomeAnswer(acquired.runtime.runtimeOrigin, { status: 'ready' });
       const token = String(claimData.token ?? '');
       const responseB64 = String(claimData.response ?? '');
       if (!token || !responseB64 || responseB64.length > MAX_PROVISIONING_RESPONSE_B64_CHARS) {
@@ -373,14 +377,14 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         // when the managed row was canceled, replaced or otherwise retired.
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
         ({ machineId, encryptionType } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
-          runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment: state.managedEnrollment,
+          runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, managedEnrollment: state.managedEnrollment,
           pairingMachineId: state.pairingMachineId,
           machineDisplayName: state.machineDisplayName, initialMachineMetadata: state.initialMachineMetadata, deploymentAppBinding: state.deploymentAppBinding,
           homeRetry,
           assertCurrent: () => signal?.throwIfAborted() }));
       } else {
         const persisted = await persistTerminalEnrollmentCredential({
-          token, opened, runtimeOrigin: acquired.runtime.runtimeOrigin, signal,
+          token, opened, runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, signal,
         });
         encryptionType = persisted.encryptionType;
         machineId = await completeClaimedCredentialHandoff({

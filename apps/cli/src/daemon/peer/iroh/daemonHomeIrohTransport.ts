@@ -25,7 +25,7 @@ import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
-import { readSavedHttpHomeIdentityId } from '@/persistence';
+import { readSavedHttpHomeIdentityIds } from '@/api/client/savedHttpHomeAnswer';
 import { assertDaemonHomeCertificateProcessAccess, fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
   getServerProfile,
@@ -65,7 +65,7 @@ export type DaemonHomeTransport = Readonly<{
 
 /** A plain http Home that published no descriptor and was reached before. */
 function isSavedHttpHome(profile: DaemonHomeProfile): boolean {
-  return Boolean(profile.id && readSavedHttpHomeIdentityId(profile.id, resolveServerProfileApiUrl(profile)));
+  return Boolean(profile.id && readSavedHttpHomeIdentityIds(profile.id, resolveServerProfileApiUrl(profile)).length > 0);
 }
 
 const noRelease = async (): Promise<void> => undefined;

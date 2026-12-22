@@ -22,6 +22,7 @@ import {
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
   persistTerminalEnrollmentCredential,
@@ -307,6 +308,9 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       if (claimedIdentity !== verified.homeServerIdentityId) {
         throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Remote Home enrollment response identity does not match the selected Home.');
       }
+      const httpHomeIdentityId = params.target.descriptor ? undefined : claimedIdentity;
+      // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
+      if (httpHomeIdentityId) recordSavedHttpHomeAnswer(acquired.runtime.runtimeOrigin, { status: 'ready' });
       const token = typeof claimData.token === 'string' ? claimData.token : '';
       const responseB64 = typeof claimData.response === 'string' ? claimData.response : '';
       if (!token || !responseB64 || responseB64.length > MAX_PROVISIONING_RESPONSE_B64_CHARS) {
@@ -353,14 +357,14 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         throwIfStopped(params.signal, deadlineMs);
         if (managedEnrollment) {
           return await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
-            runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment,
+            runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, managedEnrollment,
             pairingMachineId: installationBindingCandidate.machineId,
             machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata, deploymentAppBinding: params.deploymentAppBinding,
             homeRetry,
             assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });
         }
         const persisted = await persistTerminalEnrollmentCredential({ token, opened,
-          runtimeOrigin: acquired.runtime.runtimeOrigin, signal: params.signal, timeoutMs: remainingMs(deadlineMs) });
+          runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, signal: params.signal, timeoutMs: remainingMs(deadlineMs) });
         const machineId = await registerTerminalEnrollmentMachine(persisted.credentials, acquired.runtime.runtimeOrigin,
           undefined, homeRetry, { initialAdminAccess: params.initialAdminAccess });
         throwIfStopped(params.signal, deadlineMs);

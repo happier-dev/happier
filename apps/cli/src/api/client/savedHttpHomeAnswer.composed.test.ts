@@ -165,6 +165,96 @@ it.each(['its only address', 'its public address beside a separate local one'] a
   });
 });
 
+/** Saves the address again under another name and makes that entry the active one. */
+async function saveAgain(serverUrl: string, options: Readonly<{ localServerUrl?: string; signedInTo?: string }> = {}) {
+  const { setServerProfileEndpointsById } = await import('@/server/serverProfiles');
+  await setServerProfileEndpointsById({ id: 'second-name', serverUrl, webappUrl: serverUrl, use: true,
+    ...(options.localServerUrl ? { localServerUrl: options.localServerUrl } : {}) });
+  (await import('@/configuration')).reloadConfiguration();
+  const token = `made-up.${randomUUID()}.second`;
+  if (options.signedInTo) {
+    const persistence = await import('@/persistence');
+    await persistence.saveHttpHomeIdentityId({ serverId: 'second-name', serverUrl, homeServerIdentityId: options.signedInTo });
+    await persistence.writeStoredCredentialsForServerId('second-name', { token, encryption: null });
+  }
+  return token;
+}
+
+async function sendSigned(serverUrl: string, token: string): Promise<boolean> {
+  const { default: axios } = await import('./credentialAxios');
+  return await axios.get(`${serverUrl}/v1/anything`, { headers: { Authorization: `Bearer ${token}` }, validateStatus: () => true })
+    .then(() => true, () => false);
+}
+
+it.each(['public', 'local'] as const)('compares with the Home another entry saved when the active entry for the same %s address has none', async shared => {
+  await withTempDir('happier-saved-http-home-gate-twice-', async homeDir => {
+    const secrets: string[] = [];
+    const wrong = await listen('srv_wrong', secrets);
+    const unused = 'http://127.0.0.1:9';
+    const { token } = await saveHome(homeDir, shared === 'public' ? wrong.serverUrl : unused,
+      shared === 'public' ? {} : { localServerUrl: wrong.serverUrl });
+    secrets.push(token);
+    await saveAgain(shared === 'public' ? wrong.serverUrl : 'http://127.0.0.1:10', shared === 'public' ? {} : { localServerUrl: wrong.serverUrl });
+    expect(await sendSigned(wrong.serverUrl, token)).toBe(false);
+    expect(wrong.credentials()).toBe(0);
+    expect(wrong.paths).toEqual(['/v1/features']);
+
+    await wrong.stop();
+    const right = await listen(SAVED, [], wrong.port);
+    await vi.waitFor(async () => expect(await sendSigned(right.serverUrl, token)).toBe(true));
+  });
+});
+
+it('sends each sign-in only to its own Home when two entries saved different Homes for one address', async () => {
+  await withTempDir('happier-saved-http-home-gate-two-homes-', async homeDir => {
+    const secrets: string[] = [];
+    const current = await listen('srv_reinstalled', secrets);
+    const { token: earlier } = await saveHome(homeDir, current.serverUrl);
+    secrets.push(earlier);
+    const later = await saveAgain(current.serverUrl, { signedInTo: 'srv_reinstalled' });
+    expect(await sendSigned(current.serverUrl, later)).toBe(true);
+    expect(await sendSigned(current.serverUrl, earlier)).toBe(false);
+    expect(await sendSigned(current.serverUrl, later)).toBe(true);
+    expect(current.credentials()).toBe(0);
+  });
+});
+
+it('lets an entry with a connection descriptor through to its Home beside an older entry for the previous Home', async () => {
+  await withTempDir('happier-saved-http-home-gate-descriptor-', async homeDir => {
+    const current = await listen('srv_current', []);
+    const { token: earlier } = await saveHome(homeDir, current.serverUrl);
+    const { adoptServerProfileHomeConnectionDescriptor, useServerProfile } = await import('@/server/serverProfiles');
+    const { profile } = await adoptServerProfileHomeConnectionDescriptor({ suggestedName: 'current', observation: 'exact', descriptor: { v: 1,
+      homeServerIdentityId: 'srv_current', canonicalServerUrl: current.serverUrl, revision: 1, endpoints: [{ kind: 'https', url: current.serverUrl }] } });
+    await useServerProfile(profile.id);
+    (await import('@/configuration')).reloadConfiguration();
+    const token = `made-up.${randomUUID()}.current`;
+    await (await import('@/persistence')).writeStoredCredentialsForServerId(profile.id, { token, encryption: null });
+    expect(await sendSigned(current.serverUrl, token)).toBe(true);
+    // Having nothing to compare for this entry says nothing about the older one.
+    expect(await sendSigned(current.serverUrl, earlier)).toBe(false);
+  });
+});
+
+it('compares with an entry saved while the process runs once its connection is lost', async () => {
+  await withTempDir('happier-saved-http-home-gate-added-', async homeDir => {
+    const first = await listen(SAVED, []);
+    await saveHome(homeDir, 'http://127.0.0.1:9');
+    // This process starts with an entry that never learned its Home.
+    const token = await saveAgain(first.serverUrl);
+    expect(await sendSigned(first.serverUrl, token)).toBe(true);
+    const { setServerProfileEndpointsById } = await import('@/server/serverProfiles');
+    await setServerProfileEndpointsById({ id: 'added-later', serverUrl: first.serverUrl, webappUrl: first.serverUrl, use: false });
+    await (await import('@/persistence')).saveHttpHomeIdentityId({ serverId: 'added-later', serverUrl: first.serverUrl, homeServerIdentityId: SAVED });
+    await first.stop();
+    const wrong = await listen('srv_wrong', [token], first.port);
+    (await import('./savedHttpHomeAnswer')).forgetSavedHttpHomeAnswer(first.serverUrl);
+    await vi.waitFor(async () => { await sendSigned(wrong.serverUrl, token); expect(wrong.paths.length).toBeGreaterThan(0); });
+    expect(wrong.credentials()).toBe(0);
+    expect(new Set(wrong.paths)).toEqual(new Set(['/v1/features']));
+  });
+});
+
 it.each([
   ['after a dropped connection', { refusesSockets: false, signedOutElsewhere: false }],
   ['after another process signed out', { refusesSockets: false, signedOutElsewhere: true }],

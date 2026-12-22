@@ -1,11 +1,16 @@
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { configuration } from '@/configuration';
-import { readSavedHttpHomeIdentityId, readSettingsSync } from '@/persistence';
+import { readSavedHttpHomeIdentityId, readSettingsSync, readStoredCredentialsForServerId } from '@/persistence';
 import { normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl } from './serverHttpBaseUrl';
 
-/** Origins whose saved Home answered on the current connection, or that have no saved Home to compare. */
-const answered = new Set<string>();
+/** `hasDescriptor`: the descriptor names this entry's Home, so it has nothing to compare here and takes no other entry's Home. */
+type SavedEntry = Readonly<{ serverId: string; identityId: string | null; hasDescriptor: boolean }>;
+
+/** Who answered each origin on the current connection; null when no Home is saved to compare, or the person signs in there. */
+const answered = new Map<string, string | null>();
+/** The entries saved for each origin, read once per connection. */
+const savedEntries = new Map<string, readonly SavedEntry[]>();
 const comparing = new Map<string, Promise<ReadinessProbeResult>>();
 
 /** Reads like a refused connection for the caller: nothing signed was sent. */
@@ -24,14 +29,16 @@ function readOrigin(url: string): string {
 }
 
 /** Every comparison settles this answer, so a reconnect probe closes or reopens the way for all signed requests. */
-export function recordSavedHttpHomeAnswer(serverUrl: string, readiness: ReadinessProbeResult): void {
-  if (readiness.status === 'ready') answered.add(readOrigin(serverUrl));
-  else answered.delete(readOrigin(serverUrl));
+export function recordSavedHttpHomeAnswer(serverUrl: string, readiness: ReadinessProbeResult, identityId?: string): void {
+  if (readiness.status === 'ready') answered.set(readOrigin(serverUrl), identityId ?? null);
+  else forgetSavedHttpHomeAnswer(serverUrl);
 }
 
 /** A lost connection may come back to another machine, so the next signed request asks again. */
 export function forgetSavedHttpHomeAnswer(serverUrl: string): void {
-  answered.delete(readOrigin(serverUrl));
+  const origin = readOrigin(serverUrl);
+  answered.delete(origin);
+  savedEntries.delete(origin);
 }
 
 function hasOrigin(urls: readonly (string | undefined)[], origin: string): boolean {
@@ -44,11 +51,47 @@ function hasOrigin(urls: readonly (string | undefined)[], origin: string): boole
   });
 }
 
-/** The saved profile whose sign-in a request to this origin carries: the active one, else one saved under either address. */
-function findSavedHttpHomeProfileId(origin: string): string | undefined {
-  if (hasOrigin([resolveActiveHomeHttpBaseUrl(), configuration.serverUrl, configuration.apiServerUrl], origin)) return configuration.activeServerId;
-  return Object.entries(readSavedServers())
-    .find(([, profile]) => hasOrigin([profile.serverUrl, profile.localServerUrl], origin))?.[0];
+function isActiveOrigin(origin: string): boolean {
+  return hasOrigin([resolveActiveHomeHttpBaseUrl(), configuration.serverUrl, configuration.apiServerUrl], origin);
+}
+
+/** Every entry saved for this origin under either address. One Home can be saved under several names. */
+function readSavedEntries(origin: string): readonly SavedEntry[] {
+  const servers = readSavedServers();
+  const serverIds = new Set(isActiveOrigin(origin) ? [configuration.activeServerId] : []);
+  for (const [serverId, profile] of Object.entries(servers)) {
+    if (hasOrigin([profile.serverUrl, profile.localServerUrl], origin)) serverIds.add(serverId);
+  }
+  return [...serverIds].map(serverId => ({ serverId, identityId: readSavedHttpHomeIdentityId(serverId, origin),
+    hasDescriptor: servers[serverId]?.homeConnectionDescriptor !== undefined }));
+}
+
+/** The entry's own Home if it has one; otherwise any Home that another entry saved for the same address. */
+function selectIdentityIds(entries: readonly SavedEntry[], serverId: string | undefined): readonly string[] {
+  const own = entries.find(entry => entry.serverId === serverId);
+  if (own?.identityId) return [own.identityId];
+  return own?.hasDescriptor ? [] : [...new Set(entries.flatMap(entry => entry.identityId ?? []))];
+}
+
+/** The Homes that may receive this entry's sign-in at this address; empty when there is nothing to compare. */
+export function readSavedHttpHomeIdentityIds(serverId: string, serverUrl: string): readonly string[] {
+  if (!/^http:/iu.test(serverUrl)) return [];
+  const own = readSavedHttpHomeIdentityId(serverId, serverUrl);
+  return own ? [own] : selectIdentityIds(readSavedEntries(readOrigin(serverUrl)), serverId);
+}
+
+type SignIn = Readonly<{ serverId?: string; token?: string | null }>;
+
+/** Entries that expect different Homes at one address are told apart by the sign-in itself. */
+async function selectIdentityIdsForSignIn(origin: string, entries: readonly SavedEntry[], signIn: SignIn): Promise<readonly string[]> {
+  const identityIds = selectIdentityIds(entries, undefined);
+  if (identityIds.length === 0 || (identityIds.length === 1 && !entries.some(entry => entry.hasDescriptor))) return identityIds;
+  if (signIn.serverId) return selectIdentityIds(entries, signIn.serverId);
+  for (const { serverId } of signIn.token ? entries : []) {
+    const stored = await readStoredCredentialsForServerId(serverId).catch(() => null);
+    if (stored?.token === signIn.token) return selectIdentityIds(entries, serverId);
+  }
+  return selectIdentityIds(entries, isActiveOrigin(origin) ? configuration.activeServerId : undefined);
 }
 
 /** A first run has no settings file, so there is no other saved Home yet. */
@@ -67,22 +110,28 @@ function readSavedServers(): NonNullable<ReturnType<typeof readSettingsSync>['se
  */
 export async function assertSavedHttpHomeAnswering(
   requestUrl: string,
-  options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }> = {},
+  options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }> & SignIn = {},
 ): Promise<void> {
   if (!/^http:/iu.test(requestUrl)) return;
   const origin = readOrigin(requestUrl);
-  if (answered.has(origin)) return;
-  const serverId = findSavedHttpHomeProfileId(origin);
-  if (!serverId || !readSavedHttpHomeIdentityId(serverId, origin)) {
-    answered.add(origin);
+  if (answered.get(origin) === null) return;
+  const entries = savedEntries.get(origin) ?? readSavedEntries(origin);
+  savedEntries.set(origin, entries);
+  const identityIds = await selectIdentityIdsForSignIn(origin, entries, options);
+  if (identityIds.length === 0) {
+    // Another entry here may still have a Home to compare.
+    if (entries.every(entry => !entry.identityId)) answered.set(origin, null);
     return;
   }
-  let comparison = comparing.get(origin);
+  const answering = answered.get(origin);
+  if (answering === null || (answering && identityIds.includes(answering))) return;
+  const key = [origin, ...identityIds].join('\0');
+  let comparison = comparing.get(key);
   if (!comparison) {
     comparison = import('@/api/connection/createLoopbackReadinessProbe')
-      .then(({ probeSavedHttpHome }) => probeSavedHttpHome({ serverId, serverUrl: origin }))
-      .finally(() => { comparing.delete(origin); });
-    comparing.set(origin, comparison);
+      .then(({ createLoopbackHomeIdentityProbe }) => createLoopbackHomeIdentityProbe({ serverUrl: origin, savedServerIdentityIds: identityIds })())
+      .finally(() => { comparing.delete(key); });
+    comparing.set(key, comparison);
   }
   const readiness = await withinCallerBudget(comparison, options);
   if (readiness.status !== 'ready') throw new SavedHttpHomeUnavailableError(readiness);

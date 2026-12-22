@@ -118,7 +118,7 @@ export async function renewStoredProfileCredential(
   const readResponse = async (path: string, init: RequestInit): Promise<RefreshResponse | null> =>
     await withAbortTimeout(Math.min(input.timeoutMs ?? REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS), async (signal) => {
       // The renewal credential travels in the body, where the shared transport cannot see it.
-      await assertSavedHttpHomeAnswering(serverHttpBaseUrl, { signal });
+      await assertSavedHttpHomeAnswering(serverHttpBaseUrl, { signal, serverId });
       const response = await request(path, { ...init, signal });
       return { ok: response.ok, status: response.status,
         data: response.ok ? await response.json().catch(() => null) : null };
