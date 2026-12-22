@@ -259,6 +259,10 @@ describe('TranscriptRewindSheet', () => {
           expect(screen.findByTestId('rewind-scope-outcome')).not.toBeNull();
           expect(text).toContain('session.rollback.rewind.partialTitle');
           expect(text).toContain(files);
+          // The files the person must still put right come first.
+          expect(text.indexOf('session.rollback.rewind.partialTitle')).toBeLessThan(
+            text.indexOf('session.rollback.rewind.notRecordedTitle'),
+          );
         } else {
           expect(screen.findByTestId('rewind-scope-outcome')).toBeNull();
         }

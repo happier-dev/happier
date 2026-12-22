@@ -59,12 +59,13 @@ export function presentUnsettledTranscriptRewind(
     }
     const files = presentFilesNotRestored(outcome);
     if (!outcome.rangePublicationFailure) return files ? [files] : [];
-    return [{
+    // What the person must still put right (the files) leads; the unrecorded rewind only explains the transcript.
+    return [...(files ? [files] : []), {
         id: 'range',
         title: t('session.rollback.rewind.notRecordedTitle'),
         reason: t('filesRestored' in outcome && outcome.filesRestored
             ? 'session.rollback.rewind.notRecordedFilesRestored'
             : 'session.rollback.rewind.notRecorded'),
         code: outcome.rangePublicationFailure.code,
-    }, ...(files ? [files] : [])];
+    }];
 }
