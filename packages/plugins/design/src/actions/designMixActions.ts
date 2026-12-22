@@ -1,9 +1,7 @@
 import { z } from 'zod/v4';
 import { defineComposerAttachment, type JsonValue } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import {
     CanvasArtifactRefV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
 } from '@happier-dev/plugin-sdk/resources';
@@ -277,12 +275,12 @@ export const designMixActions = {
             const inline = ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(attachment).success;
             const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
             const text = ['Implement the attached Design selection.', authoredInstructions(input)].filter(Boolean).join('\n\n');
-            const request = SessionInputHandoffInputV1Schema.parse({
+            const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
                 v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
                 delivery: 'send', idempotencyKey: input.idempotencyKey,
                 input: { text, attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }] },
             });
-            const result = await context.services.actions.execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, request, {
+            const result = await context.services.actions.execute(request.actionId, request.input, {
                 sessionAddress: session, signal: context.signal,
             });
             return projectNativeJsonValueForTransport(result);
