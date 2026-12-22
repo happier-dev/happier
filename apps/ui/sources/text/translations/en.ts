@@ -19039,7 +19039,7 @@ const enSettingsAccount = {
   },
   providerCatalogUnavailable: 'Couldn’t check available sign-in connections.',
   securityPageDescription:
-    'Sign-in methods, recovery and sessions for this Home.',
+    'Sign-in methods, account recovery and signed-in devices for this Home.',
   accountServiceUnsupportedTitle: ({
     accountService,
   }: {
@@ -19136,7 +19136,7 @@ const enSettingsAccount = {
   deleteAccountEllipsis: 'Delete account…',
   signOutFootnote:
     'Signing out of this Home keeps your other Homes and your sign-in service signed in.',
-  sessionsSectionTitle: 'Sessions',
+  sessionsSectionTitle: 'Sign-ins',
   apiAccessSectionTitle: 'API access',
   endToEndEncrypted: 'End-to-end encrypted',
   notEndToEndEncrypted: 'Not end-to-end encrypted',

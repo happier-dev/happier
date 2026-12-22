@@ -3917,8 +3917,8 @@ const apiTokenSettingsTranslations = { pt: translated({
             },
             signOutEverywhere: {
                 title: 'Sair de todos os lugares',
-                subtitle: 'Encerre todas as sessões conectadas desta Conta.',
-                body: 'Todas as sessões conectadas em navegadores e dispositivos serão encerradas. Os dispositivos mantêm os dados já transferidos e a tua chave de recuperação não muda.',
+                subtitle: 'Desconecte esta conta de todos os dispositivos.',
+                body: 'Esta conta será desconectada em todos os navegadores e dispositivos. Os dispositivos mantêm os dados já transferidos e a tua chave de recuperação não muda.',
                 revokeApiTokens: 'Revogar também todos os tokens de API',
                 revokeApiTokensDescription: 'Os scripts e as integrações que os utilizam deixam de funcionar.',
                 confirm: 'Sair de todos os lugares',

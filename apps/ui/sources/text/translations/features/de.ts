@@ -3936,8 +3936,8 @@ const apiTokenSettingsTranslations = { de: translated({
             },
             signOutEverywhere: {
                 title: 'Überall abmelden',
-                subtitle: 'Alle angemeldeten Sitzungen für dieses Konto beenden.',
-                body: 'Alle angemeldeten Browser- und Gerätesitzungen werden beendet. Geräte behalten bereits heruntergeladene Daten. Dein Wiederherstellungsschlüssel bleibt gleich.',
+                subtitle: 'Dieses Konto auf allen Geräten abmelden.',
+                body: 'Dieses Konto wird in allen Browsern und auf allen Geräten abgemeldet. Geräte behalten bereits heruntergeladene Daten. Dein Wiederherstellungsschlüssel bleibt gleich.',
                 revokeApiTokens: 'Auch alle API-Tokens widerrufen',
                 revokeApiTokensDescription: 'Skripte und Integrationen, die sie verwenden, funktionieren dann nicht mehr.',
                 confirm: 'Überall abmelden',

@@ -3826,8 +3826,8 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             },
             signOutEverywhere: {
                 title: '在所有位置退出登录',
-                subtitle: '结束此帐户的所有已登录会话。',
-                body: '浏览器和设备上的所有已登录会话都将结束。设备会保留已下载的数据，你的恢复密钥保持不变。',
+                subtitle: '在所有设备上退出此帐户。',
+                body: '所有浏览器和设备都会退出此帐户。设备会保留已下载的数据，你的恢复密钥保持不变。',
                 revokeApiTokens: '同时撤销所有 API 令牌',
                 revokeApiTokensDescription: '使用这些令牌的脚本和集成将停止工作。',
                 confirm: '在所有位置退出登录',

@@ -3935,8 +3935,8 @@ const apiTokenSettingsTranslations = { pl: translated({
             },
             signOutEverywhere: {
                 title: 'Wyloguj wszędzie',
-                subtitle: 'Zakończ wszystkie zalogowane sesje tego konta.',
-                body: 'Wszystkie zalogowane sesje w przeglądarkach i na urządzeniach zostaną zakończone. Urządzenia zachowają pobrane dane, a Twój klucz odzyskiwania pozostanie bez zmian.',
+                subtitle: 'Wyloguj to konto ze wszystkich urządzeń.',
+                body: 'To konto zostanie wylogowane ze wszystkich przeglądarek i urządzeń. Urządzenia zachowają pobrane dane, a Twój klucz odzyskiwania pozostanie bez zmian.',
                 revokeApiTokens: 'Unieważnij również wszystkie tokeny API',
                 revokeApiTokensDescription: 'Skrypty i integracje, które ich używają, przestaną działać.',
                 confirm: 'Wyloguj wszędzie',
