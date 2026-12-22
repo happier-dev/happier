@@ -1034,6 +1034,7 @@ test('only a single bundled plugin source change can share quick preparation cap
   const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
   const source = 'packages/plugins/design/src/view.ts';
   const manifest = 'packages/plugins/design/package.json';
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
   const { repo, git, base } = fixture(t, {
     [manifest]: '{"name":"@happier-dev/plugins-design"}',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
@@ -1048,9 +1049,12 @@ test('only a single bundled plugin source change can share quick preparation cap
   assert.equal(await scope([harness]), 'none');
   assert.equal(await scope([harness, 'packages/plugins/design/vitest.rnw.config.ts']), 'none');
   assert.equal(await scope([harness, manifest]), 'full');
-  assert.equal(await scope([harness, 'apps/cli/assets/bundled-plugin-manifests/design.json']), 'full');
+  assert.equal(await scope([harness, asset]), 'full');
   assert.equal(await scope(['packages/plugins/design/src/vitest.config.ts']), 'scoped');
   assert.equal(await scope([source, source.replace('.ts', '.test.ts')]), 'scoped');
+  assert.equal(await scope([source, asset]), 'scoped', 'the source and supplied manifest share one renderer');
+  assert.equal(await scope([source, asset.replace('design', 'other')]), 'full');
+  assert.equal(await scope([source, asset, manifest]), 'full');
   assert.equal(await scope([source, 'docs/triage-sources.md']), 'scoped');
   assert.equal(await scope([source, 'apps/server/sources/app/automations/automationCrudService.ts']), 'scoped');
   assert.equal(await scope([source, 'apps/cli/src/agent/runtime/bridges/executionRun/runtime/create.ts']), 'scoped');
