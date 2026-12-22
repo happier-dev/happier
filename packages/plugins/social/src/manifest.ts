@@ -228,7 +228,7 @@ export const plugin = definePlugin({
     ui: {
         translations,
         views: [{ id: SOCIAL_POSTS_PAGE, container: 'appPage', target: { kind: 'app' },
-            title: { key: 'plugins.social.posts.title', fallback: 'Posts' }, renderer: 'social-posts' }],
+            title: { key: 'plugins.social.title', fallback: 'Social' }, icon: 'send', renderer: 'social-posts' }],
         renderers: [
             { id: 'social-settings', kind: 'reactNative', artifact: 'social-settings-native',
                 requiredHostMethods: ['executeAction', 'openConnectedAccounts', 'openSurface', 'writeClipboard'] },
