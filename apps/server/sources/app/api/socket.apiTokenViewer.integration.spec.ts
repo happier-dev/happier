@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1, type ApprovalProfileArtifactV1 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
 import { materializeApiTokenApprovalProfileGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 
 import { createArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
@@ -19,6 +20,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { startSocket } from "./socket";
 import type { Fastify as AppFastify } from "./types";
 import { enableAuthentication } from './utils/enableAuthentication';
+import { artifactsRoutes } from './routes/artifacts/artifactsRoutes';
 import { registerAccountApiTokenManagementRoutes } from './routes/auth/registerAccountApiTokenManagementRoutes';
 import { registerSessionListingRoutes } from './routes/session/registerSessionListingRoutes';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
@@ -29,13 +31,22 @@ describe("API-token Session viewer", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-api-token-viewer-", initAuth: true, initEncrypt: true,
-            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "", HAPPIER_SOCKET_ADAPTER: "memory" },
+            env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "", HAPPIER_SOCKET_ADAPTER: "memory", HAPPIER_FEATURE_TEAMS__ENABLED: "1" },
         });
     }, 120_000);
     afterAll(async () => harness.close());
 
-    it.each(["revoke", "narrow", "profile change"] as const)("isolates Session delivery and evicts the credential on %s (B4)", async mutation => {
+    it.each(["revoke", "narrow", "profile change", "Team Edit share"] as const)("isolates Session delivery and evicts the credential on %s (B4)", async mutation => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const teammate = mutation === "Team Edit share"
+            ? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } })
+            : null;
+        if (teammate) {
+            await db.team.create({ data: { name: "Viewer Team", memberships: { create: [
+                { accountId: account.id, role: "owner" },
+                { accountId: teammate.id, role: "member" },
+            ] } } });
+        }
         const session = await db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
         } });
@@ -55,7 +66,7 @@ describe("API-token Session viewer", () => {
             expiresAt: new Date(Date.now() + 60_000), embedConfig: {
                 v: 1, ui: { attachments: true }, newChat: null,
                 organization: { folderId: null, tagIds: [] }, style: null,
-            }, grant: mutation !== "profile change" ? access
+            }, grant: mutation !== "profile change" && mutation !== "Team Edit share" ? access
                 : materializeApiTokenApprovalProfileGrantV1(access, { id: profile.artifact.id, profile: { ...readsTranscripts.profile, id: profile.artifact.id },
                     revision: { headerVersion: profile.artifact.headerVersion, bodyVersion: profile.artifact.bodyVersion } }) });
         const app = Fastify({ logger: false }) as AppFastify;
@@ -64,6 +75,7 @@ describe("API-token Session viewer", () => {
         enableAuthentication(app);
         registerAccountApiTokenManagementRoutes(app);
         registerSessionListingRoutes(app);
+        artifactsRoutes(app);
         startSocket(app);
         const io = app.machineDaemonPresence;
         if (!(io instanceof Server)) throw new Error("Missing socket test server");
@@ -148,6 +160,19 @@ describe("API-token Session viewer", () => {
                 const changedRules = { ...readsTranscripts, profile: { ...readsTranscripts.profile, actions: {} } };
                 expect(await updateArtifact({ actorUserId: account.id, artifactId: profile.artifact.id, body: {
                     expectedVersion: profile.artifact.bodyVersion, bytes: plain({ body: JSON.stringify(changedRules) }) } })).toMatchObject({ ok: true });
+            } else if (mutation === "Team Edit share") {
+                if (!teammate) throw new Error("Missing Team member");
+                const headers = { authorization: `Bearer ${signed}`,
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+                const share = async (accessLevel: "view" | "edit") => app.inject({ method: "PUT",
+                    url: `/v1/artifacts/${profile.artifact.id}/access/grants`, headers,
+                    payload: { artifactId: profile.artifact.id, principal: { kind: "account", accountId: teammate.id }, accessLevel } });
+                const viewed = await share("view");
+                expect(viewed.statusCode, viewed.body).toBe(200);
+                await client.timeout(5_000).emitWithAck("ping");
+                expect(client.connected).toBe(true);
+                const edited = await share("edit");
+                expect(edited.statusCode, edited.body).toBe(200);
             } else {
                 const revoked = await auth.revokeApiToken({ accountId: account.id, tokenId: parentToken.tokenId });
                 expect(revoked.revoked).toBe(true);
