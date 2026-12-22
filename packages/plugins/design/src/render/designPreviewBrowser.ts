@@ -9,7 +9,7 @@ import { designLayerName, designViewports, frameIdsUnder } from '../ui/editor/de
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
-import { attachDesignFrameRenderer } from './renderDesignFrame.js';
+import { attachDesignFrameRenderer, DESIGN_FRAME_PAPER } from './renderDesignFrame.js';
 import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
 
 const previewCss = `
@@ -23,7 +23,7 @@ const previewCss = `
 .design-preview__item{display:grid;gap:8px}
 .design-preview__label{margin:0;font-size:.8125rem;line-height:1.25rem;color:var(--fg3);white-space:nowrap}
 .design-preview__label b{margin-right:.375rem;color:var(--fg);font-weight:600}
-.design-preview__box{position:relative;overflow:hidden;border-radius:4px;box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.06)}
+.design-preview__box{position:relative;overflow:hidden;border-radius:4px;background:${DESIGN_FRAME_PAPER};box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.06)}
 .design-preview__frame{position:absolute;inset:0 auto auto 0;transform-origin:top left}
 .design-preview__toolbar{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);box-sizing:border-box;max-width:calc(100% - 24px);display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 28px rgba(0,0,0,.14)}
 .design-preview__toolbar button{appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:2rem;min-width:2rem;gap:.375rem;padding:0 .625rem;border:0;border-radius:8px;background:transparent;color:var(--fg);font:inherit;font-size:.875rem;font-weight:500;cursor:pointer}

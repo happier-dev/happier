@@ -23,7 +23,7 @@ export const DESIGN_SETTINGS_ARTIFACT = 'design-settings-native';
 export const DESIGN_EXPLORE_ARTIFACT = 'design-explore-native';
 
 export const designPlacements = [
-    { id: DESIGN_PAGE_ID, title: 'Design', description: 'The design system, breakpoints and design work for this Project.',
+    { id: DESIGN_PAGE_ID, title: 'Design', icon: 'edit', description: 'The design system, breakpoints and design work for this Project.',
         container: 'appPage', target: { kind: 'project' }, renderer: DESIGN_PROJECT_RENDERER },
     { id: DESIGN_DETAILS_ID, title: 'Design', container: 'detailsTab', target: { kind: 'session' },
         renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'multiple' },
