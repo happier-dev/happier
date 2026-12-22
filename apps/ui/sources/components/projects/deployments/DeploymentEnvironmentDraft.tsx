@@ -178,8 +178,9 @@ type DraftOutcome = DeploymentActionOutcome & Readonly<{ retryLink?: PlatformLin
 
 function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment,
   recovery?: DeploymentTargetLinkProvisionedResultV1['recovery'], attemptedLink?: PlatformLinkInput): DraftOutcome {
-  // This read failed before Railway attempted the Create. Preserve the exact Link intent for an explicit retry.
-  const retryLink = !recovery && attemptedLink && outcome.code === 'railway_options_unavailable' && outcome.failure?.effectAttempted === false
+  // These refusals can occur before Create. Keep the saved Environment and exact Link intent for a deliberate retry.
+  const retryableRead = outcome.code === 'railway_options_unavailable' || outcome.code === 'needsGitAccess';
+  const retryLink = !recovery && attemptedLink && retryableRead && outcome.failure?.effectAttempted === false
     ? { saved, input: attemptedLink } : undefined;
   return { ...outcome, progress: {
     kind: 'partial', ...saved,
@@ -1809,7 +1810,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       draftRefusal.failure?.details, draftRefusal.request, draftRefusal.failure?.failureCause?.errorCode,
       { failureCause: draftRefusal.failure?.failureCause }) : null;
     const connectionRecovery = refusalRecovery?.nextAction.destination === 'connectedAccounts' ? refusalRecovery : null;
-    const retryLink = refusalRecovery?.nextAction.destination === 'review' ? platformRefusal?.retryLink : undefined;
+    const retryLink = platformRefusal?.retryLink;
     const platformRefusalReason = platformRefusalCopy && (linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
       : platformRefusalCopy.specific ? platformRefusalCopy.description
       : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description);
@@ -1854,7 +1855,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             )
           ) : platformRefusal?.code === 'needsGitAccess' ? (
             <DeploymentPlatformInspectState platform={platformTarget?.title ?? ''} outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }}
-              saved={savedEnvironment} />
+              saved={savedEnvironment}
+              checkAgain={retryLink ? { label: t('projects.deployments.platformLink.checkAgain'),
+                testID: 'project-deployments.platform.checkAgain', onPress: () => { void save(retryLink); }, disabled: saving } : undefined} />
           ) : platformRefusal && platformRefusalCopy ? (
             // The hand-off's one anatomy (R3 D4): the shared state line, as the Git-access and deploy stops use.
             <SurfaceStateCard

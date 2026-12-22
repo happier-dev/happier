@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isRecord } from '@happier-dev/protocol/common/records';
 
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -10,7 +10,7 @@ import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 
 /** The sheet presents the plugin's settled inspection; it never decides prerequisites. */
-export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery, saved }: Readonly<{
+export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery, saved, checkAgain }: Readonly<{
   /** The platform's name: Git access is granted to its own Git app, so the line names it (R3 D5). */
   platform: string;
   outcome: PlatformInspectOutcome | null;
@@ -20,6 +20,7 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
   /** After Create saved the Environment: what exists, by its name ("Staging is saved."), said after the way on (R4 D4). */
   saved?: string | null;
+  checkAgain?: SurfaceStateAction;
 }>) {
   if (refusal?.code === 'repository_access_unobservable') return (
     <SurfaceStateCard testID="project-deployments.platform.repositoryAccessUnobservable" size="line" kind="unavailable"
@@ -37,6 +38,7 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
     <SurfaceStateCard testID="project-deployments.platform.needsGitAccess" size="line" kind="warning"
       title={t('projects.deployments.platformLink.needsGit', { platform })}
       reason={[t('projects.deployments.platformLink.needsGitBody'), saved].filter(Boolean).join(' ')}
+      secondaryAction={checkAgain}
       {...(gitRefusal ? { diagnosticCode: gitRefusal.code } : {})}
       {...(grantUrl ? { action: {
         label: t('projects.deployments.platformLink.grant'),

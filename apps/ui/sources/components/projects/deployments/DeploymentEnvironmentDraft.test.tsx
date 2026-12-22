@@ -1869,7 +1869,7 @@ describe('Environment draft Machine Home', () => {
     const repeat = continuation === 'existing' || continuation === 'unlinked' || continuation === 'otherPlace'
       || continuation === 'unlinkedOtherPlace' || continuation === 'unlinkedUnknownPlace' || continuation === 'useExisting' ? continuation : undefined;
     const provisioned = continuation === 'provisioned';
-    const retryLink = refusal.code === 'railway_options_unavailable' && refusal.effectAttempted === false;
+    const retryLink = (refusal.code === 'railway_options_unavailable' || refusal.code === 'needsGitAccess') && refusal.effectAttempted === false;
     const checkoutNotice = continuation === 'checkoutProviderNotice';
     const destinationOccupied = checkout === 'occupied' || checkoutNotice;
     const reviewNotice = continuation === 'providerNotice' || continuation === 'checkoutProviderNotice'
@@ -2545,6 +2545,23 @@ describe('Environment draft Machine Home', () => {
           await screen.press('project-deployments.platform.needsGitAccess-action');
           await waitForHomeGovernance(() => expect(browserOpen.mock.calls.map(call => call[0])).toEqual([grantUrl]));
         }, { code: 'needsGitAccess', details: { phase: 'link', grantUrl } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('checks Git access again with the same Link on the saved Environment', async () => {
+    const grantUrl = 'https://dash.cloudflare.com/fixture/workers-and-pages';
+    const browserOpen = vi.fn();
+    vi.stubGlobal('open', browserOpen);
+    try {
+      await refusePlatformCreateAfterSave('draft-platform-create-git-retry', {
+        phase: 'deployment.provider.link', errorClass: 'Error', errorCode: null, nativeErrorCode: '8000008', httpStatus: 404,
+      }, async screen => {
+        await screen.press('project-deployments.platform.needsGitAccess-action');
+        await waitForHomeGovernance(() => expect(browserOpen.mock.calls.map(call => call[0])).toEqual([grantUrl]));
+        await screen.press('project-deployments.platform.checkAgain');
+      }, { code: 'needsGitAccess', effectAttempted: false, details: { phase: 'link', grantUrl } });
     } finally {
       vi.unstubAllGlobals();
     }
