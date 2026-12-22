@@ -277,7 +277,7 @@ export function LocalServiceCaptureView(
     : coverage?.reason ? '' : null;
   // One decision for what the view shows: the body draws it, and the time window and status follow it.
   const bodyKind: CaptureBodyKind = statusFailure
-    ? 'unavailable'
+    ? (status?.value && data?.items.length ? 'list' : 'unavailable')
     : !ready
       ? 'reading'
       : failed && data === null
@@ -291,10 +291,10 @@ export function LocalServiceCaptureView(
             : data
               ? 'list'
               : 'reading';
-  const stale = bodyKind === 'list' && failed;
+  const staleFailure = bodyKind === 'list' ? statusFailure ?? (failed ? state.failure : null) : null;
   // The bar says only "Preparing" or "Capture on", and only when no line already says the capture's state.
   // The empty state takes the place of the capture status line.
-  const statusText = stale || gaps !== null || restartRequired || listenersLost || bodyKind === 'empty' || enabled === false
+  const statusText = staleFailure || gaps !== null || restartRequired || listenersLost || bodyKind === 'empty' || enabled === false
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
@@ -549,7 +549,7 @@ export function LocalServiceCaptureView(
             action={{ label: t('common.retry'), onPress: retry }}
           />
         ) : null}
-        {stale ? (
+        {staleFailure ? (
           <SurfaceFreshnessLine
             testID={`${testID}-stale`}
             tone="warning"
@@ -557,9 +557,9 @@ export function LocalServiceCaptureView(
             reason={t('deploymentTelemetry.local.stale')}
             actions={[
               { label: t('common.retry'), onPress: retry },
-              ...(state.failure ? [{ label: t('approvals.technicalDetails'),
-                onPress: () => { if (state.failure) showActionFailureDetails(state.failure); },
-                testID: `${testID}-failure-details` }] : []),
+              { label: t('approvals.technicalDetails'),
+                onPress: () => showActionFailureDetails(staleFailure),
+                testID: `${testID}-failure-details` },
             ]}
           />
         ) : null}
