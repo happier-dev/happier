@@ -1127,6 +1127,10 @@ function createClient(
             actionId, requestId: requestId!, target: target.data };
           let writePolicy: Parameters<typeof sealExternalActionRequestV2>[0]['writePolicy'] = 'invocation';
           if (usingAccountMaterial) {
+            const { contentRoot } = material;
+            const contentRefusal = () => new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
+              code: 're_link_required', requestId,
+            });
             const [{ AccountEncryptionCurrentnessResponseSchema }, { admitAccountWritePolicy },
               fingerprint, witness] = await Promise.all([
               loadAccountEncryptionMode(),
@@ -1135,6 +1139,8 @@ function createClient(
               requestJson({ path: 'v1/account/encryption/currentness', method: 'GET', signal: options.signal,
                 requestId, allowAfterClose }).then(value => ({ kind: 'currentness' as const, value }), (error: unknown) => {
                 if (isMachineBootstrapNotServed(error)) return { kind: 'predecessor' as const };
+                // Home withholds this read from a limited token, which never holds the current root.
+                if (!contentRoot && error instanceof HappierTransportError && error.code === 'present_user_required') throw contentRefusal();
                 throw error;
               }),
             ]);
@@ -1153,10 +1159,8 @@ function createClient(
             const hasInitialEnrollment = currentness?.data.pqEnrollmentAvailable === true
               && rotatedFingerprint === undefined && writePolicy.writeRule === 'current';
             if ((!hasInitialEnrollment && rotatedFingerprint !== fingerprint)
-                || writePolicy.writeRule === 'current' && !material.contentRoot) {
-              throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
-                code: 're_link_required', requestId,
-              });
+                || writePolicy.writeRule === 'current' && !contentRoot) {
+              throw contentRefusal();
             }
           }
           if (usingAccountMaterial && material.contentRoot && writePolicy !== 'invocation' && writePolicy.writeRule === 'current'

@@ -765,6 +765,8 @@ export async function executePatPublicActionPlan(params: Readonly<{
     if (error instanceof sdk.HappierTransportError && error.code) {
       return {
         ...actionFailure(error.code),
+        // The SDK pairs this code with the sentence a person should read.
+        ...(error.code === 're_link_required' ? { error: error.message } : {}),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.details === undefined ? {} : { details: error.details }),
         ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),

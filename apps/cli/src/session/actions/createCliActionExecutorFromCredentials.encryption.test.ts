@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
 import { ExternalActionMachineBootstrapListV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -29,6 +30,52 @@ const legacyE2eeCurrentness = { mode: 'e2ee', version: 1, updatedAt: 1, accountS
   signingKeyFingerprint: null, contentKeyFingerprint: null };
 
 describe('CLI encrypted SDK transport through real HTTP', () => {
+  it('tells a limited token that it cannot read encrypted content', async () => {
+    const contentPrivateKey = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+    const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1', tokenId: '123e4567-e89b-42d3-a456-426614174000',
+      contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=' };
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const token = formatAccountApiTokenCredentialV1({ serverIdentityId: context.serverIdentityId, accountId: context.accountId,
+      contentPublicKey: context.contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      bearer: `hap_v1_${context.tokenId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}` });
+    const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey,
+      randomBytes: (length) => new Uint8Array(length).fill(3) });
+    const actionCalls: string[] = [];
+    // Home refuses a limited token's currentness read; the credential and SDK stay real.
+    const server = createServer((request, response) => {
+      const path = new URL(request.url!, 'http://home').pathname;
+      if (path.startsWith('/v1/actions/')) actionCalls.push(path);
+      const [status, body] = path === '/v1/account/encryption/currentness' ? [403, { error: 'present_user_required' }]
+        : path.endsWith('/encryption-access') ? [200, { v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess }]
+          : path === '/v1/machines' ? [200, persistentMachineBootstrap] : [404, { error: 'not_found' }];
+      response.writeHead(status as number, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(body));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+    const endpoint = `http://127.0.0.1:${address.port}`;
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_TOKEN']);
+    try {
+      await withTempDir('happier-cli-limited-token-', async (homeDir) => {
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: endpoint, HAPPIER_WEBAPP_URL: endpoint, HAPPIER_TOKEN: undefined });
+        reloadConfiguration();
+        await withCliApiToken(token, async () => {
+          const credentials = await readStoredCredentials();
+          if (!credentials) throw new Error('Expected invocation credential');
+          const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'cloud', serverApiUrl: endpoint, machineId: 'machine-1' });
+          await expect(executor.execute('session.message.send', { sessionId: 'c123456789012345678901234', message: 'hello' }, { surface: 'cli' }))
+            .resolves.toMatchObject({ ok: false, errorCode: 're_link_required', error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL });
+          expect(actionCalls).toEqual([]);
+        });
+      });
+    } finally {
+      env.restore(); reloadConfiguration();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
   it.each([false, true])('keeps local credential custody and protects the complete Action (direct daemon: %s)', async (directDaemon) => {
     const material = { type: 'dataKey' as const, machineKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1) };
     const context = { serverIdentityId: 'srv_sdk', accountId: 'account-1', tokenId: '123e4567-e89b-42d3-a456-426614174000',

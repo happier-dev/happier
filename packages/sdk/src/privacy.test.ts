@@ -35,6 +35,7 @@ import {
 // the public SDK export reaches the privacy-preserving client implementation.
 import { connect } from './index.public.js';
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -292,7 +293,7 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
         .toBe(`Bearer ${bearer}`);
     } finally { recipient.secretKey.fill(0); await client.close(); await server.close(); }
   });
-  it('preserves the scoped PAT currentness refusal without sending an encrypted Action', async () => {
+  it('tells a limited token without the current root that it cannot read encrypted content, before sending the Action', async () => {
     // The scoped PAT holds the predecessor key wrapper for this encrypted Account.
     // Home serves currentness but refuses to disclose it to the scoped credential.
     const server = await serve({ currentnessFailureStatus: 403, invoke: (_, response) => {
@@ -302,8 +303,26 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
     try {
       await expect(client.machine('machine-1').actions.execute('action.invoke', {
         action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' },
-      })).rejects.toMatchObject({ name: 'HappierTransportError', status: 403, code: 'present_user_required' });
+      })).rejects.toMatchObject({ name: 'HappierTransportError', code: 're_link_required', message: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL });
       expect(server.captured.some(call => call.path.startsWith('/v1/actions/'))).toBe(false);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it('keeps the present-person refusal for a token that holds the current root', async () => {
+    const contentRoot = new Uint8Array(32).fill(28);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+    recipient.secretKey.fill(0);
+    const access = await wrapApiTokenEncryptionAccessV2({ context: { ...pins, accountXWingPublicKey }, wrappingSecret,
+      contentPrivateKey: material.machineKey, contentRoot, randomBytes: length => new Uint8Array(length).fill(4) });
+    const server = await serve({ currentnessFailureStatus: 403,
+      bootstrap: response => server.send(response, { ...accessResponse, encryptionAccess: access }) });
+    const client = connect({ endpoint: server.endpoint, token: formatAccountApiTokenCredentialV1({ bearer, accountXWingPublicKey,
+      serverIdentityId: pins.serverIdentityId, accountId: pins.accountId, contentPublicKey: pins.contentPublicKey,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') }) });
+    try {
+      await expect(client.machine('machine-1').actions.execute('approval.request.get', { artifactId: 'approval-1' }))
+        .rejects.toMatchObject({ status: 403, code: 'present_user_required' });
     } finally { await client.close(); await server.close(); }
   });
 
