@@ -8,6 +8,7 @@ import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 
 import { readHomeConfigEnvInTx, readHomeSettingsInTx, setHomeSettings } from "./homeSettings";
+import { mappingCertificateFormat, readMappingCertificateProfiles } from "./mtlsMappingEvidence.testkit";
 import { checkMtlsMappingQueryPlan, seedUnrelatedIdentityRowsForMappingPlan } from "./mtlsMappingQueryPlan.testkit";
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
@@ -33,24 +34,16 @@ it("keeps the active resolution rule consistent with stored bindings during conc
     const format = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
     const actor = { actorAccountId: owner.id };
     expect(await setHomeSettings({ ...actor, write: {
-        expectedRevision: 0, values: { [source]: "san_email", [format]: "rfc9440_client_cert" },
+        expectedRevision: 0, values: { [source]: "san_email", [format]: mappingCertificateFormat },
     } })).toMatchObject({ status: "applied", projection: { revision: 1 } });
 
-    const profile = (name: string, rid: number) => ({
-        evidence: "verified_leaf_v1" as const,
-        email: `${name}@example.test`,
-        issuer: "CN=Example CA",
-        directorySid: `S-1-5-21-10-20-30-${rid}`,
-        fingerprint: null,
-        subject: null,
-        upn: null,
+    const { original: firstProfile, replacement: enrollmentProfile } = readMappingCertificateProfiles();
+    await inTx(async tx => {
+        const env = await readHomeConfigEnvInTx(tx);
+        const identity = projectMtlsIdentity(firstProfile, readAuthMtlsFeatureEnv(env));
+        if (!identity) throw new Error("expected the first certificate identity under the saved rule");
+        await linkIdentityInTx(tx, { accountId: first.id, provider: "mtls", ...identity, showOnProfile: false });
     });
-    const firstProfile = profile("alice", 1100);
-    const enrollmentProfile = profile("bob", 1101);
-    await inTx(tx => linkIdentityInTx(tx, {
-        accountId: first.id, provider: "mtls",
-        providerUserId: firstProfile.email, providerLogin: firstProfile.email, profile: firstProfile, showOnProfile: false,
-    }));
 
     await seedUnrelatedIdentityRowsForMappingPlan();
     const provider = process.env.HAPPIER_DB_PROVIDER;

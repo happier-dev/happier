@@ -1,10 +1,12 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { linkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
+import { projectMtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { observeLazyPrismaQuery } from "@/app/changes/accountPublicationContention.testkit";
 import { createHomeConnectionDescriptorContinuityStoreForServer } from "@/app/features/homeConnectionDescriptorContinuity";
@@ -18,6 +20,7 @@ import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 
 import { setHomeSettings, setHomeSettingsInTx } from "./homeSettings";
+import { mappingCertificateFormat, readMappingCertificateProfiles } from "./mtlsMappingEvidence.testkit";
 
 type ObservedDelegate = "homeSettings" | "account";
 
@@ -100,6 +103,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
     });
     afterAll(async () => { await db.$disconnect(); await rm(homeDir, { recursive: true, force: true }); });
     afterEach(async () => {
+        vi.unstubAllEnvs();
         await resetHomeIrohEndpointStateForTests();
         await db.homeAdministrationEvent.deleteMany({});
         await db.homeSettings.deleteMany({});
@@ -229,18 +233,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
     });
 
     async function certificateMappingFixture() {
+        vi.stubEnv(FEATURE_ENV_KEYS.authMtlsForwardedFormat, mappingCertificateFormat);
         const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
         await db.account.create({ data: { homeRole: "admin", encryptionMode: "plain" } });
         const recipient = await db.account.create({ data: { homeRole: "member", encryptionMode: "plain" } });
-        const profile = { email: "alice@example.test", upn: "alice@directory.example.test", subject: null, fingerprint: null, issuer: null };
+        const { original, replacement } = readMappingCertificateProfiles();
+        const currentIdentity = projectMtlsIdentity(original, readAuthMtlsFeatureEnv(process.env));
+        const replacementIdentity = projectMtlsIdentity(replacement, readAuthMtlsFeatureEnv(process.env));
+        if (!currentIdentity || !replacementIdentity) throw new Error("expected both certificate identities under the active rule");
         await inTx(tx => linkIdentityInTx(tx, {
-            accountId: recipient.id, provider: "mtls", providerUserId: profile.email, providerLogin: profile.email,
-            profile, showOnProfile: false,
+            accountId: recipient.id, provider: "mtls", ...currentIdentity, showOnProfile: false,
         }));
         const current = await db.accountIdentity.findFirstOrThrow({ where: { accountId: recipient.id, provider: "mtls" } });
         const actorAccountId = owner.id;
         const write = { expectedRevision: 0, values: { [FEATURE_ENV_KEYS.authMtlsIdentitySource]: "san_upn" } };
-        return { actorAccountId, recipientId: recipient.id, write, current, nextSubject: profile.upn };
+        return { actorAccountId, recipientId: recipient.id, write, current, nextSubject: original.upn, replacementIdentity };
     }
 
     async function reviewedCertificateMapping({ actorAccountId, write }: Awaited<ReturnType<typeof certificateMappingFixture>>) {
@@ -291,19 +298,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
             .toMatchObject([{ providerUserId: fixture.nextSubject, providerLogin: null }]);
     });
 
-    async function replaceRecipientCertificate(recipientId: string) {
-        const email = "replacement@example.test";
+    async function replaceRecipientCertificate({ recipientId, replacementIdentity }: Awaited<ReturnType<typeof certificateMappingFixture>>) {
         await inTx(tx => linkIdentityInTx(tx, {
-            accountId: recipientId, provider: "mtls", providerUserId: email, providerLogin: email,
-            profile: { email, upn: null, subject: null, fingerprint: null, issuer: null }, showOnProfile: false,
+            accountId: recipientId, provider: "mtls", ...replacementIdentity, showOnProfile: false,
         }));
-        return email;
+        return replacementIdentity.providerUserId;
     }
 
     it("allows an affected Account's withdrawal during an ordinary settings write", async () => {
         const fixture = await certificateMappingFixture();
         const { restore, attempts } = afterFirstQuery("homeSettings", "create", async () => {
-            await replaceRecipientCertificate(fixture.recipientId);
+            await replaceRecipientCertificate(fixture);
         }, { firstAttemptOnly: true });
 
         // A certificate replacement withdraws the old binding under its Account's exclusive fence.
@@ -319,7 +324,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
         const input = await reviewedCertificateMapping(fixture);
         let withdrawal: Promise<string> | undefined;
         const { restore, attempts } = afterFirstQuery("homeSettings", "create", async () => {
-            withdrawal = replaceRecipientCertificate(fixture.recipientId);
+            withdrawal = replaceRecipientCertificate(fixture);
             let settled = false;
             const outcome = await Promise.race([
                 withdrawal.then(() => "committed" as const, () => "failed" as const),
