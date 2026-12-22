@@ -81,6 +81,7 @@ export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scop
 export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: string): Promise<boolean> {
     const removed = await tx.accountSignIn.deleteMany({ where: { id, accountId } });
     if (removed.count !== 1) return false;
+    await tx.machine.updateMany({ where: { accountId, signInId: id, revokedAt: null }, data: { signInId: null } });
     await retireSignInBoundStateInTx(tx, accountId, { signInId: id });
     await markAccountChanged(tx, { accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
     return true;

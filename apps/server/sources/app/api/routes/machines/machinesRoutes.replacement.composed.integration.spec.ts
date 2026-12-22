@@ -8,6 +8,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMac
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { randomUUID } from "node:crypto";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -267,6 +268,27 @@ describe("machinesRoutes machine replacement", () => {
             } finally {
                 socket.disconnect();
             }
+        }, { authentication: "real" });
+    });
+
+    it("allows explicit same-Machine re-pair after Devices Sign out revokes the bound sign-in", async () => {
+        const original = await createPairedCredential("new");
+        const fresh = await createPairedCredential("new");
+        const originalSignInId = (await auth.verifyToken(original))?.signIn?.id;
+        const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
+        if (!originalSignInId || !freshSignInId) throw new Error("Expected terminal sign-in rows");
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", "/v1/machines", original, sameMachineProposal(originalSignInId))).statusCode).toBe(200);
+            expect(await inTx(tx => revokeAccountSignInInTx(tx, accountId, originalSignInId))).toBe(true);
+            expect((await request("GET", "/v1/machines", original)).statusCode).toBe(401);
+            const rePaired = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId));
+            expect(rePaired.statusCode, rePaired.body).toBe(200);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } }))
+                .toEqual({ signInId: freshSignInId });
         }, { authentication: "real" });
     });
 
