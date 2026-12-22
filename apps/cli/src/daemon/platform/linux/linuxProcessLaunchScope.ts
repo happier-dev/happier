@@ -7,6 +7,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import {
   buildSystemdUserScopedLaunchSpec,
+  isInSystemdJobsSlice,
   prepareSystemdUserScopeLaunch,
   type SystemdUserScopeLaunch,
   type SystemdUserResourceGovernorExecFile,
@@ -43,6 +44,7 @@ export async function prepareCgroupProcessLaunchScope(params: Readonly<{
 /** The prepared OS context also serves synchronous PTY/native spawn boundaries. */
 export function buildCgroupProcessLaunchSpec(params: Readonly<{
   launchSpec: ExecutableLaunchSpec;
+  purpose?: 'session';
   unit?: string;
   scope: LinuxProcessLaunchScope;
   memoryHighBytes?: number | null;
@@ -63,6 +65,7 @@ export function buildCgroupProcessLaunchSpec(params: Readonly<{
     }
   }
   const scoped = buildSystemdUserScopedLaunchSpec({
+    purpose: params.purpose,
     unit: params.unit,
     sessionExitCapture: params.sessionExitCapture,
     supportsScopeOomPolicy: params.scope.supportsScopeOomPolicy,
@@ -95,7 +98,13 @@ export async function buildSystemdScopedHappyCliLaunchSpec(params: Readonly<{
 )>): Promise<ExecutableLaunchSpec | null> {
   const baseLaunchSpec = params.launchSpec ?? buildHappyCliSubprocessLaunchSpec(params.args, params.launchOptions);
   const scope = await prepareCgroupProcessLaunchScope(params);
-  if (!scope) return null;
+  if (!scope) {
+    if (await isInSystemdJobsSlice()) {
+      throw Object.assign(new Error('Cannot start a Session inside the jobs slice without a usable systemd user scope.'),
+        { code: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED });
+    }
+    return null;
+  }
   const unit = params.unit ?? `happier-session-${randomUUID().replaceAll('-', '')}.scope`;
   const executable = process.platform === 'linux' ? resolveProcessCustodySupportExecutable('linux') : null;
   if (process.platform === 'linux' && !executable) {
@@ -111,7 +120,7 @@ export async function buildSystemdScopedHappyCliLaunchSpec(params: Readonly<{
       },
     });
   }
-  return buildCgroupProcessLaunchSpec({ launchSpec: baseLaunchSpec, unit, scope, memoryHighBytes: params.memoryHighBytes,
+  return buildCgroupProcessLaunchSpec({ launchSpec: baseLaunchSpec, unit, scope, purpose: 'session', memoryHighBytes: params.memoryHighBytes,
     ...(executable ? { sessionExitCapture: { executable, evidencePath: sessionScopeExitEvidencePath(configuration.activeServerDir, unit) } } : {}),
   });
 }

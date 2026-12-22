@@ -10,6 +10,17 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, getPriority: vi.fn(() => 0) };
 });
 
+// The fallback fixture represents a login scope, independent of the test executor's cgroup.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice/user-501.slice/session-3.scope\n')
+      : actual.readFile(...args),
+  };
+});
+
 import { buildTmuxSpawnConfig } from './spawnConfig';
 import { formatProcessOwnerTag, parseProcessOwnerTag } from '@/processes/ownerTag';
 import { parseHappierLinuxScopeName } from '../linux/systemdUserResourceGovernor';
@@ -46,7 +57,7 @@ describe('tmux session resource policy', () => {
     Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
   }
 
-  it('uses the same provisioned jobs scope and child environment as regular session launches', async () => {
+  it('uses the same critical scope and child environment as regular Session launches', async () => {
     vi.mocked(getPriority).mockReturnValue(19);
     await provisionJobsProbe();
     const config = await buildTmuxSpawnConfig({
@@ -69,7 +80,7 @@ describe('tmux session resource policy', () => {
       '--collect', expect.stringMatching(/^--unit=happier-session-[0-9a-f]{12}\.session\\x2d123-[0-9a-f]{32}\.scope$/),
     ]));
     expect(config.commandTokens).toEqual(expect.arrayContaining([
-      '--slice=happier-jobs.slice', '--nice=19', '/test/admitted-runner.mjs', 'codex',
+      '--slice=happier-critical.slice', '--nice=19', '/test/admitted-runner.mjs', 'codex',
     ]));
     expect(config.commandTokens).toEqual(expect.arrayContaining(['MemoryAccounting=yes', 'MemoryHigh=1048576']));
     expect(config.tmuxEnv.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/test/session-bus');

@@ -8616,10 +8616,11 @@ abort/timeout owns automatic cleanup, and people can use the normal process Acti
 
 ### Native containment
 
-Linux's existing launch-spec builder gives supported roots owner-encoded systemd user
-scope names under `happier-jobs.slice`. Names include the Happier-home scope and a
-unique launch suffix. systemd collects the scope when its last member exits,
-including when the target executable fails to start.
+Linux's launch-spec builder gives supported roots systemd user scopes. Agent
+Sessions and detached daemons use `happier-critical.slice`. Installed Linux user
+services use that same slice. Finite native jobs use `happier-jobs.slice`.
+Session and job scope names include the Happier-home scope and a unique launch
+suffix. systemd collects those scopes when their last member exits.
 Membership comes from the census cgroup path, not a persisted containment registry.
 Unavailable user-manager/cgroup support is an unavailable fence, not fabricated proof.
 macOS has no such fence and uses exact tree, marker and group/port evidence.
@@ -8666,8 +8667,12 @@ the ceiling capability; ordinary containment does not require its memory
 controller. Unbounded launches add no memory properties. An explicit ceiling
 adds `MemoryAccounting=yes` and the requested `MemoryHigh`, never `MemoryMax`,
 and must be enforced before the target runs. Without a usable user manager,
-ordinary launches can run uncontained. Only observed containment, chain and marker
-evidence authorizes attribution. An explicit ceiling cannot silently become unbounded.
+ordinary launches can run uncontained. Agent Sessions and detached daemon starts
+refuse to inherit the jobs slice. A detached daemon uses the critical slice whenever its
+user manager is reachable, including before `MemoryLow` is provisioned. The memory
+ceiling can still attach to pre-existing Session scopes in the jobs slice.
+Only observed containment, chain and marker evidence authorizes attribution.
+An explicit ceiling cannot silently become unbounded.
 Accepted-spawn persistence still requires a fresh PID and process-start witness
 before the launch can succeed.
 

@@ -213,7 +213,7 @@ printf 'ControlGroup=/user.slice/fixture\nVersion='; /bin/cat "$XDG_RUNTIME_DIR/
     expect(shouldUseSystemdUserSessionResourceGovernor({ platform, startupSource })).toBe(expected);
   });
 
-  it('wraps an admitted agent session in the lower-weight jobs slice without imposing a cap', () => {
+  it('wraps a finite job in the lower-weight jobs slice without imposing a per-scope cap', () => {
     const spec = buildSystemdUserScopedLaunchSpec({
       supportsScopeOomPolicy: true,
       unit: 'happier-session-0123456789ab.session-123-nonce.scope',
