@@ -35,6 +35,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { t } = await import('@/text');
+const { MachineAddForm } = await import('./MachineAddForm');
 
 const ORIGIN = 'https://gateway-home.example.test:8443';
 const PANE = 'form.pane';
@@ -51,7 +52,6 @@ afterEach(async () => {
 });
 
 async function renderSsh() {
-    const { MachineAddForm } = await import('./MachineAddForm');
     const screen = await renderScreen(
         <MachineAddForm layout="page" initialPath="ssh" testID="form" onClose={() => {}} onStartSession={() => {}} />,
     );
