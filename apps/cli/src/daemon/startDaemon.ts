@@ -3457,7 +3457,8 @@ export async function startDaemon(
                 const ownerSessionId = root.owner.sessionId;
                 const tracked = [...trackedSessionsByKey.values()].find(item => item.happySessionId === ownerSessionId
                   && (item.sessionRunnerPid ?? item.pid) === root.pid);
-                if (!tracked) continue;
+                // A scoped Session left no sign-in here to open its metadata with.
+                if (!tracked || tracked.scopedSessionRequester) continue;
                 // Read-only metadata scan on every plan pass: borrow the held Account observation. Each root's
                 // read carries its own (possibly requester) credentials, so its lazy history lease is that read's.
                 const target = await withGuardAccess(tracked, guardAccess => withTrackedSessionRpc({ ...guardAccess, usage: 'read' }, async (_callRpc, access) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProcessCensusRow } from '@/processes/census/processCensus';
-import { listHappierProcessRoots } from './listHappierProcessRoots';
+import { listHappierProcessRoots, reconstructEndedSessionProcessRoot } from './listHappierProcessRoots';
 import { buildCgroupProcessLaunchSpec } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUserResourceGovernor';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
@@ -147,6 +147,18 @@ describe('listHappierProcessRoots', () => {
             daemonScopeKey: scope, platform: 'darwin', endedRoots: [{ ...guest, live: false, endedAtMs: 12000 }] });
         expect(ended.find(root => root.owner.kind === 'session')).toMatchObject({ requesterWorkAttributionV1, live: false });
         expect(ended.find(root => root.owner.kind === 'happier')).not.toHaveProperty('requesterWorkAttributionV1');
+    });
+    it('names the person a scoped Session runs for, live and after a daemon restart finds it ended', () => {
+        const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'install' };
+        const scopedSessionRequester = { attribution, homeServerIdentityId: 'home' };
+        const roots = listHappierProcessRoots({ snapshot: snapshot([row(10, 1), row(20, 10)]), selfPid: 10,
+            daemonScopeKey: scope, platform: 'darwin', trackedSessions: [{ pid: 20, happySessionId: 'guest-session',
+                processStartTimeMs: 200, scopedSessionRequester }] });
+        expect(roots.find(root => root.owner.kind === 'session')).toMatchObject({ requesterWorkAttributionV1: attribution, live: true });
+        expect(reconstructEndedSessionProcessRoot({ endedAtMs: 12000,
+            marker: { pid: 20, happySessionId: 'guest-session', processStartTimeMs: 200, createdAt: 100, scopedSessionRequester },
+            session: { pid: 20, sessionId: 'guest-session', processStartTimeMs: 200 } }))
+            .toMatchObject({ requesterWorkAttributionV1: attribution, live: false });
     });
     it('keeps a launch owner stop handle across inferred helper projection only for that exact native generation', async () => {
         let stopped = false;

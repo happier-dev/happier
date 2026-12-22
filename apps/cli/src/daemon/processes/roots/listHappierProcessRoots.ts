@@ -40,7 +40,7 @@ export type HappierProcessRootsInput = Readonly<{
         stopRequestedAtMs?: number;
         requesterWorkAttributionV1?: HappierProcessRoot['requesterWorkAttributionV1'];
         happySessionMetadataFromLocalWebhook?: Readonly<{ path?: string }>; spawnOptions?: Readonly<{ directory?: string }> }
-        & Pick<TrackedSession, 'hostedSession'>>>;
+        & Pick<TrackedSession, 'hostedSession' | 'scopedSessionRequester'>>>;
     terminalRegistry?: TerminalProcessRegistry;
     terminalRequesterAttribution?: (terminalId: string) => HappierProcessRoot['requesterWorkAttributionV1'];
     managedServices?: readonly HappierProcessRootSource[];
@@ -53,17 +53,18 @@ export type HappierProcessRootsInput = Readonly<{
 
 /** Reattach's exact dead-marker witness supplies ended-owner facts without adopting a native PID. */
 export function reconstructEndedSessionProcessRoot(input: Readonly<{
-    marker: Pick<DaemonSessionMarker, 'pid' | 'happySessionId' | 'processStartTimeMs' | 'createdAt' | 'cwd' | 'requesterWorkAttributionV1'>;
+    marker: Pick<DaemonSessionMarker, 'pid' | 'happySessionId' | 'processStartTimeMs' | 'createdAt' | 'cwd' | 'requesterWorkAttributionV1' | 'scopedSessionRequester'>;
     session: Readonly<{ pid: number; sessionId: string; processStartTimeMs?: number; recoveredLiveSession?: boolean }>;
     endedAtMs: number;
 }>): HappierProcessRootSource | null {
     const { marker, session } = input;
     if (session.recoveredLiveSession || session.processStartTimeMs === undefined || marker.pid !== session.pid
         || marker.happySessionId !== session.sessionId || marker.processStartTimeMs !== session.processStartTimeMs) return null;
+    const requesterWorkAttributionV1 = marker.requesterWorkAttributionV1 ?? marker.scopedSessionRequester?.attribution;
     return { owner: { kind: 'session', sessionId: session.sessionId }, pid: session.pid,
         start: { startTimeMs: session.processStartTimeMs },
         processStartTimeMs: session.processStartTimeMs, ownerCreatedAtMs: marker.createdAt,
-        ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}),
+        ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         live: false, endedAtMs: input.endedAtMs, ...(marker.cwd ? { workspacePath: marker.cwd } : {}) };
 }
 
@@ -88,13 +89,15 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
     for (const session of input.trackedSessions ?? []) {
         if (!session.happySessionId) continue;
         const { pid, processStartTimeMs } = readTrackedSessionProcessIdentity(session);
+        // A scoped start leaves no sign-in here, but the Home signed who it runs for.
+        const requesterWorkAttributionV1 = session.requesterWorkAttributionV1 ?? session.scopedSessionRequester?.attribution;
         sources.push({ owner: { kind: 'session', sessionId: session.happySessionId },
             pid, processStartTimeMs,
             ...(session.linuxLaunchUnit === undefined ? {} : { linuxLaunchUnit: session.linuxLaunchUnit }),
             ownerCreatedAtMs: session.ownerCreatedAtMs, ownerCreatedStartTimeMs: session.ownerCreatedStartTimeMs,
             ...(typeof session.stopRequestedAtMs === 'number' && Number.isFinite(session.stopRequestedAtMs) ? { state: 'stopping' as const } : {}),
             ...(session.hostedSession ? { hostedSession: true } : {}),
-            ...(session.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: session.requesterWorkAttributionV1 } : {}),
+            ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
             workspacePath: session.happySessionMetadataFromLocalWebhook?.path ?? session.spawnOptions?.directory });
         if (session.hostedSession) {
             // The admitted host is a Happier process even while it serves just one Session.
