@@ -688,11 +688,12 @@ the broker finishes any ongoing scratch measurement so checkout blocks already
 counted in filesystem usage are credited. If space is still short, it refuses
 the install without waiting for another grant to exit. Healthy dependency
 readiness takes no installer admission.
-On Linux, ordinary private source tests release their temporary dependency
-view before waiting for compute so another command can use the replica.
-The broker grants the replica writer and compute together, and the test
-remounts the prepared installation. A missing prepared installation requires
-fresh preparation. CLI and `packages/tests` source tests with borrowed
+On Linux, ordinary private source tests and shell-wrapped Playwright UI
+commands release their temporary dependency view before waiting for compute
+so another command can use the replica. The broker grants the replica writer
+and compute together, and the test remounts the prepared installation.
+A missing prepared installation requires fresh preparation. CLI and
+`packages/tests` source tests with borrowed
 dependencies prepare their current native and source outputs under this
 grant, then run the test. The worker's dependency view and admission client
 must support this setup operation. A worker with older tooling stops before

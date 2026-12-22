@@ -3231,12 +3231,14 @@ if [ "$remote_prepare_borrowed_validation" = 1 ]; then
   remote_validation_worker="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
   remote_validation_replica="$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
   validation_init="export HAPPIER_ROUTED_VALIDATION_BORROWED=0 HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache") npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain"); validation_view=$(quote_remote "$remote_validation_worker"); if [ ! -f \"\$validation_view\" ]; then validation_view=$(quote_remote "$remote_validation_replica"); fi; validation_runner=(); if [ -f \"\$validation_view\" ]; then validation_runner=(node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --); else printf '%s\n' $(quote_remote "[dev-targets] worker replica uses its own dependency preparation: both borrowed-validation helpers are missing") >&2; fi;"
-  # A private source test needs its temporary installation during setup and
-  # execution. The broker grants the replica writer and capacity together.
-  # CLI and composed tests use that grant for native and UI source preparation.
-  if [ "$heavyweight_admission_required" = 1 ] && [ "$remote_validation_kind" = source-test ] \
+  # A shell wrapper can carry Chromium's grant with runtime preparation policy.
+  # Like a private source test, it must surrender the temporary dependency view
+  # before waiting. The payload grant brings the writer for its remount.
+  if [ "$heavyweight_admission_required" = 1 ] \
     && [ "$preparation_component_relative_dir" != apps/server ] && [ "$yarn_predecessor" != 1 ] \
-    && { [ "${policy_browserRunner-0}" != 1 ] || [ "$preparation_component_relative_dir" = packages/tests ]; }; then
+    && { [ "$remote_validation_kind:$heavyweight_remote_class" = runtime:playwright-ui ] \
+      || { [ "$remote_validation_kind" = source-test ] \
+        && { [ "${policy_browserRunner-0}" != 1 ] || [ "$preparation_component_relative_dir" = packages/tests ]; }; }; }; then
     remote_before_admission_mode=--before-admission
     remote_after_admission=
     case "$preparation_component_relative_dir" in

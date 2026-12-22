@@ -1392,9 +1392,9 @@ console.log(JSON.stringify({ priority: process.env.HAPPIER_ADMISSION_PREPARATION
   });
 });
 
-async function privateValidationFixture(t, { nativeComponent, managedPublication = false } = {}) {
-  // Withhold the required-Go test grant while the dependency basis is prepared.
-  const fixture = await runtimeAdmissionTransportFixture(t, nativeComponent ? { availableKiB: 4 * 1024 * 1024 } : {});
+async function privateValidationFixture(t, { nativeComponent, managedPublication = false, wrappedBrowser = false } = {}) {
+  // Withhold the native or browser test grant while the dependency basis is prepared.
+  const fixture = await runtimeAdmissionTransportFixture(t, nativeComponent || wrappedBrowser ? { availableKiB: 4 * 1024 * 1024 } : {});
   // This worker runs on the test host. It needs room only for the fixture,
   // without the production mirror's additional free-space reservation.
   for (const target of fixture.config.targets) delete target.hostDiskFloorBytes;
@@ -1451,6 +1451,35 @@ async function privateValidationFixture(t, { nativeComponent, managedPublication
     await mkdir(join(workerRepo, 'node_modules/@prisma/client'), { recursive: true });
     await writeFile(join(workerRepo, 'node_modules/@prisma/client/package.json'), '{"name":"@prisma/client"}');
   }
+  if (wrappedBrowser) {
+    const tests = join(workerRepo, 'packages/tests');
+    await mkdir(join(tests, 'scripts'), { recursive: true });
+    await writeFile(join(tests, 'package.json'), JSON.stringify({
+      name: '@happier-dev/tests', private: true,
+      scripts: { 'test:ui:e2e': 'node scripts/run-playwright-with-heartbeat.mjs --config=playwright.ui.config.mjs' },
+    }));
+    // The browser process boundary observes the live grant, lock, and tools
+    // without starting a browser or touching the retained application's state.
+    const sourceFile = path => pathToFileURL(join(repoRoot, 'apps/stack/scripts/utils/proc', path)).href;
+    await writeFile(join(tests, 'scripts/run-playwright-with-heartbeat.mjs'), `
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { requestAdmissionSample } from ${JSON.stringify(pathToFileURL(worker.admissionClientPath).href)};
+import { inheritedDependencyWriter } from ${JSON.stringify(sourceFile('dependency_consumption.mjs'))};
+import { resolveDependencyRefreshLockPath } from ${JSON.stringify(sourceFile('dependency_refresh.mjs'))};
+const repo = resolve(import.meta.dirname, '../../..');
+const require = createRequire(import.meta.url);
+assert.equal((await requestAdmissionSample(${JSON.stringify(worker.admissionRoot)})).activeCount, 1);
+assert.ok(inheritedDependencyWriter(resolveDependencyRefreshLockPath(repo), process.env));
+assert.equal(require('shared-tool'), 42);
+assert.equal(require('@happier-dev/example'), 'private');
+${nativeComponent ? `assert.equal(readFileSync(resolve(repo, 'apps/server/generated/default-client/index.js'), 'utf8'), 'prepared-client');` : ''}
+assert.deepEqual(process.argv.slice(2), ['--config=playwright.ui.config.mjs', 'selected-browser.spec.ts']);
+console.log('wrapped-playwright-with-private-dependencies');
+`);
+  }
   const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepo, env: fixture.invocation.env });
   await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
   await cp(workerRepo, privateRepo, { recursive: true, filter: path => !path.split(sep).includes('node_modules') });
@@ -1477,6 +1506,13 @@ process.exitCode = Number(process.env.READER_EXIT || 0);
   await executable(join(fixture.binDir, 'pnpm'), `#!/bin/sh
 if [ "$1" = exec ]; then shift; exec "$@"; fi
 if [ "$1" = --version ]; then node -p "require('./package.json').packageManager.split('@')[1].split('+')[0]"; exit; fi
+case "$*" in
+  "--filter @happier-dev/tests run test:ui:e2e selected-browser.spec.ts") cd packages/tests || exit ;;
+esac
+case "$*" in
+  "--filter @happier-dev/tests run test:ui:e2e selected-browser.spec.ts"|"run test:ui:e2e selected-browser.spec.ts")
+    exec node scripts/run-playwright-with-heartbeat.mjs --config=playwright.ui.config.mjs selected-browser.spec.ts ;;
+esac
 if [ "$*" != "--filter @happier-dev/server run --silent generate:providers" ]; then exit 97; fi
 mkdir -p apps/server/generated/default-client
 cp apps/server/schema apps/server/generated/default-client/index.js
@@ -1537,6 +1573,21 @@ test('a queued private replica borrows its managed target publication', { skip: 
   const output = await runQueued(['--', 'node', '--test', 'reader.test.mjs'], () =>
     publishDependencyRefreshMarker({ installDir: workerRepo, identity: 'another-install' }));
   assert.match(output, /private-source-with-shared-dependencies/);
+});
+
+for (const relativeCwd of ['.', 'packages/tests']) test(
+  `queued private Playwright shell wrapper from ${relativeCwd} releases dependency custody`, {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const atRoot = relativeCwd === '.';
+  const { fixture, runQueued } = await privateValidationFixture(t, { wrappedBrowser: true, nativeComponent: atRoot ? undefined : 'packages/tests' });
+  const command = atRoot
+    ? ['./apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=playwright-ui', '--',
+      'bash', '-c', 'pnpm --filter @happier-dev/tests run test:ui:e2e selected-browser.spec.ts']
+    : ['bash', '-c', 'pnpm run test:ui:e2e selected-browser.spec.ts'];
+  const output = await runQueued([`--cwd=${relativeCwd}`, '--', ...command], async () => {});
+  assert.match(await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8'), /--class=playwright-ui/);
+  assert.equal(output.match(/wrapped-playwright-with-private-dependencies/g)?.length, 1);
 });
 
 for (const component of ['apps/cli', 'packages/tests']) test(
