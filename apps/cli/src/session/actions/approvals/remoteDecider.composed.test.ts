@@ -12,6 +12,7 @@ import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/reque
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactCreateInputV1Schema, ArtifactUpdateInputV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -63,7 +64,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); transport.mockRes
 const managerSessionId = 'c123456789012345678901234';
 
 describe('signed SDK Design upload approval', () => {
-  it.each(['approve', 'approve create', 'reject', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
+  it.each(['approve', 'approve PAT', 'approve create', 'reject', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
     'keeps one reviewed upload with its requesting Account through %s', async decision => {
       await withConfiguredDaemonTestHome({ prefix: 'happier-design-upload-review-' }, async () => {
         const signal = new AbortController();
@@ -72,7 +73,8 @@ describe('signed SDK Design upload approval', () => {
         const installation = await readOrCreateInstallationIdentity();
         const privateKey = decodeBase64(installation.privateKey, 'base64url');
         const requester = 'requester';
-        const custodian = 'machine-owner';
+        const custodian = decision === 'approve PAT' ? requester : 'machine-owner';
+        const patIds = { principalId: 'design-principal', credentialId: '11111111-1111-4111-8111-111111111111' } as const;
         const home = 'srv_design';
         const machineId = 'origin-machine';
         const target = { kind: 'machine', machineId } as const;
@@ -83,7 +85,8 @@ describe('signed SDK Design upload approval', () => {
           installationId: installation.installationId, machineId, target, requestId: 'design-cutout',
           actionId: ACTION_INVOKE_ACTION_ID_V1, contributedActionId: qualifiedId, requestEnvelopeDigest: 'A'.repeat(43),
           accountEncryptionMode: 'plain',
-          authentication: { kind: 'account', tokenEpoch: 1 },
+          ...(decision === 'approve PAT' ? { ...patIds, grant: API_TOKEN_FULL_GRANT_V1 }
+            : { authentication: { kind: 'account', tokenEpoch: 1 } }),
         } });
         const artifactId = '74ee3473-bb57-4662-973a-6c47b70e50a1';
         const approvalId = '3de8dd38-2f4d-40bc-84d5-a5c28df07055';
@@ -107,7 +110,7 @@ describe('signed SDK Design upload approval', () => {
         const store = createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' });
         if (!creates) await store.create({ artifactId, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Saved cutout' }, body: 'work' });
         const updateAuthorizations: unknown[] = [];
-        const artifactAction = createCliArtifactActions({ store,
+        const artifactAction = createCliArtifactActions({ store, signedPluginArtifact: decision === 'approve PAT',
           beforeDelete: async () => {}, resolvePublishCaller: async () => null,
           authorizationHeaders: (context, effectActionId) => {
             if (effectActionId === ARTIFACT_UPDATE_ACTION_ID_V1 || effectActionId === ARTIFACT_CREATE_ACTION_ID_V1) {
@@ -153,6 +156,9 @@ describe('signed SDK Design upload approval', () => {
             approvalContext: { serverId: home, serverIdentityId: home, runtimeAccountId: requester,
               actionRequestId: authorization.binding.requestId, externalActionTarget: target,
               externalActionExecutionAuthorization: authorization,
+              // Real ingress carries the admitted token credential beside its signed authorization.
+              ...(decision === 'approve PAT' ? { externalActionCredential: { accountId: requester, ...patIds,
+                grant: API_TOKEN_FULL_GRANT_V1 } } : {}),
               signExternalActionApprovalInput: ({ actionId, input, target }) =>
                 signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target, privateKey }),
             },
@@ -184,7 +190,7 @@ describe('signed SDK Design upload approval', () => {
           surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
           serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
         });
-        if (decision === 'approve' || creates) {
+        if (decision === 'approve' || decision === 'approve PAT' || creates) {
           expect(await decide(requester, 'approve')).toMatchObject({ ok: true });
           const written = creates ? 1 : 2;
           expect(await outcome).toEqual({ result: { artifactId, revision: { headerVersion: written, bodyVersion: written } } });

@@ -2596,7 +2596,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const retainsHostInvocation = Boolean(retainedHostLifetime
       && 'actionId' in retainedHostLifetime && retainedHostLifetime.actionId === actionId
       && args.ctx.signal === retainedHostLifetime.signal && !retainedHostLifetime.signal.aborted
-      && requestSurface === (retainedHostLifetime.surface ?? 'cli') && request.approval?.flow === 'blocking');
+      // A signed installed invocation authenticated by a token has no Account sign-in,
+      // so its admitted origin surface is api while its live lifetime stays the plugin's.
+      && (requestSurface === (retainedHostLifetime.surface ?? 'cli')
+        || requestSurface === 'api' && 'signedInvocation' in retainedHostLifetime && retainedHostLifetime.signedInvocation === true)
+      && request.approval?.flow === 'blocking');
     // UI/CLI normally return durable deferred proposals. A blocking proposal
     // instead retains a private invocation, field or operation. Losing that
     // lifetime must not turn its Artifact into a detached effect executor.
