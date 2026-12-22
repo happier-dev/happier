@@ -171,10 +171,28 @@ esac
       env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'fixture-store') } })).phaseRequests.GREEN;
     assert.equal((await submit(cli)).focusedSourceRepo, undefined);
     await mkdir(join(repo, 'scripts/testing'), { recursive: true });
+    const seedRequest = { ...cli, seedFocusedCheckout: true };
+    const seedInput = { repo: linked, request: seedRequest, toolingRoot: repo,
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl2' } };
+    for (const change of [{ red: tree }, { cliTestPreparations: undefined }, { focusedWorktree: undefined }]) {
+      assert.deepEqual(await prepareExactTreeSubmission({ ...seedInput, request: { ...seedRequest, ...change } }),
+        { code: 'exact-tree-test-not-run' });
+    }
+    await writeFile(join(repo, 'scripts/testing/runExactTree.mjs'), 'delete process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;');
+    git('add', 'scripts/testing/runExactTree.mjs');
+    git('commit', '-qm', 'support waiver only');
+    assert.deepEqual(await prepareExactTreeSubmission(seedInput), { code: 'stale-launcher' });
+    assert.equal(existsSync(sshAttempts), false);
     await cp(new URL('../testing/runExactTree.mjs', import.meta.url), join(repo, 'scripts/testing/runExactTree.mjs'));
     git('add', 'scripts/testing/runExactTree.mjs');
     git('commit', '-qm', 'support claimed checkouts');
     assert.match((await submit(cli)).focusedSourceRepo, /\/fixture-store\/repo\.git$/u);
+    const seed = await prepareExactTreeSubmission(seedInput);
+    assert.equal(seed.toolingTree, git('rev-parse', 'HEAD^{tree}'));
+    assert.equal(seed.phaseRequests.GREEN.focusedSourceRepo, undefined, 'a seed must acquire the ordinary disk writer');
+    assert.equal(seed.request.seedFocusedCheckout, true);
+    assert.deepEqual(seed.selection.workers.map(worker => worker.name), ['nl2']);
+    assert.equal(cli.seedFocusedCheckout, undefined);
     assert.equal((await submit({ ...cli, focusedWorktree: undefined })).focusedSourceRepo, undefined);
     assert.equal((await submit({ ...cli, cliTestPreparations: { [tree]: { scope: 'host-native' } } })).focusedSourceRepo, undefined);
   });

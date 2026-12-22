@@ -2748,9 +2748,10 @@ export async function stageExactTreePhase({ repo, selection, toolingRoot = resol
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const stage = gitTreeWorker({ repo, state, env, log: console.error, lane: EXACT_TESTS_LANE, resourceClass: request.resourceClass });
-  // Single checks can wait hours behind a broken launcher. Take the controller's
-  // committed runner at grant, keeping both sides of comparisons on one runner.
-  const runner = request.red || request.baselineProbe ? toolingTree : gitAt(toolingRoot)(['rev-parse', 'HEAD^{tree}']).trim();
+  // Ordinary single checks take the latest runner at grant. Comparisons and
+  // explicit checkout seeds keep the tooling selected at submission.
+  const runner = request.red || request.baselineProbe || request.seedFocusedCheckout
+    ? toolingTree : gitAt(toolingRoot)(['rev-parse', 'HEAD^{tree}']).trim();
   const result = await stage(selected.map(({ tree }) => tree), { label: `exact tests ${phase}`, toolingTree: runner, request, signal,
     granted: { phase, worker, connection, requestId: id }, unavailable: (code, worker) => ({ code, worker }) });
   if (!result.launch) {
@@ -2769,6 +2770,16 @@ export async function exactConnections(primary, env, resourceClass, configured) 
 
 export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt, arrivedAt,
   signal, env = process.env }) {
+  const sourceOnly = request.focusedWorktree && !request.red && !request.baselineProbe && !request.requiredTools
+    && request.cliTestPreparations?.[request.green]?.scope === CLI_SOURCE_ONLY_PREPARATION;
+  if (request.seedFocusedCheckout) {
+    if (!sourceOnly) return { code: 'exact-tree-test-not-run' };
+    // A seed must never be downgraded to ordinary reuse by an older runner.
+    toolingTree = gitAt(toolingRoot)(['rev-parse', 'HEAD^{tree}']).trim();
+    if (!readBlobs(toolingRoot, [`${toolingTree}:scripts/testing/runExactTree.mjs`])[0]?.includes('request.seedFocusedCheckout')) {
+      return { code: 'stale-launcher' };
+    }
+  }
   // Keep the paired worker for explicit Server-source preparation.
   if (request.red && request.preparationComponent === 'apps/ui' && request.validationKind !== 'typecheck'
     && request.serverSource) return null;
@@ -2790,8 +2801,7 @@ export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(i
   if (paired) phaseRequests.RED.pairedTreeId = green;
   // Single checks launch the committed runner. A newer linked submitter must
   // leave the normal writer in place until that runner consumes READY claims.
-  if (request.focusedWorktree && !red && !request.baselineProbe && !request.requiredTools
-    && cliTestPreparations?.[green]?.scope === CLI_SOURCE_ONLY_PREPARATION
+  if (sourceOnly && !request.seedFocusedCheckout
     && readBlobs(toolingRoot, ['HEAD:scripts/testing/runExactTree.mjs'])[0]?.includes('HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED')) {
     phaseRequests.GREEN.focusedSourceRepo = gitWorkerRepository(basename(commitPackageTypecheckStateDir(repo, env)));
   }
@@ -3246,7 +3256,8 @@ function exactGateWorktreeSlots(state) {
   });
 }
 
-export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch, focusedSourceClaimed = false }) {
+export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch, focusedSourceClaimed = false,
+  seedFocusedCheckout = false }) {
   // The existing worker store supplies the objects. The command scratch
   // owner can remove the entire checkout without a linked registration.
   const gitCommand = async (cwd, args) => {
@@ -3269,7 +3280,7 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
   if (focusedScratch) {
     const started = performance.now();
     try {
-      if (focusedSourceClaimed || claimFocusedWorktree(focusedScratch, repo)) {
+      if (focusedSourceClaimed || (!seedFocusedCheckout && claimFocusedWorktree(focusedScratch, repo))) {
         // The terminal custody owner restores the index saved before the
         // payload ran. Recreate other metadata from the worker store so prior
         // checkout configuration or local attributes cannot change the bytes.

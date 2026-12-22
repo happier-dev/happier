@@ -323,6 +323,10 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   const expectedInstallIdentity = process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
   const focusedSourceClaimed = Boolean(expectedInstallIdentity);
   delete process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
+  if (request.seedFocusedCheckout && (!focusedScope || focusedSourceClaimed)) {
+    throw Object.assign(new Error('A checkout seed requires exclusive focused custody with its own writer'),
+      { code: 'HSTACK_DISK_UNAVAILABLE' });
+  }
   if (focusedSourceClaimed && !focusedScope) throw Object.assign(new Error('Claimed checkout requires focused job custody'),
     { code: 'HSTACK_DISK_UNAVAILABLE' });
   const source = focusedScope ? focusedSourceDirectory(scratch) : join(scratch, name);
@@ -337,7 +341,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   try {
     const { clone, materialize, policies, reused } = await prepareExactGateWorktree({
       repo: repository, state: source, ref: revision, tree, signal,
-      focusedScratch: focusedScope ? scratch : undefined, focusedSourceClaimed,
+      focusedScratch: focusedScope ? scratch : undefined, focusedSourceClaimed, seedFocusedCheckout: request.seedFocusedCheckout,
     });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
       + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=${reused}`);
@@ -634,7 +638,7 @@ async function main(argv, signal, focused) {
   if (retry !== undefined) {
     arrivedAt = takeStaleArrival(retry, repo, request);
   }
-  const localExact = focused || replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass);
+  const localExact = focused || request.seedFocusedCheckout || replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass);
   const supersessionKeyFile = process.env.HAPPIER_EXACT_SUPERSESSION_KEY_FILE;
   if (supersessionKeyFile && (!replaceExactClient || !localExact || request.windowsTarget)) {
     throw new Error('Exact supersession requires the coalesced Linux controller route');
@@ -660,6 +664,7 @@ async function main(argv, signal, focused) {
       const toolingTree = request.red ? runnerTree() : undefined;
       const submission = replaceExactClient && await prepareExactTreeSubmission({ ...prepared, toolingTree });
       if (!submission) {
+        if (request.seedFocusedCheckout) return { code: 'worker-unavailable' };
         if (supersessionKeyFile) return { code: 'exact-tree-supersession-unsupported-route' };
         return await runExactTreeValidation({ ...prepared, toolingTree: toolingTree ?? runnerTree(), replaceExactClient,
           env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } });
@@ -706,7 +711,7 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
     const launcherArgs = separator === -1 ? argv : argv.slice(0, separator);
     if (!['--worker', '--admitted'].includes(argv[0]) && launcherArgs.includes('--help')) {
       console.log('Usage: node scripts/testing/runExactTree.mjs [--repo <checkout>] --base <revision> --component <path> '
-        + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] [--expect-red-error <json>] '
+        + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] [--expect-red-error <json>] [--seed-focused-checkout] '
         + '(--test <file>... | -- <command> [args...])');
       console.log('       node scripts/testing/runExactTree.mjs [--repo <checkout>] --base <revision> --component apps/cli '
         + '--windows-target <name> [--patch <patch>] -- <command> [args...]');

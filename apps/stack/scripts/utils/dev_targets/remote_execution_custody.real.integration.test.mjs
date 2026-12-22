@@ -433,7 +433,7 @@ test('two completed focused checkouts survive for overlapping reuse after separa
       env: { ...process.env, HOME: ${JSON.stringify(root)}, HAPPIER_STACK_STORAGE_DIR: ${JSON.stringify(root)} } }, async (env, signal) => {
       const focusedSourceClaimed = env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED === ${JSON.stringify(installIdentity)};
       const { reused } = await prepareExactGateWorktree({ repo: ${JSON.stringify(join(repo, '.git'))}, state: source,
-        ref, tree, focusedScratch: scratch, signal, focusedSourceClaimed });
+        ref, tree, focusedScratch: scratch, signal, focusedSourceClaimed, seedFocusedCheckout: label === 'E' });
       await copyFile(source + '/.git/index', focusedSourceIndexFile(scratch));
       const { ino } = await lstat(source);
       const body = await readFile(source + '/authored.txt', 'utf8');
@@ -547,4 +547,14 @@ fi
   assert.equal(next.reused, true);
   assert.equal(parallel.reused, true);
   assert.deepEqual(new Set([next.ino, parallel.ino]), new Set([first.ino, second.ino]));
+
+  // A sequential seed must leave the existing idle checkout untouched even
+  // on a rotational worker, where cold writers cannot overlap.
+  const e = start('E', revisions[1]);
+  const seed = await e.facts;
+  await e.finish();
+  assert.equal(seed.reused, false);
+  assert.notEqual(seed.ino, parallel.ino);
+  const pooled = await Promise.all(focusedIdleDirectories(root).map(path => lstat(path)));
+  assert.deepEqual(new Set(pooled.map(info => info.ino)), new Set([parallel.ino, seed.ino]));
 });

@@ -320,6 +320,14 @@ function cliSourceOnlyFixture(t) {
   return { repo, git, parser, parserPath, unknown, input, patch };
 }
 
+test('one checkout seed requests focused custody for the exact CLI tree', t => {
+  const { parser, input, patch } = cliSourceOnlyFixture(t);
+  const launcherOptions = ['--seed-focused-checkout'];
+  const seed = input([parser], { patch, launcherOptions });
+  assert.equal(seed.focusedWorktree, true);
+  assert.equal(seed.seedFocusedCheckout, true);
+});
+
 test('ordinary literal CLI selection omits native tools only with a submitted source declaration', async t => {
   const { repo, git, parser, parserPath, unknown, input, patch } = cliSourceOnlyFixture(t);
   assert.equal(input([parser]).requiredTools, 'go', 'unsubmitted declarations cannot narrow preparation');
@@ -1165,6 +1173,32 @@ exit 1
   assert.match(output, server ? /Server clients require a disk writer/u
     : new RegExp('no published dependency installation matches ' + installIdentity, 'u'));
   assert.equal(result.status, 80, output);
+});
+
+workerTest('a seed refuses missing custody or a borrowed checkout before materialization', {
+  skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, async t => {
+  const { repo, remote, ref, request, env, installIdentity } = await workerFixture(t, { component: 'apps/cli' });
+  const scratch = mkdtempSync('/var/tmp/hstack-');
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const workerRequest = join(repo, 'seed.json');
+  writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true,
+    seedFocusedCheckout: true, literalTests: ['case.test.ts'] }));
+  writeFileSync(join(scratch, 'pnpm'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  for (const borrowed of [false, true]) {
+    const result = spawnSync('systemd-run', ['--user', '--scope', '--quiet',
+      '--slice=' + (borrowed ? 'happier-jobs' : 'happier-critical') + '.slice',
+      '--unit=happier-jobs-' + process.pid + '-' + randomUUID() + '.scope', process.execPath,
+      fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)), '--worker', `--ref=${ref}`, '--phase=GREEN'],
+    { encoding: 'utf8', env: { ...buildNativeAdmissionFixtureEnv(env), HAPPIER_GIT_WORKER_REPOSITORY: remote,
+      HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_DEV_TARGET_EXECUTION: '1',
+      ...(borrowed && { HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED: installIdentity }),
+      HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, PATH: `${scratch}:${env.PATH}` } });
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 80, output);
+    assert.match(output, /seed requires exclusive focused custody/u);
+    assert.doesNotMatch(output, /checkout=/u);
+  }
 });
 
 workerTest('a scoped focused worker reports its validated result through the process exit', async t => {

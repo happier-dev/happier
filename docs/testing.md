@@ -2847,6 +2847,22 @@ warm checkout. If another command takes that checkout first, the request
 waits for capacity. A failed warm restore ends the attempt without a cold
 checkout. Older launchers keep the ordinary write turn.
 
+To add one checkout to a worker's shared UI and CLI pool, run a source-only
+CLI test from a clean checkout of the current committed runner. First
+check whether existing idle checkouts from the
+same worker Git store already cover the expected overlap.
+
+```bash
+HAPPIER_COMMIT_TYPECHECK_WORKERS=nl2 node scripts/testing/runExactTree.mjs \
+  --foreground --base HEAD --component apps/cli --seed-focused-checkout -- \
+  pnpm exec vitest run src/utils/proxy/parseProxyUrl.test.ts
+```
+
+This run books the ordinary writer and materializes a fresh checkout. Check
+for `reused=false`, a passing test and a distinct retained checkout after
+scope cleanup. Measure its allocated space before adding another. Normal
+disk reclamation can retire idle checkouts under pressure.
+
 New scoped exact requests use the v16 controller on the coordinating checkout.
 It uses the worker broker's offer order when the worker publishes one. For an
 ordinary CLI request eligible for source-only preparation with a published
