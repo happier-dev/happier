@@ -204,6 +204,19 @@ For the full canonical list, see [Deployment → Environment variables](/self-ho
 3. Ensure the proxy strips any incoming identity headers from the public internet and overwrites them with verified values.
 4. Enable forwarded mode in Happier and enable auto-provisioning if desired.
 
+## Managing a linked certificate in 0.3 development
+
+Open **Settings → Account → Security** while signed into the Account you want
+to keep. Choose **Connect** or **Replace certificate**. On the approval prompt,
+review the verified name presented through your Home's HTTPS gateway. Canceling
+a replacement keeps your existing link. A certificate already linked to another
+Account must be disconnected from that Account first.
+
+**Disconnect** removes certificate sign-in for the Account on every device.
+Keep another usable sign-in method first. The device certificate can still
+open the gateway. If the Home allows automatic enrollment, presenting that
+certificate again can create a new Account.
+
 ## Troubleshooting
 
 ### “mTLS login isn’t offered in the UI”

@@ -208,6 +208,8 @@ import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Sc
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createAccountCertificateIdentityPort } from './accountCertificateIdentityPort';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -1823,18 +1825,20 @@ function deferActionPort<T>(create: () => T): () => T {
     readPluginRoles: signal => readUiPluginRoleSources(accountContext, signal),
   }) : null);
 
+  const readCertificateIdentity = accountContext && deferActionPort(() => createAccountCertificateIdentityPort(accountContext));
   const readConfirmationPresenter = deferActionPort((): ActionExecutorDeps['presentUserActionConfirmation'] => {
-    if (!accountContext) return undefined;
+    if (!accountContext || !readCertificateIdentity) return undefined;
     const present = createActionConfirmationPresenter(accountContext, {
       presentUserActionConfirmation: opts?.presentUserActionConfirmation, accountRoleAction: readAccountRoleAction(),
     });
     const mountedSignal = opts?.nativeConfirmationSignal;
-    if (!mountedSignal) return present;
     return async input => {
+      const confirm = input.actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 ? readCertificateIdentity().confirm(present) : present;
+      if (!mountedSignal) return await confirm(input);
       const review = mergeAbortSignals([mountedSignal, input.context.signal]);
       try {
         if (review.signal.aborted) return false;
-        return await present({ ...input, context: { ...input.context, signal: review.signal } });
+        return await confirm({ ...input, context: { ...input.context, signal: review.signal } });
       } finally {
         review.dispose();
       }
@@ -3271,7 +3275,8 @@ function deferActionPort<T>(create: () => T): () => T {
         ? { ...prepared.body, deployment: { ...prepared.body.deployment, serverId: accountContext.serverIdentityId } } : prepared.body;
       return await updateCurrentAccountApiToken(body, { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) });
     },
-    ...(accountContext ? {
+    ...(accountContext && readCertificateIdentity ? {
+      accountIdentityConnectAction: args => readCertificateIdentity().execute(args),
       accountSecurityGetAction: async ({ signal }) => {
         accountContext.assertCurrent();
         const result = await settleAccountSecurityAction(() => fetchAccountSecurity(accountContext.request, signal));

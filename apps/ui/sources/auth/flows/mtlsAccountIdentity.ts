@@ -1,0 +1,136 @@
+import { Platform } from 'react-native';
+import { AccountMtlsIdentityConnectChallengeV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { encodeBase64 } from '@/encryption/base64';
+import { encodeHex } from '@/encryption/hex';
+import { getRandomBytesAsync } from '@/platform/cryptoRandom';
+import { digest } from '@/platform/digest';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
+import type { ServerAccountResponseRequest } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { parseToken } from '@/utils/auth/parseToken';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { resolveHomeAuthenticationTarget } from './resolveHomeAuthenticationTarget';
+
+export type MtlsIdentityConnectionOutcome = Readonly<{
+    kind: 'failed';
+    reason: 'destination_unavailable' | 'authentication_required' | 'certificate_required' | 'identity_unavailable'
+        | 'identity_changed' | 'request_failed' | 'outcome_unknown';
+}> | Readonly<{ kind: 'cancelled' }>;
+
+export type MtlsIdentityConnectionPreview = Readonly<{
+    kind: 'confirm';
+    intent: 'connect' | 'replace';
+    displayName: string | null;
+    confirm: (request: ServerAccountResponseRequest, signal?: AbortSignal) =>
+        Promise<{ kind: 'connected' } | MtlsIdentityConnectionOutcome>;
+    cancel: () => void;
+}>;
+
+type MtlsIdentityConnectionInput = Readonly<{
+    scope: ServerAccountScope;
+    credentials: AuthCredentials;
+    assertCurrent: () => void;
+    intent: 'connect' | 'replace';
+    signal?: AbortSignal;
+}>;
+
+/** Capture the identity with the approved gateway and confirm through the originating Account's ordinary carrier. */
+export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionInput): Promise<MtlsIdentityConnectionPreview | MtlsIdentityConnectionOutcome> {
+    const homeTarget = { kind: 'saved_profile', profileRef: input.scope.serverId } as const;
+    const target = resolveHomeAuthenticationTarget(homeTarget);
+    const gateway = target?.certificateTarget;
+    if (!target || gateway?.status !== 'ready'
+        || (Platform.OS === 'web' && globalThis.location?.origin !== new URL(gateway.applicationUrl).origin)) {
+        return { kind: 'failed', reason: 'destination_unavailable' };
+    }
+    const currentTarget = () => {
+        input.assertCurrent();
+        const current = resolveHomeAuthenticationTarget(homeTarget);
+        return current?.serverIdentityId === target.serverIdentityId
+            && current.canonicalServerUrl === target.canonicalServerUrl
+            && current.endpointUrl === target.endpointUrl
+            && current.certificateTarget.status === 'ready'
+            && current.certificateTarget.applicationUrl === gateway.applicationUrl;
+    };
+    const postBody = (body: object, signal?: AbortSignal): RequestInit => ({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        redirect: 'error',
+        signal,
+    });
+    const failure = (status: number, body: unknown): MtlsIdentityConnectionOutcome => {
+        const error = body !== null && typeof body === 'object' && 'error' in body ? body.error : null;
+        if (error === 'mtls-required') return { kind: 'failed', reason: 'certificate_required' };
+        if (error === 'identity-changed') return { kind: 'failed', reason: 'identity_changed' };
+        if (error === 'identity-unavailable') return { kind: 'failed', reason: 'identity_unavailable' };
+        if (status === 401) return { kind: 'failed', reason: 'authentication_required' };
+        return { kind: 'failed', reason: 'request_failed' };
+    };
+    const cancelled = { kind: 'cancelled' } as const;
+    if (input.signal?.aborted) return cancelled;
+    if (parseToken(input.credentials.token) !== input.scope.accountId) return { kind: 'failed', reason: 'authentication_required' };
+    try {
+        const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
+        const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
+        const purpose = `account_identity_${input.intent}` as const;
+        input.signal?.throwIfAborted();
+        if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' };
+        const preview = await withApprovedHomeCertificateDispatch({
+            target: gateway,
+            canonicalAuthUrl: target.canonicalServerUrl,
+            expectedHome: {
+                serverIdentityId: target.serverIdentityId,
+                verification: { kind: 'authenticated', token: input.credentials.token },
+            },
+            credentials: input.credentials,
+            signal: input.signal,
+        }, request => request('/v1/auth/mtls', postBody({ purpose, proofHash }, input.signal), async response => {
+            const body: unknown = await response.json().catch(() => null);
+            if (!response.ok) return failure(response.status, body);
+            const parsed = AccountMtlsIdentityConnectChallengeV1Schema.safeParse(body);
+            if (!parsed.success) return { kind: 'failed', reason: 'request_failed' } as const;
+            if (parsed.data.intent !== input.intent) return { kind: 'failed', reason: 'identity_changed' } as const;
+            return { kind: 'prepared', details: parsed.data } as const;
+        }));
+        if (input.signal?.aborted) return cancelled;
+        if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' };
+        if (preview.kind !== 'prepared') return preview;
+        let pending: string | null = preview.details.pending;
+        const confirmation = new AbortController();
+        return {
+            kind: 'confirm', intent: preview.details.intent, displayName: preview.details.identity.displayName,
+            cancel: () => {
+                pending = null;
+                confirmation.abort();
+            },
+            confirm: async (request, signal) => {
+                const code = pending;
+                pending = null;
+                if (!code) return cancelled;
+                const cancellation = mergeAbortSignals([confirmation.signal, input.signal, signal]);
+                let issued = false;
+                try {
+                    cancellation.signal.throwIfAborted();
+                    if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' };
+                    return await request('/v1/auth/mtls/claim', postBody({ purpose, code, proof }, cancellation.signal),
+                        { retry: 'none', onIssued: () => { issued = true; } }, async finalized => {
+                            const result = await finalized.json();
+                            if (finalized.ok && result?.success === true && result.connected === true) return { kind: 'connected' } as const;
+                            if (finalized.ok || finalized.status >= 500) return { kind: 'failed', reason: 'outcome_unknown' } as const;
+                            return failure(finalized.status, result);
+                        });
+                } catch {
+                    if (issued) return { kind: 'failed', reason: 'outcome_unknown' };
+                    return cancellation.signal.aborted ? cancelled : { kind: 'failed', reason: 'request_failed' };
+                } finally {
+                    cancellation.dispose();
+                }
+            },
+        };
+    } catch {
+        return input.signal?.aborted ? cancelled : { kind: 'failed', reason: 'request_failed' };
+    }
+}

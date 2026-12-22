@@ -14,7 +14,8 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
-import { isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readAccountCertificateIdentityReview } from './accountCertificateIdentityPort';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
 
@@ -44,6 +45,29 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       return confirmed;
     }
     const { Modal } = await import('@/modal');
+    if (actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1) {
+      const review = readAccountCertificateIdentityReview(preview);
+      if (!review) return false;
+      const confirmed = await Modal.confirm(
+        review.intent === 'replace' ? t('settingsAccount.replaceCertificate')
+          : t('friends.providerGate.connect', { provider: t('settingsAccount.deviceSignIns.methods.certificate') }),
+        review.displayName ?? undefined,
+        { confirmText: t('common.confirm'), signal: context.signal },
+      );
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
+    if (actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1) {
+      const confirmed = await Modal.confirm(
+        t('modals.disconnectService', { service: t('settingsAccount.deviceSignIns.methods.certificate') }),
+        t('settingsAccount.disconnectCertificateConfirm'),
+        { confirmText: t('modals.disconnect'), destructive: true, signal: context.signal },
+      );
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
     const presentationInput = { actionId, actionArgs: input, serverId: accountContext.serverId, ...(preview === undefined ? {} : { preview }) };
     const detectedProvider = readDetectedProviderConfirmation(actionId, input, accountContext);
     const reference = readActionApprovalSubject(presentationInput)

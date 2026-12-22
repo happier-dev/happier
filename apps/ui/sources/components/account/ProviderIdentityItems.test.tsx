@@ -1,4 +1,5 @@
 import React from 'react';
+import { createHash } from 'node:crypto';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderTestkitScreen, standardCleanup } from '@/dev/testkit';
@@ -6,6 +7,8 @@ import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { installAccountCommonModuleMocks } from './accountTestHelpers';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -70,6 +73,14 @@ async function renderScreen(...args: Parameters<typeof renderTestkitScreen>) {
     return mountedScreen;
 }
 
+/** An action in the linked certificate row's menu (Replace, Disconnect from account). */
+function certificateMenuAction(id: 'replace' | 'disconnect') {
+    const menu = mountedScreen?.root.findAll(node =>
+        node.props?.overflowTriggerTestID === 'settings-account-identity-mtls-options' && Array.isArray(node.props?.actions))[0];
+    return (menu?.props.actions as readonly { id: string; disabled?: boolean; subtitle?: string; onPress?: () => unknown }[] | undefined)
+        ?.find(action => action.id === id);
+}
+
 function itemProps() {
     // React 19's renderer exposes a memo component's underlying function in the tree.
     const renderedType = (Item as unknown as { type: React.ElementType }).type;
@@ -95,14 +106,47 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const accountId = 'identity-test-account';
 const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
 
-function restoreHome(serverUrl: string, additionalRequestOrigins: readonly string[] = []) {
+async function runCertificateMcpAction(serverId: string, action: Readonly<{
+    id: 'account.identity.connect';
+    input: { provider: 'mtls'; intent: 'connect' | 'replace' };
+}> | Readonly<{
+    id: 'account.identity.disconnect';
+    input: { provider: 'mtls' };
+}>) {
+    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+    const { buildUiActionDispatchRequestV1 } = await import('@happier-dev/protocol/actions/clientDispatchV1');
+    const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+    const receive = createUiClientActionReverseHandler({ serverId, accountId, isCurrent: () => true });
+    const signal = new AbortController().signal;
+    const caller = createActionExecutor({ clientActionExecute: async request => {
+        const envelope = buildUiActionDispatchRequestV1(request);
+        return (await receive(JSON.parse(JSON.stringify(envelope)), { signal })).execution;
+    } });
+    return await caller.execute(action.id, action.input, {
+        surface: 'mcp', authority: 'account_automation', runtimeAccountId: accountId, serverId, signal,
+        actionRequestId: 'certificate-mcp-action',
+    });
+}
+
+function restoreHome(serverUrl: string, additionalRequestOrigins: readonly string[] = [], certificate?: Readonly<{
+    settings: ReturnType<typeof setActionApprovalOverride>;
+    request: (path: string, init?: RequestInit) => Response | undefined;
+}>) {
     return restoreServerAccountForTest({
         serverUrl,
         credentials,
         additionalRequestOrigins,
+        ...(certificate ? { serverIdentityId: 'srv_certificate_identity_test' } : {}),
         request: async (input, init) => {
             const url = new URL(String(input));
             const path = url.pathname;
+            if (certificate) {
+                if (path === '/v2/account/settings') {
+                    return Response.json({ content: { t: 'plain', v: { actionsSettingsV1: certificate.settings } }, version: 1 });
+                }
+                const answer = certificate.request(path, init);
+                if (answer) return answer;
+            }
             if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -129,6 +173,20 @@ function restoreHome(serverUrl: string, additionalRequestOrigins: readonly strin
         },
     });
 }
+
+const linkedCertificateProfile = {
+    ...profileDefaults,
+    linkedProviders: [{
+        id: 'mtls', login: 'synthetic-subject', displayName: 'Private synthetic certificate name',
+        avatarUrl: null, profileUrl: null, showOnProfile: false,
+    }],
+    linkedIdentityManagementV1: [{
+        v: 1, providerId: 'mtls',
+        descriptor: { displayName: 'Company certificate', iconHint: null, source: 'built_in' },
+        managedBy: null, requiredByTeams: [], canDisconnect: false, disconnectReason: 'last_login_method',
+        canPublishProfile: false, publishProfileReason: 'management_unavailable',
+    }],
+} satisfies typeof profileDefaults;
 
 describe('ProviderIdentityItems', () => {
     const initialStorageState = storage.getState();
@@ -157,6 +215,164 @@ describe('ProviderIdentityItems', () => {
         resetServerFeaturesClientForTests();
         storage.setState(initialStorageState, true);
     });
+    it.each([
+        { intent: 'connect', policy: 'ask', consent: true, surface: 'ui' },
+        { intent: 'connect', policy: 'allow', consent: true, surface: 'ui' },
+        { intent: 'connect', policy: 'deny', consent: true, surface: 'ui' },
+        { intent: 'replace', policy: 'ask', consent: true, surface: 'ui' },
+        { intent: 'replace', policy: 'default', consent: false, surface: 'ui' },
+        { intent: 'connect', policy: 'ask', consent: true, surface: 'mcp' },
+        { intent: 'connect', policy: 'allow', consent: false, surface: 'mcp' },
+        { intent: 'replace', policy: 'ask', consent: false, surface: 'mcp' },
+    ] as const)('uses the $surface Action for certificate $intent with $policy and consent $consent', async ({ intent, policy, consent, surface }) => {
+        const disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm');
+        const events: string[] = [];
+        let proofHash: string;
+        confirm.mockImplementation(async (_title, verifiedName) => {
+            events.push('review:' + verifiedName);
+            return consent;
+        });
+        vi.stubGlobal('location', { origin: 'https://certificate-home.example.test' });
+        try {
+            const actionId = 'account.identity.connect';
+            const defaults = { v: 1 as const, actions: {} };
+            const settings = policy === 'default' ? defaults : policy === 'deny'
+                ? ActionsSettingsV1Schema.parse({ ...defaults, actions: { [actionId]: { enabled: false } } })
+                : setActionApprovalOverride({ settings: defaults, actionId, surface: 'ui', approvalRequired: policy === 'ask' });
+            shared.authEntryReply.current = { status: 200, body: {
+                v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+                actions: [{
+                    kind: 'authenticate', methodId: 'mtls', action: 'connect', mode: 'either', origin: 'home',
+                    presentation: { displayName: 'Company certificate' },
+                }],
+            } };
+            const connection = await restoreHome('https://certificate-home.example.test', [], {
+                settings,
+                request: (path, init) => {
+                    if (path === '/v1/auth/mtls') {
+                        const body = JSON.parse(String(init?.body));
+                        expect(body).toEqual({ purpose: `account_identity_${intent}`, proofHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+                        proofHash = body.proofHash;
+                        events.push('preview');
+                        return Response.json({ success: true, pending: 'pending-synthetic-certificate', intent,
+                            identity: { displayName: 'Verified certificate name' } });
+                    }
+                    if (path === '/v1/auth/mtls/claim') {
+                        const body = JSON.parse(String(init?.body));
+                        expect(body).toEqual({ purpose: `account_identity_${intent}`, code: 'pending-synthetic-certificate', proof: expect.any(String) });
+                        expect(createHash('sha256').update(body.proof).digest('hex')).toBe(proofHash);
+                        events.push(intent);
+                        return Response.json({ success: true, connected: true });
+                    }
+                },
+            });
+            connections.push(connection);
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshAccountSettingsFromServer(1, storage.getState().settingsScope);
+            const admittedSettings = storage.getState().settings.actionsSettingsV1;
+            expect(admittedSettings).toMatchObject(settings);
+            if (policy === 'default') expect(admittedSettings?.actions[actionId]).toBeUndefined();
+            if (surface === 'mcp') {
+                const result = await runCertificateMcpAction(connection.serverId, {
+                    id: actionId, input: { provider: 'mtls', intent },
+                });
+                expect(result).toMatchObject(consent ? { ok: true, result: { connected: true } }
+                    : { ok: false, errorCode: 'approval_canceled' });
+                expect(JSON.stringify(result)).not.toContain('pending-synthetic-certificate');
+            } else {
+                await renderScreen(<ProviderIdentityItems profile={intent === 'replace' ? linkedCertificateProfile : profileDefaults}
+                    credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
+                // Connect is the unlinked row's button; Replace sits in the linked row's menu.
+                const connectButton = () => mountedScreen?.root.findAllByProps({ testID: 'settings-account-identity-mtls-connect' })
+                    .find(node => typeof node.props.onPress === 'function')?.props;
+                const button = () => intent === 'connect' ? connectButton() : certificateMenuAction('replace');
+                await vi.waitFor(() => expect(button()).toMatchObject({ disabled: false }));
+                await act(async () => { button()?.onPress?.(); });
+                await vi.waitFor(() => {
+                    if (intent === 'connect') expect(connectButton()?.loading).toBe(false);
+                    else expect(button()).toMatchObject({ disabled: false });
+                });
+            }
+            expect(events).toEqual(policy === 'deny' ? [] : [
+                'preview', ...(surface === 'mcp' || policy === 'ask' || policy === 'default' ? ['review:Verified certificate name'] : []), ...(consent ? [intent] : []),
+            ]);
+        } finally {
+            vi.unstubAllGlobals();
+            confirm.mockRestore();
+            disposeExecutor();
+        }
+    });
+
+    it.each(['ui', 'mcp'] as const)('confirms an eligible Disconnect through the %s Account Action', async surface => {
+        const disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm');
+        const events: string[] = [];
+        confirm.mockImplementation(async () => { events.push('review'); return true; });
+        try {
+            const actionId = 'account.identity.disconnect';
+            const settings = setActionApprovalOverride({
+                settings: { v: 1, actions: {} }, actionId, surface: 'ui', approvalRequired: true,
+            });
+            const connection = await restoreHome('https://certificate-home.example.test', [], {
+                settings,
+                request: (path, init) => {
+                    if (path === '/v1/connect/external/mtls') {
+                        expect(init?.method).toBe('DELETE');
+                        events.push('disconnect');
+                        return Response.json({ success: true });
+                    }
+                    if (path === '/v1/auth/mtls') throw new Error('Disconnect requested fresh certificate evidence');
+                },
+            });
+            connections.push(connection);
+            shared.authEntryReply.current = { status: 200, body: {
+                v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null,
+            } };
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshAccountSettingsFromServer(1, storage.getState().settingsScope);
+            expect(storage.getState().settings.actionsSettingsV1).toMatchObject(settings);
+            if (surface === 'mcp') {
+                await expect(runCertificateMcpAction(connection.serverId, { id: actionId, input: { provider: 'mtls' } }))
+                    .resolves.toMatchObject({ ok: true, result: { success: true } });
+            } else {
+                const management = linkedCertificateProfile.linkedIdentityManagementV1[0];
+                await renderScreen(<ProviderIdentityItems profile={{
+                    ...linkedCertificateProfile,
+                    linkedIdentityManagementV1: [{ ...management, canDisconnect: true, disconnectReason: null }],
+                }} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
+                const button = () => certificateMenuAction('disconnect');
+                await vi.waitFor(() => expect(button()).toMatchObject({ disabled: false }));
+                expect(itemProps().find(item => item.title === 'Company certificate')?.subtitle)
+                    .toBe('settingsAccount.certificateConnected');
+                await act(async () => { button()?.onPress?.(); });
+                await vi.waitFor(() => expect(events).toEqual(['review', 'disconnect']));
+            }
+            expect(events).toEqual(['review', 'disconnect']);
+        } finally {
+            confirm.mockRestore();
+            disposeExecutor();
+        }
+    });
+
+    it('says on the row why the last certificate cannot be disconnected, and keeps Disconnect off in its menu', async () => {
+        shared.authEntryReply.current = { status: 200, body: {
+            v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null,
+        } };
+        await renderScreen(<ProviderIdentityItems profile={linkedCertificateProfile} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
+
+        const row = () => itemProps().find(item => item.title === 'Company certificate');
+        await vi.waitFor(() => expect(row()?.subtitle)
+            .toBe('settingsAccount.certificateConnectedWithNote(note=settingsAccount.certificateLastLoginMethod)'));
+        // The certificate's subject is never shown: the linked projection carries no identity.
+        expect(row()?.detail).toBeUndefined();
+        expect(certificateMenuAction('disconnect')).toMatchObject({
+            disabled: true, subtitle: 'settingsAccount.certificateDisconnectBlocked',
+        });
+    });
+
     it('fails closed when linked-identity management metadata is absent', async () => {
         shared.authEntryReply.current = { status: 200, body: { v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null } };
 

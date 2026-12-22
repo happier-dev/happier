@@ -1006,7 +1006,7 @@ export type ActionExecutorContext = Readonly<{
   mountedHostedUiEffect?: true;
   /** The Account surface selected its local executor before Session read admission. */
   localAccountSessionReadSet?: true;
-  /** Private host fact: this effect stores the requester's sign-in on another person's Machine, so its review cannot be waived. */
+  /** Host-stamped review required for an admitted requester App relay or a sign-in stored on another person's Machine. */
   requesterReviewRequired?: true;
   /** Host-stamped optional safe-read disposition: refuse with `approval_required` instead of creating a deferred approval Artifact. */
   refuseOnApprovalRequired?: true;
