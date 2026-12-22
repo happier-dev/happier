@@ -1302,6 +1302,11 @@ Session or executing an effect.
 
 ## Native Agent seam
 
+In 0.3 development, the Codex app-server contribution enables the native
+checklist on Start and Resume when it publishes Session Plan updates. The
+existing native `turn/plan/updated` notification supplies Session work-state
+for both native-account and custom-Provider threads.
+
 In 0.3 development source, required Codex continuation verification carries
 its existing `codex_continuation_unreachable` refusal into the Session runtime
 issue at `client_start`. The nested `failureCause.actionCause` identifies

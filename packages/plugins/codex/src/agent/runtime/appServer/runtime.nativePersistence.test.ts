@@ -1,12 +1,14 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { watch } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { buildCodexNativeUpstreamProvider } from '../../providerBinding/runtimeConfig.js';
 import { createCodexNativeAppServerClient } from './client.js';
 import { createCodexAppServerRuntime, startCodexAppServerRuntime, waitForCodexAppServerRuntimeTurnCompletion } from './runtime.js';
 import { createCodexNativeAppServerExecutionRunConversationRuntime } from './native.js';
@@ -97,6 +99,113 @@ describe.skipIf(!nativeBinary || process.platform === 'win32')('native Codex rol
       await rm(root, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it('delivers native checklist updates from a Provider-bound thread on Start and Resume', async ({ onTestFinished }) => {
+    const root = await mkdtemp('/tmp/codex-plan-');
+    const blockedProxy = 'http://127.0.0.1:1';
+    const env = {
+      PATH: process.env.PATH ?? '', HOME: root, CODEX_HOME: root,
+      HTTP_PROXY: blockedProxy, HTTPS_PROXY: blockedProxy, ALL_PROXY: blockedProxy,
+      NO_PROXY: '127.0.0.1,localhost',
+    };
+    const planTitle = 'Confirm native Plan delivery';
+    const reply = 'The custom Provider answered.';
+    const modelId = 'muse-spark-1.2';
+    let upstreamTurns = 0;
+    const upstream = createServer(async (request, response) => {
+      if (request.method !== 'POST' || request.url !== '/v1/responses') {
+        response.writeHead(404).end();
+        return;
+      }
+      const chunks = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        model: string;
+        tools?: { name?: string }[];
+        input?: { call_id?: string; type?: string }[];
+      };
+      if (body.model !== modelId) {
+        response.writeHead(400).end();
+        return;
+      }
+      const offered = body.tools?.some(tool => tool.name === 'update_plan');
+      const currentCallId = `plan-call-${upstreamTurns}`;
+      const alreadyCalled = body.input?.some(item => item.type === 'function_call_output' && item.call_id === currentCallId);
+      const item = offered && !alreadyCalled
+        ? { id: currentCallId, call_id: currentCallId, type: 'function_call', name: 'update_plan',
+          status: 'completed', arguments: JSON.stringify({ plan: [{ step: planTitle,
+            status: upstreamTurns === 0 ? 'pending' : 'completed' }] }) }
+        : { id: `provider-reply-${upstreamTurns++}`, type: 'message', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: reply, annotations: [] }] };
+      const result = { id: `plan-response-${currentCallId}`, object: 'response', status: 'completed', output: [item],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const event of [
+        { type: 'response.created', response: { ...result, status: 'in_progress', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: result },
+      ]) response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      response.end();
+    });
+    const disposeRuntimes: Array<() => Promise<void>> = [];
+    const socketPath = join(root, 'native.sock');
+    const socketPublication = watch(root);
+    const ready = new Promise<void>((resolve, reject) => {
+      socketPublication.on('change', (_event, fileName) => {
+        if (fileName === 'native.sock') resolve();
+      });
+      socketPublication.on('error', reject);
+    });
+    const native = spawn(nativeBinary!, ['app-server', '--listen', `unix://${socketPath}`], {
+      cwd: root, env, stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    const exited = once(native, 'exit');
+    onTestFinished(async () => {
+      socketPublication.close();
+      for (const dispose of disposeRuntimes.reverse()) await dispose();
+      if (native.exitCode === null && native.signalCode === null) native.kill('SIGTERM');
+      await exited;
+      upstream.closeAllConnections();
+      if (upstream.listening) await new Promise<void>(resolve => upstream.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const address = upstream.address();
+    if (!address || typeof address === 'string') throw new Error('Missing local model address');
+    await Promise.race([ready, exited.then(([code, signal]) => {
+      throw new Error(`Native checklist fixture exited before socket publication: ${code ?? signal}`);
+    })]);
+    socketPublication.close();
+    const exec = nativeSocketExec(root);
+    const modelProvider = 'happier_0123456789abcdef0123456789abcdef';
+    let threadId: string | undefined;
+    const observePlan = vi.fn(async () => {});
+    for (const kind of ['create', 'resume'] as const) {
+      const runtime = createCodexAppServerRuntime({
+        directory: root, initialModelId: modelId, initialPermissionMode: 'default', processEnv: env,
+        initialProviderBinding: {
+          v: 1, modelProvider,
+          config: { [`model_providers.${modelProvider}`]: buildCodexNativeUpstreamProvider(`http://127.0.0.1:${address.port}/v1`) },
+        },
+        observePlan,
+        host: { baseProcessEnv: env, logger: { debug() {}, warn() {} }, createClient: () =>
+          createCodexNativeAppServerClient({ exec, processEnv: env,
+            transport: { kind: 'unixWebSocket', socketPath, realtimeConversationAdvertised: false } }) },
+      });
+      disposeRuntimes.push(() => runtime.dispose());
+      const started = await startCodexAppServerRuntime(runtime, kind === 'resume'
+        ? { resumeId: threadId, strictNativeResumeIdentity: true } : undefined);
+      if (kind === 'resume') expect(started).toBe(threadId);
+      threadId = started;
+      await runtime.send({ text: 'Update the checklist, then reply.' });
+      await waitForCodexAppServerRuntimeTurnCompletion(runtime);
+      expect(upstreamTurns).toBe(kind === 'create' ? 1 : 2);
+      expect(observePlan).toHaveBeenLastCalledWith([{ title: planTitle, status: kind === 'create' ? 'pending' : 'complete' }]);
+      await runtime.dispose();
+    }
+  }, 60_000);
 
   it('resumes captured conversation after replacing the native process and private SQLite home', async () => {
     const root = await mkdtemp('/tmp/r77-');

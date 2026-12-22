@@ -2897,6 +2897,8 @@ export function createCodexAppServerRuntime(
       ...reasoningConfig,
       ...providerConfig,
       ...buildCodexPromptProfileConfig(params.promptProfile),
+      // The native checklist defaults off even when the Session consumes Plan updates.
+      ...(params.observePlan ? { 'tools.update_plan.enabled': true } : {}),
       // Codex 0.162.1/0.163.0 bypasses its stream retry budget for connection
       // failures by default (responses_retry.rs). Finite Runs use that native
       // budget and still retain the turn until Codex emits its terminal event.
