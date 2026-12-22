@@ -1498,7 +1498,7 @@ describe('machine contribution registry projection ops', () => {
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
     });
 
-    it.each(['worktree', 'manual'] as const)('keeps a mounted selected %s source read on original Account custody when Home denies Machine access', async kind => {
+    it.each(['worktree', 'connection'] as const)('keeps a mounted selected %s source read on original Account custody when Home denies Machine access', async kind => {
         const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         network.setHttpResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -1513,7 +1513,7 @@ describe('machine contribution registry projection ops', () => {
         const context = { accountId: 'account-a', workspace, installationId: 'installation-1', projectKey: 'project' };
         const target = DatabaseTargetV1Schema.parse(kind === 'worktree'
             ? { kind, ...context, source: { kind: 'sqlite_file', path: 'database.sqlite' } }
-            : { kind, ...context, savedSecretId: 'secret' });
+            : { kind, ownerAccountId: 'account-a', connectionId: 'connection-1' });
         const point = { pointId: 'insights', protocol: { id: 'insights', version: 1 } };
         const contributor = { pluginId: 'acme.insights', contributionId: 'queries', occurrenceId: 'source-1',
             sourceCustody: { kind: 'development', registeredRootId: 'source-root' } };
