@@ -27,7 +27,7 @@ export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/pro
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputRequestSchema, SessionMessageProvenanceSchema, stripSessionInputProtectedMeta, readSessionInputAuthority, readSessionInputSenderSessionIdV1, deriveWorkflowSessionInputLocalIdV2, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, type SessionInputReplyIntentV1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
-import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, SessionInputAdmissionRejectionCodeV1, SessionMessageSendResultV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2, PendingRequestedActionV1, ParticipantRecipientV1, ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-dev/protocol';
+import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, SessionInputAdmissionRejectionCodeV1, SessionMessageSendResultV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2, PendingRequestedActionV1, ParticipantRecipientV1, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -632,6 +632,17 @@ function projectBlockedPromptDeliveryAdmissionResult(reason: PendingQueueDeliver
     : { status: 'rejected', code: rejection.data };
 }
 
+export function projectTurnFailureSettlement(
+  failure: Readonly<{ kind: 'cancelled' }> | Readonly<{ kind: 'failed'; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
+  localId: string,
+): Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' }> {
+  if (failure.kind === 'cancelled') return { status: 'cancelled', localId, code: 'session_input_turn_cancelled' };
+  return {
+    status: 'failed', localId, code: 'session_input_turn_failed',
+    ...(failure.runtimeIssueV1 ? { runtimeIssueV1: failure.runtimeIssueV1 } : {}),
+  };
+}
+
 function projectBlockedPromptDelivery(
   delivery: Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }>,
   localId: string,
@@ -645,12 +656,9 @@ function projectBlockedPromptDelivery(
     code: 'wait_failed',
     message,
     admissionResult,
-    ...(inputDeliveryIssue ? { settlementResult: {
-      status: 'failed',
-      code: 'session_input_turn_failed',
-      localId,
-      runtimeIssueV1: inputDeliveryIssue,
-    } } : {}),
+    ...(inputDeliveryIssue ? {
+      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: inputDeliveryIssue }, localId),
+    } : {}),
   };
   return { result, sendResult };
 }
@@ -1003,6 +1011,15 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             return { kind: 'fulfilled', outcome: replyOutcome };
           }
         }
+        if (replyOutcome?.kind === 'failed' && params.sidechainId && acceptedTurnId) {
+          // Run turns are recorded in the sidechain. The Session Turn projection owns only the primary Session.
+          const runTurn = await readExecutionRunInputTranscriptOutcome({
+            ...params, sidechainId: params.sidechainId, acceptedTurnId, deadlineMs: null,
+          }).catch(() => null);
+          return runTurn && typeof runTurn === 'object' && runTurn.kind === 'failed'
+            ? runTurn
+            : { kind: 'fulfilled', outcome: replyOutcome };
+        }
         // While an obligated reply is still unsettled, neither Session turns nor
         // transcript rows can satisfy this wait; wait for reply progress instead.
         const awaitingUnsettledReply = Boolean(params.reply) && !replyOutcome && !originalHasNoReply && !publishedDiscussionAnswer;
@@ -1074,6 +1091,8 @@ export async function readSessionInputResult(params: Readonly<{
   });
 }
 
+type ExecutionRunInputTurnOutcome = 'active' | 'completed' | AssistantTurnFailure;
+
 /**
  * Reads one admitted input's exact retained-runtime turn state from the run's
  * public projection. The projection exposes only the current occurrence's
@@ -1085,16 +1104,20 @@ export async function readSessionInputResult(params: Readonly<{
 function readExecutionRunInputTurnOutcome(params: Readonly<{
   run: ExecutionRunPublicState;
   localId: string;
-}>): ExecutionRunInputTurnV1['state'] | null {
+}>): ExecutionRunInputTurnOutcome | null {
   const current = params.run.inputTurns?.current;
-  if (current?.inputIds.includes(params.localId)) {
-    return current.state;
-  }
   const last = params.run.inputTurns?.last;
-  if (last?.inputIds.includes(params.localId)) {
-    return last.state;
+  const turn = current?.inputIds.includes(params.localId) ? current
+    : last?.inputIds.includes(params.localId) ? last : null;
+  if (!turn) return null;
+  if (turn.state === 'failed') {
+    return {
+      kind: 'failed', message: 'Execution Run turn failed',
+      ...(turn.error?.runtimeIssueV1 ? { runtimeIssueV1: turn.error.runtimeIssueV1 } : {}),
+    };
   }
-  return null;
+  if (turn.state === 'cancelled') return { kind: 'cancelled', message: 'Execution Run turn cancelled' };
+  return turn.state;
 }
 
 async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
@@ -1102,27 +1125,28 @@ async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
   sessionId: string;
   localId: string;
   sidechainId: string;
+  acceptedTurnId: string | null;
   materializedSeq: number;
   ctx: Readonly<{
     encryptionKey: Uint8Array;
     encryptionVariant: 'legacy' | 'dataKey';
   }> | null;
-  deadlineMs: number;
+  deadlineMs: number | null;
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
-}>): Promise<ExecutionRunInputTurnV1['state'] | null> {
+}>): Promise<ExecutionRunInputTurnOutcome | null> {
   let afterSeq = Math.max(0, Math.trunc(params.materializedSeq) - 1);
   while (true) {
     if (params.signal?.aborted) return null;
-    const remainingMs = params.deadlineMs - Date.now();
-    if (remainingMs <= 0) return null;
+    const remainingMs = params.deadlineMs === null ? null : params.deadlineMs - Date.now();
+    if (remainingMs !== null && remainingMs <= 0) return null;
     const rows = await fetchEncryptedTranscriptPageAfterSeq({
       token: params.token,
       sessionId: params.sessionId,
       afterSeq,
       limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT,
       sidechainId: params.sidechainId,
-      timeoutMs: Math.max(1, Math.trunc(remainingMs)),
+      ...(remainingMs === null ? {} : { timeoutMs: Math.max(1, Math.trunc(remainingMs)) }),
       ...(params.signal ? { signal: params.signal } : {}),
       ...(params.resolveAuthorizationHeaders
         ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
@@ -1138,9 +1162,9 @@ async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
       const meta = asRecord(record?.meta);
       const inputTurn = createStoredReadSchema(ExecutionRunInputTurnV1Schema).safeParse(meta?.happierExecutionRunInputTurnV1);
       if (!inputTurn.success || !inputTurn.data.inputIds.includes(params.localId)) continue;
+      if (params.acceptedTurnId !== null && inputTurn.data.turnId !== params.acceptedTurnId) continue;
       const failure = readAssistantTurnFailure(decrypted);
-      if (failure?.kind === 'failed') return 'failed';
-      if (failure?.kind === 'cancelled') return 'cancelled';
+      if (failure) return failure;
       // Streaming text carries the current (active) input identity too. It is
       // not terminal unless the owner marks completion or emits task_complete.
       if (isAssistantTurnCompletionProof(decrypted)
@@ -1175,7 +1199,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
   readExecutionRun?: SendSessionMessageParams['readExecutionRun'];
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
-}>): Promise<ExecutionRunInputTurnV1['state'] | 'observation_cancelled' | Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }> | null> {
+}>): Promise<Exclude<ExecutionRunInputTurnOutcome, 'active'> | 'observation_cancelled' | Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }> | null> {
   const deadlineMs = Date.now() + Math.max(1, Math.trunc(params.timeoutMs));
   // The accepted transcript anchor is shared Session storage, but Pending
   // status is target-scoped. Do not call the main Pending reader here: a
@@ -1196,7 +1220,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
   });
   if (params.signal?.aborted) return 'observation_cancelled';
   if (delivery.kind === 'blocked') return delivery;
-  if (delivery.kind === 'cancelled') return 'cancelled';
+  if (delivery.kind === 'cancelled') return { kind: 'cancelled', message: 'Execution Run turn cancelled' };
   if (delivery.kind !== 'materialized') return null;
   const materialized = delivery.message;
   const events = openSessionEventSource({
@@ -1208,7 +1232,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
     while (true) {
       const revision = events.currentRevision();
       if (params.signal?.aborted) return 'observation_cancelled';
-      let turnState: ExecutionRunInputTurnV1['state'] | null = null;
+      let turnState: ExecutionRunInputTurnOutcome | null = null;
       try {
         if (params.resolveAuthorizationHeaders && !params.readExecutionRun) {
           turnState = materialized.sidechainId
@@ -1217,6 +1241,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
                 sessionId: params.sessionId,
                 localId: params.localId,
                 sidechainId: materialized.sidechainId,
+                acceptedTurnId: null,
                 materializedSeq: materialized.seq,
                 ctx: params.crypto.ctx,
                 deadlineMs,
@@ -1255,6 +1280,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
                   sessionId: params.sessionId,
                   localId: params.localId,
                   sidechainId: parsed.data.run.sidechainId,
+                  acceptedTurnId: null,
                   materializedSeq: materialized.seq,
                   ctx: params.crypto.ctx,
                   deadlineMs,
@@ -1270,9 +1296,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
         // Missing run evidence is not success. Re-observe on change or reconnect.
       }
       if (params.signal?.aborted) return 'observation_cancelled';
-      if (turnState === 'completed' || turnState === 'failed' || turnState === 'cancelled') {
-        return turnState;
-      }
+      if (turnState !== null && turnState !== 'active') return turnState;
       const remainingMs = deadlineMs - Date.now();
       if (remainingMs <= 0) {
         return null;
@@ -2405,19 +2429,17 @@ export async function sendSessionMessage(
     if (typeof turnOutcome === 'object' && turnOutcome?.kind === 'blocked') {
       return projectBlockedPromptDelivery(turnOutcome, localId).sendResult;
     }
-    if (turnOutcome === 'failed' || turnOutcome === 'cancelled') {
+    if (turnOutcome) {
       // A proven exact-turn failure is a wait outcome, not an admission
       // result. No admissionResult is attached so a known failed/cancelled
       // turn can never be projected as an accepted input.
       return {
         ok: false,
         code: 'wait_failed',
-        message: turnOutcome === 'failed'
+        message: turnOutcome.kind === 'failed'
           ? 'Execution Run turn failed'
           : 'Execution Run turn cancelled',
-        settlementResult: turnOutcome === 'failed'
-          ? { status: 'failed', localId, code: 'session_input_turn_failed' }
-          : { status: 'cancelled', localId, code: 'session_input_turn_cancelled' },
+        settlementResult: projectTurnFailureSettlement(turnOutcome, localId),
       };
     }
     return {
@@ -2482,9 +2504,7 @@ export async function sendSessionMessage(
           ok: false,
           code: 'wait_failed',
           message: assistantTurnOutcome.message,
-          settlementResult: assistantTurnOutcome.kind === 'failed'
-            ? { status: 'failed', localId, code: 'session_input_turn_failed', ...(assistantTurnOutcome.runtimeIssueV1 ? { runtimeIssueV1: assistantTurnOutcome.runtimeIssueV1 } : {}) }
-            : { status: 'cancelled', localId, code: 'session_input_turn_cancelled' },
+          settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
           ...(admissionResult ? { admissionResult } : {}),
         };
       }
@@ -2603,9 +2623,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: projectedFailure.message,
-        settlementResult: projectedFailure.kind === 'cancelled'
-          ? { status: 'cancelled', localId, code: 'session_input_turn_cancelled' }
-          : { status: 'failed', localId, code: 'session_input_turn_failed', ...(projectedFailure.runtimeIssueV1 ? { runtimeIssueV1: projectedFailure.runtimeIssueV1 } : {}) },
+        settlementResult: projectTurnFailureSettlement(projectedFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -2621,9 +2639,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: transcriptFailure.message,
-        settlementResult: transcriptFailure.kind === 'cancelled'
-          ? { status: 'cancelled', localId, code: 'session_input_turn_cancelled' }
-          : { status: 'failed', localId, code: 'session_input_turn_failed', ...(transcriptFailure.runtimeIssueV1 ? { runtimeIssueV1: transcriptFailure.runtimeIssueV1 } : {}) },
+        settlementResult: projectTurnFailureSettlement(transcriptFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -2658,9 +2674,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: assistantTurnOutcome.message,
-        settlementResult: assistantTurnOutcome.kind === 'failed'
-          ? { status: 'failed', localId, code: 'session_input_turn_failed', ...(assistantTurnOutcome.runtimeIssueV1 ? { runtimeIssueV1: assistantTurnOutcome.runtimeIssueV1 } : {}) }
-          : { status: 'cancelled', localId, code: 'session_input_turn_cancelled' },
+        settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }

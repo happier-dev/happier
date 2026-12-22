@@ -637,7 +637,7 @@ export function createCliMessageActionDeps(
             details: { admission } };
         }
         const deadlineMs = timeoutSeconds === undefined ? undefined : Date.now() + timeoutSeconds * 1000;
-        const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
+        const { projectTurnFailureSettlement, waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
         // The reply wait starts at admission and includes Pending delivery.
         // Observer mutations share the budget. The admitted input has its own lifetime.
         const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, signal);
@@ -710,8 +710,7 @@ export function createCliMessageActionDeps(
           const consumed = await observe('inline', observationSignal);
           if (!consumed.ok) return await failObservation(consumed.error);
           if (outcome.kind === 'failed') {
-            return { status: 'failed', localId: admission.localId, code: 'session_input_turn_failed',
-              ...(outcome.runtimeIssueV1 ? { runtimeIssueV1: outcome.runtimeIssueV1 } : {}) };
+            return projectTurnFailureSettlement(outcome, admission.localId);
           }
           return { status: 'replied', localId: admission.localId, outcome,
             ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };

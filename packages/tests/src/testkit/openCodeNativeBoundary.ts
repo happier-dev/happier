@@ -9,6 +9,7 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   auditNativeSessions?: boolean;
   nativeReply?: { modelId: string; text: string };
   rateLimitedModelId?: string;
+  rateLimitedPrompt?: string;
 }): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
@@ -27,6 +28,7 @@ const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const sessions = new Map();
 const subscribers = new Set();
 const rateLimitedModelId = ${JSON.stringify(options?.rateLimitedModelId ?? null)};
+const rateLimitedPrompt = ${JSON.stringify(options?.rateLimitedPrompt ?? null)};
 const auditNativeSessions = ${options?.auditNativeSessions === true};
 const nativeReply = ${JSON.stringify(options?.nativeReply ?? null)};
 const declaredModel = nativeReply?.modelId ?? rateLimitedModelId;
@@ -118,7 +120,8 @@ createServer(async (request, response) => {
   const text = prompt.parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
   try {
     const selectedModelId = prompt.model && prompt.model.providerID + '/' + prompt.model.modelID;
-    const rateLimited = rateLimitedModelId !== null && selectedModelId === rateLimitedModelId;
+    const rateLimited = rateLimitedModelId !== null && selectedModelId === rateLimitedModelId
+      && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt));
     const answer = rateLimited
       ? { providerId: nativeProviderId, model: nativeModelId, text: '' }
       : await vendorReply(text, prompt.model);
