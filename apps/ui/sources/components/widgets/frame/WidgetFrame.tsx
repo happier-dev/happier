@@ -179,11 +179,11 @@ export type WidgetFrameProps = Readonly<{
     widgetPresentation?: Pick<WidgetBodyPresentation, 'size' | 'footprint'>;
     /**
      * How the owning surface sizes this frame's body, apart from the body's own size and width:
-     * `fixed` (a grid surface: the size's rows, scrolling inside), `grow` (at least those rows, taller
-     * when the body is) or `content` (a content-height surface such as a core page: exactly the body).
+     * `fixed` (a grid surface: the size's rows, scrolling inside), `footprint` (fixed even when the body is a state),
+     * `grow` (at least those rows, taller when the body is) or `content` (exactly the body).
      * Default: `content` on Home, else `fixed`; inside a group, `grow` on a grid and `content` on a phone's stack.
      */
-    bodyHeight?: 'fixed' | 'grow' | 'content';
+    bodyHeight?: 'fixed' | 'footprint' | 'grow' | 'content';
     /** Existing native Board height, including its Auto lifecycle; not a second saved height. */
     viewportHeight?: number;
     /** Body box (a measured height, full-bleed insets) for a placement that sizes its body. */
@@ -270,9 +270,10 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // line on every placement: no reserved rows, and it does not stretch to a taller card beside it (owner 2026-11-11).
     // Loading keeps its declared room during the read; an empty state keeps the empty rule above.
     const lineBody = bodyStates.length > 0 && bodyStates.every(report => report.line && !report.loading && !report.empty);
-    const contentSized = phoneEmpty || lineBody;
+    const holdsFootprint = props.bodyHeight === 'footprint';
+    const contentSized = !holdsFootprint && (phoneEmpty || lineBody);
     const bodyFootprint = props.widgetPresentation ? projectWidgetGroupCellContent(
-        { id: props.testID, ...props.widgetPresentation.footprint }, props.grouped && emptyBody ? 'empty' : undefined,
+        { id: props.testID, ...props.widgetPresentation.footprint }, props.grouped && emptyBody && !holdsFootprint ? 'empty' : undefined,
     ) : undefined;
     const reservedRows = bodyFootprint ? widgetFootprintBodyRows(bodyFootprint)
         : props.rows ?? (props.placement === 'home' ? HOME_WIDGET_BODY_ROWS : 0);
@@ -286,7 +287,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // A Home card hugs what it shows, never an empty footprint; its host's `fill` lines a grid row up to the row's
     // tallest card (owner 2026-11-18). Other grid surfaces (the Board, the Companion) keep their fixed rows.
     const bodyHeight = props.bodyHeight ?? (props.grouped ? phone ? 'content' : 'grow' : props.placement === 'home' ? 'content' : 'fixed');
-    const fixedBody = bodyHeight === 'fixed';
+    const fixedBody = bodyHeight === 'fixed' || holdsFootprint;
     const reserveBodyRoom = bodyHeight === 'grow' || loadingBody;
     const textScale = useOptionalHappierUiAccessibility()?.textScale ?? 1;
     const [viewportLayout, setViewportLayout] = React.useState<Readonly<{ width: number; height?: number }>>();
@@ -615,7 +616,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
                 <WidgetFrameBodyOpenContext.Provider value={setLentOpen}>
                 <WidgetFrameHeaderActionContext.Provider value={props.title === null ? null : setHeaderAction}>
                 <WidgetPresentationProvider value={widgetPresentation}>
-                {props.widgetPresentation && bodyHeight !== 'fixed' ? (
+                {props.widgetPresentation && !fixedBody ? (
                     // A first-read placeholder keeps the declared room until a content-height body answers.
                     <View ref={cellRef} testID={`${props.testID}.viewport`} onLayout={measuresSpareRoom ? onCellLayout : undefined}
                         style={{ minHeight: reserveBodyRoom ? declaredRoomHeight : undefined, flexGrow: 1, minWidth: 0 }}>

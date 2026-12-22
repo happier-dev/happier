@@ -60,7 +60,7 @@ export function BuiltinWidgetBody(props: Readonly<{ id: BuiltinWidgetIdV1;
     }
     if (props.target.kind === 'app' && props.id === 'local_services_app') {
         return (
-            <React.Suspense fallback={null}>
+            <React.Suspense fallback={<WidgetFrameLoadingBody testID={`${props.testID}.loading`} accessibilityLabel={t('widgetGlances.servicesLoading')} />}>
                 <LazyAppLocalServicesGlance serverId={props.serverId} testID={props.testID} />
             </React.Suspense>
         );

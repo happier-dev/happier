@@ -75,14 +75,19 @@ export function useAppLocalServicesGlance(inputServerId: string, showsServices =
                     status: services[rowIndex]!.status });
             }
             runningCount += selectLocalServiceRunningCount(services);
-            const diagnostic = readLocalServiceDiagnostics(feed.inventory.diagnostics);
-            const reasonCode = feed.inventory.refreshState === 'error'
-                ? (diagnostic.find(reason => reason.severity === 'error') ?? diagnostic[0])?.code
-                : feed.launcher?.refreshStatus === 'error' ? feed.launcher.refreshError : null;
-            if (reasonCode) degraded.push({ kind: 'unavailable', machineId, machineName, reasonCode });
-            else listedMachineCount += 1;
-            if (feed.inventory.generatedAt === null && feed.inventory.refreshState !== 'error'
-                || feed.launcher?.updatedAt === null && feed.launcher.refreshStatus !== 'error') pending = true;
+            const inventoryRefused = feed.inventory.refreshState === 'error' || feed.inventory.refreshState === 'unavailable';
+            const launcherRefused = feed.launcher?.refreshStatus === 'error';
+            if (inventoryRefused) {
+                const diagnostics = readLocalServiceDiagnostics(feed.inventory.diagnostics);
+                const reason = diagnostics.find(item => item.severity === 'error') ?? diagnostics[0];
+                degraded.push({ kind: 'unavailable', machineId, machineName, reasonCode: reason?.code ?? 'unavailable' });
+            } else if (launcherRefused) {
+                degraded.push({ kind: 'unavailable', machineId, machineName, reasonCode: feed.launcher.refreshError ?? 'unavailable' });
+            } else if (feed.inventory.generatedAt !== null) {
+                listedMachineCount += 1;
+            }
+            if ((!inventoryRefused && feed.inventory.generatedAt === null)
+                || (!launcherRefused && feed.launcher?.updatedAt === null)) pending = true;
         }
         return { kind: pending && rows.length === 0 ? 'loading' : 'ready', scope: 'app', rows, runningCount, degraded, listedMachineCount,
             machineAvailability: availability };

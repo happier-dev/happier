@@ -692,6 +692,26 @@ describe('WidgetFrame', () => {
         expect(StyleSheet.flatten(rows.findByTestId('frame.viewport')!.props.style).height).toBeUndefined();
     });
 
+    it.each([false, true])('holds a phone Home card at the same footprint while its read settles empty (grouped: %s)', async (grouped) => {
+        device.type = 'phone';
+        const presentation = { size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' } } as const;
+        const render = (ready: boolean) => <WidgetFrame testID="frame" frameStyle="card" placement="home"
+            title="Usage over time" widgetPresentation={presentation} bodyHeight="footprint" grouped={grouped}
+            body={ready ? { kind: 'content', children: <UsageBodyInsufficient testID="usage-empty" title="Nothing yet" /> }
+                : { kind: 'loading', accessibilityLabel: 'Loading usage' }} />;
+        const screen = await renderScreen(render(false));
+        const viewportHeight = () => {
+            const style = StyleSheet.flatten(screen.findByTestId('frame.viewport')!.props.style);
+            return style.height ?? style.minHeight;
+        };
+        const loadingHeight = viewportHeight();
+        expect(loadingHeight).toBeGreaterThan(0);
+        await screen.update(render(true));
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.getTextContent()).toContain('Nothing yet');
+        expect(viewportHeight()).toBe(loadingHeight);
+    });
+
     it('names a failure in the person\'s terms and offers the one fixing action', async () => {
         const retry = vi.fn();
         const screen = await renderFrame({

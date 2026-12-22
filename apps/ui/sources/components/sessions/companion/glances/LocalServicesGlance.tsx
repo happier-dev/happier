@@ -109,14 +109,11 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
             ...(props.onRetry ? { action: { label: t('common.retry'), onPress: props.onRetry } } : {}),
         };
     } else if (state.rows.length === 0 && 'scope' in state) {
-        // Home's App glance: the frame sizes the state (a scene and one line in a card, a line in a column). A machine
-        // it could not ask replaces the promise with that reason, said once; and with no machine listed at all the
-        // title says only what is known, never that nothing runs.
-        const degradedLine = readAppDegradedLine(state);
-        const unlisted = (degradedLine !== null || state.machineAvailability?.kind === 'unavailable') && state.listedMachineCount === 0;
-        body = { kind: 'empty', scene: 'nothingListening',
-            title: unlisted ? t('widgetGlances.appUnlistedTitle') : t('widgetGlances.appEmptyTitle'),
-            reason: degradedLine ?? (state.machineAvailability?.kind === 'unavailable' ? t('common.unavailable') : t('widgetGlances.appEmptyReason')) };
+        const line = readAppDegradedLine(state) ?? (state.machineAvailability?.kind === 'unavailable' && state.listedMachineCount === 0
+            ? t('widgetGlances.appUnlistedTitle') : t('widgetGlances.appEmptyTitle'));
+        body = { kind: 'content', children: (
+            <Text testID={`${props.testID}.empty`} style={styles.quiet} numberOfLines={1} accessibilityLabel={line}>{line}</Text>
+        ) };
     } else if (state.rows.length === 0) {
         body = { kind: 'content', children: <Text style={styles.quiet}>{t('widgetGlances.nothingRunning')}</Text> };
     } else if (masted && 'scope' in state && widget?.bodyAllowance !== undefined) {

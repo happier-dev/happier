@@ -349,32 +349,23 @@ describe('Local services glance', () => {
         expect(screen.getTextContent()).toContain('widgetGlances.nothingRunning');
     });
 
-    it('gives the Home (App) glance a designed empty state, and says honestly which machine it could not list', async () => {
+    it('uses one line for empty Home Services and names the missing machine if its services could not be read', async () => {
         const app = (degraded: Extract<React.ComponentProps<typeof LocalServicesGlanceView>['state'], { scope: 'app' }>['degraded'], listedMachineCount = 0) => ({
             kind: 'ready' as const, scope: 'app' as const, rows: [], runningCount: 0, degraded, listedMachineCount });
         const empty = await renderScreen(<LocalServicesGlanceView testID="services" frameStyle="plain" machineName={null} state={app([])} />);
         await flushHookEffects({ cycles: 2 });
-        expect(empty.findByTestId('services.empty')).toBeTruthy();
-        expect(empty.getTextContent()).toContain('widgetGlances.appEmptyReason');
-        expect(empty.getTextContent()).not.toContain('widgetGlances.nothingRunning');
+        expect(empty.findByTestId('services.empty')?.props).toMatchObject({ numberOfLines: 1, children: 'widgetGlances.appEmptyTitle' });
         const outage = { kind: 'machineOutage' as const, machineId: 'm1',
             outage: { kind: 'offline' as const, sentence: 'leeroy-mbp is offline.' } };
         // An offline machine replaces the promise with the reason, said once.
         const offline = await renderScreen(<LocalServicesGlanceView testID="offline" frameStyle="plain" machineName={null}
             state={app([outage])} />);
         await flushHookEffects({ cycles: 2 });
-        expect(offline.getTextContent()).not.toContain('widgetGlances.appEmptyReason');
-        // With no machine listed, the title says what is known, never "Nothing running", and the reason only why.
-        expect(offline.getTextContent()).toContain('widgetGlances.appUnlistedTitle');
-        expect(offline.getTextContent()).toContain(outage.outage.sentence);
-        expect(offline.getTextContent()).not.toContain('widgetGlances.appEmptyTitle');
-        // Another machine answered with nothing running: that stays the title, the missing one its reason.
+        expect(offline.findByTestId('offline.empty')?.props).toMatchObject({ numberOfLines: 1, children: outage.outage.sentence });
         const partial = await renderScreen(<LocalServicesGlanceView testID="partial" frameStyle="plain" machineName={null}
             state={app([outage], 1)} />);
         await flushHookEffects({ cycles: 2 });
-        expect(partial.getTextContent()).toContain('widgetGlances.appEmptyTitle');
-        expect(partial.getTextContent()).toContain(outage.outage.sentence);
-        expect(partial.getTextContent()).not.toContain('widgetGlances.appUnlistedTitle');
+        expect(partial.findByTestId('partial.empty')?.props).toMatchObject({ numberOfLines: 1, children: outage.outage.sentence });
     });
 
     it('starts no machine feed while the Companion only measures its cards', async () => {

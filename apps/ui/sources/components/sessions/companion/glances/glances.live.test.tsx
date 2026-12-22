@@ -7,7 +7,7 @@ import { router } from 'expo-router';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { SessionContextUsageSnapshotV1 } from '@happier-dev/protocol/usage/contextUsage';
 import { HappierWidgetFrame } from '@happier-dev/plugin-ui/presentation';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -467,14 +467,17 @@ describe('Companion glance consumed owners', () => {
         await screen.unmount();
     });
 
-    it.each(['idle', 'error'] as const)('Home Services distinguishes a pending scan from settled %s and preserves its typed reason', async refreshState => {
+    it.each(['empty', 'disabled', 'scan-failed', 'read-failed'] as const)('Home Services settles a pending scan as %s', async outcome => {
         observeMachinePresenceForTest({ serverId: runtime.serverId, accountId: 'account-a' }, ['machine-1']);
         const read = createDeferred<void>();
         boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
             await read.promise;
-            return { protocolVersion: 1, snapshot: { v: 1, machineId: 'machine-1', generatedAt: 1234, refreshState, entries: [],
-                diagnostics: refreshState === 'error' ? [{ code: 'local_services_inventory_scan_failed', severity: 'error' }] : [] } };
+            if (outcome === 'disabled') return { error: 'unavailable', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+            if (outcome === 'read-failed') throw new Error('RPC transport disconnected');
+            return { protocolVersion: 1, snapshot: { v: 1, machineId: 'machine-1', generatedAt: 1234,
+                refreshState: outcome === 'scan-failed' ? 'error' : 'idle', entries: [],
+                diagnostics: outcome === 'scan-failed' ? [{ code: 'local_services_inventory_scan_failed', severity: 'error' }] : [] } };
         });
         const screen = await renderScreen(homeServicesFixture());
         await flushHookEffects({ cycles: 4 });
@@ -482,9 +485,13 @@ describe('Companion glance consumed owners', () => {
         expect(state()).toMatchObject({ kind: 'loading', scope: 'app', rows: [], degraded: [] });
         await act(async () => { read.resolve(); });
         await flushHookEffects({ cycles: 6 });
-        expect(state()).toMatchObject({ kind: 'ready', scope: 'app', runningCount: 0,
-            rows: [],
-            degraded: refreshState === 'error' ? [{ kind: 'unavailable', machineId: 'machine-1', reasonCode: 'local_services_inventory_scan_failed' }] : [] });
+        const empty = outcome === 'empty';
+        expect(state()).toMatchObject({ kind: 'ready', scope: 'app', runningCount: 0, rows: [], listedMachineCount: empty ? 1 : 0,
+            degraded: empty ? [] : [{ kind: 'unavailable', machineId: 'machine-1',
+                ...(outcome === 'scan-failed' ? { reasonCode: 'local_services_inventory_scan_failed' } : {}) }] });
+        const emptyLine = screen.findByTestId('home-services.empty');
+        expect(emptyLine?.props.accessibilityLabel).toContain(empty ? 'widgetGlances.appEmptyTitle' : 'widgetGlances.machineUnreadable');
+        expect(emptyLine?.props.numberOfLines).toBe(1);
     });
 
     it('Home Services degrades an unknown builtin descriptor without mounting a feed', async () => {
