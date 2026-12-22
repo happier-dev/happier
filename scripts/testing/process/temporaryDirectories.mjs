@@ -56,7 +56,7 @@ function ownerMarker() {
   // The same kernel identity owner is used by native admission and custody;
   // test tooling must not introduce another /proc start-token parser.
   const identity = spawnSync('/bin/bash', ['-c',
-    '. "$1"; group=$(ps -p "$2" -o pgid=) || exit; read -r group <<< "$group"; print_native_temp_owner "$2" "$(heavyweight_process_token "$2")" "$group"',
+    '. "$1"; heavyweight_read_process_token "$2"; print_native_temp_owner "$2" "$heavyweight_process_token_value" "$heavyweight_process_group"',
     'test-temp-owner', nativeIdentity, String(process.pid)], { encoding: 'utf8' });
   if (identity.status === 0) owner = identity.stdout;
   return owner;

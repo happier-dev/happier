@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -14,17 +15,25 @@ test('normal creator exit preserves a temporary root inherited by a detached chi
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { createTestTempDirectory } from ${JSON.stringify(helper)};
     import { spawn } from 'node:child_process';
+    import { readFileSync } from 'node:fs';
+    // Test workers can start with an isolated executable path without ps.
+    const path = process.env.PATH;
+    process.env.PATH = ${JSON.stringify(parent)};
     const fixture = createTestTempDirectory('happier-stack-unit-', ${JSON.stringify(parent)});
+    process.env.PATH = path;
+    const marker = readFileSync(fixture.root + '/.happier-test-temp-owner', 'utf8').trim().split('\\n');
     const descendant = spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' });
     descendant.unref();
-    console.log(JSON.stringify({ root: fixture.root, descendant: descendant.pid }));
-  `], { stdio: ['ignore', 'pipe', 'pipe'] });
+    console.log(JSON.stringify({ root: fixture.root, descendant: descendant.pid, marker }));
+  `], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '', error = '';
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.on('data', chunk => { error += chunk; });
   assert.deepEqual(await once(child, 'close'), [0, null], error);
   const fixture = JSON.parse(output.trim());
   t.after(() => { try { process.kill(fixture.descendant, 'SIGTERM'); } catch {} });
+  assert.equal(fixture.marker[2], String(child.pid));
+  assert.equal(fixture.marker[4], String(child.pid));
   await access(fixture.root);
 });
 
