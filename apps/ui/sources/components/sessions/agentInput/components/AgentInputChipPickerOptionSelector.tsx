@@ -438,7 +438,7 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
   optionLabel: {
     fontSize: 14,
-    lineHeight: 15,
+    lineHeight: 18,
     color: theme.colors.text.primary,
   },
   optionLabelFocused: {
