@@ -24936,7 +24936,7 @@ const enProjects = {
       newEnvironment: "New environment",
       name: "Name",
       namePlaceholder: "Staging",
-      draftDescription: "Not saved · nothing is deployed until you choose to",
+      draftDescription: "Not saved · nothing is deployed until you choose to deploy",
       createApprovalTitle: "Waiting for approval",
       createApprovalBody: "The environment is saved once the request is approved.",
       environmentCreated: "Environment created",

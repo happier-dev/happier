@@ -585,6 +585,7 @@ describe('resolveCompactAppDestinations', () => {
             ['captured-file', { kind: 'rail', region: 'account' }],
             ['bot-template', { kind: 'rail', region: 'account' }],
             ['team-setup', { kind: 'rail', region: 'account' }],
+            ['changelog', { kind: 'rail', region: 'account' }],
         ]);
         expect(destinations.find((destination) => destination.id === 'machines'))
             .toMatchObject({ column: 'machines', routePath: '/machines', activation: 'navigate', railControl: 'footer' });
@@ -596,11 +597,14 @@ describe('resolveCompactAppDestinations', () => {
         expect(destinations.find((destination) => destination.id === 'artifacts')).not.toHaveProperty('column');
         expect(destinations.find((destination) => destination.id === 'captured-file'))
             .toMatchObject({ routePath: '/files/captured', visibility: 'hidden' });
+        // The release notes page is a tab like the others, named for its tab and title.
+        expect(destinations.find((destination) => destination.id === 'changelog'))
+            .toMatchObject({ routePath: '/changelog', title: 'navigation.whatsNew', visibility: 'hidden' });
         expect(destinations.find((destination) => destination.id === 'reviews'))
             .toMatchObject({ routePath: '/reviews', activation: 'navigate', band: 'library', column: 'reviews' });
         // Feature-disabled built-ins are omitted, including the Bots roster.
         expect(ids(resolveCompactAppDestinations({ builtins: CORE_BUILTINS, pages: [] })))
-            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup']);
+            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup', 'changelog']);
         const everything = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
         expect(everything.filter(destination => destination.placement.kind === 'rail')
             .map(destination => [destination.id, resolveAppRailBand(destination)])).toEqual([
@@ -609,7 +613,7 @@ describe('resolveCompactAppDestinations', () => {
             ['discussions', 'together'], ['friends', 'together'], ['bots', 'together'],
             ['deployments', 'library'], ['monitoring', 'library'], ['boards', 'library'], ['artifacts', 'library'], ['reviews', 'library'],
             ['plugins', 'plugins'], ['plugin:acme.notes:notes', 'plugins'],
-            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'],
+            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'], ['changelog', 'account'],
         ]);
     });
 

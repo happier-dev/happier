@@ -40,6 +40,10 @@ export const registeredWorkspaceRoutes: Readonly<Record<string, WorkspaceRouteRe
         moduleKey: './(app)/teams/[teamId]/setup.tsx', destinationId: 'team-setup',
         catalogEntry: { titleKey: 'teams.title', icon: 'users', visibility: 'hidden' },
     },
+    changelog: {
+        moduleKey: './(app)/changelog.tsx', destinationId: 'changelog',
+        catalogEntry: { titleKey: 'navigation.whatsNew', icon: 'sparkle', visibility: 'hidden' },
+    },
 };
 
 /** Workspace-eligible Expo modules; registered configuration routes are a projection, not another inventory. */
