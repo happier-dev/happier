@@ -11,6 +11,8 @@ import {
 } from 'vitest';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -196,6 +198,29 @@ async function seedReleasedAccount(homeId: string) {
   return { accountId, secret, credentials, currentToken: current.token };
 }
 
+async function readAccountIssuance(accountId: string) {
+  const [signIns, notices] = await Promise.all([
+    homeDb.accountSignIn.findMany({
+      where: { accountId }, select: { id: true, kind: true, method: true }, orderBy: { id: 'asc' },
+    }),
+    homeDb.artifact.findMany({
+      where: { accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+      select: { id: true }, orderBy: { id: 'asc' },
+    }),
+  ]);
+  return { signIns, notices };
+}
+
+async function waitForFixtureSignupIssuance(accountId: string) {
+  // The fixture uses an ordinary current signup before seeding its unrecorded predecessor bearer.
+  return await vi.waitFor(async () => {
+    const issuance = await readAccountIssuance(accountId);
+    expect(issuance.signIns).toEqual([expect.objectContaining({ kind: 'account', method: 'key_challenge' })]);
+    expect(issuance.notices).toHaveLength(1);
+    return issuance;
+  }, { timeout: integrationTimeout });
+}
+
 function readLegacy(token: string) {
   return readAuthTokenProvenance(parseTokenPayload(token), {
     allowLegacyHome: true,
@@ -313,6 +338,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         status: 403,
         error: 'team_forbidden',
       });
+      const before = await waitForFixtureSignupIssuance(released.accountId);
       requests.length = 0;
 
       expect(
@@ -350,6 +376,12 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       expect(list.status).toBe(200);
       expect(AccountSignInsListOutputSchema.parse(await list.json()).signIns.filter(signIn => signIn.current))
         .toEqual([expect.objectContaining({ method: 'upgraded', kind: 'account' })]);
+      const after = await readAccountIssuance(released.accountId);
+      expect(after.signIns).toHaveLength(before.signIns.length + 1);
+      expect(after.signIns).toEqual(expect.arrayContaining([...before.signIns, {
+        id: parseTokenPayload(stored!.token).sid, kind: 'account', method: 'upgraded',
+      }]));
+      expect(after.notices).toEqual(before.notices);
 
       // The applied authority has moved to the successor. Neither credential can exchange again.
       requests.length = 0;
@@ -366,6 +398,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         ),
       ).toBe(false);
       expect(requests).toEqual([]);
+      expect(await readAccountIssuance(released.accountId)).toEqual(after);
     },
     integrationTimeout,
   );
@@ -772,6 +805,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
+      const before = await waitForFixtureSignupIssuance(released.accountId);
       screen = await renderScreen(
         <AuthProvider initialCredentials={released.credentials}>
           <></>
@@ -813,11 +847,13 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       await screen.unmount();
       screen = undefined;
       await disconnectActiveServerConnection();
-      const readSignInIds = async () => (await homeDb.accountSignIn.findMany({
-        where: { accountId: released.accountId }, select: { id: true }, orderBy: { id: 'asc' },
-      })).map(row => row.id);
+      const after = await readAccountIssuance(released.accountId);
+      expect(after.signIns).toHaveLength(before.signIns.length + 1);
+      expect(after.signIns).toEqual(expect.arrayContaining([...before.signIns, {
+        id: parseTokenPayload(exchanged!.token).sid, kind: 'account', method: 'upgraded',
+      }]));
+      expect(after.notices).toEqual(before.notices);
       const readFeedCount = () => homeDb.userFeedItem.count({ where: { userId: released.accountId } });
-      const signInIds = await readSignInIds();
       const feedCount = await readFeedCount();
       requests.length = 0;
       const current = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
@@ -832,7 +868,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       expect(requests.length).toBeGreaterThan(0);
       expect(authPaths()).toEqual([]);
       expect(getCurrentAuth()?.credentials).toEqual(exchanged);
-      expect(await readSignInIds()).toEqual(signInIds);
+      expect(await readAccountIssuance(released.accountId)).toEqual(after);
       expect(await readFeedCount()).toBe(feedCount);
     },
     integrationTimeout,
