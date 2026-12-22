@@ -21,6 +21,8 @@ import type { MachineAdministrationTargetStateV1 } from '@/sync/domains/machines
 export function WalkthroughSavedSettings(props: Readonly<{
     machineId: string | null; serverId: string | null; machineName: string;
     prepareAfterTurn: boolean; onPrepareAfterTurn: (value: boolean) => void;
+    /** Explain changes is on: the setting that decides whether any walkthrough is prepared at all. */
+    explainEnabled: boolean;
     modelAvailable: boolean;
     machineAvailability: MachineAdministrationTargetStateV1['kind'];
 }>) {
@@ -118,9 +120,9 @@ export function WalkthroughSavedSettings(props: Readonly<{
     return <>
         <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.prepareAfterTurn} showChevron={false} subtitleLines={0}
             subtitle={[t('walkthroughSettings.prefetchDescription'), props.modelAvailable ? null : t('walkthroughSettings.chooseModelFirst'), costText].filter(Boolean).join('\n')}
-            rightElement={<Switch value={props.prepareAfterTurn} disabled={!props.prepareAfterTurn && !props.modelAvailable}
+            rightElement={<Switch value={props.prepareAfterTurn} disabled={!props.explainEnabled || (!props.prepareAfterTurn && !props.modelAvailable)}
                 onValueChange={value => { if (!value || props.modelAvailable) props.onPrepareAfterTurn(value); }} />}
-            onPress={() => { if (props.prepareAfterTurn || props.modelAvailable) props.onPrepareAfterTurn(!props.prepareAfterTurn); }} />
+            onPress={() => { if (props.explainEnabled && (props.prepareAfterTurn || props.modelAvailable)) props.onPrepareAfterTurn(!props.prepareAfterTurn); }} />
         <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.savedWalkthroughs} showChevron={false} subtitleLines={0}
             subtitle={offline ? t('walkthroughSettings.unavailableData') : noMachine ? (props.machineAvailability === 'unselected' || !props.machineName ? t('walkthroughSettings.chooseMachine') : t('walkthroughSettings.waitingMachine', { machine: props.machineName })) : cleanupFailures.length > 0 ? t('walkthroughSettings.clearMarksCleanupFailed') : clearFailed ? t('walkthroughSettings.clearFailed') : available
                 ? t('walkthroughSettings.savedCount', { count: available.count, bytes: formatHappierDataBytes(available.bytes, { kind: 'storage' }) })

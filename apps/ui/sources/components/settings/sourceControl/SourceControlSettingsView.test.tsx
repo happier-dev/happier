@@ -188,12 +188,14 @@ describe('SourceControlSettingsView', () => {
             const email = screen.findByTestId('settings.sourceControl.gitIdentity.email');
             expect(name).not.toBeNull();
             expect(email).not.toBeNull();
-            // Nothing is typed yet, so there is nothing to save.
+            // Nothing is typed yet, so there is nothing to save and nothing to cancel.
             expect(screen.findByTestId('settings.sourceControl.gitIdentity.save')!.props.disabled).toBe(true);
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.cancel')!.props.disabled).toBe(true);
             await act(async () => {
                 name!.props.onChangeText('Alex Example');
                 email!.props.onChangeText('alex@example.test');
             });
+            expect(screen.findByTestId('settings.sourceControl.gitIdentity.cancel')!.props.disabled).toBe(false);
             expect(storage.getState().settings.scmGitIdentity).toBeNull();
             await screen.pressByTestIdAsync('settings.sourceControl.gitIdentity.save');
             await vi.waitFor(() => expect(storage.getState().settings.scmGitIdentity).toEqual({
@@ -299,6 +301,15 @@ describe('SourceControlSettingsView', () => {
         } finally {
             vi.unstubAllEnvs();
         }
+    });
+    it('turns the Walkthrough controls off together while Explain changes is off', async () => {
+        const screen = await renderView(React.createElement(SourceControlSettingsView));
+        try {
+            expect(screen.findByTestId('settings.sourceControl.outputLanguage')!.props.disabled).toBe(true);
+            screen.pressRowByTitle('walkthroughSettings.enabled');
+            await vi.waitFor(() => expect(storage.getState().settings['scm.diffSummary.enabled']).toEqual(true));
+            await vi.waitFor(() => expect(screen.findByTestId('settings.sourceControl.outputLanguage')!.props.disabled).toBeFalsy());
+        } finally { await screen.unmount(); }
     });
     it('writes explicit explain preferences but does not offer prefetch without an eligible selected model', async () => {
         const screen = await renderView(React.createElement(SourceControlSettingsView));

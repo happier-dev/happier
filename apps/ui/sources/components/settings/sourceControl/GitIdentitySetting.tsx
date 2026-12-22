@@ -11,6 +11,8 @@ import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/acc
 import { t } from '@/text';
 import { SOURCE_CONTROL_SETTINGS } from './sourceControlSettings';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { StyleSheet } from 'react-native-unistyles';
+import { View } from 'react-native';
 
 type GitIdentitySettingProps = Readonly<{
     presentation?: 'setting' | 'commit';
@@ -37,6 +39,8 @@ function GitIdentityFields(props: GitIdentitySettingProps) {
     const parsed = ScmGitIdentitySchema.safeParse(value);
     const valid = empty ? props.presentation !== 'commit' : parsed.success;
     const setting = SOURCE_CONTROL_SETTINGS.settings.gitIdentity;
+    // Nothing typed yet: there is nothing to save and nothing to cancel.
+    const pristine = props.presentation !== 'commit' && draft === null;
     const save = async () => {
         if (!valid) return;
         setSaving(true);
@@ -47,7 +51,7 @@ function GitIdentityFields(props: GitIdentitySettingProps) {
             }
         } finally { if (mountedRef.current) setSaving(false); }
     };
-    const fields = <>
+    const fields = <View style={styles.fields}>
             <FieldItem label={t('common.name')}>
                 <FieldTextInput testID="settings.sourceControl.gitIdentity.name" accessibilityLabel={t('common.name')}
                     value={value.name} editable={!saving} onChangeText={name => setDraft({ ...value, name })} />
@@ -58,9 +62,13 @@ function GitIdentityFields(props: GitIdentitySettingProps) {
                     onChangeText={email => setDraft(current => ({ ...(current ?? value), email }))} />
             </FieldItem>
             <InlineFormActions saveLabel={props.saveLabel ?? t('common.save')} cancelLabel={t('common.cancel')}
-                saveTestID="settings.sourceControl.gitIdentity.save" saveDisabled={!ready || !isCurrent(setting) || saving || !valid || (props.presentation !== 'commit' && draft === null)}
+                saveTestID="settings.sourceControl.gitIdentity.save" cancelTestID="settings.sourceControl.gitIdentity.cancel" saveDisabled={!ready || !isCurrent(setting) || saving || !valid || pristine} cancelDisabled={pristine}
                 saving={saving} onSave={() => { void save(); }} onCancel={() => setDraft(null)} />
-        </>;
+        </View>;
     return props.presentation === 'commit' ? fields : <SettingRow setting={setting} subtitleLines={0}
         accessoryLayout="stacked" showChevron={false} rightElement={fields} />;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    fields: { gap: theme.space.s12 },
+}));

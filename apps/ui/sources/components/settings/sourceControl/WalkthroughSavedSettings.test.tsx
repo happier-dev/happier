@@ -152,7 +152,7 @@ describe('Prepare walkthrough preference', () => {
             return { success: true, resultId: 'saved', comparisonId: saved.output.sourceKey };
         });
         vi.mocked(Modal.confirm).mockResolvedValue(confirm);
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId="approval-machine" serverId={home.id}
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="approval-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
         const clearButton = () => screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear');
@@ -161,7 +161,7 @@ describe('Prepare walkthrough preference', () => {
         const costText = t('walkthroughSettings.cost', { amount: new Intl.NumberFormat(undefined,
             { style: 'currency', currency: 'USD' }).format(0.25), partial: true });
         expect(screen.getTextContent()).toContain(costText);
-        await screen.update(<WalkthroughSavedSettings machineId="approval-machine" serverId={home.id}
+        await screen.update(<WalkthroughSavedSettings explainEnabled machineId="approval-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable={false} />);
         expect(lists).toBe(1);
@@ -216,7 +216,7 @@ describe('Prepare walkthrough preference', () => {
             bytes: 12, updatedAtMs: 1 }], count: 1, bytes: 12 });
         boundary.read = async () => ({ success: true, result: saved });
         boundary.clear.mockResolvedValue({ success: true, resultId: saved.resultId, comparisonId: saved.output.sourceKey });
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId="retired-machine" serverId={home.id}
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="retired-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')?.props.disabled).toBe(false));
@@ -268,7 +268,7 @@ describe('Prepare walkthrough preference', () => {
             exists = false;
             return { success: true, resultId: saved.resultId, comparisonId: comparison.id };
         });
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId="cleanup-machine" serverId={home.id}
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId="cleanup-machine" serverId={home.id}
             machineName="Studio" machineAvailability="online" prepareAfterTurn={false}
             onPrepareAfterTurn={() => {}} modelAvailable />);
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.clear')?.props.disabled).toBe(false));
@@ -372,7 +372,7 @@ describe('Prepare walkthrough preference', () => {
         const { createScmDiffSummarySavedResultOperations } = await import('@/sync/ops/scmDiffSummary/savedResultOperations');
         expect(await createScmDiffSummarySavedResultOperations({ machineId: 'populated', serverId: home.id,
             accountId: 'saved-account', shouldContinue: () => true }).list()).toEqual(listed);
-        const view = (machineId: string) => <WalkthroughSavedSettings machineId={machineId} serverId={home.id} machineName="Computer"
+        const view = (machineId: string) => <WalkthroughSavedSettings explainEnabled machineId={machineId} serverId={home.id} machineName="Computer"
             machineAvailability="online"
             prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={false} />;
         const screen = await renderSettingsView(view('empty'));
@@ -393,7 +393,7 @@ describe('Prepare walkthrough preference', () => {
     });
 
     it('names its machine prerequisite and offers no Clear while no machine is chosen', async () => {
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId={null} serverId={null} machineName=""
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId={null} serverId={null} machineName=""
             machineAvailability="unselected" prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable />);
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.chooseMachine'));
         expect(screen.getTextContent()).not.toContain(t('settingsSourceControl.page.routing.chooseMachineDescription'));
@@ -402,7 +402,7 @@ describe('Prepare walkthrough preference', () => {
     });
 
     it('waits for a chosen machine by name instead of asking to choose one', async () => {
-        const screen = await renderSettingsView(<WalkthroughSavedSettings machineId={null} serverId={null} machineName="Studio Mac"
+        const screen = await renderSettingsView(<WalkthroughSavedSettings explainEnabled machineId={null} serverId={null} machineName="Studio Mac"
             machineAvailability="missing" prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable />);
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.waitingMachine', { machine: 'Studio Mac' }));
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.chooseMachine'));
@@ -413,7 +413,7 @@ describe('Prepare walkthrough preference', () => {
     it('allows opting out with an unavailable model but refuses opting in', async () => {
         function Controlled() {
             const [enabled, setEnabled] = React.useState(true);
-            return <WalkthroughSavedSettings machineId={null} serverId={null} machineName=""
+            return <WalkthroughSavedSettings explainEnabled machineId={null} serverId={null} machineName=""
                 machineAvailability="unselected"
                 prepareAfterTurn={enabled} onPrepareAfterTurn={setEnabled} modelAvailable={false} />;
         }

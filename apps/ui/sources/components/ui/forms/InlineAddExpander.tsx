@@ -114,6 +114,8 @@ export function InlineFormActions(props: Readonly<{
     onSave: () => void;
     onCancel: () => void;
     saveDisabled?: boolean;
+    /** Cancel follows the same fact as Save: with nothing to save there is nothing to cancel. */
+    cancelDisabled?: boolean;
     saving?: boolean;
     saveTestID?: string;
     cancelTestID?: string;
@@ -129,7 +131,7 @@ export function InlineFormActions(props: Readonly<{
                     disabled={props.saveDisabled === true} loading={props.saving === true} />
                 {props.extraActions}
                 <RoundButton testID={props.cancelTestID} display="secondary" title={props.cancelLabel} accessibilityLabel={props.cancelLabel}
-                    onPress={props.onCancel} />
+                    onPress={props.onCancel} disabled={props.cancelDisabled === true} />
             </SectionButtonRow>
         </RoundButtonSizeScope>
     );
