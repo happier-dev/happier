@@ -138,7 +138,7 @@ afterEach(async () => {
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
@@ -204,6 +204,9 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
             ...(root ? {} : { ...(projectedResultContract === undefined ? {} : { resultContract: projectedResultContract }), ...(options.wait ? {} : { ...(options.emptyResult ? {} : { result: value }),
                 execution: { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' }, review: { resultSource: options.humanAnswer ? { kind: 'human', accountId: 'answering-person' } : { kind: 'execution_input' } } }) }),
             ...(!root && options.uncertainPriorEffects ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
+            ...(!root && reviewBlock.kind === 'wait' ? {
+                input: { document: { ...reviewBlock.document, text: options.waitInputText ?? reviewBlock.document.text }, input: [] },
+            } : {}),
             ...(!root && options.richWait ? { wait: waitMetadata, timing: { startedAt: timestamp } } : {}),
         });
         rows.set(id, { index, parentRevision: run.revision, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(index), progress })) });
@@ -1063,6 +1066,27 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             expect(text).toContain('All reviewers signed off');
         });
         expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
+    });
+
+    it.each(['Run pane', 'Inbox detail'] as const)('shows a prompt-only Hold question once in the %s', async (surface) => {
+        routerMock.module.router.setParams({ invocationId: heldId });
+        const h = await harness({
+            wait: true, fieldlessWait: true, runScreen: surface === 'Run pane', inboxDetail: surface === 'Inbox detail',
+        });
+        await vi.waitFor(() => {
+            expect(h.screen.findByTestId('workflow-review-wait-prompt')).not.toBeNull();
+            expect(h.screen.findByTestId('workflow-run-selected-detail')).not.toBeNull();
+        });
+        expect(h.screen.getTextContent()).toContain('Answer');
+        expect(h.screen.findByTestId('workflow-run-invocation-input'), 'the duplicate Hold Input block').toBeNull();
+    });
+
+    it('keeps distinct Hold Input alongside the question in the Run pane', async () => {
+        routerMock.module.router.setParams({ invocationId: heldId });
+        const h = await harness({ wait: true, fieldlessWait: true, runScreen: true, waitInputText: 'Review the deployment log' });
+        await vi.waitFor(() => expect(h.screen.findByTestId('workflow-review-wait-prompt')).not.toBeNull());
+        expect(h.screen.findByTestId('workflow-run-invocation-input')).not.toBeNull();
+        expect(h.screen.getTextContent()).toContain('Review the deployment log');
     });
 
     it('withdraws the exact held Wait through the mounted Inbox detail', async () => {
