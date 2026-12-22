@@ -11,6 +11,7 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { sync } from '@/sync/sync';
 import { useAccountSettingsScope, useRetainArtifactBodies } from '@/sync/store/hooks';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import { selectArtifactInventoryIds, type ArtifactInventoryIndex } from '@/sync/store/domains/artifactInventoryIndex';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -38,7 +39,7 @@ const EMPTY: SessionApprovalConsentsState = Object.freeze({
 
 type ArtifactRows = Readonly<{
   artifacts: Readonly<Record<string, DecryptedArtifact>>;
-  artifactInventoryIndex: ReadonlyMap<string, ReadonlySet<string>>;
+  artifactInventoryIndex: ArtifactInventoryIndex;
 }>;
 
 /** The Session's record, found through its Session-relationship index bucket (no Account-wide scan). */
@@ -46,11 +47,9 @@ export function selectSessionApprovalConsentsArtifact(
   state: ArtifactRows,
   sessionId: string,
 ): DecryptedArtifact | undefined {
-  const ids = state.artifactInventoryIndex.get(
-    JSON.stringify(['session', sessionId]),
-  );
+  const ids = selectArtifactInventoryIds(state.artifactInventoryIndex, { approvalSessionIds: [sessionId] });
   let selected: DecryptedArtifact | undefined;
-  for (const id of ids ?? []) {
+  for (const id of ids) {
     const artifact = state.artifacts[id];
     const kind = artifact?.rawHeader?.kind ?? artifact?.header?.kind;
     // The lowest id is the record every host reads and writes (sessionApprovalConsentsV1).
@@ -112,12 +111,11 @@ export function useSessionApprovalConsents(
       },
     );
   }, [key, profilesGeneration]);
-  const sessionIndexKey = sessionId ? JSON.stringify(['session', sessionId]) : null;
-  const candidateArtifactIds = useStorage(useShallow((state) => {
-    if (!sessionIndexKey) return EMPTY_CANDIDATE_IDS;
-    const ids = state.artifactInventoryIndex.get(sessionIndexKey);
-    return ids && ids.size > 0 ? Array.from(ids) : EMPTY_CANDIDATE_IDS;
-  }), CONSENT_INDEX_SCOPE);
+  const candidateArtifactIds = useStorage(useShallow((state) =>
+    sessionId
+      ? selectArtifactInventoryIds(state.artifactInventoryIndex, { approvalSessionIds: [sessionId] })
+      : EMPTY_CANDIDATE_IDS,
+  ), CONSENT_INDEX_SCOPE);
   const artifactScope = React.useMemo(
     () => (candidateArtifactIds.length > 0
       ? { artifactInventoryIndex: true as const, artifacts: candidateArtifactIds }
