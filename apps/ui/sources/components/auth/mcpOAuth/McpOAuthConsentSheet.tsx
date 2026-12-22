@@ -31,6 +31,7 @@ import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '@/
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { FlowSurfaceActions } from '@/components/ui/flowSurface';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -312,6 +313,8 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
         // The consent travels only from an encrypted Account whose person turned the row on; the hook writes its proof.
         return submit(context.encrypted && draft.encryptedContent ? { decision: 'approve', grant, encryptedContent: true } : { decision: 'approve', grant });
     };
+    // Limited opens its choices under itself, often below the fold, and Connect waits for one of them.
+    const limitedRows = useRevealSelectedRow<View>(access === 'limited' ? 'limited' : null, picker === null);
     const approveValue = React.useMemo(() => ({ ...API_TOKEN_LIMITED_GRANT_START_V1, approve }), [approve]);
     const glyph = (name: 'eye' | 'lightning' | 'sliders-horizontal') => (
         <Icon name={name} size={16} color={theme.colors.text.secondary} />
@@ -326,7 +329,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             description: t('mcpOAuthConsent.limited.description'),
             leading: glyph('sliders-horizontal'),
             detail: access === 'limited' ? (
-                <View style={stylesheet.limited} testID={`${TEST_ID}-limited-rows`}>
+                <View ref={limitedRows} style={stylesheet.limited} testID={`${TEST_ID}-limited-rows`}>
                     <ApiTokenGrantAccessRows value={limited} disabled={submitting} onOpenPicker={openStep} />
                 </View>
             ) : undefined,

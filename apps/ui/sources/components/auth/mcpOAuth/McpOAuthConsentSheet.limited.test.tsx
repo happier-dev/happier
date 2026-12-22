@@ -42,6 +42,22 @@ const INFO = {
 };
 
 describe('Limited, chosen in the sheet’s own steps', () => {
+    it('brings its choices into view when chosen, since Connect waits for them', async () => {
+        const state = { kind: 'review' as const, info: INFO, submitting: false, submit: async () => undefined, readProfileEligibility: async () => null };
+        function Sheet() {
+            const [draft, setDraft] = React.useState<McpOAuthConsentDraft>(MCP_OAUTH_CONSENT_INITIAL_DRAFT);
+            return <McpOAuthConsentReviewSheet state={state} draft={draft} onDraft={(patch) => setDraft((current) => ({ ...current, ...patch }))}
+                context={{ homeName: 'Home', homeHost: 'home.example.test', accountName: 'Mira', accountHint: 'mira', encrypted: false,
+                    profiles: { rows: [], ready: true, unavailable: false } }} />;
+        }
+        const revealed: unknown[] = [];
+        const createNodeMock = (element: { props?: { testID?: string } }) => ({ scrollIntoView: () => revealed.push(element.props?.testID) });
+        const screen = await renderScreen(<Sheet />, { createNodeMock: createNodeMock as never });
+        expect(revealed).not.toContain('mcp-oauth-consent-limited-rows');
+        await screen.pressByTestIdAsync('mcp-oauth-consent-limited');
+        expect(revealed).toContain('mcp-oauth-consent-limited-rows');
+    });
+
     it('posts the Actions ticked in the real picker, the one set to Ask first, and the machine it keeps to', async () => {
         await React.act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'devbox', activeAt: Date.now() })]));
         const submit = vi.fn<Extract<McpOAuthConsentState, { kind: 'review' }>['submit']>(async () => undefined);
