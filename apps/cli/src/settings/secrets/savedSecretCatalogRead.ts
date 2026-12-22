@@ -467,27 +467,54 @@ export async function readExactSavedSecretResourceRevisionsForOperation(input: E
   } finally { admission.operationContext.withdrawCatalog(); }
 }
 
-export async function withExactSavedSecretResourceForOperation<T>(input: Omit<ExactSavedSecretOperationV1, 'isCurrent'> & Readonly<{
+type ExactSavedSecretSelection = Readonly<{
   resourceId: string;
   expectedRevision?: number;
+}>;
+type ExactSavedSecretMaterial = Readonly<{ value: string; revision: number }>;
+type ExactSavedSecretMaterialOperation = Omit<ExactSavedSecretOperationV1, 'isCurrent'> & Readonly<{
   secretSources?: TargetSecretSourcesV1;
   isCurrent(): boolean;
-}>, use: (material: Readonly<{ value: string; revision: number }>) => T): Promise<T> {
+}>;
+
+export function withExactSavedSecretResourceForOperation<T>(
+  input: ExactSavedSecretMaterialOperation & ExactSavedSecretSelection,
+  use: (material: ExactSavedSecretMaterial) => T,
+): Promise<T> {
+  const { resourceId, expectedRevision, ...operation } = input;
+  return withExactSavedSecretResourcesForOperation({ ...operation, resources: [{ resourceId, expectedRevision }] },
+    materials => use(materials.get(resourceId)!));
+}
+
+export async function withExactSavedSecretResourcesForOperation<T>(
+  input: ExactSavedSecretMaterialOperation & Readonly<{ resources: readonly ExactSavedSecretSelection[] }>,
+  use: (materials: ReadonlyMap<string, ExactSavedSecretMaterial>) => T,
+): Promise<T> {
   const { expectedScopeKey, operationContext } = createExactSavedSecretOperation(input);
-  const ref = formatSharedSavedSecretRefV1(input.resourceId);
   try {
+    const references = input.resources.map(({ resourceId, expectedRevision }) => ({
+      resourceId,
+      ref: formatSharedSavedSecretRefV1(resourceId),
+      ...(expectedRevision === undefined ? {} : { revision: expectedRevision }),
+    }));
     const { snapshot, materializer } = await readSavedSecretMaterializerForOperation({
       expectedScopeKey, operationContext, signal: input.signal, secretSources: input.secretSources,
-      references: [{ ref, ...(input.expectedRevision === undefined ? {} : { revision: input.expectedRevision }) }],
+      references,
     });
     input.signal?.throwIfAborted();
-    const material = materializer.resolve(ref);
-    const revision = snapshot.savedSecretResources?.find(resource => resource.resourceId === input.resourceId)?.revision;
-    if (!input.isCurrent() || material.status !== 'ready' || material.source !== 'shared_resource' || revision === undefined) {
-      throw new SavedSecretOperationAdmissionError({ reason: material.status === 'ready'
-        ? 'reference_unavailable' : savedSecretOperationAdmissionReason(material.status), reference: ref });
+    const revisions = new Map(snapshot.savedSecretResources?.map(resource => [resource.resourceId, resource.revision]));
+    const materials = new Map<string, ExactSavedSecretMaterial>();
+    const current = input.isCurrent();
+    for (const { resourceId, ref } of references) {
+      const material = materializer.resolve(ref);
+      const revision = revisions.get(resourceId);
+      if (!current || material.status !== 'ready' || material.source !== 'shared_resource' || revision === undefined) {
+        throw new SavedSecretOperationAdmissionError({ reason: material.status === 'ready'
+          ? 'reference_unavailable' : savedSecretOperationAdmissionReason(material.status), reference: ref });
+      }
+      materials.set(resourceId, { value: material.value, revision });
     }
-    return use({ value: material.value, revision });
+    return use(materials);
   } catch (error) {
     input.signal?.throwIfAborted();
     throw error;

@@ -2356,19 +2356,25 @@ async function prepareOriginalAccountAction(
             const overlay = restrictedStart?.secretReferenceOverlay;
             const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
             if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
-            const { withExactSavedSecretResourceForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
+            const { withExactSavedSecretResourcesForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
+            const readSelectedMaterials = () => withExactSavedSecretResourcesForOperation({
+              credentials: input.credentials, serverHttpBaseUrl: homeUrl, signal,
+              resources: selection.map(({ credential }) => ({
+                resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
+              })),
+              isCurrent: () => !signal?.aborted,
+            }, materials => materials);
+            let selectedMaterials: ReturnType<typeof readSelectedMaterials> | undefined;
             await publishRestrictedSpawnSessionV1({
               authorization, installation: sessionSpawnInstallation, sessionId,
               dataKey: restrictedSessionDataKey, randomBytes, checkCurrent,
               teamCredentialBindings: teamDirectPicks.map(({ pick }) => pick),
               selected: [...selection.map(({ credential }) => ({ credential, open: async () => {
-                const { resourceId, resourceRevision: revision } = credential;
                 await checkCurrent();
-                const value = await withExactSavedSecretResourceForOperation({ credentials: input.credentials,
-                  serverHttpBaseUrl: homeUrl, resourceId, expectedRevision: revision, signal,
-                  isCurrent: () => !signal?.aborted }, material => material.revision === revision ? material.value : null);
+                // Start after the publication owner has accepted the recipient and any Team picks.
+                const material = (await (selectedMaterials ??= readSelectedMaterials())).get(credential.resourceId);
                 await checkCurrent();
-                return value === null ? null : { kind: 'savedSecret' as const, value };
+                return material ? { kind: 'savedSecret' as const, value: material.value } : null;
               } })), ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
                 await checkCurrent();
                 const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');

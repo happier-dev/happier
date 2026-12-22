@@ -24,8 +24,16 @@ import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invoc
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { createPlatformFailureEnrollmentForHost } from '@/deployments/platformFailureEnrollment';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { AccountProfileSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema, AutomationDefinitionReconcileRequestSchema,
   FeaturesResponseSchema, openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerDefinitionStoredEnvelopeV1,
+  SavedSecretResourceMaterialsResponseV1Schema, sealSavedSecretResourceStoredContentV1,
   type AutomationDefinitionDetail, type ActionExecutorContext } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -1341,6 +1349,11 @@ it('refuses an agent simulator device operation on a Machine outside the caller\
 async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   mutateRoot?: boolean; custodianAccountId?: string; authenticationKind?: 'account' | 'terminal';
   restrictedSessionBirth?: boolean;
+  restrictedProfile?: Readonly<{
+    installationXWingPublicKey: string;
+    read: (url: URL, accepted: boolean) => unknown;
+    observeGrants: (body: unknown) => Promise<void>;
+  }>;
   /** The Home's answer that this Machine runs the requester's Sessions without their sign-in. */
   sessionsWithoutSignIn?: boolean;
   encryptedBirth?: Readonly<{
@@ -1429,6 +1442,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     options.onRequestPath?.(request.url);
     options.onRequestAuthorization?.(request.headers.authorization);
     const respond = (value: unknown) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
+    if (options.restrictedProfile && request.method === 'GET' && request.url) {
+      const fixture = options.restrictedProfile.read(new URL(request.url, 'http://fixture'), events.includes('dispatch'));
+      if (fixture !== undefined) {
+        expect(request.headers.authorization).toBe(`Bearer ${token()}`);
+        return respond(fixture);
+      }
+    }
     if (options.existingReviewSession && request.url?.startsWith('/v2/sessions/existing-session')) {
       if (stopSession && request.method === 'PATCH') {
         const chunks: Buffer[] = [];
@@ -1633,7 +1653,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
           response.statusCode = 400;
           return respond({ ok: false, error: 'grant_invalid', reason: 'access_removed' });
         }
-        expect(body).toEqual({ operation: 'set', machineId: machine.id, installationId: machine.installationId,
+        if (options.restrictedProfile) await options.restrictedProfile.observeGrants(body);
+        else expect(body).toEqual({ operation: 'set', machineId: machine.id, installationId: machine.installationId,
           sessionId: 'created-session', grants: [] });
         events.push('requester-selected-grants');
         return respond({ ok: true, grants: [] });
@@ -1761,7 +1782,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       };
       if (options.restrictedSessionBirth) authorization.sessionSpawnInstallation = options.encryptedBirth?.installation ?? {
         installationId: machine.installationId, installationPublicKey: encodeBase64(publicKey, 'base64url'),
-        installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(22), 'base64url'),
+        installationXWingPublicKey: options.restrictedProfile?.installationXWingPublicKey
+          ?? encodeBase64(new Uint8Array(1216).fill(22), 'base64url'),
       };
       if (options.mutateRoot) authorization.binding.requestId = 'different-request';
       if (options.deliverInstallationAction) deliveredRoot = authorization;
@@ -2565,6 +2587,91 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(delivered.envelope.v === 1 && delivered.envelope.input).toMatchObject({ observeSessionCommit: true });
     expect(delivered.executionAuthorization?.requesterAccountContext).toBeUndefined();
     expect(delivered.executionAuthorization?.sessionSpawnInstallation).toBeUndefined();
+  });
+
+  it.each([false, true])('reads all pinned Profile Secrets once after accepted birth (withdrawn: %s)', async withdrawn => {
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const installationXWingSeed = new Uint8Array(32).fill(25);
+    const recipient = await createXWingDraft11Recipient(installationXWingSeed);
+    const id = 'restricted-profile';
+    const secrets = [
+      { name: 'FIRST_TOKEN', resourceId: 'first-resource', revision: 3 },
+      { name: 'SECOND_TOKEN', resourceId: 'second-resource', revision: 9 },
+    ].map(secret => ({ ...secret, ref: formatSharedSavedSecretRefV1(secret.resourceId) }));
+    const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [],
+      secretBindings: Object.fromEntries(secrets.map(({ name, ref }) => [name, ref])),
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: 'Restricted fixture',
+        createdAt: 1, updatedAt: 2, envVarRequirements: secrets.map(({ name }) => ({ name, required: true })) } },
+    });
+    const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+      mode: 'plain', material: null, record });
+    const transfer = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+      content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
+        inventory: [{ kind: 'account_row', id, revision: 4 }] } },
+    });
+    const rows = ProfileRowsListResponseV1Schema.parse({ status: 'listed', rows: [{ id, revision: 4, content }],
+      nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 5, transferControl: transfer });
+    const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({
+      resources: secrets.map(({ resourceId, ref, revision }) => ({
+        resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref, source: 'shared_resource', relationship: 'recipient', ownerAccountId: 'other-owner',
+          name: resourceId, kind: 'token', revision, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+          content: { v: 1, name: resourceId, kind: 'token', value: `fixture-value:${resourceId}` } }),
+      })),
+    });
+    const postBirthReads: string[][] = [];
+    const events: string[] = [];
+    const actionId = 'session.spawn_new' as const;
+    const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true,
+      publishedMachineContent: true, restrictedProfile: {
+        installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url'),
+        read(url, accepted) {
+          if (url.pathname === '/v2/account/settings') return { version: 0, content: { t: 'plain', v: {} } };
+          if (url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return { status: 'absent' };
+          if (url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 'ready', revision: 5 };
+          if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return transfer;
+          if (url.pathname === PROFILE_ROWS_ROUTE_V1) return rows;
+          if (url.pathname === '/v1/artifacts') return artifactListResponse(url.toString(), []);
+          if (url.pathname !== '/v1/account/saved-secrets/resources/materials') return undefined;
+          const ids = url.searchParams.getAll('resourceIds').sort();
+          if (accepted) postBirthReads.push(ids);
+          return { resources: materials.resources.filter(row => ids.includes(row.resourceId)
+            && !(accepted && withdrawn && row.resourceId === 'second-resource')) };
+        },
+        async observeGrants(body) {
+          const request = SessionSecretGrantRequestV1Schema.parse(body);
+          if (request.operation !== 'set') throw new Error('Expected only exact Saved Secret grant publication');
+          expect(request).toMatchObject({ sessionId: 'created-session', machineId: 'alice-machine' });
+          expect(request.grants.map(({ credential }) => credential)).toEqual(secrets.map(({ resourceId, revision }) => ({
+            kind: 'savedSecret', resourceId, resourceRevision: revision,
+          })));
+          const opened = await Promise.all(request.grants.map(grant => openMachineSessionSecretGrantV1({
+            issuer: { homeId: homeIdentityId, accountId: 'bob' }, grant, machineId: 'alice-machine',
+            installationId: 'alice-installation', sessionId: 'created-session', installationXWingSeed,
+          })));
+          expect(opened).toEqual(secrets.map(({ resourceId }) => ({ kind: 'savedSecret', value: `fixture-value:${resourceId}` })));
+        },
+      },
+    });
+    const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+    const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
+      input: { creationKey: 'foreign-placed-session', executionTarget: placement,
+        sessionPlacement: { kind: 'machine', target: placement }, directory: { kind: 'path', path: '/tmp' },
+        permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        profileId: id, observeSessionCommit: true },
+      target: { kind: 'machine', machineId: placement.machineId },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+    if (withdrawn) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      expect(events).toEqual(['home-authorized', 'dispatch']);
+    } else {
+      expect(result).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted', sessionId: 'created-session' } });
+      expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants']);
+    }
+    expect(postBirthReads).toEqual([['first-resource', 'second-resource']]);
   });
 
   const beforeAction = { automationId: 'automation', triggerId: 'before', triggerRevision: 7 };
