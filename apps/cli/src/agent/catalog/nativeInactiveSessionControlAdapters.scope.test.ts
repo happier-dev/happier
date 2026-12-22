@@ -7,7 +7,7 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Headers, Response, fetch as providerFetch } from 'undici';
@@ -224,7 +224,11 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           },
         });
         if (retireAfterAdmission) accountCurrent = false;
-        if (retireDuringNativePreparation) await writeFile(join(root, 'retire-after-probe'), 'armed');
+        if (retireDuringNativePreparation) {
+          await writeFile(join(root, 'retire-after-probe'), 'armed');
+          // Codex probe answers are held per binary; a changed binary is probed again.
+          await appendFile(script, '\n');
+        }
         homes.set(input.adapterParams.sessionId, scope.environment.CODEX_HOME!);
         return scope;
       } catch (error) { admissionError = error; throw error; }
