@@ -120,7 +120,9 @@ it('tells a person who reinstalled the Home how to replace the saved entry', asy
   expect(result).toMatchObject({ ok: false, error: { code: 'home-identity-mismatch' } });
   expect(signInActive).toBe(false);
 
-  const [, remove, set] = result.error.message.match(/"happier server (remove [^"]+)", then "happier server (set [^"]+)", and sign in again\.$/);
+  const [, signOutEntry, remove, set] = result.error.message.match(
+    /run "happier --server (\S+) auth logout", then "happier server (remove [^"]+)", then "happier server (set [^"]+)", and sign in again\.$/);
+  expect(signOutEntry).toBe(serverId);
   await handleServerCommand(remove.split(' '));
   expect(await getActiveServerProfile({ required: false })).toBeNull();
   await handleServerCommand(set.split(' '));

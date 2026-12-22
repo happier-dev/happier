@@ -133,7 +133,9 @@ export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | '
   if (profile.id === 'cloud') return refusal;
   // `server set` also takes a plain http address on the local network, which --server-url refuses.
   const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
-  return `${refusal} If you replaced it, run "happier server remove ${profile.id} --force", then "happier server set ${address}", and sign in again.`;
+  // Sign out first: the old sign-in is stored apart from the entry and must not reach the new Home.
+  return `${refusal} If you replaced it, run "happier --server ${profile.id} auth logout", then "happier server remove ${profile.id} --force", `
+    + `then "happier server set ${address}", and sign in again.`;
 }
 
 export class ServerProfileDescriptorInvalidError extends Error {
