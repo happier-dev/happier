@@ -17,6 +17,20 @@ const plugin = definePlugin({
                 runId, source: { kind: 'inline', definition: { version: 1, defaults: {},
                     blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
             }, { signal: context.signal }) },
+        'start-for-session': { title: 'Start a review Workflow from this Session', surfaces: ['plugin', 'cli'], dangerLevel: 'writesRemote',
+            confirmation: { title: 'Start this Session’s review Workflow?', inputFields: [{ path: 'runId', title: 'Run' }] },
+            inputSchema: defineProtocolObject({ runId: defineProtocolString(), sessionId: defineProtocolString() }, { policy: 'closed' }),
+            sessionTarget: { field: 'sessionId', cardinality: 'one' },
+            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            run: async ({ runId }, context) => {
+                const sessionAddress = context.sessionTargetsV1?.targets[0];
+                if (!sessionAddress) throw new Error('Expected the admitted Session');
+                return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+                    runId, source: { kind: 'inline', definition: { version: 1, defaults: {},
+                        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
+                    executionTarget: { kind: 'session' },
+                }, { signal: context.signal, sessionAddress });
+            } },
     },
 });
 

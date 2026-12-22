@@ -14,6 +14,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { ApprovalRequestV2Schema, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -536,7 +537,7 @@ describe('createCliActionDeps workflow boundary', () => {
         reason: 'requester_runtime_unavailable', errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' } });
     expect(http.get.mock.calls.length + http.post.mock.calls.length + machineRpc.mock.calls.length).toBe(beforeHttp);
   });
-  it.each(['compiled_cli_missing_runtime', 'account_person', 'account_action', 'account_action_member', 'account_action_foreign', 'compiled_cli', 'compiled_cli_no_target', 'compiled_cli_missing_machine', 'bound_cli', 'standalone_mcp', 'standalone_mcp_unbound', 'standalone_mcp_ask', 'terminal_person', 'agent_process', 'session_custody', 'inherited_custody'] as const)(
+  it.each(['compiled_cli_missing_runtime', 'account_person', 'account_action', 'account_action_linked', 'account_action_member', 'account_action_foreign', 'compiled_cli', 'compiled_cli_no_target', 'compiled_cli_missing_machine', 'bound_cli', 'standalone_mcp', 'standalone_mcp_unbound', 'standalone_mcp_ask', 'terminal_person', 'agent_process', 'session_custody', 'inherited_custody'] as const)(
     'retains only a person CLI starter through credentialed daemon admission and stored Workflow materialization (%s)', async actor => {
     const originalExitCode = process.exitCode;
     // Private daemon control retains real loopback HTTP. Home serves the
@@ -568,7 +569,8 @@ describe('createCliActionDeps workflow boundary', () => {
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     // The installed Account owns machine-1. A Team member with Use access, or a
     // person with no access, runs the same installed Action from their own CLI.
-    const accountAction = actor === 'account_action' || actor === 'account_action_member' || actor === 'account_action_foreign';
+    const linkedAccountAction = actor === 'account_action_linked';
+    const accountAction = actor === 'account_action' || linkedAccountAction || actor === 'account_action_member' || actor === 'account_action_foreign';
     const requesterAccountId = actor === 'account_action_member' ? 'account-2' : actor === 'account_action_foreign' ? 'account-3' : 'account-1';
     const cliCredentials = requesterAccountId === 'account-1' ? credentials : { ...credentials,
       token: `fixture.${Buffer.from(JSON.stringify({ sub: requesterAccountId, tokenEpoch: 0,
@@ -640,6 +642,9 @@ describe('createCliActionDeps workflow boundary', () => {
       })), { status: 200 });
     }));
     const profile = await seedTestServerProfile({ id: serverId, homeId: 'srv_cli_person', serverUrl: serverApiUrl });
+    if (linkedAccountAction) {
+      await updateMachineRegistration(() => ({ machineId: target.machineId, accountId: requesterAccountId }), serverId);
+    }
     const sessionId = 'c123456789012345678901234';
     const sessionProcess = actor === 'session_custody' || actor === 'inherited_custody';
     let custodyPath: string | undefined;
@@ -704,7 +709,8 @@ describe('createCliActionDeps workflow boundary', () => {
           path: actor === 'bound_cli' ? 'relative/repo' : target.project.directory,
           ...(actor === 'bound_cli' ? { sessionWorkspaceLocationV1: { v: 1, machineId: 'machine-1',
             agentPath: 'relative/repo', machinePath: target.project.directory } } : {}),
-        }),
+        }), ...(linkedAccountAction ? { effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } } : {}),
       }) } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (url.endsWith('/v1/account/security')) return { status: 200, data: { v: 1, encryptionMode: 'plain',
@@ -872,12 +878,14 @@ describe('createCliActionDeps workflow boundary', () => {
         }
       } else if (accountAction) {
         // The person runs the installed Action from the CLI and approves its Ask.
-        const invoke = () => handleActionsCommand(['invoke', 'acme.account-workflow-start/actions/start', '--server-id', serverId,
-          '--machine-id', target.machineId, '--project-directory', target.project.directory,
-          '--request-id', 'workflow-cli-person-start', '--input-json', JSON.stringify({ runId }), '--yes', '--json'], deps);
+        const action = linkedAccountAction ? 'start-for-session' : 'start';
+        const invoke = () => handleActionsCommand(['invoke', `acme.account-workflow-start/actions/${action}`, '--server-id', serverId,
+          ...(linkedAccountAction ? [] : ['--machine-id', target.machineId, '--project-directory', target.project.directory]),
+          '--request-id', 'workflow-cli-person-start', '--input-json',
+          JSON.stringify(linkedAccountAction ? { runId, sessionId } : { runId }), '--yes', '--json'], deps);
         await invoke();
         modeReadsAfterFirstInvoke = http.get.mock.calls.filter(([url]) => String(url).endsWith('/account/encryption/currentness')).length;
-        if (actor === 'account_action') {
+        if (actor === 'account_action' || linkedAccountAction) {
           // A retry of the same request reaches the same Run.
           const first = output.splice(0);
           await invoke();
@@ -995,6 +1003,9 @@ describe('createCliActionDeps workflow boundary', () => {
         envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope) });
       if (accepted.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
       expect(accepted.content.workspaceTarget.project.directory).toBe(target.project.directory);
+      if (linkedAccountAction) expect(accepted.content).toMatchObject({
+        origin: { originSessionId: sessionId }, workspaceTarget: { project: { machineId: target.machineId } },
+      });
       // The nested Start's policy surface is its plugin caller's.
       expect(accepted.content.origin?.actionPolicy).toMatchObject({ surface: actor === 'standalone_mcp' ? 'mcp' : accountAction ? 'plugin' : 'cli' });
       // Person-start attribution is recorded for direct CLI starts only.

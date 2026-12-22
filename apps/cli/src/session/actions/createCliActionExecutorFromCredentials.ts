@@ -1369,6 +1369,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     const routingFailure = (actionId: string, result: ActionExecuteResult): ActionExecuteResult =>
       actionId === 'execution.run.start' && !result.ok
         ? { ...result, details: withExecutionRunStartFailureDetails(result.details, 'noRunCreated') } : result;
+    const resolveBoundCliWorkflowTarget = (context: ActionExecutorContext, credentials: StoredCredentials, boundSessionId: string) =>
+      resolveCliActionCallerWorkflowTarget({ context, credentials, boundSessionId,
+        resolveTransportForSession: async (sessionId, signal) => {
+          const serverFeaturesSnapshot = await resolveServerFeaturesSnapshotForCredentials(credentials);
+          return await resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId,
+            ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}), ...(signal ? { signal } : {}) });
+        },
+        ...(context.externalActionTarget ? { target: context.externalActionTarget } : {}),
+      });
     const routeHostChildAction = (credentials: StoredCredentials): NonNullable<ActionExecutorDeps['routeHostChildAction']> =>
       async ({ actionId, input, context }) => {
         const root = context.externalActionExecutionAuthorization?.binding;
@@ -1402,8 +1411,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // child, such as Panel Approaches' Workflow Start, goes to its Machine
           // through Home like a Machine-hosted SDK caller's.
           const machineTarget = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : null;
-          if (machineTarget && await isPluginMachineChildAdmittedAtHome(actionId, input, context, false)) {
-            return await prepareHomeAdmittedPluginChild(actionId, input, context, credentials, machineTarget).invocation.run();
+          const boundWorkflowSession = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+            ? readCliActionBoundSessionId(context.defaultSessionId ?? '') : null;
+          if ((machineTarget || boundWorkflowSession) && await isPluginMachineChildAdmittedAtHome(actionId, input, context, false)) {
+            // A linked SDK Session selects its own workspace before the new
+            // signed root. The CLI's ambient Machine cannot supply that route.
+            const target = boundWorkflowSession && !machineTarget?.project
+              ? await resolveBoundCliWorkflowTarget(context, credentials, boundWorkflowSession) : machineTarget;
+            return target ? await prepareHomeAdmittedPluginChild(actionId, input, context, credentials, target).invocation.run()
+              : routingFailure(actionId, actionFailure('target_unavailable'));
           }
         }
         if (!isOriginalCliActionContext(context)) {
@@ -1734,15 +1750,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const boundWorkflowSession = originalCliCaller && (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || repositoryWorkflow)
         ? readCliActionBoundSessionId(context.defaultSessionId ?? '') : null;
       if (boundWorkflowSession && !(context.externalActionTarget?.kind === 'machine' && context.externalActionTarget.project)) {
-        const target = await resolveCliActionCallerWorkflowTarget({ context, credentials,
-          boundSessionId: boundWorkflowSession,
-          resolveTransportForSession: async (sessionId, signal) => {
-            const serverFeaturesSnapshot = await resolveServerFeaturesSnapshotForCredentials(credentials);
-            return await resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId,
-              ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}), ...(signal ? { signal } : {}) });
-          },
-          ...(context.externalActionTarget ? { target: context.externalActionTarget } : {}),
-        });
+        const target = await resolveBoundCliWorkflowTarget(context, credentials, boundWorkflowSession);
         if (!target) return { context,
           invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
         context = { ...context, externalActionTarget: target };
