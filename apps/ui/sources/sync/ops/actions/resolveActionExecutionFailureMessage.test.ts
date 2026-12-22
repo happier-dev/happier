@@ -23,13 +23,20 @@ describe('Action failure presentation', () => {
         const previous = getPreferredLanguage();
         const failure = { ok: false as const, errorCode: 'feature_unavailable',
             message: 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.' };
-        const failureCause = { phase: 'heartbeat.endpoint.enroll', errorClass: 'HttpStatusError' as const,
+        const failureCause = { phase: 'heartbeat.endpoint.enroll', errorClass: 'AxiosError' as const,
             errorCode: failure.errorCode, httpStatus: 404 };
         try {
             setPreferredLanguageFromSettings('de');
-            expect(presentActionExecutionFailure({ ...failure, failureCause }).reason).toBe(
+            const presentation = presentActionExecutionFailure({ ...failure, failureCause });
+            expect(presentation.reason).toBe(
                 'Plugin-Webhooks sind auf diesem Home ausgeschaltet. Ein Home-Eigentümer kann sie in den Home-Einstellungen unter Funktionen einschalten.',
             );
+            expect(presentation.technicalDetails).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'code', value: 'feature_unavailable' }),
+                expect.objectContaining({ key: 'causePhase', value: 'heartbeat.endpoint.enroll' }),
+            ]));
+            expect(presentation.technicalDetails.filter(fact => fact.value === 'feature_unavailable')).toHaveLength(1);
+            expect(presentation.technicalDetails).not.toContainEqual(expect.objectContaining({ key: 'errorClass' }));
             expect(presentActionExecutionFailure({ ...failure, failureCause: { ...failureCause, phase: 'deployment.feature.read' } }).reason)
                 .toBe(failure.message);
             expect(presentActionExecutionFailure(failure).reason).toBe(failure.message);

@@ -582,8 +582,10 @@ export function presentActionExecutionFailure(failure: PluginUiActionFailureV1, 
         ...Object.entries(details).map(([key, value]) => ({ key, label: key, value: String(value) })),
         ...(failure.failureCause ? [
             { key: 'causePhase', label: t('approvals.failureTechnicalLabels.causePhase'), value: failure.failureCause.phase },
-            { key: 'errorClass', label: t('approvals.failureTechnicalLabels.errorClass'), value: failure.failureCause.errorClass },
-            ...(failure.failureCause.errorCode ? [{ key: 'causeCode', label: t('approvals.failureTechnicalLabels.causeCode'), value: failure.failureCause.errorCode }] : []),
+            ...(failure.failureCause.errorClass === 'AxiosError' ? []
+                : [{ key: 'errorClass', label: t('approvals.failureTechnicalLabels.errorClass'), value: failure.failureCause.errorClass }]),
+            ...(failure.failureCause.errorCode && failure.failureCause.errorCode !== failure.errorCode
+                ? [{ key: 'causeCode', label: t('approvals.failureTechnicalLabels.causeCode'), value: failure.failureCause.errorCode }] : []),
             ...('nativeErrorCode' in failure.failureCause && failure.failureCause.nativeErrorCode
                 ? [{ key: 'nativeErrorCode', label: t('approvals.failureTechnicalLabels.causeCode'), value: failure.failureCause.nativeErrorCode }] : []),
             ...('nativeErrorReason' in failure.failureCause && failure.failureCause.nativeErrorReason
