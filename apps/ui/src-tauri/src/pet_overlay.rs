@@ -137,6 +137,7 @@ struct DesktopPetOverlayRuntimeState {
     drag_offset_loaded: bool,
     active_pointer_id: Option<String>,
     momentum_generation: u64,
+    teardown_generation: u64,
     suspended: bool,
     #[cfg(target_os = "macos")]
     last_native_mouse_payload: Option<DesktopPetOverlayNativeMousePayload>,
@@ -187,6 +188,7 @@ fn suspend_overlay_state(state: &DesktopPetOverlayState) {
         guard.element_metrics = None;
         guard.active_pointer_id = None;
         guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
+        guard.teardown_generation = guard.teardown_generation.wrapping_add(1);
         #[cfg(target_os = "macos")]
         state.2.set_enabled(false);
     }
@@ -198,30 +200,29 @@ fn resume_overlay_state(state: &DesktopPetOverlayState) {
     }
 }
 
-fn commit_applied_overlay_or_cleanup<R: Runtime>(
+fn finalize_desktop_pet_overlay_apply<R: Runtime>(
     app: &AppHandle<R>,
     state: &DesktopPetOverlayState,
-    applied: AppliedDesktopPetOverlayPayload,
+    expected_teardown_generation: u64,
+    apply_result: Result<AppliedDesktopPetOverlayPayload, String>,
 ) -> Result<Option<DesktopPetOverlayWindowStatePayload>, String> {
-    let window_state = {
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        if guard.suspended {
-            #[cfg(target_os = "macos")]
-            state.2.set_enabled(false);
-            None
-        } else {
-            Some(apply_runtime_overlay_payload_result(app, &mut guard, applied))
-        }
-    };
-    if window_state.is_none() {
-        if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
-            let _ = window.destroy();
-        }
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+    if !guard.suspended && guard.teardown_generation == expected_teardown_generation {
+        let applied = apply_result?;
+        let window_state = apply_runtime_overlay_payload_result(app, &mut guard, applied);
+        return Ok(Some(window_state));
     }
-    Ok(window_state)
+    #[cfg(target_os = "macos")]
+    state.2.set_enabled(false);
+    drop(guard);
+
+    if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
+        let _ = window.destroy();
+    }
+    apply_result.map(|_| None)
 }
 
 #[cfg(target_os = "macos")]
@@ -563,7 +564,7 @@ pub async fn sync_desktop_pet_overlay_state<R: Runtime>(
     )?;
 
     let _apply_guard = state.1.lock().await;
-    let (drag_offset, element_metrics) = {
+    let (expected_teardown_generation, drag_offset, element_metrics) = {
         let mut guard = state
             .0
             .lock()
@@ -573,13 +574,22 @@ pub async fn sync_desktop_pet_overlay_state<R: Runtime>(
         }
         ensure_drag_offset_loaded(&app, &mut guard);
         guard.last_sync_payload = Some(payload.clone());
-        (guard.drag_offset.clone(), guard.element_metrics.clone())
+        (
+            guard.teardown_generation,
+            guard.drag_offset.clone(),
+            guard.element_metrics.clone(),
+        )
     };
 
-    let applied =
-        apply_desktop_pet_overlay_payload(&app, &payload, drag_offset, element_metrics.as_ref())?;
+    let apply_result =
+        apply_desktop_pet_overlay_payload(&app, &payload, drag_offset, element_metrics.as_ref());
 
-    let Some(window_state) = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?
+    let Some(window_state) = finalize_desktop_pet_overlay_apply(
+        &app,
+        state.inner(),
+        expected_teardown_generation,
+        apply_result,
+    )?
     else {
         return Ok(());
     };
@@ -623,7 +633,7 @@ pub async fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
     )?;
 
     let _apply_guard = state.1.lock().await;
-    let (sync_payload, drag_offset, element_metrics) = {
+    let (expected_teardown_generation, sync_payload, drag_offset, element_metrics) = {
         let mut guard = state
             .0
             .lock()
@@ -634,6 +644,7 @@ pub async fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
         ensure_drag_offset_loaded(&app, &mut guard);
         guard.element_metrics = Some(payload);
         (
+            guard.teardown_generation,
             guard.last_sync_payload.clone(),
             guard.drag_offset.clone(),
             guard.element_metrics.clone(),
@@ -644,13 +655,18 @@ pub async fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
         return Ok(());
     };
 
-    let applied = apply_desktop_pet_overlay_payload(
+    let apply_result = apply_desktop_pet_overlay_payload(
         &app,
         &sync_payload,
         drag_offset,
         element_metrics.as_ref(),
-    )?;
-    let Some(window_state) = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?
+    );
+    let Some(window_state) = finalize_desktop_pet_overlay_apply(
+        &app,
+        state.inner(),
+        expected_teardown_generation,
+        apply_result,
+    )?
     else {
         return Ok(());
     };
@@ -748,7 +764,7 @@ pub async fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
 
     let _apply_guard = state.1.lock().await;
     let available_monitors = resolve_pet_overlay_available_monitors(&app);
-    let (payload, drag_offset, element_metrics) = {
+    let (expected_teardown_generation, payload, drag_offset, element_metrics) = {
         let mut guard = state
             .0
             .lock()
@@ -792,6 +808,7 @@ pub async fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
             });
         persist_drag_offset_if_possible(&app, guard.drag_offset.clone());
         (
+            guard.teardown_generation,
             guard.last_sync_payload.clone(),
             guard.drag_offset.clone(),
             guard.element_metrics.clone(),
@@ -799,13 +816,18 @@ pub async fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
     };
 
     if let Some(payload) = payload {
-        let applied = apply_desktop_pet_overlay_payload(
+        let apply_result = apply_desktop_pet_overlay_payload(
             &app,
             &payload,
             drag_offset,
             element_metrics.as_ref(),
+        );
+        let _ = finalize_desktop_pet_overlay_apply(
+            &app,
+            state.inner(),
+            expected_teardown_generation,
+            apply_result,
         )?;
-        let _ = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?;
     }
     Ok(())
 }
@@ -899,7 +921,7 @@ pub async fn desktop_pet_overlay_reset_position<R: Runtime>(
     )?;
 
     let _apply_guard = state.1.lock().await;
-    let (payload, element_metrics) = {
+    let (expected_teardown_generation, payload, element_metrics) = {
         let mut guard = state
             .0
             .lock()
@@ -913,19 +935,25 @@ pub async fn desktop_pet_overlay_reset_position<R: Runtime>(
             clear_persisted_drag_offset_path(&path).map_err(|error| error.to_string())?;
         }
         (
+            guard.teardown_generation,
             guard.last_sync_payload.clone(),
             guard.element_metrics.clone(),
         )
     };
 
     if let Some(payload) = payload {
-        let applied = apply_desktop_pet_overlay_payload(
+        let apply_result = apply_desktop_pet_overlay_payload(
             &app,
             &payload,
             PersistedPetOverlayDragOffset::default(),
             element_metrics.as_ref(),
+        );
+        let _ = finalize_desktop_pet_overlay_apply(
+            &app,
+            state.inner(),
+            expected_teardown_generation,
+            apply_result,
         )?;
-        let _ = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?;
     }
     Ok(())
 }
@@ -1414,7 +1442,7 @@ async fn apply_pet_overlay_momentum_delta<R: Runtime>(
     let state = app.state::<DesktopPetOverlayState>();
     let _apply_guard = state.1.lock().await;
     let available_monitors = resolve_pet_overlay_available_monitors(app);
-    let (payload, drag_offset, element_metrics) = {
+    let (expected_teardown_generation, payload, drag_offset, element_metrics) = {
         let mut guard = state
             .0
             .lock()
@@ -1462,6 +1490,7 @@ async fn apply_pet_overlay_momentum_delta<R: Runtime>(
             });
         persist_drag_offset_if_possible(app, guard.drag_offset.clone());
         (
+            guard.teardown_generation,
             guard.last_sync_payload.clone(),
             guard.drag_offset.clone(),
             guard.element_metrics.clone(),
@@ -1470,9 +1499,14 @@ async fn apply_pet_overlay_momentum_delta<R: Runtime>(
     let Some(payload) = payload else {
         return Ok(false);
     };
-    let applied =
-        apply_desktop_pet_overlay_payload(app, &payload, drag_offset, element_metrics.as_ref())?;
-    let Some(window_state) = commit_applied_overlay_or_cleanup(app, state.inner(), applied)?
+    let apply_result =
+        apply_desktop_pet_overlay_payload(app, &payload, drag_offset, element_metrics.as_ref());
+    let Some(window_state) = finalize_desktop_pet_overlay_apply(
+        app,
+        state.inner(),
+        expected_teardown_generation,
+        apply_result,
+    )?
     else {
         return Ok(false);
     };
@@ -2100,6 +2134,105 @@ mod tests {
                 || source.contains(".emit_to(MAIN_WINDOW_LABEL, \"desktop_pet_overlay_show_main_window_requested\", payload.clone())"),
             "native show-main-window handler should forward the original payload instead of discarding it",
         );
+    }
+
+    #[test]
+    fn applied_overlay_is_discarded_after_menu_bar_teardown_cycle() {
+        let app = tauri::test::mock_builder()
+            .manage(DesktopPetOverlayState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle().clone();
+        let state = handle.state::<DesktopPetOverlayState>().inner().clone();
+        let expected_teardown_generation = state.0.lock().unwrap().teardown_generation;
+        let applied = apply_desktop_pet_overlay_payload(
+            &handle,
+            &sync_payload_with_input_lock(false),
+            PersistedPetOverlayDragOffset::default(),
+            None,
+        )
+        .unwrap();
+        suspend_overlay_state(&state);
+        resume_overlay_state(&state);
+
+        let destroyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let destroyed_in_loop = destroyed.clone();
+        let mut applied = Some(applied);
+        app.run(move |handle, event| match event {
+            tauri::RunEvent::Ready => {
+                let window_state = finalize_desktop_pet_overlay_apply(
+                    handle,
+                    &state,
+                    expected_teardown_generation,
+                    Ok(applied.take().unwrap()),
+                )
+                .unwrap();
+                assert!(window_state.is_none());
+                assert!(state.0.lock().unwrap().window_state.is_none());
+            }
+            tauri::RunEvent::ExitRequested { code: None, .. } => {
+                destroyed_in_loop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            tauri::RunEvent::MainEventsCleared => {
+                panic!("stale applied overlay was not destroyed");
+            }
+            _ => {}
+        });
+        assert!(destroyed.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn failed_apply_cleanup_depends_on_menu_bar_teardown() {
+        let app = tauri::test::mock_builder()
+            .manage(DesktopPetOverlayState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        tauri::WebviewWindowBuilder::new(&app, PET_OVERLAY_WINDOW_LABEL, Default::default())
+            .build()
+            .unwrap();
+        let handle = app.handle().clone();
+        let state = handle.state::<DesktopPetOverlayState>().inner().clone();
+        let expected_teardown_generation = state.0.lock().unwrap().teardown_generation;
+        let destroyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let destroyed_in_loop = destroyed.clone();
+        let active_error_checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let active_error_checked_in_loop = active_error_checked.clone();
+
+        app.run(move |handle, event| match event {
+            tauri::RunEvent::Ready => {
+                let error = finalize_desktop_pet_overlay_apply(
+                    handle,
+                    &state,
+                    expected_teardown_generation,
+                    Err("apply failed".to_string()),
+                )
+                .unwrap_err();
+                assert_eq!(error, "apply failed");
+            }
+            tauri::RunEvent::MainEventsCleared
+                if !active_error_checked_in_loop.load(std::sync::atomic::Ordering::Relaxed) =>
+            {
+                active_error_checked_in_loop.store(true, std::sync::atomic::Ordering::Relaxed);
+                suspend_overlay_state(&state);
+                let error = finalize_desktop_pet_overlay_apply(
+                    handle,
+                    &state,
+                    expected_teardown_generation,
+                    Err("apply failed".to_string()),
+                )
+                .unwrap_err();
+                assert_eq!(error, "apply failed");
+            }
+            tauri::RunEvent::ExitRequested { code: None, .. } => {
+                destroyed_in_loop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            tauri::RunEvent::MainEventsCleared => {
+                panic!("stale failed apply was not cleaned up");
+            }
+            _ => {}
+        });
+        assert!(active_error_checked.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(destroyed.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     fn assert_send_cmd<F: std::future::Future<Output = Result<(), String>> + Send>(future: F) -> F {
