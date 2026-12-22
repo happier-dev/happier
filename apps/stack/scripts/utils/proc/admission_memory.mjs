@@ -30,9 +30,10 @@ function readJobScopePath(pid, read) {
 }
 
 /** Read resources only from a dedicated scope attributable to this workload. */
-function readJobScopeStat(pid, name, read) {
+function readJobScopeStat(pid, name, read, onScope) {
   const path = readJobScopePath(pid, read);
   if (!path || (pid !== undefined && path === readProcessCgroup(undefined, read))) return null;
+  onScope?.(path);
   return read(`/sys/fs/cgroup${path}/${name}`, 'utf8');
 }
 
@@ -124,10 +125,10 @@ export function createJobScopeCpuObserver({ windowMs, read = readFileSync, now =
 
 const WORKING_SET_STAT_PATTERNS = [/^anon +(\d+)$/m, /^shmem +(\d+)$/m, /^kernel +(\d+)$/m];
 
-/** File cache is reclaimable. shmem is separate from anon and stays charged. */
-export function readProcessJobScopeWorkingSetKiB(pid, read = readFileSync) {
+/** File cache is reclaimable. shmem stays charged. Report the scope even if its stat is unavailable. */
+export function readProcessJobScopeWorkingSetKiB(pid, read = readFileSync, onScope) {
   try {
-    const stat = readJobScopeStat(pid, 'memory.stat', read);
+    const stat = readJobScopeStat(pid, 'memory.stat', read, onScope);
     if (stat === null) return null;
     let bytes = 0;
     for (let i = 0; i < WORKING_SET_STAT_PATTERNS.length; i += 1) {

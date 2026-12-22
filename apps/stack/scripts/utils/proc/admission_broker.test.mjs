@@ -7747,6 +7747,44 @@ test('scoped admission credits its working set without a process census or addin
   assert.equal(sample.unscopedCensusRoots, 0);
 });
 
+for (const unreadableScopeStat of [false, true]) test(unreadableScopeStat
+  ? 'an unreadable sibling scope sample cannot give the other package the whole resident credit'
+  : 'independent packages in the same worker scope cannot both spend its resident memory', linux, async t => {
+  const firstPid = 41001;
+  const secondPid = 41002;
+  const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/happier-jobs-41000-1.scope`;
+  const memoryStat = `/sys/fs/cgroup${scope}/memory.stat`;
+  function readCgroup(pid, path) {
+    if (path === `/proc/${firstPid}/cgroup` || path === `/proc/${secondPid}/cgroup`) return `0::${scope}\n`;
+    if (path === '/proc/self/cgroup') return '0::/\n';
+    assert.equal(path, memoryStat);
+    if (unreadableScopeStat && pid === secondPid) throw Object.assign(new Error('scope stat unavailable'), { code: 'ENOENT' });
+    return 'anon 20480\nshmem 3072\nkernel 2048\n';
+  }
+  let availableMemoryKiB = 100;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 200 }),
+    readProcesses: () => new Map([
+      [firstPid, { pid: firstPid, parentPid: 41000, pssKiB: 12 }],
+      [secondPid, { pid: secondPid, parentPid: 41000, pssKiB: 13 }],
+    ]),
+    readSlotWorkingSetKiB: (pid, _read, onScope) => admissionMemory.readProcessJobScopeWorkingSetKiB(pid, path => readCgroup(pid, path), onScope),
+  });
+  const first = await (await acquire(root, 40, t, { className: 'package-dist', cpuCost: 1, pid: firstPid })).start();
+  const second = await (await acquire(root, 40, t, { className: 'package-dist', cpuCost: 1, pid: secondPid })).start();
+  availableMemoryKiB = 61;
+  const oversized = await acquire(root, 7, t, { cpuCost: 1, noWait: true });
+  assert.equal((await oversized.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const budget = await requestAdmissionSample(root);
+  assert.equal(budget.residentMemoryKiB, 25);
+  assert.equal(budget.reservedMemoryKiB, 80);
+  assert.equal(budget.unreservedMemoryKiB, 6);
+  const fitting = await (await acquire(root, 6, t, { cpuCost: 1, noWait: true })).admit();
+  await fitting.release();
+  await second.release();
+  await first.release();
+});
+
 test('resident descendants offset floors once, including overlapping ancestor slots', async () => {
   const sample = await readAdmissionMemorySample({ slots: [{ pid: 10, floorKiB: 80 }, { pid: 11, floorKiB: 30 }],
     readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 200 }),

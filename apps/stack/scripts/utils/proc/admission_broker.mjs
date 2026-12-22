@@ -1417,11 +1417,30 @@ export function createAdmissionBroker({ root,
   let sampledResidentByRoot;
   let lastMemoryObservationAt;
   function observeSlots() {
-    return [...slots.values()].filter(slot => slot.floorKiB > 0).map(slot => {
+    const measurements = [];
+    const firstByScope = new Map();
+    for (const slot of slots.values()) {
+      if (!(slot.floorKiB > 0)) continue;
       // READY precedes the client's scope setup.
       const hasPayload = hasSlotPayload(slot);
-      const measured = hasPayload ? readSlotWorkingSetKiB(slot.pid) : null;
-      const workingSetKiB = Number.isSafeInteger(measured) && measured > 0 ? measured : undefined;
+      let scope;
+      const observed = hasPayload ? readSlotWorkingSetKiB(slot.pid, undefined, path => { scope = path; }) : null;
+      const measurement = { slot, hasPayload,
+        workingSetKiB: Number.isSafeInteger(observed) && observed > 0 ? observed : undefined };
+      if (scope) {
+        const first = firstByScope.get(scope);
+        if (first) {
+          // A shared scope cannot attribute pages to a grant. The existing
+          // process-tree census accounts for the independent payloads together.
+          first.workingSetKiB = undefined;
+          measurement.workingSetKiB = undefined;
+        } else {
+          firstByScope.set(scope, measurement);
+        }
+      }
+      measurements.push(measurement);
+    }
+    return measurements.map(({ slot, hasPayload, workingSetKiB }) => {
       if (workingSetKiB !== undefined) {
         slot.peakWorkingSetKiB = Math.max(slot.peakWorkingSetKiB ?? 0, workingSetKiB);
       }
