@@ -228,9 +228,17 @@ export function readPlainDeploymentEnvironmentContentInTx(tx: Tx, actorAccountId
     return readPlainDeploymentContentInTx(tx, actorAccountId, owner, reference,
         DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, readDeploymentEnvironmentArtifactV1, preserveOwnerMode);
 }
-export function readPlainDeploymentTargetLinkContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1, reference: DeploymentContentReference) {
-    return readPlainDeploymentContentInTx(tx, actorAccountId, owner, reference,
-        DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, readDeploymentTargetLinkArtifactV1);
+export function plainDeploymentTargetLinkReadInput(owner: ProjectSourceOwnerV1, reference: DeploymentContentReference,
+    access: 'read' | 'write' = 'write',
+) {
+    return { owner, reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+        access, open: readDeploymentTargetLinkArtifactV1 };
+}
+
+export async function readPlainDeploymentTargetLinkContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
+    reference: DeploymentContentReference,
+) {
+    return (await readPlainDeploymentContentsInTx(tx, actorAccountId, [plainDeploymentTargetLinkReadInput(owner, reference)]))[0]!;
 }
 
 /** Called only after Home approves the machine-free Environment and its provider operands. */

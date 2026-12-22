@@ -26,7 +26,6 @@ import { type DeploymentBindingsSetStorageInputV1, type DeploymentEnvironmentUpd
 import { environmentSecretBindingInstallationsV1, projectEnvironmentSecretBindingRequiredUsesV1,
     readDeploymentEnvironmentArtifactV1,
     selectEnvironmentSecretCapturePurposesV1, type EnvironmentSecretRequiredUsesProjectionV1 } from '@happier-dev/deployments';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretResourcesForAccountInTx, validateSavedSecretResourceReferenceCapturesV1,
     readSavedSecretResourcesForPrincipalInTx, publishSavedSecretUsageChangesInTx,
@@ -42,7 +41,7 @@ import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     canAdmitHostedDeployment, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, deploymentContentReference, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -1189,14 +1188,10 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const readEnvCandidate = !preloaded?.candidateContent;
     const readEnvPrevious = !sameEnvRef && !preloaded?.previousContent;
     const batchReads: PlainDeploymentContentReadInput<unknown>[] = [];
-    const linkCandidateIndex = readLinkPair ? batchReads.push({
-        owner: loaded.admission.owner, reference: linkCandidate!, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-        open: readDeploymentTargetLinkArtifactV1,
-    }) - 1 : -1;
-    const linkPreviousIndex = readLinkPair ? batchReads.push({
-        owner: loaded.admission.owner, reference: link!, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-        open: readDeploymentTargetLinkArtifactV1,
-    }) - 1 : -1;
+    const linkCandidateIndex = readLinkPair
+        ? batchReads.push(plainDeploymentTargetLinkReadInput(loaded.admission.owner, linkCandidate!)) - 1 : -1;
+    const linkPreviousIndex = readLinkPair
+        ? batchReads.push(plainDeploymentTargetLinkReadInput(loaded.admission.owner, link!)) - 1 : -1;
     const envCandidateIndex = readEnvCandidate ? batchReads.push({
         owner: loaded.admission.owner, reference: input, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
         open: readDeploymentEnvironmentArtifactV1,

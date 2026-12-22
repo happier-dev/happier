@@ -32,7 +32,7 @@ import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/s
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
-import { readDeploymentBrokerGrantCloseInTx } from './privateBroker/deploymentBrokerGrantClose';
+import { readDeploymentBrokerGrantClosesInTx } from './privateBroker/deploymentBrokerGrantClose';
 import { DeploymentBrokerGrantCloseV1Schema, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
@@ -327,9 +327,9 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
         : inventory.domains.some(domain => domain.targetLinkId === link.id) ? null
             : await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [], loaded.row.runtimeTargetLinkId, knownLinks);
     if (!disposition) return teardownRequired();
-    const grantClose = grantCloses && await readDeploymentBrokerGrantCloseInTx(tx, actorAccountId, {
+    const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {
         homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
-        environmentId: loaded.row.id }, link);
+        environmentId: loaded.row.id }, [link]) : [];
     const selected = loaded.row.runtimeTargetLinkId === link.id;
     // P42 grants serve only the selected runtime and builder. Data/retiring
     // associations cannot retain delivery authority after runtime removal.
@@ -361,12 +361,12 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     if (environment.count !== 1) throw new Error('Locked deployment Environment changed during disposition');
     const revision = loaded.row.revision + 1, targetLinkRevision = link.revision + 1;
     await saveRepeatKey(tx, key, writeAcknowledgement(digest, revision, targetLinkRevision, input.detachKeepRunning === true,
-        grantClose ? [grantClose] : []), defaultRepeatKeyExpiresAt(now));
+        closes), defaultRepeatKeyExpiresAt(now));
     if (telemetryAudiences) {
         await publishDeploymentTelemetryMachinesInTx(tx, [loaded.row.telemetryMachineId], telemetryAudiences);
     }
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, revision, undefined, false, sourceAudience);
-    if (grantClose) grantCloses.push(grantClose);
+    grantCloses?.push(...closes);
     return { ok: true as const, environmentId: loaded.row.id, revision, targetLinkId: link.id,
         targetLinkRevision, detached: input.detachKeepRunning === true };
 }
@@ -414,14 +414,9 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         if (!removed) return teardownRequired();
         transferredLinkIds = removed.transferredLinkIds;
     }
-    const closes: DeploymentBrokerGrantCloseV1[] = [];
-    if (grantCloses) {
-        for (const link of activeLinks) {
-            const close = await readDeploymentBrokerGrantCloseInTx(tx, actorAccountId, { homeId: input.serverId,
-                owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id, environmentId: loaded.row.id }, link);
-            if (close) closes.push(close);
-        }
-    }
+    const closes = grantCloses ? await readDeploymentBrokerGrantClosesInTx(tx, actorAccountId, {
+        homeId: input.serverId, owner: loaded.admission.owner, projectSourceId: loaded.admission.source.id,
+        environmentId: loaded.row.id }, activeLinks) : [];
     const revision = await removeAdmittedDeploymentEnvironmentInTx(tx, { environment: loaded.row,
         source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning, transferredLinkIds, forwardManagedWebhook });
     if (typeof revision !== 'number') return revision;
