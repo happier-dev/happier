@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { HTTPMethods } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -60,6 +61,7 @@ import * as terminalProvisioning from '@happier-dev/protocol/crypto/terminalProv
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineInstallationDataKeyEnvelopeV1, sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { registerAccountDirectoryRoutes } from '@/app/accountDirectory/accountDirectoryRoutes';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { auth } from '@/app/auth/auth';
@@ -615,6 +617,7 @@ describe('Account recovery key rotation', () => {
 
         await withAuthenticatedTestApp(app => {
             registerAccountEncryptionRoutes(app);
+            registerAccountDirectoryRoutes(app);
             registerKeyChallengeAuthRoute(app);
             machinesRoutes(app);
             registerTerminalAuthRequestRoutes(app, {
@@ -1031,8 +1034,11 @@ describe('Account recovery key rotation', () => {
                 recoveryKey: formatRecoveryKey(newestSecret, locator), binding: stableLabel,
                 label: projectPrivateLabelForRecipientV1({ stored: oldLabel, recipientAccountId: accountId }),
                 request: async (url, init) => {
-                    const response = await app.inject({ method: 'POST', url,
-                        headers: Object.fromEntries(new Headers(init?.headers).entries()), payload: String(init?.body) });
+                    const method = (init?.method ?? 'GET') as HTTPMethods;
+                    const response = await app.inject({
+                        method, url, headers: Object.fromEntries(new Headers(init?.headers).entries()),
+                        ...(init?.body == null ? {} : { payload: String(init.body) }),
+                    });
                     return new Response(response.body, { status: response.statusCode });
                 },
             });
