@@ -13,6 +13,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509TrustManager
 import okhttp3.Call
+import okhttp3.Connection
 import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
 import okhttp3.CookieJar
@@ -30,7 +31,6 @@ internal class HomeCertificateDirectClient(
   private val identity: KeyChainIdentity,
 ) : OkHttpClientProvider.HomeCertificateDirectRoute {
   @Volatile private var open = true
-  private val calls = mutableSetOf<Call>()
   private val sockets = mutableSetOf<WebSocket>()
   private val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
     init(null as KeyStore?)
@@ -44,17 +44,13 @@ internal class HomeCertificateDirectClient(
   private val callLifecycle = object : EventListener() {
     override fun callStart(call: Call) {
       // A call can start after configure() and race with retirement.
-      val admitted = synchronized(this@HomeCertificateDirectClient) { canIssue() && calls.add(call) }
-      if (!admitted) call.cancel()
+      if (!canIssue()) call.cancel()
     }
 
-    override fun callEnd(call: Call) = forgetCall(call)
-
-    override fun callFailed(call: Call, ioe: IOException) = forgetCall(call)
-  }
-
-  @Synchronized private fun forgetCall(call: Call) {
-    calls.remove(call)
+    override fun connectionReleased(call: Call, connection: Connection) {
+      // Connections still carrying an admitted body become eligible for eviction on release.
+      if (!open) retireIdleConnections()
+    }
   }
 
   private fun ownsDestination(url: HttpUrl): Boolean =
@@ -101,16 +97,14 @@ internal class HomeCertificateDirectClient(
   }
 
   fun stop() {
-    val (inFlight, upgradingOrUpgraded) = synchronized(this) {
+    val scopedSockets = synchronized(this) {
       open = false
-      val pending = calls.toList() to sockets.toList()
-      calls.clear()
+      val pending = sockets.toList()
       sockets.clear()
       pending
     }
-    inFlight.forEach { it.cancel() }
-    upgradingOrUpgraded.forEach { it.cancel() }
-    pool.evictAll()
+    scopedSockets.forEach { it.cancel() }
+    retireIdleConnections()
   }
 }
 
