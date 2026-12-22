@@ -32,10 +32,12 @@ import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manife
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { installBundledPluginUiDeclarationsForTests } from '@happier-tests/ui-action-client';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { assertSessionTargetArtifactsCurrent } from '../../../../apps/cli/src/test-setup';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { createTestAccountRecoveryAuth } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
+import { shouldUseCliSourceEntrypoint } from '../../src/testkit/process/providerSourcePreparation.mjs';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTempDirHandle, type TempDirHandle } from '../../src/testkit/fs/tempDir';
@@ -58,6 +60,9 @@ let restorePackagedDeclarations: (() => void) | undefined;
 beforeAll(async () => {
   const databaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
   if (!process.env.HAPPIER_TEST_SANDBOX_IMAGE) throw new Error('Supply a Docker image with glibc, git, sh and tar');
+  if (shouldUseCliSourceEntrypoint(process.env)) {
+    await assertSessionTargetArtifactsCurrent(resolve(repoRootDir(), 'apps/cli'));
+  }
   // The Node UI harness replaces Expo assets; use the app build's declaration producer.
   const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(resolve(repoRootDir(),
     'apps/cli/assets/bundled-plugin-manifests/devcontainer.json')));

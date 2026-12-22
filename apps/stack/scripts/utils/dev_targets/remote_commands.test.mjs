@@ -5670,6 +5670,26 @@ test('source CLI composed replay admits host native preparation before the daemo
   }
 });
 
+test('placed Sandbox journeys prepare target custody before the source daemon starts', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const cwd = join(repoRoot, 'packages/tests');
+  const sandbox = 'suites/core-e2e/machines.sandboxJourneys.composed.slow.e2e.test.ts';
+  const ordinary = 'suites/core-e2e/accountErasure.journey.slow.e2e.test.ts';
+  const runner = ['pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.core.slow.config.ts'];
+  const { resolveCliNativeCustodyOptions } = await import('./native_custody_preparation.mjs');
+  for (const [filters, sessionTargets] of [[[sandbox, '-t', 'MACH-J8'], true],
+    [['suites/core-e2e'], true], [[], true], [[ordinary, '-t', sandbox], false]]) {
+    const args = [...runner, ...filters];
+    const options = { repoRoot, cwd, env: {} };
+    const routed = await commandPolicy.resolvePackageCommandPolicy(args, options);
+    const exact = commandPolicy.resolveExactTreeRunnerPlacement(args, options);
+    for (const route of [routed, exact]) {
+      assert.deepEqual(resolveCliNativeCustodyOptions({ validationKind: 'source-test', componentRelativeDir: 'packages/tests',
+        requiredTools: route.requiredTools, preparationScope: route.preparationScope }), { sessionTargets }, args.join(' '));
+    }
+  }
+});
+
 test('exact UI suite shards retain the compiler class while a selected unit stays focused', async () => {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const cwd = 'apps/ui';

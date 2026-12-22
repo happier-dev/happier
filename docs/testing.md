@@ -106,7 +106,8 @@ Session target artifacts (the Linux musl holders and target custody helpers, two
 cross builds each) are prepared only when the Vitest selection can include a
 placed-Session test (`SESSION_TARGET_TEST_FILES` in
 `apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs`; whole-suite,
-directory and name-only selections include them). Such a test calls
+directory and name-only selections include them). This includes the slow core
+Docker Sandbox journeys when they launch a source daemon. Such a test calls
 `assertSessionTargetArtifactsCurrent` and refuses stale artifacts itself. Source
 global setup only consumes this Machine's prepared executables and fails visibly
 if one is missing or stale; it does not compile again. Windows source global

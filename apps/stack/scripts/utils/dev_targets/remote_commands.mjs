@@ -33,7 +33,7 @@ export { resolveRemoteServerRuntimeConfig } from './server_environment.mjs';
 import { resolveRemoteValidationPlacementClass } from './validation_preparation_policy.mjs';
 import { readShellCommandLines, readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
-import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection } from './compiler_test_suites.mjs';
+import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection, sourceTestNativeScope } from './compiler_test_suites.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
 export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS } from './command_resources.mjs';
 
@@ -793,14 +793,14 @@ function playwrightUiClass(facts, repoRoot) {
     ? resolvePlaywrightUiAdmissionClass(config) : undefined;
 }
 
-function hostSessionTestPreparation(toolsRepoRoot, requiredTools) {
+function cliSessionTestPreparation(toolsRepoRoot, requiredTools, preparationScope = 'host-native') {
   return {
-    preparationScope: 'host-native',
+    preparationScope,
     requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', requiredTools),
   };
 }
 
-/** Shared demand for the host helpers used by daemon Sessions in composed tests. */
+/** Shared demand for native custody used by daemon Sessions in composed tests. */
 export function resolveSessionTestPreparation(facts, policy, {
   repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource, readTestSources,
 }) {
@@ -829,7 +829,7 @@ export function resolveSessionTestPreparation(facts, policy, {
     ? posix.relative(normalizeCommandPath(repoRoot), facts.config) : posix.join(root, facts.config);
   if (browserClass) {
     // The Yarn predecessor uses this config without registering source runtime.
-    return { ...hostSessionTestPreparation(toolsRepoRoot, policy.requiredTools), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)),
+    return { ...cliSessionTestPreparation(toolsRepoRoot, policy.requiredTools), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)),
       resourceClass: browserClass };
   }
   if (policy.workerTool !== 'vitest' || policy.generatorCheck !== '0') return {};
@@ -838,8 +838,12 @@ export function resolveSessionTestPreparation(facts, policy, {
   if (!coreSlow && policy.kind !== 'source-test') return {};
   if (coreSlow) Object.assign(sourceEnv, resolveCoreSlowSourceModeDefaults(sourceEnv));
   const sourceVitest = launchesCliFromSource ?? shouldUseCliSourceEntrypoint(sourceEnv);
+  if (coreSlow && sourceVitest && !sourceTestNativeScope(root,
+    namedTestPositionals(facts.vitestArguments), normalizeCommandPath(packageDir))) {
+    return cliSessionTestPreparation(toolsRepoRoot, policy.requiredTools, 'session-targets');
+  }
   const hostNative = sourceVitest || selectsHostNativeVitestFile(facts.vitestArguments, packageDir, readTestSources);
-  return hostNative ? hostSessionTestPreparation(toolsRepoRoot, policy.requiredTools) : {};
+  return hostNative ? cliSessionTestPreparation(toolsRepoRoot, policy.requiredTools) : {};
 }
 
 function isDirectShellCommand(args) {
@@ -1480,7 +1484,7 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     if (!steps) return { ...policy, validation: '0', bootstrap: '0', heavyClass: '' };
     const repoRoot = options.repoRoot ?? COMMAND_REPO_ROOT;
     const sessionPreparation = steps.some(step => step.kind === 'e2e' || step.kind === 'ui')
-      ? hostSessionTestPreparation(repoRoot, policy.requiredTools) : {};
+      ? cliSessionTestPreparation(repoRoot, policy.requiredTools) : {};
     const requiredTools = new Set((sessionPreparation.requiredTools ?? policy.requiredTools).split(/\s+/u).filter(Boolean));
     let nestedWorkspaceCustody = false;
     // Reserve the coordinator's existing graph once and carry the contract

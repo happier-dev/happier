@@ -61,11 +61,12 @@ export const COMPILER_TEST_SUITES = Object.freeze([
   ].map(suite => Object.freeze({ ...suite, configs: Object.freeze(suite.configs), compilerFiles: Object.freeze(suite.compilerFiles) })));
 
 // Placed-Session tests that read the Session target artifacts (the Linux musl
-// holders and target custody helpers). Other CLI source selections prepare
+// holders and target custody helpers). Other source CLI selections prepare
 // only this Machine's artifacts. A test missing here refuses stale artifacts
 // itself (`assertSessionTargetArtifactsCurrent`), so an omission fails loudly.
 export const SESSION_TARGET_TEST_FILES = Object.freeze({
     'apps/cli': Object.freeze(['src/subprocess/supervision/sessionHolder.target.test.ts']),
+    'packages/tests': Object.freeze(['suites/core-e2e/machines.sandboxJourneys.composed.slow.e2e.test.ts']),
   });
 
 /** Vitest selects a file when a filter is a substring of its path (or an absolute prefix of it). */
