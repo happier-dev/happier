@@ -1,10 +1,18 @@
 import type { PostgresqlCompiledStatement } from './operations.js';
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
 
+const readRoleRelationKinds = "('r', 'p', 'v', 'm', 'f')";
+
 export const postgresqlReadRoleScope: PostgresqlCompiledStatement = {
     text: postgresqlWorkbenchReadSql(`SELECT pg_catalog.current_database() AS database, n.nspname
         FROM (VALUES (1)) AS database_scope(present)
-        LEFT JOIN pg_catalog.pg_namespace n ON n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'`),
+        LEFT JOIN pg_catalog.pg_namespace n ON n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+            AND pg_catalog.has_schema_privilege(n.oid, 'USAGE WITH GRANT OPTION')
+            AND NOT EXISTS (
+                SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid
+                    AND c.relkind IN ${readRoleRelationKinds}
+                    AND NOT pg_catalog.has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION')
+            )`),
     values: [],
 };
 
@@ -23,7 +31,7 @@ export function postgresqlReadRoleProof(role: string | null, schemas: readonly s
             AND NOT EXISTS (
                 SELECT FROM pg_catalog.pg_class c
                 -- The built-in pg_settings view grants PUBLIC updates to session settings only.
-                WHERE (c.oid <> 'pg_catalog.pg_settings'::pg_catalog.regclass AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND (
+                WHERE (c.oid <> 'pg_catalog.pg_settings'::pg_catalog.regclass AND c.relkind IN ${readRoleRelationKinds} AND (
                     c.relowner = r.oid OR pg_catalog.has_table_privilege(r.oid, c.oid, 'DELETE, TRUNCATE, TRIGGER')
                     OR pg_catalog.has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE, REFERENCES, SELECT WITH GRANT OPTION')
                     OR EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) a
@@ -42,7 +50,7 @@ export function postgresqlReadRoleProof(role: string | null, schemas: readonly s
                 LEFT JOIN pg_catalog.pg_namespace n ON n.nspname::text = scope.name
                 WHERE n.oid IS NULL OR NOT pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
                     OR EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid
-                        AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                        AND c.relkind IN ${readRoleRelationKinds}
                         AND NOT pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT'))
             )
             FROM pg_catalog.pg_roles r WHERE r.rolname = COALESCE($1, current_user)`),
