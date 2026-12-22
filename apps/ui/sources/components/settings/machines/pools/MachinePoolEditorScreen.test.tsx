@@ -5,7 +5,8 @@ import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { MachinePoolMemberEligibilityV1, MachinePoolPrivateViewV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
-import { createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createPlainMachineRowFixture, renderScreen } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -13,7 +14,8 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -265,8 +267,12 @@ async function actionResponse(url: string, init?: RequestInit): Promise<Response
     const input = await readInput(init);
     const pathname = new URL(url).pathname;
     if (pathname === '/v1/auth/ping' || pathname === '/health') return Response.json({ ok: true });
-    if (pathname === '/v1/features') return Response.json(featureResponse);
+    if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json(featureResponse);
     if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+    if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+    // Census callers add projection query parameters; route by the HTTP pathname.
+    if (pathname === '/v1/machines') return Response.json(boundaries.machines.map(machine =>
+        createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })));
     const settingsResponse = accountSettingsBoundary?.handle(url, init);
     if (settingsResponse) return settingsResponse;
     const artifactResponse = artifactStore.handle(pathname, init);
@@ -368,6 +374,7 @@ describe('MachinePoolEditorScreen', () => {
         setRuntimeFetch((url, init) => boundaries.request(String(url), init));
         await getServerFeaturesSnapshot({ serverId: boundaries.serverId, force: true });
         await act(async () => publishBoundaryState());
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     });
 
     it('opens the same pending pool approval by press and opaque command and retires the hidden address', async () => {
@@ -375,9 +382,6 @@ describe('MachinePoolEditorScreen', () => {
         const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', session: 'terminal-test' })).toString('base64url')}.test` };
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
         Reflect.set(sync, 'credentials', credentials);
-        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         requireUiApproval(['machines.pools.create']);
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderMountedCurrentUiContext(<ApprovalCommandPage><MachinePoolEditorScreen serverId={boundaries.serverId} /></ApprovalCommandPage>);
@@ -788,7 +792,7 @@ describe('MachinePoolEditorScreen', () => {
         await act(async () => publishBoundaryState());
         resetServerFeaturesClientForTests();
         boundaries.request.mockImplementation((url: string, init?: RequestInit) => (
-            url.endsWith('/v1/features')
+            ['/v1/features', '/v1/features/authenticated'].includes(new URL(url).pathname)
                 ? Promise.resolve(Response.json({}, { status: 503 }))
                 : actionResponse(url, init)
         ));
@@ -809,7 +813,7 @@ describe('MachinePoolEditorScreen', () => {
 
         boundaries.request.mockClear();
         await screen.pressByTestIdAsync('settings.machinePools.editor.retry');
-        await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => url.endsWith('/v1/features'))).toBe(true));
+        await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => ['/v1/features', '/v1/features/authenticated'].includes(new URL(url).pathname))).toBe(true));
     });
 
     it('withdraws the private draft before a replacement Home credential can render', async () => {
@@ -1412,7 +1416,7 @@ describe('MachinePoolEditorScreen', () => {
             features: { machines: { enabled: true, pools: { enabled: false } } },
             capabilities: {},
         })));
-        boundaries.request.mockImplementation((url, init) => new URL(url).pathname === '/v1/features'
+        boundaries.request.mockImplementation((url, init) => ['/v1/features', '/v1/features/authenticated'].includes(new URL(url).pathname)
             ? Promise.resolve(Response.json({ features: { machines: { enabled: true, pools: { enabled: false } } }, capabilities: {} }))
             : actionResponse(url, init));
         resetServerFeaturesClientForTests();
@@ -1493,7 +1497,7 @@ describe('MachinePoolEditorScreen', () => {
         const featureFetch = vi.fn(async () => {
             throw new Error('network_unreachable');
         });
-        setRuntimeFetch((url, init) => new URL(String(url)).pathname === '/v1/features'
+        setRuntimeFetch((url, init) => ['/v1/features', '/v1/features/authenticated'].includes(new URL(String(url)).pathname)
             ? featureFetch()
             : boundaries.request(String(url), init));
         await getServerFeaturesSnapshot({ serverId: boundaries.serverId, force: true });
