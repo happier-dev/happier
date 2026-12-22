@@ -395,6 +395,43 @@ it('offers the consented Vercel token on a Brokerless web Home with billing surf
     } finally { Object.defineProperty(Platform, 'OS', { value: previous, configurable: true }); }
 });
 
+it('shows Git access guidance before diagnostics when the signed Broker Check refuses repository access', async () => {
+    const { serverId, screen, account, enrollment, installed, wrappingKey } = await openSheet('inspect-git-access', 1, 'linked');
+    const { projectSourceId, providerProjectId } = enrollment.target;
+    const inspections: Array<ReturnType<typeof DeploymentBrokerInspectionInputV1Schema.parse>> = [];
+    const code = 'needsGitAccess';
+    const guidance = 'project-deployments.platform.needsGitAccess';
+    homes.answer(serverId, `POST ${DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1}`, { select: input => {
+        expect(SignedPrivateBrokerOperationV1Schema.parse(input).request.operation).toBe('enroll');
+        return { body: { ok: true, resourceRevision: enrollment.binding.resourceRevision } };
+    } });
+    homes.answer(serverId, `POST ${DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1}`, { select: input => {
+        inspections.push(DeploymentBrokerInspectionInputV1Schema.parse(input));
+        return { status: 400, body: { ok: false, error: code, errorCode: code } };
+    } });
+    try {
+        await chooseMutation(screen, 'enroll');
+        await act(async () => screen.changeTextByTestId('project-deployments.broker.token', 'synthetic-provider-token'));
+        await screen.pressByTestIdAsync(submit);
+        await approveCredential(screen);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.brokerPilot.enrolled')));
+
+        await screen.pressByTestIdAsync(submit);
+        await waitForHomeGovernance(() => expect(inspections).toEqual([expect.objectContaining({
+            environmentId: 'environment',
+            brokerInspection: expect.objectContaining({ request: expect.objectContaining({
+                operation: 'vercel.inspect', projectSourceId, providerProjectId,
+            }) }),
+        })]));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(guidance), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.needsGit', { platform: 'Vercel' }));
+        expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.needsGitBody'));
+        expect(screen.getTextContent()).not.toContain(code);
+        await screen.pressByTestIdAsync(`${guidance}-details-toggle`);
+        expect(screen.getTextContent()).toContain(code);
+    } finally { wrappingKey.secretKey.fill(0); await screen.unmount(); await installed?.dispose(); account.dispose(); }
+});
+
 it('resubmits the original signed inspection after the Home reports an uncertain result', async () => {
     const { serverId, screen, account } = await openSheet('inspect');
     const inspections: SignedPrivateBrokerOperationV1[] = [];

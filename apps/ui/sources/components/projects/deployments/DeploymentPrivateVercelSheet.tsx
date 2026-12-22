@@ -205,12 +205,16 @@ function DeploymentPrivateVercelOperatorSheet({ lifetime, projectSourceId, envir
             if (!current()) return;
             const refusal = readDeploymentActionError(error);
             const code = refusal.kind === 'refused' ? refusal.code : 'broker_operation_unavailable';
-            if (!isUncertainBrokerOutcome(code)) {
-                attempted.current = null;
-                admitted.current = false;
+            if (isUncertainBrokerOutcome(code)) {
+                setIssue(code);
+                return;
             }
+            const inspection = attempted.current?.request.operation === 'vercel.inspect';
+            attempted.current = null;
+            admitted.current = false;
             if (code === 'approval_canceled') return;
-            setIssue(code);
+            if (inspection && refusal.kind === 'refused') setOutcome(refusal);
+            else setIssue(code);
         } finally {
             running.current = null;
             if (current()) setBusy(false);

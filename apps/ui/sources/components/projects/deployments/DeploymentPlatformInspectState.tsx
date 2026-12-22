@@ -31,7 +31,9 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
     <SurfaceStateCard testID="project-deployments.platform.ready" size="line" kind="success"
       title={t('projects.deployments.platformLink.ready')} />
   );
-  const gitRefusal = refusal?.code === 'needsGitAccess' ? refusal : null;
+  const gitRefusal = outcome?.kind === 'refused' && outcome.code === 'needsGitAccess'
+    ? { code: outcome.code, details: outcome.failure?.details }
+    : refusal?.code === 'needsGitAccess' ? refusal : null;
   const grantUrl = outcome?.kind === 'needsGitAccess' ? outcome.grantUrl
     : isRecord(gitRefusal?.details) && typeof gitRefusal.details.grantUrl === 'string' ? gitRefusal.details.grantUrl : null;
   if (outcome?.kind === 'needsGitAccess' || gitRefusal) return (
