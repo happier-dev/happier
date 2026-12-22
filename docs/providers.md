@@ -66,9 +66,9 @@ brokered route only.
 ### Passive managed gateway families (0.3 development)
 
 The Muse-owned model capability projection publishes structured JSON output support for
-`meta/muse-spark-1.3-contributor`. This model was verified through CLIProxyAPI
-v8.0.61 using a schema-constrained bounded Run, alongside Meta's
-[structured-output contract](https://dev.meta.ai/docs/structured-output).
+`meta/muse-wonder-1.0` and `meta/muse-spark-1.3-contributor`. Meta documents the
+capability for [Muse Wonder](https://dev.meta.ai/docs/muse-wonder). A schema-constrained
+bounded Run through CLIProxyAPI v8.0.61 verified the exact Spark contributor model.
 Both the native catalog and the gateway's SDK catalog generator consume that
 one Muse-owned projection: reasoning support derives from offered reasoning options,
 and tool round-trip support remains unknown. Source-specific membership, limits

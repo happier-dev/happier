@@ -27,6 +27,10 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
   });
   it('publishes the Muse key route through the same managed account declaration', () => {
     const parsed = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
+    const models = parsed.connectedAccounts?.find(family => family.purpose === 'meta-upstream')?.staticModels ?? [];
+    expect(models.find(model => model.id === 'muse-wonder-1.0')?.capabilities?.structuredOutput).toBe('supported');
+    expect(models.find(model => model.id === 'muse-spark-1.3')).toBeDefined();
+    expect(models.find(model => model.id === 'muse-spark-1.3')?.capabilities?.structuredOutput).toBeUndefined();
     expect(parsed.connectedAccounts).toEqual(expect.arrayContaining([
       expect.objectContaining({
         purpose: 'meta-upstream',
@@ -204,7 +208,7 @@ describe('CLIPROXYAPI_PROVIDER_CONTRIBUTION', () => {
       catalog: {
         source: 'probe',
         manualModelPolicy: 'allowed',
-        sourceRegistryVersion: `${CLIPROXYAPI_STATIC_MODEL_SDK_VERSION}:header-facts-families-v7`,
+        sourceRegistryVersion: `${CLIPROXYAPI_STATIC_MODEL_SDK_VERSION}:header-facts-families-v8`,
         probes: [{
           endpointTemplateId: 'cliproxyapi-openai-responses',
           path: '/v1/models',

@@ -71,6 +71,9 @@ describe('Muse native model catalog', () => {
       expect(first.models?.map(model => model.id)).toEqual([
         'meta/muse-wonder-1.0', 'meta/muse-spark-1.3', 'meta/muse-spark-1.2',
       ]);
+      expect(first.models?.map(model => model.capabilities?.structuredOutput)).toEqual([
+        'supported', undefined, undefined,
+      ]);
       expect(first.models?.[0].modelOptions?.[0]).toMatchObject({
         id: 'reasoning_effort', currentValue: 'max',
         options: [['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh'],
