@@ -566,7 +566,6 @@ type ExecutionRunStartRequestRefinementValue = Pick<
   | 'modelSelection'
   | 'teamCredentialModel'
   | 'teamCredentialSessionBindingConsent'
-  | 'permissionMode'
   | 'profileSourceCustody'
   | 'profileId'
   | 'retentionPolicy'
@@ -577,6 +576,7 @@ type ExecutionRunStartRequestRefinementValue = Pick<
 export function refineExecutionRunStartRequest(
   value: ExecutionRunStartRequestRefinementValue,
   ctx: z.core.$RefinementCtx,
+  options?: Readonly<{ presetTargetPending?: boolean }>,
 ): void {
   if (Object.prototype.hasOwnProperty.call(value, 'prompt')) {
     ctx.addIssue({
@@ -607,7 +607,7 @@ export function refineExecutionRunStartRequest(
   const modelTargetKey = modelTarget ? buildBackendTargetKeyV2(modelTarget) : undefined;
   const task = readExecutionRunBackgroundTaskIdV1(value);
   const taskSelectsRunner = task !== undefined && task !== 'memory_hints';
-  if (!value.backendTarget && (
+  if (!options?.presetTargetPending && !value.backendTarget && (
     (!taskSelectsRunner && (value.intent !== 'side_question' || value.sessionId === null)) || value.runnerAgentTarget !== undefined
     || value.modelId !== undefined || value.modelSelection !== undefined || value.teamCredentialModel !== undefined
   )) {
@@ -622,6 +622,7 @@ export function refineExecutionRunStartRequest(
   }
   if (
     value.modelSelection
+    && (modelTarget || !options?.presetTargetPending)
     && value.modelSelection.agentTargetKey
       !== modelTargetKey
   ) {
@@ -633,6 +634,7 @@ export function refineExecutionRunStartRequest(
   }
   if (
     value.teamCredentialModel
+    && (modelTarget || !options?.presetTargetPending)
     && value.teamCredentialModel.agentTargetKey
       !== modelTargetKey
   ) {
@@ -693,7 +695,7 @@ export function refineExecutionRunStartRequest(
           path: ['intentInput', 'commitTeamCredentialModel'] });
       }
       if (
-        commitSelection && (!value.backendTarget || commitSelection.agentTargetKey
+        commitSelection && !options?.presetTargetPending && (!value.backendTarget || commitSelection.agentTargetKey
           !== buildBackendTargetKeyV2(value.backendTarget))
       ) {
         ctx.addIssue({

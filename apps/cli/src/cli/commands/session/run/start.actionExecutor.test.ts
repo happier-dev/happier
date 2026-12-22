@@ -198,7 +198,7 @@ describe('happier session run start (action executor)', () => {
     const output = captureConsoleJsonOutput();
     try {
       await handleSessionCommand(
-        ['run', 'start', 'sess-1', '--agent', 'agent:claude', ...extraArgv, '--json'],
+        ['run', 'start', 'sess-1', ...extraArgv, '--json'],
         {
           readCredentialsFn: async () => ({
             token: 'token_test',
@@ -219,7 +219,7 @@ describe('happier session run start (action executor)', () => {
       const typedInput = intent === 'scm_diff_summary'
         ? ['--input-json', JSON.stringify({ intentInput: { cwd: '/repo', source: { kind: 'workingTree' } } })]
         : [];
-      await startWith(['--intent', intent, '--instructions', 'Do the work.', ...typedInput]);
+      await startWith(['--agent', 'agent:claude', '--intent', intent, '--instructions', 'Do the work.', ...typedInput]);
 
       expect(execute).toHaveBeenCalledTimes(1);
       const [actionId, input] = execute.mock.calls[0] as unknown as [string, unknown];
@@ -229,8 +229,27 @@ describe('happier session run start (action executor)', () => {
     },
   );
 
+  const presetArgs = ['--input-json', JSON.stringify({ presetId: 'read-only-preset' })];
+
+  it.each([
+    { choice: 'the Preset', flags: presetArgs, presetId: 'read-only-preset', permissionMode: undefined },
+    { choice: 'the explicit flag', flags: [...presetArgs, '--permission-mode', 'default'], presetId: 'read-only-preset', permissionMode: 'default' },
+    { choice: 'the delegate default', flags: ['--agent', 'agent:claude'], presetId: undefined, permissionMode: 'workspace_write' },
+  ])('lets $choice supply the delegate Run permission', async ({ flags, presetId, permissionMode }) => {
+    await startWith(['--intent', 'delegate', '--instructions', 'Inspect the release evidence.', ...flags]);
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const [actionId, input] = execute.mock.calls[0]!;
+    expect(actionId).toBe('execution.run.start');
+    expect(input).toMatchObject({ sessionId: 'sess-1', intent: 'delegate' });
+    expect(input.presetId).toBe(presetId);
+    expect(input.permissionMode).toBe(permissionMode);
+  });
+
   it('starts a commit-message Run with its typed kind and caller-supplied intent input', async () => {
     await startWith([
+      '--agent',
+      'agent:claude',
       '--intent',
       'scm_commit_message',
       '--input-json',

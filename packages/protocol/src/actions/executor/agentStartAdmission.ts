@@ -31,7 +31,7 @@ import { ExecutionRunIntentSchema } from '../../execution/runs/runPrimitives.js'
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
 import { resolveWorkflowStepSelectionV1, type WorkflowResolvedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
-import { readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, type RoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
+import { readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, type RoleEngineV1, type RoleRunsAsV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
@@ -170,8 +170,13 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
 }
 
 /** Direct roots prepare under the originating Account before sealing a Machine request. */
-export async function openPersonSessionStartV1(input: Parameters<typeof openSessionStartPresetV1>[0],
+export function openPersonSessionStartV1(input: Parameters<typeof openSessionStartPresetV1>[0],
     deps: Pick<ActionExecutorDeps, 'profileActionExecute' | 'roleActionExecute'>, context: ActionExecutorContext) {
+    return openPersonAgentStartV1(input, deps, context, 'session');
+}
+
+export async function openPersonAgentStartV1(input: Parameters<typeof openSessionStartPresetV1>[0],
+    deps: Pick<ActionExecutorDeps, 'profileActionExecute' | 'roleActionExecute'>, context: ActionExecutorContext, runsAs: RoleRunsAsV1['kind']) {
     try {
         const opened = await openSessionStartPresetV1(input, deps, context);
         if (!opened.ok) return opened;
@@ -186,8 +191,8 @@ export async function openPersonSessionStartV1(input: Parameters<typeof openSess
                 return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
             }
             role = { ...parsed.data.role, roleId: parsed.data.roleId };
-            const refusal = readRoleStartKindRefusalV1(role, 'session');
-            if (refusal) return { ok: false as const, errorCode: refusal.code, error: refusal.code, details: { roleId: refusal.roleId } };
+            const refusal = readRoleStartKindRefusalV1(role, runsAs);
+            if (refusal) return { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal };
         }
         return { ok: true as const, documents: { preset, role },
             context: admittedPresetSecretBindingsV1 ? { ...context, admittedPresetSecretBindingsV1 } : context };

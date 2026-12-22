@@ -347,7 +347,9 @@ export function composeActionCliInput(params: Readonly<{
     const candidate = !hasCallerOverlay
       ? {}
       : params.bindInput
-        ? params.bindInput(callerValue, params.context)
+        ? params.bindInput(callerValue, params.parsed.canonicalBase === null
+          ? params.context
+          : { ...params.context, canonicalInput: baseRecord })
         : callerValue;
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
       return failure('CLI input binder must return an object.');

@@ -121,7 +121,7 @@ import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
-import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
+import { projectReviewNewRoundRunInvocationV1, resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, buildAvailableExecutionBackendOptionKeys, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, classifyExecutionRunStartPreDispatchFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, prepareExecutionRunPresetV1, startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
 import type { ExecutionRunCallOptions } from './executor/executionRuns.js';
 import { normalizeId, readNullableString, readOptionalString } from './executor/inputReading.js';
 import { AccountRecipientKeyUnavailableError } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -3960,6 +3960,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       preparedSessionStart = prepared.agentStartContext;
       sessionStartCaller = prepared.callerPermission;
       freshSessionSelection = prepared.freshSessionSelection;
+    }
+    if (actionId === 'execution.run.start' && !existingAdmission && readRecord(parsed.data).presetId !== undefined) {
+      if (options?.approvalReplay || readAdmittedAgentStartV1(actionId, ctx, readRecord(parsed.data))) {
+        return classifyExecutionRunStartPreDispatchFailure(actionId, { ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+      }
+      const prepared = await prepareExecutionRunPresetV1(parsed.data as Parameters<typeof prepareExecutionRunPresetV1>[0], ctx, deps);
+      if (!prepared.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, prepared);
+      parsed = { success: true as const, data: prepared.input };
     }
     const discussionParticipantLaunch = existingAdmission?.discussionParticipantLaunch
       ?? (directSessionStart && hostInternal ? ctx.reservedDiscussionParticipantLaunch : undefined)
@@ -9237,6 +9245,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!preparedStart.ok) return preparedStart;
           ctx = preparedStart.context;
           preparedTargetArgs = preparedStart.input;
+        }
+        if (targetActionId === 'execution.run.start' && readRecord(preparedTargetArgs).presetId !== undefined) {
+          const prepared = await prepareExecutionRunPresetV1(preparedTargetArgs as Parameters<typeof prepareExecutionRunPresetV1>[0], ctx, deps);
+          if (!prepared.ok) return classifyExecutionRunStartPreDispatchFailure(targetActionId, prepared);
+          preparedTargetArgs = prepared.input;
         }
         const initialApprovalActionArgs = materializeSessionCreationActionInput(targetActionId, preparedTargetArgs, ctx);
         // Explicit requests retain the same native preparation and demanded

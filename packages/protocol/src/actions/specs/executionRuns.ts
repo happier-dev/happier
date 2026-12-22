@@ -156,13 +156,13 @@ function preprocessExecutionRunStartInput(raw: ExecutionRunStartActionRawInput):
   return preprocessRunStartConnectedServicesInput(raw);
 }
 
-export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+const ExecutionRunStartActionBaseSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
   backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
   // Action callers use the canonical permission-intent vocabulary. The
   // execution-run RPC retains its historical wire tokens, so this shared
   // Action-boundary schema projects `safe-yolo` → `workspace_write` once,
   // before it reaches the run owner.
-  permissionMode: ExecutionRunActionPermissionModeSchema,
+  permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
   sessionId: ExecutionRunScopeSessionIdSchema,
   waitForCompletion: z.optional(z.boolean()),
   waitTimeoutSeconds: z.optional(z.number().check(z.int(), z.minimum(1))),
@@ -171,7 +171,25 @@ export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend
    * overrides at the action boundary; conflicting values fail with `invalid_parameters`.
    */
   configOptions: z.optional(z.record(z.string(), SpawnConfigOptionValueSchema)),
-}).check(z.superRefine(refineExecutionRunStartRequest), z.superRefine((value, ctx) => {
+  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+
+type ExecutionRunStartActionFields = Parameters<typeof refineExecutionRunStartRequest>[0]
+  & Pick<z.output<typeof ExecutionRunStartActionBaseSchema>,
+    'presetId' | 'launchProfileId' | 'permissionMode' | 'sessionId' | 'waitForCompletion' | 'waitTimeoutSeconds'>;
+
+function refineExecutionRunStartAction(
+  value: ExecutionRunStartActionFields,
+  ctx: z.core.$RefinementCtx,
+) {
+  if (value.presetId) {
+    if (value.launchProfileId !== undefined && value.launchProfileId !== value.presetId) {
+      ctx.addIssue({ code: 'custom', message: 'Select one Preset', path: ['presetId'] });
+    }
+  } else if (value.permissionMode === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Permission mode is required', path: ['permissionMode'] });
+  }
+  refineExecutionRunStartRequest(value, ctx, { presetTargetPending: Boolean(value.presetId && !value.backendTarget) });
   if (
     value.teamCredentialSessionBindingConsent
     && (
@@ -192,46 +210,25 @@ export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend
       path: ['waitTimeoutSeconds'],
     });
   }
-})));
+}
 
-export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
-  backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
-  // Trusted plugins share the public Action contract; do not let them carry
-  // a second, unnormalized permission-mode vocabulary into execution runs.
+export const ExecutionRunStartActionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartActionBaseSchema, {
   permissionMode: ExecutionRunActionPermissionModeSchema,
-  sessionId: ExecutionRunScopeSessionIdSchema,
-  waitForCompletion: z.optional(z.boolean()),
-  waitTimeoutSeconds: z.optional(z.number().check(z.int(), z.minimum(1))),
-  configOptions: z.optional(z.record(z.string(), SpawnConfigOptionValueSchema)),
+  presetId: z.optional(z.never()),
+}).check(z.superRefine(refineExecutionRunStartAction)));
+
+const ExecutionRunStartAuthoringSchema = lazyZodSchema(() =>
+  ExecutionRunStartActionBaseSchema.check(z.superRefine(refineExecutionRunStartAction)));
+
+export const ExecutionRunStartPluginInputSchema = lazyZodSchema(() => z.extend(ExecutionRunStartActionBaseSchema, {
   connectedServices: z.optional(z.union([
     ConnectedServiceBindingsV2IngressSchema,
     z.string(),
     z.array(z.string()),
   ])),
-}).check(z.superRefine(refineExecutionRunStartRequest), z.superRefine((value, ctx) => {
-  if (
-    value.teamCredentialSessionBindingConsent
-    && (
-      value.sessionId === null
-      || value.teamCredentialSessionBindingConsent.sessionId !== value.sessionId
-    )
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      message: 'Session binding consent requires and must match an attached Session',
-      path: ['teamCredentialSessionBindingConsent', 'sessionId'],
-    });
-  }
-  if (value.waitTimeoutSeconds !== undefined && value.waitForCompletion !== true) {
-    ctx.addIssue({
-      code: "custom",
-      message: 'waitTimeoutSeconds requires waitForCompletion=true',
-      path: ['waitTimeoutSeconds'],
-    });
-  }
-})));
+}).check(z.superRefine(refineExecutionRunStartAction)));
 
-export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessExecutionRunStartInput), ExecutionRunStartActionRequestSchema));
+export const ExecutionRunStartInputSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(preprocessExecutionRunStartInput), ExecutionRunStartAuthoringSchema));
 
 export const ExecutionRunGetInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   includeStructured: z.optional(z.boolean()),
@@ -426,14 +423,14 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'intent', title: 'Intent', description: 'Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations.', widget: 'select', required: true, options: EXECUTION_RUN_INTENT_OPTIONS },
-        { path: 'backendTarget', title: 'Backend target (json)', widget: 'textarea', required: true },
+        { path: 'presetId', title: 'Preset ID', widget: 'text' },
+        { path: 'backendTarget', title: 'Backend target (json)', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
         { path: 'instructions', title: 'Instructions', widget: 'textarea' },
         {
           path: 'permissionMode',
           title: 'Permission intent',
           description: EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION,
           widget: 'select',
-          required: true,
           options: EXECUTION_RUN_ACTION_PERMISSION_INPUTS.map((value) => ({ value, label: value })),
         },
         { path: 'retentionPolicy', title: 'Retention policy', widget: 'text', required: true },

@@ -108,6 +108,7 @@ export type ExecutionRunStartCliInput = z.infer<typeof ExecutionRunStartCliInput
 
 export function bindExecutionRunStartCliInput(
   input: Readonly<Partial<ExecutionRunStartCliInput>>,
+  canonicalInput?: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
   // Over canonical whole-input JSON the caller shape reaches this binder as an
   // overlay, so a field the caller did not type is absent. Every projection
@@ -129,7 +130,9 @@ export function bindExecutionRunStartCliInput(
     ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
     ...(input.permissionMode !== undefined
       ? { permissionMode: ExecutionRunActionPermissionModeSchema.parse(input.permissionMode) }
-      : intent === undefined ? {} : { permissionMode: actionCliDerivedDefault(defaultExecutionRunPermissionMode(intent)) }),
+      : intent === undefined || canonicalInput?.presetId !== undefined
+        ? {}
+        : { permissionMode: actionCliDerivedDefault(defaultExecutionRunPermissionMode(intent)) }),
     ...(input.retention !== undefined
       ? { retentionPolicy: input.retention }
       : intent === undefined ? {} : { retentionPolicy: actionCliDerivedDefault(defaultExecutionRunRetention(intent)) }),
@@ -197,7 +200,7 @@ export const EXECUTION_RUN_START_CLI_PROJECTION: ActionCliProjection = lazyActio
       },
     ],
   },
-  bindInput: (value) => bindExecutionRunStartCliInput(value as Partial<ExecutionRunStartCliInput>),
+  bindInput: (value, context) => bindExecutionRunStartCliInput(value as Partial<ExecutionRunStartCliInput>, context.canonicalInput),
 }));
 
 export const ExecutionRunListCliInputSchema = lazyZodSchema(() => z.strictObject({

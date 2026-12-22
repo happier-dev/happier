@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { createProfileOperations } from '../profiles/profileOperations.js';
+import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
+import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { AgentSessionConfigurationSnapshotV1 } from '../runtime/agentSessionConfigurationV1.js';
@@ -119,17 +124,105 @@ const RUN_START_BASE = {
   ioMode: 'request_response',
 } as const;
 
+function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' }>) {
+  return createProfileActionExecuteV1({ operations: createProfileOperations({
+    readCatalog: () => {
+      const { agentTargetKey, permission } = fields();
+      const record = ProfileRecordV1Schema.parse({
+        v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+        definition: { kind: 'inline', profile: {
+          v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checklist', createdAt: 1, updatedAt: 1,
+          ...(agentTargetKey ? { preferredAgentTargetKey: agentTargetKey,
+            preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'preset-model' } },
+            ...(permission ? { defaultPermissionModeByTargetKey: { [agentTargetKey]: permission } } : {}) } : {}),
+        } },
+      });
+      return { source: 'destination', authority: 'active', controlRevision: 1,
+        control: { revision: 1, record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [] } },
+        status: 'ready', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 };
+    },
+    artifactsById: () => new Map(),
+    writeRecord: async () => { throw new Error('A Run must not change its Preset'); },
+    deleteRecord: async () => { throw new Error('A Run must not delete its Preset'); },
+  }) });
+}
+
+it.each([
+  { name: 'Preset only', target: true, permission: true, expected: 'read_only' },
+  { name: 'explicit caller fields', target: true, permission: true, explicit: true, expected: 'default' },
+  { name: 'Preset missing permission', target: true, permission: false, issue: 'permissionMode' },
+  { name: 'Preset missing backend target', target: false, permission: false, explicitPermission: 'read_only', issue: 'backendTarget' },
+  { name: 'without a Preset', target: true, permission: true, omitPreset: true, issue: 'permissionMode' },
+  { name: 'a Session Role', target: true, permission: true, roleId: 'session-role' },
+] as const)('admits a Present User Run start with $name', async testCase => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const explicitTargetKey = 'agent:happier.agent.claude/claude';
+  const presetId = 'saved-run-preset';
+  const deps = createDeps({
+    profileActionExecute: createRunPresetActionPort(presetId, () => ({
+      agentTargetKey: testCase.target ? agentTargetKey : undefined,
+      permission: testCase.permission ? 'read-only' : undefined,
+    })),
+    roleActionExecute: async () => ({ roleId: 'session-role', role: BUILT_IN_ROLES_V1.builder,
+      shared: false, viewOnly: false, migratedFromV0_2: false }),
+  });
+  const { backendTarget: _backendTarget, permissionMode: _permissionMode, ...base } = RUN_START_BASE;
+  const explicit = 'explicit' in testCase;
+  const result = await createActionExecutor(deps).execute('execution.run.start', {
+    ...base, intent: 'agent',
+    ...('omitPreset' in testCase ? {} : { presetId }),
+    ...('roleId' in testCase ? { roleId: testCase.roleId } : {}),
+    ...('explicitPermission' in testCase ? { permissionMode: testCase.explicitPermission } : {}),
+    ...(explicit ? { backendTarget: parseBackendTargetKeyV2(explicitTargetKey), permissionMode: 'default', modelId: 'explicit-model' } : {}),
+  }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+  if ('roleId' in testCase) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'role_runs_as_mismatch', details: {
+      agentStartRefusal: { code: 'role_runs_as_mismatch', roleId: testCase.roleId },
+      executionRunStart: { runCreation: 'noRunCreated' },
+    } });
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+    return;
+  }
+  if ('issue' in testCase) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+      details: { issues: expect.arrayContaining([expect.objectContaining({ path: [testCase.issue] })]),
+        executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+    return;
+  }
+  expect(result).toMatchObject({ ok: true, result: { runId: 'run_1' } });
+  const [sessionId, request] = vi.mocked(deps.executionRunStart!).mock.calls[0]!;
+  expect(sessionId).toBe('s1');
+  expect(ExecutionRunStartRequestSchema.parse(request)).toMatchObject({
+    launchProfileId: presetId,
+    backendTarget: parseBackendTargetKeyV2(explicit ? explicitTargetKey : agentTargetKey),
+    permissionMode: testCase.expected,
+    ...(explicit ? { modelId: 'explicit-model' } : { modelSelection: { agentTargetKey, modelId: 'preset-model' } }),
+  });
+});
+
 it.each([
   { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted' },
   { sessionId: null, requestProfile: null, expected: null },
   { sessionId: 's1', requestProfile: undefined, expected: undefined },
   { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted', replay: true },
-] as const)('uses the admitted birth profile only for a Session-less Action start ($sessionId, $requestProfile, review $replay)', async testCase => {
+  { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted', replay: true, preset: true },
+] as const)('uses the admitted birth profile for a Run (Preset $preset, review $replay, Session $sessionId, override $requestProfile)', async testCase => {
   const { sessionId, requestProfile, expected } = testCase;
   const replay = 'replay' in testCase;
+  const presetId = 'workflow-run-preset';
+  const presetAgent = 'agent:happier.agent.codex/codex';
+  const usesPreset = 'preset' in testCase;
+  let presetReads = 0;
+  let currentPresetAgent = presetAgent;
+  const { backendTarget: _target, permissionMode: _permission, ...unresolvedRun } = RUN_START_BASE;
   const artifactId = 'run-approval';
   let stored: ApprovalRequestV2 | null = null;
   const deps = createDeps({
+    ...(usesPreset ? { profileActionExecute: createRunPresetActionPort(presetId, () => {
+      presetReads++;
+      return { agentTargetKey: currentPresetAgent, permission: 'read-only' };
+    }) } : {}),
     approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
     approvalsGet: async () => stored,
     approvalsUpdate: async ({ request, expectedStatus }) => {
@@ -149,7 +242,7 @@ it.each([
     requestRef: 'workflow-1', requester: { serverId: account.serverIdentityId, accountId: account.runtimeAccountId },
   } } : {}) };
   const result = await executor.execute('execution.run.start', {
-    ...RUN_START_BASE, sessionId, intent: 'agent', cwd: '/workspace',
+    ...(usesPreset ? { ...unresolvedRun, presetId } : RUN_START_BASE), sessionId, intent: 'agent', cwd: '/workspace',
     ...(requestProfile === undefined ? {} : { approvalProfileId: requestProfile }),
   }, { surface: 'agent', authority: 'account_automation', actionCaller: caller, callerPermissionMode: 'read-only',
     executionRunWorkflowRunId: caller.runId, executionRunTargetMachineId: 'm1', defaultSessionId: 's1',
@@ -164,6 +257,12 @@ it.each([
   if (replay) {
     expect(result).toMatchObject({ result: { kind: 'approval_request_created', artifactId } });
     expect(deps.executionRunStart).not.toHaveBeenCalled();
+    if (usesPreset) {
+      expect(presetReads).toBe(1);
+      expect(stored).toMatchObject({ actionArgs: { launchProfileId: presetId, permissionMode: 'read_only',
+        backendTarget: parseBackendTargetKeyV2(presetAgent), modelSelection: { modelId: 'preset-model' } } });
+      currentPresetAgent = 'agent:happier.agent.claude/claude';
+    }
     const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
       ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       actionRequestId: 'decide-run-approval',
@@ -174,6 +273,11 @@ it.each([
   const [deliveredSession, launched] = vi.mocked(deps.executionRunStart!).mock.calls[0]!;
   expect(deliveredSession).toBe(sessionId);
   expect(launched.approvalProfileId).toBe(expected);
+  if (usesPreset) {
+    expect(presetReads).toBe(1);
+    expect(launched).toMatchObject({ backendTarget: parseBackendTargetKeyV2(presetAgent),
+      modelSelection: { agentTargetKey: presetAgent, modelId: 'preset-model' }, permissionMode: 'read_only' });
+  }
 });
 
 const START_CONTEXT = {

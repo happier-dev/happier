@@ -4,21 +4,26 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { readReviewStartActionResultV1, ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import { buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+
+import { WorkflowInvocationListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -181,7 +186,8 @@ describe('Authored choices in signed Session and Run ingress', () => {
       logFullStdin: true, scenario: 'review-json' });
     nativeLog = native.logPath;
     fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
-      observeActionRequests: true, advertiseRequestObservationEndpoint: true });
+      observeActionRequests: true, advertiseRequestObservationEndpoint: true,
+      serverEnv: { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     author = await fixture.createAccount('choice-author');
     expect((await fixture.claimHomeOwner(author)).result.status).toBe('claimed');
     machine = await fixture.enrollDaemon(author, { env: { HAPPIER_CLAUDE_PATH: native.executablePath } });
@@ -278,11 +284,20 @@ describe('Authored choices in signed Session and Run ingress', () => {
     await startReview(id);
   });
 
-  it.fails('uses one saved Preset in CLI, Action and Run ingress without reopening it in a native turn (F1, F7 and F17, PC-SPINE U1 and U5)', async () => {
-    const profile = await savePreset('read-only', 'Release implementation');
-    const presetId = profile.id;
-    const read = 'session_presets.read' as ActionId;
-    const saved = await runAction(read, { id: presetId });
+  it('reopens the same saved Preset choices after CLI, Action and Workflow births and applies them to Runs', async () => {
+    const presetId = randomUUID();
+    const agentTargetKey = buildBackendTargetKeyV2(target);
+    const modelId = 'claude-sonnet-4-5';
+    const now = Date.now();
+    const profile = LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release implementation parity', createdAt: now, updatedAt: now,
+      preferredAgentTargetKey: agentTargetKey,
+      preferredModelSelection: { v: 2, updatedAt: now, ref: { source: 'native', agentTargetKey, modelId } },
+      defaultPermissionModeByTargetKey: { [agentTargetKey]: 'read-only' },
+    });
+    expect(await runAction('launch_profiles.create', { profile, expectedRevision: 'absent' }))
+      .toMatchObject({ status: 'updated', id: presetId });
+    const saved = await runAction('launch_profiles.read', { id: presetId });
     fixture.takeRequestObservations();
     function readsPrivatePreset({ method, path }: { method: string; path: string }) {
       const requestPath = path.split('?')[0];
@@ -290,26 +305,69 @@ describe('Authored choices in signed Session and Run ingress', () => {
         || (method === 'POST' && requestPath === PROFILE_RECORD_READ_ROUTE_V1);
     }
     const presetReads = () => fixture.takeRequestObservations().filter(readsPrivatePreset);
-    const fromArgv = await startFromArgv(['--preset', profile.name], 'authored-choice-argv-preset');
+    const fromArgv = await startFromArgv(['--launch-profile', presetId], 'authored-choice-argv-preset');
     expect(presetReads()).toHaveLength(1);
-    const sessionId = await startSession({ presetId });
+    const fromAction = SessionSpawnNewActionResultV1Schema.parse(await runPersonAction(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      terminal: { mode: 'plain' }, profileId: presetId,
+    }));
+    if (fromAction.type !== 'success') throw new Error(`Action Session settled ${fromAction.type}`);
     expect(presetReads()).toHaveLength(1);
-    for (const id of [fromArgv, sessionId]) {
-      expect(await author.readSessionMetadata(id)).toMatchObject({
-        machineId: machine.target.machineId, permissionMode: 'read-only',
-      });
-    }
-    await completeNativeTurn(sessionId, 'Review the release evidence using the admitted Preset.');
-    expect(presetReads()).toEqual([]);
-    const result = await author.executeAsPerson('execution.run.start', { sessionId, presetId, intent: 'agent',
-      backendTarget: target, instructions: 'Inspect the release evidence and report ready.', retentionPolicy: 'ephemeral',
-      runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true,
+
+    const machineContext = {
+      executionRunTargetMachineId: machine.target.machineId,
+      externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+        project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
+    } as const;
+    await author.withPersonActionClient(async execute => {
+      async function act(actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = machineContext) {
+        const result = await execute(actionId, input, context);
+        if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
+        return result.result;
+      }
+      const runId = randomUUID();
+      expect(WorkflowRunStartResultV1Schema.parse(await act(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId, executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
+          version: 1, defaults: { profileId: presetId, conversation: { kind: 'fresh' }, terminal: { mode: 'plain' } },
+          blocks: [{ kind: 'step', id: 'release-parity', input: [], result: { kind: 'text' },
+            document: { text: 'Report the release checklist.', references: [], attachments: [] } }],
+        } },
+      })).run.id).toBe(runId);
+      expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
+        .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+      const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', { runId, includeContent: true }));
+      const execution = history.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'release-parity')?.progress.execution;
+      if (execution?.kind !== 'session') throw new Error('Workflow did not retain the Session opened for its step');
+      const sessionIds = new Set([fromArgv, fromAction.sessionId, execution.sessionId]);
+      expect(sessionIds.size).toBe(3);
+      for (const id of sessionIds) {
+        const metadata = await author.readSessionMetadata(id);
+        expect(metadata).toMatchObject({ machineId: machine.target.machineId, profileId: presetId, permissionMode: 'read-only',
+          modelSelectionIntentV2: { ref: { agentTargetKey, modelId } } });
+      }
+      fixture.takeRequestObservations();
+      await completeNativeTurn(fromAction.sessionId, 'Review using the admitted Preset.');
+      expect(presetReads()).toEqual([]);
+
+      for (const sessionId of [fromAction.sessionId, null]) {
+        const runContext = sessionId ? { defaultSessionId: sessionId } : machineContext;
+        const instructions = `Inspect the release evidence in the ${sessionId ? 'attached' : 'detached'} Run.`;
+        const result = await act(EXECUTION_RUN_START_ACTION_ID_V1, {
+          presetId, sessionId, ...(sessionId ? {} : { cwd: machine.workspaceDir }),
+          intent: 'agent', instructions, retentionPolicy: 'resumable',
+          runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true,
+        }, runContext);
+        expect(result).toMatchObject({ runId: expect.any(String), wait: { ok: true, status: 'succeeded' } });
+        const runId = z.object({ runId: z.string() }).parse(result).runId;
+        const { run } = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId }, runContext));
+        expect(run).toMatchObject({ resolvedSelection: { modelSelection: { agentTargetKey, modelId } } });
+        expect(normalizeBackendTargetKeyV2Input(buildBackendTargetKey(run.backendTarget))).toBe(agentTargetKey);
+        expect(parseAgentPermissionIntentV1Alias(run.permissionMode)).toBe('read-only');
+        await waitForFakeClaudeUserText(nativeLog, text => text.includes(instructions));
+        expect(fixture.takeRequestObservations().filter(({ method, path }) =>
+          method === 'POST' && path === PROFILE_RECORDS_ROUTE_V1)).toEqual([]);
+      }
     });
-    expect(result).toMatchObject({ ok: true, result: { runId: expect.any(String),
-      wait: { ok: true, status: 'succeeded', result: { run: { permissionMode: 'read_only' } } } } });
-    const runRequests = fixture.takeRequestObservations();
-    expect(runRequests.filter(readsPrivatePreset)).toHaveLength(1);
-    expect(await runAction(read, { id: presetId })).toEqual(saved);
-    expect(runRequests.filter(({ method, path }) => method === 'POST' && path === PROFILE_RECORDS_ROUTE_V1)).toEqual([]);
+    expect(await runAction('launch_profiles.read', { id: presetId })).toEqual(saved);
   });
 });

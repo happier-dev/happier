@@ -5,7 +5,7 @@ import { DiscussionSelectionSourceV1Schema } from '../../discussions/content.js'
 import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
 import { normalizeResolvedOptions, tryNormalizeExecutionBackendOptionValue } from '../../inputs/inputOptions.js';
-import { parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { BackendTargetKeyV2InputSchema } from '../../backends/targets/backendTargetRefV2.js';
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/resourceV1.js';
 import { readRecord, isRecord, hasOwn } from '../../inputs/inputRecords.js';
@@ -17,18 +17,77 @@ import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import type { ActionExecuteFailure } from './types.js';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../actionIds.js';
-import { ExecutionRunActionInputSchema } from '../specs/executionRuns.js';
+import { ExecutionRunActionInputSchema, ExecutionRunStartActionRequestSchema, ExecutionRunStartInputSchema } from '../specs/executionRuns.js';
 import { resolveSessionIdFromInput } from './sessionScope.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
 import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
 import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
-import { PersonalSessionModelRefSchema } from '../../providers/selection/v2.js';
+import { PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
-import { actionStartTargetUnavailableV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
+import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
+import { executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
+import { actionInputValidationFailure } from './actionInputValidation.js';
+
+/** Resolve an authored Preset under the requester before authorization records the Run input. */
+export async function prepareExecutionRunPresetV1(
+  input: ReturnType<typeof ExecutionRunStartInputSchema.parse>,
+  context: ActionExecutorContext,
+  deps: Pick<ActionExecutorDeps, 'profileActionExecute' | 'roleActionExecute' | 'readSessionStartAgentRouting'>,
+) {
+  const { presetId, ...authored } = input;
+  if (!presetId) return { ok: true as const, input: authored };
+  const opened = await openPersonAgentStartV1({ profileId: presetId, roleId: authored.roleId,
+    secretReferenceOverlay: authored.secretReferenceOverlay }, deps, context, 'background_run');
+  if (!opened.ok) return opened;
+  const { preset, role } = opened.documents;
+  const routingFor = (key: string) => {
+    const canonical = BackendTargetKeyV2Schema.safeParse(key);
+    if (!canonical.success) return undefined;
+    return deps.readSessionStartAgentRouting
+      ? deps.readSessionStartAgentRouting(canonical.data)
+      : { key: canonical.data, target: parseBackendTargetKeyV2(canonical.data) };
+  };
+  const target = authored.backendTarget && routingFor(buildBackendTargetKeyV2(authored.backendTarget));
+  if (authored.backendTarget && !target) {
+    return actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable');
+  }
+  const explicitModel = authored.modelId !== undefined || authored.modelSelection !== undefined
+    || authored.teamCredentialModel !== undefined;
+  const prepared = prepareSessionStartV1({
+    composer: { target, modelSelection: explicitModel ? null : undefined,
+      permissionMode: authored.permissionMode && executionRunPermissionIntentV1(authored.permissionMode),
+      capabilitySelection: authored.capabilitySelection, approvalProfileId: authored.approvalProfileId },
+    preset: preset && projectSessionStartPresetV1(preset),
+    role: role && { ok: true, selection: role },
+    account: {}, managed: {}, routingFor,
+  });
+  if (!prepared.ok) return { ok: false as const, errorCode: prepared.refusal.code, error: prepared.refusal.code, details: prepared.refusal };
+  // Some attached Runs and task-owned runners can launch without a backend
+  // choice. The Run schema owns that decision after any Preset fields settle.
+  const selected = prepared.agentTarget ? prepared.complete() : undefined;
+  if (selected?.ok === false) return { ok: false as const, errorCode: selected.refusal.code, error: selected.refusal.code, details: selected.refusal };
+  const fields = selected?.fields;
+  const admitted = ExecutionRunStartActionRequestSchema.safeParse({
+    ...authored,
+    launchProfileId: presetId,
+    roleId: role?.roleId,
+    ...(fields ? {
+      backendTarget: authored.backendTarget ?? fields.agentTarget,
+      permissionMode: authored.permissionMode ?? (fields.permissionMode && executionRunPermissionModeFromSessionModeV1(fields.permissionMode)),
+      ...(fields.modelSelection ? projectSessionModelRefToExecutionModelSelection(fields.modelSelection.ref) : {}),
+      approvalProfileId: fields.approvalProfileId,
+      capabilitySelection: fields.capabilitySelection ?? undefined,
+      codingPromptBehaviorOverrides: authored.codingPromptBehaviorOverrides ?? fields.codingPromptBehaviorOverrides,
+    } : {}),
+  });
+  return admitted.success ? { ok: true as const, input: admitted.data } : actionInputValidationFailure(admitted.error);
+}
+
 
 /** Public Run aliases and original Machine delivery share the semantic Review root. */
 export function projectReviewNewRoundRunInvocationV1(actionId: string, input: unknown, context: ActionExecutorContext):
