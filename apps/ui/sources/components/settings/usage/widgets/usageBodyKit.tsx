@@ -175,6 +175,9 @@ export function usagePeriodPhrase(query: Pick<UsageQuery, 'period' | 'timeZoneOf
 
 /** The cards whose lead money carries the basis chip (`UsageCostBasisChip`): a view with one says the basis there once. */
 export const USAGE_COST_BASIS_CHIP_WIDGETS: ReadonlySet<string> = new Set(['usage_cost_facts', 'usage_period_summary']);
+
+const UsagePageCostBasisKindContext = React.createContext<string | null>(null);
+
 /** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
 export function UsagePageCaptionHost(props: Readonly<{
   layoutId?: string | null;
@@ -195,14 +198,16 @@ export function UsagePageCaptionHost(props: Readonly<{
   const costBasisKind = props.costBasisKind ?? null;
   const layoutId = props.layoutId ?? null;
   const allowance = props.allowance ?? null;
-  const value = React.useMemo(() => ({ layoutId, allowance, periodKey, session, metric: props.metric, basisSaid: props.basisSaid, costBasisKind }),
-    [layoutId, allowance, periodKey, session, props.metric, props.basisSaid, costBasisKind]);
-  return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
+  const value = React.useMemo(() => ({ layoutId, allowance, periodKey, session, metric: props.metric, basisSaid: props.basisSaid }),
+    [layoutId, allowance, periodKey, session, props.metric, props.basisSaid]);
+  return <UsagePageCaptionFactsContext.Provider value={value}>
+    <UsagePageCostBasisKindContext.Provider value={costBasisKind}>{props.children}</UsagePageCostBasisKindContext.Provider>
+  </UsagePageCaptionFactsContext.Provider>;
 }
 
 /** The cost basis the Usage page's basis selector names; null off the page or where no selector shows. */
 export function useUsagePageCostBasisKind(): string | null {
-  return React.useContext(UsagePageCaptionFactsContext)?.costBasisKind ?? null;
+  return React.useContext(UsagePageCostBasisKindContext);
 }
 
 export function useUsagePageLayoutId(): string | null {
@@ -218,8 +223,8 @@ export function useUsagePageAllowance(): UsageRouteAllowance | null {
  * carries no basis chip and no basis caption. Off the page (Home, boards, a share) there is no selector, so the chip stays.
  */
 export function useUsageCostBasisChipRepeatsPage(kind: string | null, appCalls: boolean): boolean {
-  const page = React.useContext(UsagePageCaptionFactsContext);
-  return kind !== null && usageCostBasisChipRepeatsSelector(kind, appCalls, page?.costBasisKind ?? null);
+  const costBasisKind = useUsagePageCostBasisKind();
+  return kind !== null && usageCostBasisChipRepeatsSelector(kind, appCalls, costBasisKind);
 }
 
 /**

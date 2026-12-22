@@ -796,7 +796,8 @@ it('resolves widget Refresh from a warm Usage layout without a second Artifact r
     } finally { await hook.unmount(); }
 });
 
-it('keeps an admitted core-page area still during header arrivals and shows layout recovery', async () => {
+it('keeps admitted widget frames still when the Usage cost basis settles and shows layout recovery', async () => {
+    const { UsagePageCaptionHost, useUsageCostBasisChipRepeatsPage } = await import('@/components/settings/usage/widgets/usageBodyKit');
     const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: [
         { id: 'overview', name: 'Overview', items: [{ kind: 'widget' as const, instance: {
             v: 1 as const, id: 'displayed', definition: { kind: 'builtin' as const, id: 'project_about' }, bindings: {},
@@ -804,21 +805,27 @@ it('keeps an admitted core-page area still during header arrivals and shows layo
     ] };
     let current!: { binding: ReturnType<typeof useCorePageWidgetAreaBinding>; layout: ReturnType<typeof useWidgetAreaLayout> };
     const dashboard = { addLabel: 'Add widget', emptyTitle: 'No widgets' };
-    function Composition({ header }: Readonly<{ header: number }>) {
+    const BasisChip = React.memo(function BasisChip() {
+        return useUsageCostBasisChipRepeatsPage('api_equivalent', false) ? null : <span />;
+    });
+    function Composition({ header, costBasisKind }: Readonly<{ header: number; costBasisKind: string | null }>) {
         const binding = useCorePageWidgetAreaBinding(input);
         const layout = useWidgetAreaLayout(binding.port!, input.context);
         current = { binding, layout };
         return <>
             <header>{header}</header>
-            <WidgetArea port={binding.port} context={input.context} layout={layout} geometry="grid"
-                title="Overview" surfaceName="Overview" dashboard={dashboard} testID="core.area" />
+            <UsagePageCaptionHost period={null} metric="cost" basisSaid costBasisKind={costBasisKind}>
+                <BasisChip />
+                <WidgetArea port={binding.port} context={input.context} layout={layout} geometry="grid"
+                    title="Overview" surfaceName="Overview" dashboard={dashboard} testID="core.area" />
+            </UsagePageCaptionHost>
         </>;
     }
     const counts = createCommittedFiberRenderCounter();
     let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
-    function renderArrival(header: number) {
+    function renderArrival(header: number, costBasisKind: string | null = null) {
         return <React.Profiler id="core-page" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
-            <Composition header={header} />
+            <Composition header={header} costBasisKind={costBasisKind} />
         </React.Profiler>;
     }
     const screen = await renderScreen(renderArrival(0));
@@ -832,6 +839,14 @@ it('keeps an admitted core-page area still during header arrivals and shows layo
         for (let arrival = 1; arrival <= 3; arrival += 1) await screen.update(renderArrival(arrival));
         counts.stop();
         expect(counts.read().renders.get('WidgetAreaWithLayout') ?? 0).toBe(0);
+        expect(screen.findByType(BasisChip).children).toHaveLength(1);
+        counts.start();
+        await screen.update(renderArrival(3, 'api_equivalent'));
+        expect(screen.findByType(BasisChip).children).toHaveLength(0);
+        await screen.update(renderArrival(3));
+        expect(screen.findByType(BasisChip).children).toHaveLength(1);
+        counts.stop();
+        expect(counts.read().renders.get('WidgetAreaItem') ?? 0).toBe(0);
         artifactReadFails = true;
         await act(async () => {
             expect(await current.layout.reload()).toMatchObject({ status: 'unavailable', reasonCode: 'widget_area_unavailable' });
