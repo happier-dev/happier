@@ -88,13 +88,17 @@ const createStoredLaunchProfileBodySchema = () => z.safeExtend(LaunchProfileV2Sc
 
 export const StoredLaunchProfileV2Schema = lazyZodSchema(createStoredLaunchProfileBodySchema);
 
-// The released predecessor may already have reached an inline row or a shared
-// Artifact. Only the retained-content decoder accepts its version.
-defineStoredReadProjection(StoredLaunchProfileV2Schema, () => z.pipe(z.transform((raw: unknown) => (
-  raw && typeof raw === 'object' && !Array.isArray(raw) && 'v' in raw && raw.v === 2
+// Normalize persisted predecessor content before validation, keeping every field
+// available for callers that require the closed sharing schema.
+export function normalizeRetainedLaunchProfileVersion(raw: unknown): unknown {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) && 'v' in raw && raw.v === 2
     ? { ...raw, v: SESSION_PRESET_BODY_VERSION }
-    : raw
-)), createStoredReadSchema(createStoredLaunchProfileBodySchema())));
+    : raw;
+}
+
+defineStoredReadProjection(StoredLaunchProfileV2Schema, () => z.pipe(
+  z.transform(normalizeRetainedLaunchProfileVersion), createStoredReadSchema(createStoredLaunchProfileBodySchema()),
+));
 
 export function validateLaunchProfileV2ReservedEnvironment(
   profile: Readonly<{
