@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
+import { createEndpointReadinessProbe } from './createEndpointReadinessProbe';
 import {
     peekServerReachabilityState,
     resetServerReachabilitySupervisors,
@@ -118,6 +120,34 @@ describe('serverReachabilitySupervisorPool (transport identity)', () => {
         await waitForServerReachable({ serverUrl, token: null, runtimeOrigin: serverUrl, homeCarrier: null });
         expect(requests).toEqual([`${runtimeOrigin}/health`, `${serverUrl}/health`]);
         expect(peekServerReachabilityState(serverUrl, null)?.phase).toBe('online');
+    });
+
+    it('honors the entered canonical address when a different port is saved for that Home', async () => {
+        const serverUrl = 'https://home.example.test:43329/home';
+        const savedUrl = 'https://home.example.test:51103/home';
+        const homeServerIdentityId = 'srv_entered_address';
+        await adoptHomeProfile({
+            descriptor: {
+                v: 1, homeServerIdentityId, canonicalServerUrl: serverUrl,
+                revision: 1, endpoints: [{ kind: 'https', url: serverUrl }],
+            },
+            source: 'manual',
+            addressSelection: {
+                serverIdentityId: homeServerIdentityId,
+                canonicalServerUrl: serverUrl,
+                enteredUrl: savedUrl,
+                useCanonical: false,
+            },
+        });
+        const requests: string[] = [];
+        setRuntimeFetch(async (url) => {
+            requests.push(String(url));
+            return new Response(null, { status: String(url) === `${serverUrl}/health` ? 200 : 404 });
+        });
+
+        const result = await createEndpointReadinessProbe({ endpoint: serverUrl, token: null })();
+        expect(requests).toEqual([`${serverUrl}/health`]);
+        expect(result).toMatchObject({ status: 'ready' });
     });
 
     it('does not admit a failing direct reset with the previous native transport verdict', async () => {

@@ -595,6 +595,10 @@ export async function waitForServerReachable(params: Readonly<{
     }
 }
 
+function resolveReachabilityEndpoint(serverUrl: string, runtimeOrigin: string | null): string {
+    return runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(serverUrl) ?? serverUrl;
+}
+
 async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token: string | null, readToken: ReachabilitySupervisorEntry['readToken']) {
     if (readToken && !token) {
         const probe = { status: 'auth_failed', statusCode: 401, errorMessage: 'Account sign-in withdrawn' } as const;
@@ -602,7 +606,7 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
     }
     let bearer = token;
     const probe = await probeServerReadiness({
-        endpoint: entry.runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(entry.serverUrl) ?? entry.serverUrl,
+        endpoint: resolveReachabilityEndpoint(entry.serverUrl, entry.runtimeOrigin),
         token,
         homeCarrier: entry.homeCarrier,
         certificateEndpoint: entry.certificateEndpoint,
@@ -632,11 +636,12 @@ async function recheckOnlineEntry(entry: ReachabilitySupervisorEntry): Promise<v
     // newly selected route before publishing an outage to every socket owner.
     const scope = entry.supervisor.captureProbeReportScope?.();
     if (!scope) return;
-    const { runtimeOrigin, homeCarrier, readToken, probeLifetime } = entry;
+    const { homeCarrier, readToken, probeLifetime } = entry;
+    const endpoint = resolveReachabilityEndpoint(entry.serverUrl, entry.runtimeOrigin);
     const { probe, bearer } = await probeReachabilityEntry(entry, readToken ? readToken() : entry.token, readToken);
     // A cancelled recheck is no evidence about the Home; its replacement answers.
     if (probeLifetime.signal.aborted || !networkAllowed || entry.supervisor.captureProbeReportScope?.().generation !== scope.generation
-        || entry.runtimeOrigin !== runtimeOrigin || entry.readToken !== readToken
+        || resolveReachabilityEndpoint(entry.serverUrl, entry.runtimeOrigin) !== endpoint || entry.readToken !== readToken
         || (readToken ? readToken() : entry.token) !== bearer
         || (entry.homeCarrier?.endpointId ?? null) !== (homeCarrier?.endpointId ?? null)) return;
     if (probe.status !== 'ready') {
@@ -867,17 +872,17 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
         }
         // Observers do not select transports. Omitted hints preserve the active
         // owner selection; the socket owner explicitly supplies the canonical
-        // URL/null carrier when returning to direct transport.
-        const runtimeOrigin = 'runtimeOrigin' in params
-            ? (canonicalRuntimeOrigin === entry.serverUrl ? null : canonicalRuntimeOrigin)
-            : entry.runtimeOrigin;
+        // URL/null carrier when returning to direct transport. An explicit
+        // canonical URL must win over any saved alternate address.
+        const runtimeOrigin = 'runtimeOrigin' in params ? canonicalRuntimeOrigin : entry.runtimeOrigin;
         const homeCarrier = 'homeCarrier' in params ? params.homeCarrier ?? null : entry.homeCarrier;
         // A replaced carrier is a replaced transport, exactly like a replaced
         // origin: the supervisor must re-probe rather than keep a stale verdict.
         // A carrier is spelled by the EndpointId its transport cryptographically proves, never by
         // object identity, so a re-leased carrier for the same endpoint is that same transport
         // written a second way and must not read as a replacement.
-        const transportChanged = entry.runtimeOrigin !== runtimeOrigin
+        const transportChanged = (entry.runtimeOrigin !== runtimeOrigin
+            && resolveReachabilityEndpoint(entry.serverUrl, entry.runtimeOrigin) !== resolveReachabilityEndpoint(entry.serverUrl, runtimeOrigin))
             || (entry.homeCarrier?.endpointId ?? null) !== (homeCarrier?.endpointId ?? null);
         entry.token = params.token;
         // An explicit selection replaces its prior provider. Borrowers omit it.
