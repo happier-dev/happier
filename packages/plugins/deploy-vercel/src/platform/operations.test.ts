@@ -331,6 +331,128 @@ describe('Vercel internal platform producer', () => {
     expect(searchUrl.searchParams.get('installationId')).toBe('888');
   });
 
+  it('resolves the Vercel GitHub namespace via git-namespaces when search-repo returns installation_not_found for project.link.repoOwnerId', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [
+        { id: 99000001, provider: 'github', slug: 'other-org', name: 'Other Org', ownerType: 'team' },
+        { id: 88000002, provider: 'github', slug: 'Hapier-QA', name: 'Hapier QA', ownerType: 'team' },
+      ] },
+      { body: { repos: [{ id: 1491350774, provider: 'github', namespace: 'hapier-qa', slug: 'platforms-qa-1210-fork-133454' }] } },
+    ]);
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'ready', repository: orgRepo },
+      gitSource: { type: 'github', repoId: '1491350774' },
+    });
+    expect(h.requests.map(r => [r.method, r.url])).toEqual([
+      ['GET', 'https://api.vercel.com/v9/projects/prj_exact?teamId=team_exact'],
+      ['GET', 'https://api.vercel.com/v1/integrations/search-repo?teamId=team_exact&provider=github&query=platforms-qa-1210-fork-133454&namespaceId=21000001'],
+      ['GET', 'https://api.vercel.com/v1/integrations/git-namespaces?teamId=team_exact&provider=github'],
+      ['GET', 'https://api.vercel.com/v1/integrations/search-repo?teamId=team_exact&provider=github&query=platforms-qa-1210-fork-133454&namespaceId=88000002'],
+    ]);
+  });
+
+  it('fails closed with installation_not_found when git-namespaces has no matching namespace or the retried search-repo also fails', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const noMatch = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [
+        { id: 99000001, provider: 'github', slug: 'other-org', name: 'Other Org', ownerType: 'team' },
+        { id: 21000001, provider: 'github', slug: 'hapier-qa', name: 'Hapier QA', ownerType: 'team' },
+      ] },
+    ]);
+    await expect(provider.prepareVercelProject({ ...selection, repository: orgRepo }, noMatch.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: {
+        details: { phase: 'link', reason: 'vercel_github_app_required', grantUrl: 'https://github.com/apps/vercel/installations/new' },
+        failureCause: { errorCode: 'installation_not_found', httpStatus: 400 },
+      },
+    });
+    expect(noMatch.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+    ]);
+
+    const retryFailed = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [{ id: 88000002, provider: 'github', slug: 'hapier-qa', name: 'Hapier QA', ownerType: 'team' }] },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+    ]);
+    await expect(provider.prepareVercelProject({ ...selection, repository: orgRepo }, retryFailed.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: {
+        details: { phase: 'link', reason: 'vercel_github_app_required', grantUrl: 'https://github.com/apps/vercel/installations/new' },
+        failureCause: { errorCode: 'installation_not_found', httpStatus: 400 },
+      },
+    });
+    expect(retryFailed.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it('does not call git-namespaces when the initial search-repo succeeds with project.link.repoOwnerId', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { body: { repos: [{ id: 1491350774, provider: 'github', namespace: 'hapier-qa', slug: 'platforms-qa-1210-fork-133454' }] } },
+    ]);
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'ready', repository: orgRepo },
+      gitSource: { type: 'github', repoId: '1491350774' },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it('rejects a retried search-repo response whose repo id does not match project.link.repoId', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
+      link: { type: 'github', org: 'hapier-qa', repo: 'platforms-qa-1210-fork-133454', repoId: 1491350774, repoOwnerId: 21000001 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
+      { body: [{ id: 88000002, provider: 'github', slug: 'hapier-qa', name: 'Hapier QA', ownerType: 'team' }] },
+      { body: { repos: [{ id: 999999999, provider: 'github', namespace: 'hapier-qa', slug: 'platforms-qa-1210-fork-133454' }] } },
+    ]);
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'needsGitAccess', repository: orgRepo, grantUrl: 'https://github.com/apps/vercel/installations/new' },
+    });
+    expect(prepared).not.toHaveProperty('gitSource');
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+      ['GET', '/v1/integrations/git-namespaces'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
   it('refuses cleanly with typed causes when project.link is unlinked or search-repo returns an explicit refusal', async () => {
     const unlinked = boundary([{ body: { id: project.id, accountId: project.accountId, name: project.name } }, { status: 404, body: {} }]);
     const unlinkedPrepared = await provider.prepareVercelProject(selection, unlinked.context);
