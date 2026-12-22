@@ -29,7 +29,7 @@ it.each([
     newSessionApprovalProfileId: admitted,
   };
   expect(buildSessionSpawnNewArgs({ creationKey: 'session-lifetime', approvalProfileId: requested }, context))
-    .toMatchObject({ approvalProfileId: expected });
+    .toMatchObject({ ok: true, args: { approvalProfileId: expected } });
 });
 
 describe('Preset capabilities at new Session admission', () => {

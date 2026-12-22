@@ -1420,6 +1420,20 @@ describe('createActionExecutor (inventory/discovery)', () => {
     });
   });
 
+  it('explains why standalone stored Account MCP cannot start a Session', async () => {
+    const deps = createDeps();
+    deps.sessionSpawnNew = vi.fn(async () => ({ type: 'error', code: 'spawn_failed', retryable: false }));
+    const executor = createActionExecutor(deps);
+
+    expect(await executor.execute('session.spawn_new', canonicalSessionSpawnInput, {
+      surface: 'mcp', authority: 'account_automation', defaultSessionId: 'focused-session',
+    })).toMatchObject({
+      ok: false, errorCode: 'invalid_parameters',
+      details: { reason: 'session_creation_identity_unavailable', remedy: expect.stringMatching(/API token/i) },
+    });
+    expect(deps.sessionSpawnNew).not.toHaveBeenCalled();
+  });
+
   it.each(['cli', 'mcp'] as const)('keeps terminal %s Session creation distinct from negotiated UI observation', async surface => {
     const deps = createDeps();
     deps.sessionSpawnNew = vi.fn(async () => ({ type: 'error', code: 'spawn_failed', retryable: false }));

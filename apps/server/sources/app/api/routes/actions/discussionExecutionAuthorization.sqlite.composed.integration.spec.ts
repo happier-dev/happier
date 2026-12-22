@@ -711,13 +711,13 @@ describe('signed Account Discussion HTTP admission', () => {
             }
             const spawn = SessionSpawnNewMachineActionInputV2Schema.parse(materializeSessionCreationActionInput('session.spawn_new',
                 deriveDeploymentPrepareSessionSpawnInputV1(input), { actionRequestId: identity.requestId }));
-            const args = buildSessionSpawnNewArgs(admitSessionSpawnNewActionInputV2(spawn), { serverId, runtimeAccountId: f.account.id,
+            const prepared = buildSessionSpawnNewArgs(admitSessionSpawnNewActionInputV2(spawn), { serverId, runtimeAccountId: f.account.id,
                 authority: host ? 'present_user' : 'account_automation', surface: host ? 'ui' : 'agent',
                 defaultSessionId: !host && callerKind !== 'Workflow' ? caller.id : null,
                 actionRequestId: identity.requestId, ...(!host ? { agentStartWorkDepth: 1 } : {}),
                 actionCaller, externalActionExecutionAuthorization: authorization });
-            expect(args).not.toBeNull();
-            if (!args) throw new Error('missing_real_spawn_arguments');
+            if (!prepared.ok) throw new Error('missing_real_spawn_arguments');
+            const { args } = prepared;
             const sessionContent = contentKey ? sealSessionStoredContent({ mode: 'e2ee',
                 ctx: { encryptionKey: contentKey.encryptionKey, encryptionVariant: 'dataKey' }, payload: { v: 1 } })
                 : { t: 'plain' as const, v: { v: 1 } };

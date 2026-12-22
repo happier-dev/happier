@@ -22,8 +22,8 @@ export async function observeExternalSessionBirth(params: Readonly<{
   const actionInput = SessionSpawnNewMachineActionInputV2Schema.safeParse(params.actionInput);
   if (binding?.actionId !== 'session.spawn_new' || binding.accountEncryptionMode === undefined || !actionInput.success) return null;
   const target = actionInput.data.executionTarget ?? { serverId: binding.serverIdentityId, machineId: binding.machineId };
-  const args = buildSessionSpawnNewArgs({ ...actionInput.data, executionTarget: target }, context);
-  const tag = args?.sessionCreationTag;
+  const prepared = buildSessionSpawnNewArgs({ ...actionInput.data, executionTarget: target }, context);
+  const tag = prepared.ok ? prepared.args.sessionCreationTag : null;
   if (!tag || target.machineId !== binding.machineId) return null;
 
   const lookup = await lookupSessionsByTags({ token: credentials.token, tags: [tag], signal: context.signal });

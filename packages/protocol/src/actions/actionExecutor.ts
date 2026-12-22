@@ -8486,18 +8486,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const effectiveSpawnInput = permissionDecision?.ok === true
             ? { ...admittedSpawnInput, permissionMode: permissionDecision.normalizedMode }
             : admittedSpawnInput;
-          const spawnArgs = buildSessionSpawnNewArgs(
+          const prepared = buildSessionSpawnNewArgs(
             effectiveSpawnInput,
             ctx,
             legacyMetadataLabel,
             discussionParticipantLaunch,
           );
-          if (!spawnArgs) {
-            return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-          }
+          if (!prepared.ok) return prepared;
           const approvedProfile = ctx.approvedLaunchProfile?.profileId === admittedSpawnInput.profileId
             ? ctx.approvedLaunchProfile : undefined;
-          const args = { ...spawnArgs, admittedInput: approvedProfile
+          const args = { ...prepared.args, admittedInput: approvedProfile
             ? { ...admittedSpawnInput, profileRevision: approvedProfile.revision } : admittedSpawnInput,
             executeSessionIsolationAcquire: (childInput: import('../machines/managed/actionsV1.js').ManagedAcquireInputV1, childContext: ActionExecutorContext) =>
               executeHostChild(MANAGED_ACQUIRE_ACTION_ID_V1, childInput, childContext),

@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
@@ -120,20 +121,22 @@ function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOrigi
   return resolveAutomationRunSourceKindV1(cause);
 }
 
+const invalidSpawnParameters = { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
+
 /** Decide one creation identity for the admitted caller before either host begins Session birth. */
-export function resolveSessionSpawnCreationIdentity(
+function prepareSessionSpawnCreationIdentity(
   data: Readonly<Record<string, unknown>>,
   ctx: ActionExecutorContext,
   discussionParticipant?: z.infer<typeof SessionDiscussionParticipantV1Schema> | null,
-) {
+): Readonly<{ ok: true; creationKey: string; sessionCreationTag: string }> | ActionExecuteFailure {
   const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
-  if (!creationKey) return null;
+  if (!creationKey) return invalidSpawnParameters;
 
   if (
     !discussionParticipant && ctx.actionCaller?.kind === 'automationRun'
     && creationKey !== `automation-run:${ctx.actionCaller.runId}`
   ) {
-    return null;
+    return invalidSpawnParameters;
   }
 
   // The actual Home's Account/tag index already supplies Home scope. A local
@@ -179,8 +182,28 @@ export function resolveSessionSpawnCreationIdentity(
     ? binding.verifiedPresentSessionSpawnCreationTag : undefined;
   const sessionCreationTag = ctx.managedContinuationSessionCreationTag ?? prepareIdentity?.sessionCreationTag ?? workflowCreationTag
     ?? verifiedStartTag ?? (callerCreationNamespace ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
-  return sessionCreationTag ? { creationKey, sessionCreationTag } : null;
+  if (sessionCreationTag) return { ok: true, creationKey, sessionCreationTag };
+  if (ctx.surface !== 'mcp') return invalidSpawnParameters;
+  return {
+    ...invalidSpawnParameters,
+    error: 'Standalone MCP could not establish a Session creation identity.',
+    details: {
+      reason: 'session_creation_identity_unavailable',
+      remedy: 'Use an API token authorized to start Sessions.',
+    },
+  };
 }
+
+export function resolveSessionSpawnCreationIdentity(
+  data: Readonly<Record<string, unknown>>,
+  ctx: ActionExecutorContext,
+  discussionParticipant?: z.infer<typeof SessionDiscussionParticipantV1Schema> | null,
+) {
+  const identity = prepareSessionSpawnCreationIdentity(data, ctx, discussionParticipant);
+  return identity.ok ? { creationKey: identity.creationKey, sessionCreationTag: identity.sessionCreationTag } : null;
+}
+
+type SessionSpawnNewArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
 
 export function buildSessionSpawnNewArgs(
   data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
@@ -188,11 +211,11 @@ export function buildSessionSpawnNewArgs(
   ctx: ActionExecutorContext,
   legacyMetadataLabel?: string,
   discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1,
-): Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | null {
+): Readonly<{ ok: true; args: SessionSpawnNewArgs }> | ActionExecuteFailure {
   const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
   const discussionParticipant = participant.success ? participant.data : null;
-  const identity = resolveSessionSpawnCreationIdentity(data, ctx, discussionParticipant);
-  if (!identity) return null;
+  const identity = prepareSessionSpawnCreationIdentity(data, ctx, discussionParticipant);
+  if (!identity.ok) return identity;
   const { creationKey, sessionCreationTag } = identity;
   const selectsNewProject = selectsNewSessionProject(data);
   const birthDefault = ctx.actionCaller?.kind === 'workflowRun'
@@ -257,7 +280,7 @@ export function buildSessionSpawnNewArgs(
   if (ctx.surface === 'agent') {
     assignIfDefined(args, 'sessionAgentSpawnPolicyV1', ctx.sessionAgentSpawnPolicyV1);
   }
-  return args as Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
+  return { ok: true, args: args as SessionSpawnNewArgs };
 }
 
 export function sameSessionCreationDirectoryApproval(
