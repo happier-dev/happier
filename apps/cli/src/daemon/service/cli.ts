@@ -653,6 +653,8 @@ function doesExpectedWindowsLauncherActionMatch(params: WindowsLaunchDiagnostics
   }));
 }
 
+type ServiceStartupObservation = Omit<Parameters<typeof readBackgroundServiceStartupFailure>[0], 'platform' | 'deadlineMs'>;
+
 async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
   platform: SupportedPlatform;
   expectedServiceLabel: string;
@@ -661,7 +663,7 @@ async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
   stableMs: number;
   /** A containing operation's finite deadline, rather than a startup checkpoint. */
   deadlineMs?: number;
-  startupObservation?: Readonly<{ uid: number | null; mode: DaemonServiceMode; startedAtMs: number; priorLaunchdRuns?: number | null }>;
+  startupObservation?: ServiceStartupObservation;
   expectedInstalledServiceContents?: string | null;
   installedServicePath?: string | null;
   healthCommand?: Readonly<{ cmd: string; args: readonly string[] }> | null;
@@ -695,7 +697,7 @@ async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
         // A stopped/crashed service or a different owner is terminal evidence,
         // whereas an active service without a published owner is still starting.
         const startupFailure = params.startupObservation && readBackgroundServiceStartupFailure({
-          platform: params.platform, label: params.expectedServiceLabel, ...params.startupObservation, deadlineMs: params.deadlineMs,
+          platform: params.platform, ...params.startupObservation, deadlineMs: params.deadlineMs,
         });
         if (startupFailure) {
           terminalFailure = true;
@@ -807,7 +809,7 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
   commandPath: string;
   expectedServiceLabel: string;
   deadlineMs?: number;
-  startupObservation?: Readonly<{ uid: number | null; mode: DaemonServiceMode; startedAtMs: number; priorLaunchdRuns?: number | null }>;
+  startupObservation?: ServiceStartupObservation;
   expectedInstalledServiceContents?: string | null;
   installedServicePath?: string | null;
   healthCommand?: Readonly<{ cmd: string; args: readonly string[] }> | null;
@@ -1118,7 +1120,7 @@ export function resolveDaemonServiceInstallationSnapshotFromEnv(options: Readonl
     installed,
     autostart: installed ? readBackgroundServiceAutostartMode({
       platform: runtime.platform, uid: runtime.uid, mode: options.mode,
-      label: runtime.platform === 'linux' ? paths.unitName : runtime.platform === 'win32' ? paths.taskName : paths.label,
+      label: paths.serviceManagerName,
       installedMode: readInstalledDaemonServiceAutostartMode({ platform: runtime.platform, path: installedPath }),
     }) : null,
     installedPath: paths.installedPath,
@@ -1916,7 +1918,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           await assertExpectedDaemonServiceOwnership({
             action: 'install',
             deadlineMs: ownershipDeadlineMs,
-            startupObservation: { uid: installRuntime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
+            startupObservation: { label: paths.serviceManagerName, uid: installRuntime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
             platform: installRuntime.platform,
             commandPath,
             expectedServiceLabel: paths.label,
@@ -1928,11 +1930,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             }),
             windowsLaunchDiagnostics: installRuntime.platform === 'win32'
               ? {
-                  taskName: resolveWindowsDaemonTaskName({
-                    instanceId: installRuntime.instanceId,
-                    channel: installRuntime.channel,
-                    targetMode: installRuntime.targetMode,
-                  }),
+                  taskName: paths.taskName,
                   ...resolveWindowsDaemonServiceLogPaths({
                     happierHomeDir: installRuntime.happierHomeDir,
                     instanceId: installRuntime.instanceId,
@@ -2404,18 +2402,14 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           await assertExpectedDaemonServiceOwnership({
             action,
             deadlineMs: ownershipDeadlineMs,
-            startupObservation: { uid: runtime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
+            startupObservation: { label: paths.serviceManagerName, uid: runtime.uid, mode, startedAtMs: serviceCommandStartedAtMs, priorLaunchdRuns },
             platform: runtime.platform,
             commandPath,
             expectedServiceLabel: paths.label,
             healthCommand: ownershipHealthCommand,
             windowsLaunchDiagnostics: runtime.platform === 'win32'
               ? {
-                  taskName: resolveWindowsDaemonTaskName({
-                    instanceId: runtime.instanceId,
-                    channel: runtime.channel,
-                    targetMode: runtime.targetMode,
-                  }),
+                  taskName: paths.taskName,
                   ...resolveWindowsDaemonServiceLogPaths({
                     happierHomeDir: runtime.happierHomeDir,
                     instanceId: runtime.instanceId,

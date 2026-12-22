@@ -88,6 +88,7 @@ export function resolveDaemonServicePaths(
 ): Readonly<{
   platform: SupportedPlatform;
   label: string;
+  serviceManagerName: string;
   unitName: string;
   plistPath: string;
   unitPath: string;
@@ -163,6 +164,7 @@ export function resolveDaemonServicePaths(
   return {
     platform: runtime.platform,
     label,
+    serviceManagerName: runtime.platform === 'win32' ? taskName : runtime.platform === 'linux' ? unitName : label,
     unitName,
     plistPath,
     unitPath,
