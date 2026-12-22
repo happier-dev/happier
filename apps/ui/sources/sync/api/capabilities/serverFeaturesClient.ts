@@ -20,6 +20,7 @@ import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
     readActiveHomeTransport,
+    resolveHomeCarrierDescriptor,
     resolveServerProfileScopeIdForIdentifier,
     reconcileServerProfileHomeConnectionDescriptor,
     setServerProfileIdentityForUrl,
@@ -474,7 +475,7 @@ async function resolveExplicitServerFeatureTransport(params: Readonly<{
     // Profiles remain stable identity/routing input only. Runtime transport is
     // acquired from the existing server-scoped authority for the duration of
     // this request and is never written back to the profile.
-    if (!params.profile.serverIdentityId || !params.profile.homeConnectionDescriptor) return null;
+    if (!params.profile.serverIdentityId || !resolveHomeCarrierDescriptor(params.profile)) return null;
 
     const credentials = params.credentials ?? await import('@/auth/storage/tokenStorage')
         .then(async ({ TokenStorage }) => await TokenStorage.getCredentialsForServerUrl(
