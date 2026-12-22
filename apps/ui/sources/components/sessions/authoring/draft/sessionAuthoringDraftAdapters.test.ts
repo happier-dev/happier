@@ -26,6 +26,7 @@ import {
     buildPersistedNewSessionDraftFromAuthoringDraft,
     applyWorkflowSelectionToServerStartSpawnDraftV1,
     buildSessionSpawnNewInputV2FromAuthoringDraft,
+    buildHomeCloudSessionSpawnFromAuthoringDraft,
     buildExecutableModelParticipantSelectionFromAuthoringDraft,
     buildManagedAcquireAgentStartV1FromAuthoringDraft,
     buildNewSessionTempDataFromAuthoringDraft,
@@ -594,6 +595,33 @@ describe('sessionAuthoringDraftAdapters', () => {
             directory: spawn.directory,
             sessionPlacement: spawn.sessionPlacement,
             configuration: { providerEnvironment },
+        });
+    });
+
+    it('keeps the chosen Section when a Cloud Session starts on Home compute', () => {
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const executionTarget = { serverId: 'server-1', machineId: 'machine-1' };
+        const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
+            spawn: {
+                executionTarget, sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
+                agentTarget, directory: { kind: 'managed' }, permissionMode: 'default',
+                configuration: {
+                    mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+                    permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {},
+                    providerEnvironment: { selection: { savedEnvironmentId: 'codex-environment' } },
+                },
+            },
+            prompt: 'Check the README',
+            agentTargetCatalog: [{ agentTarget, agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' } }],
+        });
+        if (authored.kind !== 'available') throw new Error(authored.reason);
+        // The person moves the same authored choices onto Home compute: no Machine, a chosen Section.
+        const draft = { ...authored.draft, executionTarget: null, sessionPlacement: null,
+            organizationPlacement: { folderId: 'section-release', tagIds: ['tag-1'] } };
+        expect(buildHomeCloudSessionSpawnFromAuthoringDraft({ draft, permissionMode: 'default',
+            configurationUpdatedAtMs: 1, creationKey: 'home-cloud-section', initialMessage: 'Check the README' })).toMatchObject({
+            sessionPlacement: { kind: 'home' },
+            organizationPlacement: { sectionId: 'section-release', tagIds: ['tag-1'] },
         });
     });
 

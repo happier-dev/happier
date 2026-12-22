@@ -1439,8 +1439,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
         transcriptStorage, capabilitySelection, approvalProfileId, ...otherAuthoring
     } = resolveSessionAuthoringSpawnInput(params);
     const { creationKey, initialInput, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
-    if (sessionPlacement || organizationPlacement.folderId || organizationPlacement.tagIds.length
-        || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
+    if (sessionPlacement || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
         || transcriptStorage === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
         || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
         || draft.instructionsDraft || draft.runtimeDescriptorV1
@@ -1451,6 +1450,9 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     const input = SessionSpawnNewHomeActionInputV2Schema.safeParse({
         sessionPlacement: { kind: 'home' },
         directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey, initialInput,
+        ...(organizationPlacement.folderId || organizationPlacement.tagIds.length ? { organizationPlacement: {
+            sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
+        } } : {}),
     });
     return input.success ? input.data : null;
 }
