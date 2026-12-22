@@ -116,12 +116,11 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
       {review.sections}
       {/* A confidential entry is the decision itself: its credential form leads, like any decision. */}
       {review.confidential}
+      {review.requesterContext}
       {review.sessionConsent}
       {review.decision}
       {review.statusFollowsFacts ? review.requestGroup : null}
       {review.workspaceSyncReview}
-      {/* Who asked follows what they asked for: the thing being decided leads the page. */}
-      {review.requesterContext}
       {review.requesterConfirmationSection}
     </ItemList>
     {review.compactViewport && review.decisionBar && !review.capabilityDecisions ? (

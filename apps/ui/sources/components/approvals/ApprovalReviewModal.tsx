@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -51,7 +52,7 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
   const ready = review.kind === 'ready' ? review : null;
   const decision = ready ? (ready.decisionBar ?? ready.capabilityDecisions ?? null) : null;
   const readyTitle = ready?.title;
-  const readySubtitle = ready ? (ready.description ?? null) : undefined;
+  const readySubtitle = ready ? (joinHappierFacts(ready.description, ready.pendingOverrideStatus) || null) : undefined;
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
     ...(readyTitle !== undefined

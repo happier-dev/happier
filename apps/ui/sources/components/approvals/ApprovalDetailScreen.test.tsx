@@ -1907,7 +1907,42 @@ describe('ApprovalDetailScreen', () => {
     expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody(currentArtifact.id) ?? 'null').decision?.kind).not.toBe('reject');
   });
 
-  it('retains the failed check reason after Deny without offering an override on reopen', async () => {
+  it.each([
+    { name: 'the viewer asked', asker: 'person', requesterAccountId: 'account-1', usesCancel: true },
+    { name: 'an Agent asked on the viewer Account', asker: 'agent', requesterAccountId: 'account-1', usesCancel: false },
+    { name: 'another person asked', asker: 'person', requesterAccountId: 'other-account', usesCancel: false },
+  ] as const)('p284 presents exactly one outlined negative answer when $name',
+    async ({ asker, requesterAccountId, usesCancel }) => {
+      await prepareApprovalFixture();
+      const { createApprovalChecksSceneFixture } = await import('@/dev/testkit/fixtures/approvalAutomaticChecksFixtures');
+      const { approval } = createApprovalChecksSceneFixture('aoverride', {
+        serverId: approvalHomeFixture.serverIdentityId, accountId: requesterAccountId, nowMs: Date.now(), asker,
+      });
+      const request = ApprovalRequestV2Schema.parse({
+        ...approval,
+        executionOriginV1: { ...approval.executionOriginV1, serverId: account.serverId },
+      });
+      currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+      const { ApprovalReviewModal } = await import('./ApprovalReviewModal');
+      const setChrome = vi.fn();
+      const screen = await renderScreen(<ApprovalReviewModal artifactId={currentArtifact.id} serverId={account.serverId}
+        onClose={() => {}} onDismissed={() => {}} setChrome={setChrome} />);
+      await vi.waitFor(() => expect(screen.findByTestId('approvals.automatic-checks:override')).not.toBeNull());
+      await vi.waitFor(async () => {
+        const footer = await renderScreen(setChrome.mock.lastCall?.[0].footer);
+        expect(footer.findByTestId(usesCancel ? 'approvals.cancel' : 'approvals.reject')).not.toBeNull();
+      });
+      const chrome = setChrome.mock.lastCall?.[0];
+      const footer = await renderScreen(chrome.footer);
+      expect(decisionButton(footer, 'approvals.approve')?.props.title).toBe(t('workflows.triggers.checks.approveAnyway'));
+      expect(decisionButton(footer, usesCancel ? 'approvals.cancel' : 'approvals.reject')?.props).toMatchObject({
+        title: t(usesCancel ? 'approvals.cancelRequest' : 'common.decline'), display: 'secondary',
+      });
+      expect(footer.findByTestId(usesCancel ? 'approvals.reject' : 'approvals.cancel')).toBeNull();
+      expect(chrome.subtitle).toContain(t('inbox.work.rows.approvalNeeded'));
+    });
+
+  it('retains the failed check reason after Decline without offering an override on reopen', async () => {
     const artifact = await createDaemonRoutedApprovalArtifact();
     const selected = { phase: 'before', actionIds: ['session.title.set'], mode: 'wait', onFailure: 'ask',
       automationId: 'automation-freeze', triggerId: 'trigger-freeze', triggerRevision: 1,
@@ -4763,6 +4798,24 @@ describe('ApprovalDetailScreen', () => {
     expect(testIdOrder.indexOf('approvals.approve')).toBeLessThan(
       testIdOrder.indexOf('approvals.reject'),
     );
+  });
+
+  it('shows who requested the approval before its decision buttons', async () => {
+    await prepareApprovalFixture();
+    const { createApprovalChecksSceneFixture } = await import('@/dev/testkit/fixtures/approvalAutomaticChecksFixtures');
+    const { approval } = createApprovalChecksSceneFixture('aoverride', {
+      serverId: approvalHomeFixture.serverIdentityId, accountId: 'account-1', nowMs: Date.now(), asker: 'person',
+    });
+    currentArtifact = { id: 'artifact-1', header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={currentArtifact.id} serverId={account.serverId} />);
+
+    const order = collectRenderedTestIds(screen.tree.toJSON());
+    const requester = order.indexOf('approvals.requester-title');
+    const approve = order.indexOf('approvals.approve');
+    expect(requester).toBeGreaterThanOrEqual(0);
+    expect(approve).toBeGreaterThanOrEqual(0);
+    expect(requester).toBeLessThan(approve);
   });
 
   it('fetches the artifact body when the route opens without a cached artifact', async () => {

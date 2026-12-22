@@ -42,8 +42,9 @@ export const TextLinkButton = React.memo(function TextLinkButton(
     /**
      * `quiet` reads as part of the sentence; `strong` is the sentence's one recovery; `accent` is the
      * active-state link that closes a band the user's own search opened (Find's note link colour).
+     * `link` uses the destination link color.
      */
-    tone?: 'quiet' | 'strong' | 'accent';
+    tone?: 'quiet' | 'strong' | 'accent' | 'link';
     /**
      * `meta` ends a compact meta or status line (the composer's status row) at the row-meta step. `body`: a quiet link
      * on its own line among a sheet's lines, in regular body words (f-c1 "Compare plans · More platforms"). `label`: a
@@ -67,7 +68,8 @@ export const TextLinkButton = React.memo(function TextLinkButton(
 ) {
   const { theme } = useUnistyles();
   const strong = props.tone === 'strong';
-  const accent = props.tone === 'accent' ? theme.colors.text.primary : undefined;
+  const accent = props.tone === 'link' ? theme.colors.text.link
+    : props.tone === 'accent' ? theme.colors.text.primary : undefined;
   const ink = accent ?? (strong ? theme.colors.text.primary : theme.colors.text.secondary);
   const { icon, trailingIcon, ...rest } = props;
   return (

@@ -614,8 +614,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const requesterAccountId = readDirectApprovalRequesterAccountId(parsed.request, requesterSurface);
   const viewerScope = approvalAccountLifetime?.isCurrent() ? approvalAccountLifetime.scope : null;
   const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
-  const statusLabel = displayStatus === 'open' && !checks.decision && (!requesterConfirmation || requesterMayDecide)
-    ? viewerDecision.statusLabel : formatApprovalStatusLabel(displayStatus);
+  const checksDecision = checks.decision;
+  const override = checksDecision?.kind === 'override';
+  const pendingDecisionStatus = displayStatus === 'open' && (!checksDecision || override) && (!requesterConfirmation || requesterMayDecide)
+    ? viewerDecision.statusLabel : undefined;
+  const statusLabel = pendingDecisionStatus ?? formatApprovalStatusLabel(displayStatus);
   // The result's delivery is the receipt's own fact, said in the Session ask-record words; a delivered result stays quiet.
   // A person who sent it again reads that it arrived.
   const deliveryReceipt = presentApprovalResultDelivery(resultResend.delivery, { computerGone: resultResend.computerGone,
@@ -770,14 +773,12 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     : approvalWithheld ? cannotRun ?? t('approvals.approveUnavailableHint') : null;
   // Cancel request withdraws it. Decline records a rejection. Neither runs the Action.
   // While before checks hold the Action, the same bar answers them as the transcript card does: a shared check's
-  // consent (Allow · Skip, Allow only where this Account may author it), Cancel for a running check, and
-  // Approve anyway · Deny after a failed one.
-  const checksDecision = checks.decision;
+  // consent (Allow · Skip, Allow only where this Account may author it) and Cancel for a running check.
+  // After a failed check, the person is answering the original Action approval.
   const consent = checksDecision?.kind === 'consent';
   const checking = checksDecision?.kind === 'checking';
-  const override = checksDecision?.kind === 'override';
   const cancellation = viewerDecision.decision === 'cancel' ? viewerDecision : null;
-  const withdrawal = !consent && !checking && !override && !projectCommand ? cancellation : null;
+  const withdrawal = !consent && !checking && (override || !projectCommand) ? cancellation : null;
   const decisionBar = parsed.request.status === 'open' && !answeredWhileOpen && !confidentialApproval && !confidentialInputs && !commandSecretRequest
     && (!requesterConfirmation || requesterMayDecide) ? (
     <ApprovalDecisionBar testID="approvals.actions" busy={(checking ? checks.isCancellingChecks : isDeciding) && !homeUnavailable}
@@ -806,7 +807,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         disabled: isDeciding || approvalRouteUnavailable,
         accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
         onPress: () => { void checks.answerConsent('skip'); } } : { testID: 'approvals.reject',
-        label: override ? t('workflows.triggers.checks.deny')
+        label: override ? viewerDecision.label
           : projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject
             ?? (viewerDecision.decision === 'reject' ? viewerDecision.label : undefined),
         disabled: isDeciding || approvalRouteUnavailable,
@@ -835,7 +836,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     <>
         {automaticChecks && readApprovalAutomaticChecksShown(automaticChecks) ? (
           // The checks panel is its own block: no sheet around it (NF-32).
-          <ItemGroup surface="none">
+          <ItemGroup surface="none" header="none">
             <SectionContentRow testID="approvals.automatic-checks-row">
               <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={actionValue} serverId={approvalServerId ?? null}
                 canAllow={canAllow} automaticCheckSkips={automaticCheckSkips}
@@ -965,6 +966,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     automaticChecksExecutionAccountName,
     /** The status the page names (an answer recorded here counts) and, when its effect failed, why. */
     displayStatus, executionFailure,
+    pendingOverrideStatus: override ? pendingDecisionStatus : undefined,
     /** The host can offer ordinary one-press approval without answering a check. */
     approvable: Boolean(decisionBar) && !secretPrompt && !approveDisabled && checksDecision === null,
     /** Why the host leaves ordinary approval for Review, if there is a reason to show. */

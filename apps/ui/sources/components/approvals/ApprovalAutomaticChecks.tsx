@@ -106,6 +106,7 @@ export function ApprovalCheckRunLink(props: Readonly<{
   return <TextLinkButton
     label={t('workflows.triggers.checks.openRun')}
     size="meta"
+    tone="link"
     testID={props.testID}
     onPress={() => onOpenRoute(createWorkflowRunRoute(runId, serverId))}
   />;
