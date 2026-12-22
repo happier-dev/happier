@@ -34,7 +34,7 @@ import {
 } from '@/app/retention/sessionRetentionNoticeDelivery';
 
 import type { Fastify } from '../../types';
-import { createV2SessionOwnerRowSelect, mapV2SessionOwnerRow } from '@/app/session/listing/rows';
+import { createV2SessionOwnerRowSelect, mapV2SessionOwnerRow, readSessionResponsibilitySupporterDecision } from '@/app/session/listing/rows';
 
 const SUMMARY_WINDOW_DAYS = 90;
 const RULE_SCHEMA = z.object({
@@ -483,7 +483,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
             });
         }
-        const { summary, rows } = await inReadSnapshot(async (tx) => {
+        const { summary, rows, supporterEnabled } = await inReadSnapshot(async (tx) => {
             const rows = await tx.session.findMany({
                 where: pageWhere,
                 select: createV2SessionOwnerRowSelect(userId),
@@ -493,7 +493,8 @@ export function registerSessionLeavingRoutes(app: Fastify) {
             const summary = !afterId && rows.length <= limit
                 ? summarizeLeavingCohortRows(rows, rule)
                 : await readLeavingBatchSummaryInTx(tx, where, notice, userId, now);
-            return { summary, rows };
+            const supporterEnabled = await readSessionResponsibilitySupporterDecision(rows, { tx });
+            return { summary, rows, supporterEnabled };
         });
         const page = rows.slice(0, limit);
         recordDelivery();
@@ -501,7 +502,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
             rule,
             ...summary,
             sessions: page.map(row => ({
-                ...mapV2SessionOwnerRow(row),
+                ...mapV2SessionOwnerRow(row, { supporterEnabled }),
                 leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
             })),
             nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,

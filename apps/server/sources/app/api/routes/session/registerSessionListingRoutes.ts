@@ -48,6 +48,7 @@ import {
     createV2SessionDetailWithoutViewerSelect,
     omitSessionListProjectionFallbackColumns,
     mapV2SessionListRow,
+    readSessionResponsibilitySupporterDecision,
     type V2SessionListRow,
 } from "@/app/session/listing/rows";
 import { readSessionListOtherNamedCollaboratorFacts, readSessionListViewerDiscussionFacts } from "@/app/session/listing/page";
@@ -1044,6 +1045,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
 
     const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
     const includeReceivedRuleCount = input.includePrivateRuleProjection !== false && ruleReceiverCounts !== null;
+    const supporterEnabled = await readSessionResponsibilitySupporterDecision(candidates, { tx: snapshot?.tx });
 
     for (const session of candidates) {
         try {
@@ -1057,6 +1059,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 || (isSessionTranscriptShareable(session) && raw.has_other_direct_share);
             const mapped = mapV2SessionListRow({
                 row: session,
+                supporterEnabled,
                 userId,
                 ownerAccountMode: ownerModes.get(session.accountId),
                 discussionFacts,
@@ -1304,6 +1307,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const otherNamed = runtimeManagedSubtree || input.runtimeSnapshot || input.ownerMetadataOnly
                     ? undefined : await readSessionListOtherNamedCollaboratorFacts(candidates, userId, tx);
                 const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
+                const supporterEnabled = await readSessionResponsibilitySupporterDecision(candidates, { tx });
                 const mapped = candidates.flatMap(session => {
                     try {
                         const admission = admissions.get(session.id)!;
@@ -1311,7 +1315,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                         if (requiresSessionMetadataOwnerAccountMode({ session }) && !ownerModes.has(session.accountId)) {
                             ownerModes.set(session.accountId, deriveSessionMetadataOwnerAccountMode(session.account));
                         }
-                        return [mapV2SessionListRow({ row: session, userId,
+                        return [mapV2SessionListRow({ row: session, userId, supporterEnabled,
                             ownerAccountMode: ownerModes.get(session.accountId),
                             discussionFacts, latestFailureSequences, ruleReadStates,
                             hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, omitViewer,

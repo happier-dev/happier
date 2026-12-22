@@ -267,6 +267,7 @@ async function findV2SessionListRowsWithSelect(params: Readonly<{
 
 export function mapV2SessionListRows(params: Readonly<{
     rows: ReadonlyArray<V2SessionListRowCompat>;
+    supporterEnabled?: boolean;
     userId: string;
     ownerAccountMode?: SessionMetadataOwnerAccountMode;
     ownerAccountModes?: ReadonlyMap<string, SessionMetadataOwnerAccountMode>;
@@ -285,6 +286,7 @@ export function mapV2SessionListRows(params: Readonly<{
         try {
             sessions.push(mapV2SessionCompactListRow({
                 row,
+                supporterEnabled: params.supporterEnabled,
                 recipientReadiness,
                 userId: params.userId,
                 ownerAccountMode: params.ownerAccountMode,
@@ -394,6 +396,7 @@ export const V2_ACTIVE_SESSION_LIST_ROW_LIMIT = 500;
 
 export function createV2SessionListPage(params: Readonly<{
     rows: ReadonlyArray<V2SessionListRowCompat>;
+    supporterEnabled?: boolean;
     userId: string;
     ownerAccountMode?: SessionMetadataOwnerAccountMode;
     ownerAccountModes?: ReadonlyMap<string, SessionMetadataOwnerAccountMode>;
@@ -412,6 +415,7 @@ export function createV2SessionListPage(params: Readonly<{
     return {
         ...mapV2SessionListRows({
             rows: page.rows,
+            supporterEnabled: params.supporterEnabled,
             userId,
             ownerAccountMode: params.ownerAccountMode,
             ownerAccountModes: params.ownerAccountModes,

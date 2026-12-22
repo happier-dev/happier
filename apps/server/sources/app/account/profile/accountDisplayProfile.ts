@@ -49,7 +49,7 @@ export function resolveSupporterDisplay(row: Readonly<{ supporterRing?: boolean 
  * to disclose beside an already-authorized resource. Never returns identity,
  * email, role, relationship, key, or access information.
  */
-export function projectAccountDisplayProfileV1(row: AccountDisplayProfileRow, supporterEnabled = true): AccountDisplayProfileV1 {
+export function projectAccountDisplayProfileV1(row: AccountDisplayProfileRow, supporterEnabled: boolean): AccountDisplayProfileV1 {
     return AccountDisplayProfileV1Schema.parse({
         name: row.name,
         ...projectAccountNameToLegacyFieldsV1(row.name),

@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { isDeepStrictEqual } from "node:util";
 
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
@@ -134,8 +135,8 @@ const HOME_BILLING_PERSON_ROW_SELECT = { ...ACCOUNT_DISPLAY_PROFILE_SELECT, home
 
 function projectHomeBillingPersonV1(row: AccountDisplayProfileRow & Readonly<{
     homeRole: HomeRoleV1; status: HomeAccountRowV1["status"];
-}>) {
-    return { accountId: row.id, homeRole: row.homeRole, status: row.status, profile: projectAccountDisplayProfileV1(row) };
+}>, supporterEnabled: boolean) {
+    return { accountId: row.id, homeRole: row.homeRole, status: row.status, profile: projectAccountDisplayProfileV1(row, supporterEnabled) };
 }
 
 type HomeBillingPeopleFilter = Readonly<{ planId?: string; source?: string; nearLimit?: boolean }>;
@@ -170,11 +171,13 @@ export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
     const accounts = await tx.account.findMany({ where: { id: { in: page.map(row => row.accountId) } },
         select: HOME_BILLING_PERSON_ROW_SELECT });
     const byId = new Map(accounts.map(row => [row.id, row]));
+    const supporterEnabled = accounts.some((row) => row.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
     const last = page.at(-1);
     return { status: "ok", result: {
         items: page.flatMap((row) => {
             const account = byId.get(row.accountId);
-            return account ? [{ ...projectHomeBillingPersonV1(account), planId: row.effectivePlanId,
+            return account ? [{ ...projectHomeBillingPersonV1(account, supporterEnabled), planId: row.effectivePlanId,
                 source: row.effectivePlanSource, planEndsAt: row.effectivePlanEndsAt?.getTime() ?? null }] : [];
         }),
         nextCursor: effective.rows.length > limit && last
@@ -316,11 +319,13 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: HomeBillingQueueSe
         where: { id: { in: page.items.map(item => item.accountId) } }, select: HOME_BILLING_PERSON_ROW_SELECT,
     });
     const byId = new Map(accounts.map(row => [row.id, row]));
+    const supporterEnabled = accounts.some((row) => row.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
     const counts = counted?.counts ?? (input.includeCounts ? (await countHomeBillingQueueInTx(tx, input)).counts : undefined);
     return { status: "ok", result: {
         items: page.items.flatMap((item) => {
             const account = byId.get(item.accountId);
-            return account ? [{ ...projectHomeBillingPersonV1(account), ...item }] : [];
+            return account ? [{ ...projectHomeBillingPersonV1(account, supporterEnabled), ...item }] : [];
         }),
         nextCursor: page.nextAfterId ? encodeKeysetCursorV1({ queryKey, parts: [page.nextAfterId] }) : null,
         ...(counts ? { counts } : {}),
@@ -900,7 +905,7 @@ export async function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovern
     const viewer = authorization.actor;
     const policy = await readHomeGovernancePolicyInTx(tx);
     const authenticationOptions = await projectHomeAuthenticationOptionsV1(tx, input.env, input.emailDeliveryReady, policy);
-    const ownership = owners ? await readHomeOverviewOwnershipInTx(tx, owners) : undefined;
+    const ownership = owners ? await readHomeOverviewOwnershipInTx(tx, owners, isServerFeatureEnabledForRequest("supporter", input.env)) : undefined;
     return { status: "ok", result: {
         ...ownership,
         identityServices: projectHomeIdentityDeploymentServicesV1(input.env),
@@ -918,12 +923,12 @@ export async function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovern
     } };
 }
 
-async function readHomeOverviewOwnershipInTx(tx: Tx, owners: readonly AccountDisplayProfileRow[]) {
+async function readHomeOverviewOwnershipInTx(tx: Tx, owners: readonly AccountDisplayProfileRow[], supporterEnabled: boolean) {
     const counts = await tx.account.groupBy({ by: ["homeRole"], _count: { _all: true } });
     return {
         activeOwners: owners.map(owner => ({
             accountId: owner.id,
-            profile: projectAccountDisplayProfileV1(owner),
+            profile: projectAccountDisplayProfileV1(owner, supporterEnabled),
         })),
         totalAccountCount: counts.reduce((total, row) => total + row._count._all, 0),
         totalAdminCount: counts.find(row => row.homeRole === "admin")?._count._all ?? 0,
@@ -1046,12 +1051,13 @@ function projectHomeAccountRowV1(row: HomeAccountRow, input: Readonly<{
     activeOwnerCount: number;
     teamOwnershipAllowsErasure: boolean;
     authentication: AccountAdministrationAuthenticationProjection;
+    supporterEnabled: boolean;
 }>): HomeAccountRowV1 {
     return {
         accountId: row.id,
         homeRole: row.homeRole,
         status: row.status,
-        profile: projectAccountDisplayProfileV1(row),
+        profile: projectAccountDisplayProfileV1(row, input.supporterEnabled),
         createdAt: row.createdAt.getTime(),
         authentication: {
             signInEmail: input.authentication.signInEmail,
@@ -1074,6 +1080,7 @@ async function projectHomeAccountRowForViewerInTx(tx: Tx, input: Readonly<{
     authentication?: AccountAdministrationAuthenticationProjection;
     env: NodeJS.ProcessEnv;
     emailDeliveryReady: boolean;
+    supporterEnabled?: boolean;
     row: HomeAccountRow;
 }>): Promise<HomeAccountRowV1 | null> {
     const actor = input.actor ?? await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
@@ -1092,6 +1099,7 @@ async function projectHomeAccountRowForViewerInTx(tx: Tx, input: Readonly<{
         activeOwnerCount,
         teamOwnershipAllowsErasure,
         authentication,
+        supporterEnabled: input.supporterEnabled ?? isServerFeatureEnabledForRequest("supporter", input.env),
     });
 }
 
@@ -1236,6 +1244,7 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
     const teamOwnership = actorAuthority.eraseAccounts
         ? await readTeamOwnershipErasureDecisionsInTx(tx, { accountIds: page.map((row) => row.id) })
         : null;
+    const supporterEnabled = isServerFeatureEnabledForRequest("supporter", input.env);
     const authenticationByAccountId = await readHomeAccountAuthenticationByIdInTx(tx, {
         accountIds: page.map((row) => row.id),
         env: input.env,
@@ -1250,6 +1259,7 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
                     actorAccountId: input.actorAccountId,
                     actor,
                     activeOwnerCount,
+                    supporterEnabled,
                     teamOwnershipAllowsErasure: teamOwnership?.get(row.id)?.status === "ok",
                     authentication: authenticationByAccountId.get(row.id)
                         ?? { signInEmail: null, usableMethodIds: [], linkedProviderIds: [] },
@@ -1349,6 +1359,8 @@ export async function searchHomeAccountsInTx(tx: Tx, input: Readonly<{
         select: { ...ACCOUNT_DISPLAY_PROFILE_SELECT, status: true },
     });
     if (matches.length === 0) return { status: "ok", result: [] };
+    const supporterEnabled = matches.some((row) => row.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
 
     // Eligibility is what the picker's own next mutation will recheck: an
     // active Account, and for Team scope one that is not already a member.
@@ -1362,7 +1374,7 @@ export async function searchHomeAccountsInTx(tx: Tx, input: Readonly<{
         status: "ok",
         result: matches.map((match) => ({
             accountId: match.id,
-            profile: projectAccountDisplayProfileV1(match),
+            profile: projectAccountDisplayProfileV1(match, supporterEnabled),
             eligible: isActiveHomeAccountStatus(match.status) && !existingMembers.has(match.id),
         })),
     };

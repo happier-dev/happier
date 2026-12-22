@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type {
   TeamLabelEnvelopeBindingV1,
   TeamLabelEnvelopeRepairsV1,
@@ -310,13 +311,15 @@ export async function readTeamLabelEnvelopeWorkInTx(
     })),
   ]));
   const memberSetsByTeam = new Map([...memberIdsByTeam].map(([teamId, ids]) => [teamId, new Set(ids)]));
+  const supporterEnabled = [...accountsById.values()].some((account) => account.supporterRing === true)
+    && await isServerFeatureEnabledForHome("supporter", { tx });
   const projected = new Map<string, Census[number]>();
   const projectRecipient = (id: string) => {
     const existing = projected.get(id);
     if (existing) return existing;
     const account = accountsById.get(id);
     if (!account) return undefined;
-    const recipient = projectStoredResourceRecipientEnvelopeCensusV1(account, null);
+    const recipient = projectStoredResourceRecipientEnvelopeCensusV1(account, null, supporterEnabled);
     projected.set(id, recipient);
     return recipient;
   };

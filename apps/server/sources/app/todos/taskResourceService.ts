@@ -101,7 +101,7 @@ function projectTaskForCaller(context: TaskContext, actor?: TaskCallerReadiness 
         return { ok: false, error: 'task_content_unavailable' };
     }
     return { ok: true, value: { ownerAccountId: row.accountId, taskId: row.key.slice('todo.'.length),
-        ownerDisplayName: resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(row.account)),
+        ownerDisplayName: resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(row.account, false)),
         version: row.version, content, access: access.level, encryptionMode: access.encryptionMode, encryptedDataKey } };
 }
 

@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { projectSessionAccessGrantTransitionsV1, type SessionAccessGrantRowV1, type SessionAccessGrantsListResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from "@/app/account/profile/accountDisplayProfile";
@@ -50,15 +51,7 @@ export async function inspectSessionAccessGrants(params: Readonly<{
             where: { id: params.sessionId },
             select: { accountId: true, primaryTeamId: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } },
         });
-        const base = {
-            owner: { kind: "account" as const, accountId: session.accountId, ...projectAccountDisplayProfileV1(session.account) },
-            effectiveAccess: projectSessionEffectiveAccessV1(admission.access),
-            primaryTeamId: session.primaryTeamId,
-        };
-        if (!admission.access.capabilities.manageAccess) {
-            return { ok: true, value: { ...base, visibility: "self", grants: [] } };
-        }
-        const roster = await tx.session.findUniqueOrThrow({
+        const roster = admission.access.capabilities.manageAccess ? await tx.session.findUniqueOrThrow({
             where: { id: params.sessionId },
             select: {
                 grants: { select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true,
@@ -67,12 +60,21 @@ export async function inspectSessionAccessGrants(params: Readonly<{
                     teamGroup: { select: { id: true, name: true, teamId: true, team: { select: { name: true } } } } },
                     orderBy: [{ principalKind: 'asc' }, { accountId: 'asc' }, { teamId: 'asc' }, { teamGroupId: 'asc' }] },
             },
-        });
-        const grantArms = projectResourceGrantRows(roster.grants);
+        }) : null;
+        const grantArms = projectResourceGrantRows(roster?.grants ?? []);
+        const supporterEnabled = (session.account.supporterRing === true
+            || grantArms.accountGrants.some((row) => row.account.supporterRing === true))
+            && await isServerFeatureEnabledForHome("supporter", { tx });
+        const base = {
+            owner: { kind: "account" as const, accountId: session.accountId, ...projectAccountDisplayProfileV1(session.account, supporterEnabled) },
+            effectiveAccess: projectSessionEffectiveAccessV1(admission.access),
+            primaryTeamId: session.primaryTeamId,
+        };
+        if (!roster) return { ok: true, value: { ...base, visibility: "self", grants: [] } };
         const facts: Omit<SessionAccessGrantRowV1, "allowedTransitions">[] = [
             ...grantArms.accountGrants.map((row) => ({
                 grant: { subject: { kind: "account" as const, accountId: row.account.id }, accessLevel: row.accessLevel, canApprovePermissions: row.canApprovePermissions },
-                principal: { kind: "account" as const, accountId: row.account.id, ...projectAccountDisplayProfileV1(row.account) },
+                principal: { kind: "account" as const, accountId: row.account.id, ...projectAccountDisplayProfileV1(row.account, supporterEnabled) },
             })),
             ...grantArms.teamGrants.map((row) => ({
                 grant: { subject: { kind: "team" as const, teamId: row.team.id }, accessLevel: row.accessLevel, canApprovePermissions: row.canApprovePermissions, requiredByTeamPolicy: row.requiredByTeamPolicy },

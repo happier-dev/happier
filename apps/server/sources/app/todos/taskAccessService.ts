@@ -105,7 +105,7 @@ export async function listTaskGrantsInTx(tx: Tx, input: TaskActorInput): Promise
     } });
     const facts = { ...context.access, ...projectResourceGrantRows(storedGrants) };
     const grantRows: TaskAccessGrantRowV1[] = [
-        ...facts.accountGrants.map(row => { const profile = projectAccountDisplayProfileV1(row.account); return {
+        ...facts.accountGrants.map(row => { const profile = projectAccountDisplayProfileV1(row.account, false); return {
             principal: { kind: 'account' as const, accountId: row.accountId }, accessLevel: row.accessLevel,
             createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(),
             display: { name: resolveAccountDisplayLabelV1(profile), username: profile.username },
@@ -119,7 +119,7 @@ export async function listTaskGrantsInTx(tx: Tx, input: TaskActorInput): Promise
     const grants = await projectResourceGrantRecipientReadiness(context.access, facts, grantRows,
         audience => readTaskRecipientFactsInTx(tx, taskId, audience));
     return { ok: true, value: { ownerAccountId: input.ownerAccountId, taskId: input.taskId, access: context.access.level,
-        ownerDisplayName: resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(context.row.account)), grants } };
+        ownerDisplayName: resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(context.row.account, false)), grants } };
 }
 
 function projectTaskRecipientCensusFromFacts(input: Readonly<{

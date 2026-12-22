@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { Prisma } from "@prisma/client";
 import { isDeepStrictEqual } from 'node:util';
@@ -626,6 +627,8 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
             }
         }
         const resolveCustodian = await readOwedPresetCustodyInTx(tx, candidates);
+        const supporterEnabled = [...accountsById.values()].some((account) => account.supporterRing === true)
+            && await isServerFeatureEnabledForHome('supporter', { tx });
         const items: ManagedMachinePresetOwedRecipientCensusesV1['items'] = [];
         for (const candidate of candidates) {
             const { teamId, memberIds, admittedRecipients } = candidate;
@@ -636,7 +639,7 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
                 const account = accountsById.get(accountId);
                 if (!account) return [];
                 return [projectStoredResourceRecipientEnvelopeCensusV1(
-                    account, envelopes.get(accountId)?.recipientContentPublicKeyFingerprint ?? null,
+                    account, envelopes.get(accountId)?.recipientContentPublicKeyFingerprint ?? null, supporterEnabled,
                 )];
             });
             if (!recipients.some(recipient => recipient.envelopeStatus !== 'prepared'

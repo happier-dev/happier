@@ -22,6 +22,7 @@ import {
     V2_SESSION_LIST_ORDER_BY,
 } from "./page";
 import {
+    readSessionResponsibilitySupporterDecision,
     type V2SessionCompactListRow as V2SessionListRowCompat,
 } from "./rows";
 import type { SessionPersonalDiscussionFacts } from "@/app/session/personal/discussionFacts";
@@ -269,9 +270,11 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
         ? await params.readOtherNamedCollaboratorFacts(mergedRows)
         : undefined;
 
+    const supporterEnabled = await readSessionResponsibilitySupporterDecision(mergedRows, { tx: params.source?.discussionReader });
     return measurePage(() => ({
         ...mapV2SessionListRows({
             rows: mergedRows,
+            supporterEnabled,
             userId: params.userId,
             ownerAccountModes,
             discussionFacts,

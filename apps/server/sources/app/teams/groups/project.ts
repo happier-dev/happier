@@ -261,13 +261,14 @@ export type TeamGroupMembershipRow = Readonly<{
  */
 export function projectTeamGroupMemberV1(input: Readonly<{
     row: TeamGroupMembershipRow;
+    supporterEnabled: boolean;
     bindings: readonly TeamExternalBindingLabel[];
 }>): TeamGroupMemberV1 {
     const bindingById = new Map(input.bindings.map((binding) => [binding.id, binding]));
     return {
         accountId: input.row.teamMembership.accountId,
         membershipId: input.row.teamMembership.id,
-        account: projectAccountDisplayProfileV1(input.row.teamMembership.account),
+        account: projectAccountDisplayProfileV1(input.row.teamMembership.account, input.supporterEnabled),
         historyAccess: sessionHistoryAccessOf(input.row.sessionAccessStartsAt),
         contributions: {
             native: input.row.nativeContribution,

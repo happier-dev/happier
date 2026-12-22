@@ -81,6 +81,7 @@ describe("Saved Secret recipient envelope census", () => {
         expect(projectSavedSecretRecipientEnvelopeCensusRecipientsV1({
             accounts: [owner, member],
             envelopes: [ownerEnvelope, memberEnvelope],
+            supporterEnabled: false,
         }).map(({ account, readiness, envelopeStatus }) => ({
             accountId: account.accountId,
             readiness: readiness.status,

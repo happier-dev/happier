@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { decodeSessionMessageContentFromStorage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
@@ -406,6 +407,7 @@ export async function readSessionMessagePage(input: Readonly<{
                         }
                     }
                     pageAccountActors = await projectSessionMessageAccountActors({
+                        readSupporterEnabled: () => isServerFeatureEnabledForHome("supporter"),
                         account: {
                             findMany: async (args) => {
                                 if (!profilesById) return [];

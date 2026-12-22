@@ -108,7 +108,7 @@ describe("Account avatar upload and removal (SQLite integration)", () => {
                 where: { id: account.id },
                 select: ACCOUNT_DISPLAY_PROFILE_SELECT,
             });
-            expect(projectAccountDisplayProfileV1(displayRow).avatarUrl).toBe(first.avatar?.url);
+            expect(projectAccountDisplayProfileV1(displayRow, false).avatarUrl).toBe(first.avatar?.url);
 
             // Public profile projects controlled avatar URL when public HTTPS base is configured
             const publicEnv = {

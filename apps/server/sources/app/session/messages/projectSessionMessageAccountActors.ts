@@ -1,10 +1,11 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT,
     projectAccountDisplayProfileV1,
     type AccountDisplayProfileRow,
 } from "@/app/account/profile/accountDisplayProfile";
 import { warn } from "@/utils/logging/log";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionMessageAccountActorV1Schema, type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
@@ -69,6 +70,10 @@ type AccountDisplayProfileReader = Readonly<{
     };
 }>;
 
+type AccountActorProfileSource = AccountDisplayProfileReader & (Tx | Readonly<{
+    readSupporterEnabled: () => Promise<boolean>;
+}>);
+
 /**
  * Projects sanitized Account actors for already-authorized domain rows whose
  * canonical writer directly stamped an authenticated Account id.
@@ -80,7 +85,7 @@ type AccountDisplayProfileReader = Readonly<{
  * policy without pretending the two authorship proofs are interchangeable.
  */
 export async function projectAuthenticatedAccountActorsById(
-    reader: AccountDisplayProfileReader,
+    reader: AccountActorProfileSource,
     accountIds: readonly (string | null)[],
     accessibility: readonly (SessionMessageAccountActorV1['accessibility'])[] = [],
 ): Promise<(SessionMessageAccountActorV1 | null)[]> {
@@ -120,17 +125,22 @@ export async function projectAuthenticatedAccountActorsById(
     }
     if (uniqueAccountIds.length === 0) return new Array<SessionMessageAccountActorV1 | null>(length).fill(null);
 
-    const accounts: Awaited<ReturnType<AccountDisplayProfileReader['account']['findMany']>>[number][] = [];
+    const profileReader: AccountDisplayProfileReader = reader;
+    const accounts: AccountDisplayProfileRow[] = [];
     for (const ids of portableQueryChunks({ values: uniqueAccountIds, ...profileQueryBindings })) {
-        accounts.push(...await reader.account.findMany({
+        accounts.push(...await profileReader.account.findMany({
             where: { id: { in: [...ids] } },
             select: ACCOUNT_DISPLAY_PROFILE_SELECT,
         }));
     }
+    const supporterEnabled = accounts.some((account) => account.supporterRing === true)
+        && ("homeSettings" in reader
+            ? await isServerFeatureEnabledForHome("supporter", { tx: reader })
+            : await reader.readSupporterEnabled());
     const profilesByAccountId = new Map<string, ReturnType<typeof projectAccountDisplayProfileV1>>();
     for (let i = 0; i < accounts.length; i += 1) {
         const account = accounts[i]!;
-        profilesByAccountId.set(account.id, projectAccountDisplayProfileV1(account));
+        profilesByAccountId.set(account.id, projectAccountDisplayProfileV1(account, supporterEnabled));
     }
     // Transcript pages frequently repeat the same author across dozens of rows;
     // validate and construct one actor projection per unique accountId when accessibility is absent.
@@ -185,7 +195,7 @@ function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceR
  * Team, or Group access.
  */
 export async function projectSessionMessageAccountActors(
-    reader: AccountDisplayProfileReader,
+    reader: AccountActorProfileSource,
     rows: readonly SessionMessageAccountActorSourceRow[],
 ): Promise<(SessionMessageAccountActorV1 | null)[]> {
     const length = rows.length;
@@ -214,12 +224,12 @@ export async function resolveSessionMessageAccountActor(
     if (accountId === null) return null;
     const profile = row.authorAccountProfile;
     if (profile !== undefined) {
-        return projectAccountActor(accountId, profile?.id === accountId ? projectAccountDisplayProfileV1(profile) : null);
+        const supporterEnabled = profile?.id === accountId && profile.supporterRing === true
+            && await isServerFeatureEnabledForHome("supporter");
+        return projectAccountActor(accountId, profile?.id === accountId ? projectAccountDisplayProfileV1(profile, supporterEnabled) : null);
     }
     // Older rows can still need a profile lookup. The read-only snapshot keeps
     // a later SQLite writer from holding that lookup ahead of delivery.
-    const [actor] = await projectAuthenticatedAccountActorsById({
-        account: { findMany: (args) => inTx((tx) => tx.account.findMany(args), { readOnly: true }) },
-    }, [accountId]);
+    const [actor] = await inTx((tx) => projectAuthenticatedAccountActorsById(tx, [accountId]), { readOnly: true });
     return actor ?? null;
 }

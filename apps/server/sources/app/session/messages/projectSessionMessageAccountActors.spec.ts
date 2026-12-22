@@ -31,7 +31,7 @@ function createAccountReader(accounts: readonly {
 }[]) {
     const findMany = vi.fn(async (args: { where: { id: { in: string[] } } }) =>
         accounts.filter((account) => args.where.id.in.includes(account.id)));
-    return { reader: { account: { findMany } } as never, findMany };
+    return { reader: { account: { findMany }, readSupporterEnabled: async () => false }, findMany };
 }
 
 const ALICE = {

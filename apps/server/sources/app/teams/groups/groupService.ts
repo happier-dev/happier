@@ -26,6 +26,7 @@ import {
 } from "@happier-dev/protocol/teams";
 import { resolveGrantableTeamGroupsForActorInTx } from "./grantableGroups";
 
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
@@ -992,11 +993,13 @@ export async function listTeamGroupMembersForActorInTx(
     const page = rows.slice(0, limit);
     const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: row.id });
     const last = rows.length > limit ? page[page.length - 1] : undefined;
+    const supporterEnabled = page.some((member) => member.teamMembership.account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
 
     return {
         ok: true,
         value: {
-            items: page.map((member) => projectTeamGroupMemberV1({ row: member, bindings })),
+            items: page.map((member) => projectTeamGroupMemberV1({ row: member, bindings, supporterEnabled })),
             nextCursor: last
                 ? encodeTeamGroupMembersCursorV1({
                     queryKey,
@@ -1038,7 +1041,9 @@ async function projectGroupMemberInTx(
     });
     if (!row) return null;
     const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: input.teamGroupId });
-    return projectTeamGroupMemberV1({ row, bindings });
+    const supporterEnabled = row.teamMembership.account.supporterRing === true
+        && await isServerFeatureEnabledForHome("supporter", { tx });
+    return projectTeamGroupMemberV1({ row, bindings, supporterEnabled });
 }
 
 /**

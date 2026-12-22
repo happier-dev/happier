@@ -9,6 +9,7 @@ import { type Fastify } from "../../types";
 import {
     createV2SessionOwnerRowSelect,
     mapV2SessionOwnerRow,
+    readSessionResponsibilitySupporterDecision,
 } from "@/app/session/listing/rows";
 import { readSessionListViewerDiscussionFacts } from "@/app/session/listing/page";
 import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
@@ -98,15 +99,16 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                 const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, { accountId: userId,
                     authentication: readSessionAccessAuthenticationFromRequest(request), rows: sessions });
                 const matchedTags = matchExternalIdentity ? new Set(uniqueTags) : null;
+                const supporterEnabled = await readSessionResponsibilitySupporterDecision(sessions, { tx, request });
                 return reply.serializer(JSON.stringify).send(parseProjectedSessionLookupResponse({
                     sessions: sessions.map((session) =>
-                        mapV2SessionOwnerRow(
-                            session,
+                        mapV2SessionOwnerRow(session, {
                             ownerAccountMode,
                             discussionFacts,
-                            failureSequences,
+                            latestFailureSequences: failureSequences,
                             ruleReadStates,
-                        )),
+                            supporterEnabled,
+                        })),
                     ...(matchedTags
                         ? {
                             externalIdentities: sessions.map((session) => ({

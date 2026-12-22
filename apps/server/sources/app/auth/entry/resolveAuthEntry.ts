@@ -1,4 +1,5 @@
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1, AuthEntryProjectionV1Schema, type AuthEntryProjectionV1, type AuthEntryProviderPresentationV1, type AuthEntryProviderUnavailableReasonV1, type AuthEntryRequestV1, type TeamEntryUnavailableReasonV1 } from '@happier-dev/protocol/auth/entry';
 import { type TeamInvitationPreviewV1 } from '@happier-dev/protocol/teams/invitation';
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
@@ -137,13 +138,14 @@ async function resolveTeamMembershipAdmissionInTx(
 async function resolveAuthenticatedAccountPresentationInTx(
     tx: Parameters<typeof resolveTeamActorContextInTx>[0],
     principal: AuthEntryPrincipal | null,
+    env: NodeJS.ProcessEnv,
 ) {
     if (principal === null) return null;
     const account = await tx.account.findUnique({
         where: { id: principal.accountId },
         select: ACCOUNT_DISPLAY_PROFILE_SELECT,
     });
-    return account ? projectAccountDisplayProfileV1(account) : null;
+    return account ? projectAccountDisplayProfileV1(account, isServerFeatureEnabledForRequest("supporter", env)) : null;
 }
 
 const AUTH_ENTRY_UTF8_ENCODER = new TextEncoder();
@@ -570,7 +572,7 @@ async function resolveTeamAuthEntry(
             );
         }
 
-        const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal);
+        const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal, env);
 
         // A caller who is already an effective member may continue when the current
         // credential proves the Team's accepted authentication context. Inherited
@@ -672,7 +674,7 @@ async function resolveInvitationAuthEntryInTx(
         env, teamId: invitation.team.teamId, policy: invitation.authenticationPolicy,
         admission, emailDeliveryReady, homeAvailability, homeGovernancePolicy,
     });
-    const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal);
+    const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal, env);
 
     if (await resolveEffectiveTeamMemberInTx(tx, {
         teamId: invitation.team.teamId,

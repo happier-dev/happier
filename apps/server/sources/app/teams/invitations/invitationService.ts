@@ -33,7 +33,7 @@ import {
 import { digestTeamInvitationToken, mintTeamInvitationToken, tryDigestTeamInvitationToken } from "./token";
 import { isTeamMembershipAdmissionEnabled } from "../memberships/membershipService";
 import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "../memberships/teamGrowth";
-import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import type { TeamSeatsRequiredDetailsV1 } from "@happier-dev/protocol/teams/errors";
 
 /**
@@ -365,10 +365,12 @@ export async function listTeamInvitationsForActorInTx(
     });
 
     const page = records.slice(0, input.limit);
+    const supporterEnabled = page.some(record => record.acceptedByAccount?.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
     return {
         ok: true,
         value: {
-            items: page.map((record) => projectTeamInvitationRowV1(record, now, record.acceptedByAccount)),
+            items: page.map((record) => projectTeamInvitationRowV1(record, now, record.acceptedByAccount, supporterEnabled)),
             nextCursor: records.length > input.limit && page[page.length - 1]
                 ? encodeTeamInvitationsCursorV1({
                     queryKey,
@@ -414,7 +416,8 @@ export async function revokeTeamInvitationForActorInTx(
     });
     if (!record || record.teamId !== input.teamId) return denied("invitation_not_found");
     if (revoked === "revoked") await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: 'unchanged' });
-    return { ok: true, value: projectTeamInvitationRowV1(record, now, record.acceptedByAccount) };
+    const supporterEnabled = record.acceptedByAccount?.supporterRing === true && await isServerFeatureEnabledForHome("supporter", { tx });
+    return { ok: true, value: projectTeamInvitationRowV1(record, now, record.acceptedByAccount, supporterEnabled) };
 }
 
 export type ReissueTeamInvitationResultValue = Readonly<{

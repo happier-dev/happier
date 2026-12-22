@@ -49,7 +49,7 @@ import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from
 import { isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
-import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { withdrawIneligibleDirectoryGroupContributionsInTx } from "./externalFacts";
 import {
@@ -347,7 +347,7 @@ async function projectMemberInTx(
         actor,
         teamArchivedAt: input.context.team.archivedAt,
         activeOwnerCount: input.context.activeOwnerCount,
-        supporterEnabled: input.supporterEnabled,
+        supporterEnabled: input.supporterEnabled ?? (row.account.supporterRing === true && await isServerFeatureEnabledForHome("supporter", { tx })),
         managementTransferTargets: needsTransferTarget
             ? await readManagementTransferTargetsInTx(tx, {
                 teamId: input.context.team.id,
@@ -501,6 +501,8 @@ export async function listTeamMembersForActorInTx(
         : EMPTY_TRANSFER_TARGETS;
     const last = rows.length > limit ? page[page.length - 1] : undefined;
 
+    const supporterEnabled = input.supporterEnabled ?? (page.some((row) => row.account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx }));
     return {
         ok: true,
         value: {
@@ -510,7 +512,7 @@ export async function listTeamMembersForActorInTx(
                 teamArchivedAt: context.team.archivedAt,
                 activeOwnerCount: context.activeOwnerCount,
                 managementTransferTargets,
-                supporterEnabled: input.supporterEnabled,
+                supporterEnabled,
             })),
             nextCursor: last
                 ? encodeTeamMembersCursorV1({

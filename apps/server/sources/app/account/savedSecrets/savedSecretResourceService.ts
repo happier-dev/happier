@@ -851,6 +851,15 @@ function projectCorruptRow(
         };
 }
 
+async function readSavedSecretProfileSupporterDecisionInTx(
+    tx: Tx,
+    rows: readonly StoredResourceRow[],
+): Promise<boolean> {
+    return rows.some((row) => row.owner.supporterRing === true
+        || row.accountGrants.some((grant) => grant.account.supporterRing === true))
+        && await isServerFeatureEnabledForHome("supporter", { tx });
+}
+
 /**
  * `qualifiedTeamIds` is the set the retention pass established for this caller
  * in this transaction. Recipient provenance names only the arms that actually
@@ -863,6 +872,7 @@ function projectRow(
     accountId: string,
     encryptedMaterialStatus: EncryptedSavedSecretMaterialStatus,
     qualifiedTeamIds: ReadonlySet<string>,
+    supporterEnabled: boolean,
     includeHostedWorkerConsents = false,
 ): SavedSecretCatalogResultV1 | null {
     const isOwner = row.ownerAccountId === accountId;
@@ -902,7 +912,7 @@ function projectRow(
         owner: {
             kind: "account",
             accountId: row.owner.id,
-            ...projectAccountDisplayProfileV1(row.owner),
+            ...projectAccountDisplayProfileV1(row.owner, supporterEnabled),
         },
         accessSources: isOwner ? [] : [
             ...(hasDirect ? [{ kind: "account" as const }] : []),
@@ -923,7 +933,7 @@ function projectRow(
             accounts: row.accountGrants.map((grant) => ({
                 kind: "account" as const,
                 accountId: grant.account.id,
-                ...projectAccountDisplayProfileV1(grant.account),
+                ...projectAccountDisplayProfileV1(grant.account, supporterEnabled),
             })),
             teams: row.teamGrants.map((grant) => ({ kind: "team" as const, teamId: grant.team.id, name: grant.team.name })),
             groups: row.groupGrants.map((grant) => ({
@@ -1052,9 +1062,10 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
         select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
     }) : null;
     const projectEnvelope = await captureSavedSecretRecipientCurrentnessInTx(tx, input.actorAccountId, account, rows);
+    const supporterEnabled = await readSavedSecretProfileSupporterDecisionInTx(tx, rows);
     const resources = rows.flatMap(row => {
         const entry = projectRow(row, input.actorAccountId,
-            projectEnvelope(row.keyEnvelopes?.[0] ?? null).status, qualifiedTeamIds, input.includeHostedWorkerConsents);
+            projectEnvelope(row.keyEnvelopes?.[0] ?? null).status, qualifiedTeamIds, supporterEnabled, input.includeHostedWorkerConsents);
         if (!entry) return [];
         const sharedWithTeamScope = catalogScope?.shareScopes.get(row.id);
         const ownsGrant = input.actorAccountId === row.ownerAccountId;
@@ -1227,12 +1238,14 @@ export async function readSavedSecretResourcesForAccountInTx(
     })]);
     const authorized = await retainQualifiedSavedSecretRowsInTx(tx, { rows, accountId, authentication });
     const projectEnvelope = await captureSavedSecretRecipientCurrentnessInTx(tx, accountId, account, authorized.rows);
+    const supporterEnabled = await readSavedSecretProfileSupporterDecisionInTx(tx, authorized.rows);
     return authorized.rows.flatMap((row) => {
         const projected = projectRow(
             row,
             accountId,
             projectEnvelope(row.keyEnvelopes[0] ?? null).status,
             authorized.qualifiedTeamIds,
+            supporterEnabled,
         );
         return projected ? [projected] : [];
     });
@@ -1318,6 +1331,8 @@ export async function listOwedSavedSecretResourceEnvelopesInTx(
     // A fingerprint match can only eliminate work. Never disclose a candidate
     // binding without the canonical cross-person verification below.
     const owed = await readOwedSavedSecretRecipientsInTx(tx, input.accountId, fingerprints);
+    const supporterEnabled = owed.some((row) => candidatesById.get(row.recipient_id)?.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
     const projectedById = new Map<string, ReturnType<typeof projectResourceRecipientReadinessV1>>();
     const byResource = new Map<string, { resourceId: string; revision: number; recipients: SavedSecretResourceEnvelopeCensusRecipientV1[] }>();
     for (const row of owed) {
@@ -1325,7 +1340,7 @@ export async function listOwedSavedSecretResourceEnvelopesInTx(
         if (!projected) {
             const account = candidatesById.get(row.recipient_id);
             if (!account) continue;
-            projected = projectResourceRecipientReadinessV1(account);
+            projected = projectResourceRecipientReadinessV1(account, supporterEnabled);
             projectedById.set(row.recipient_id, projected);
         }
         if (projected.readiness.status !== "available" && !projected.signedXWingRecipient) continue;
@@ -1366,10 +1381,12 @@ export async function listSavedSecretResourceEnvelopeCensusInTx(
     });
     const admitted = await attachResourceRecipientPqBindingsInTx(tx, accounts);
     const accountsById = new Map(admitted.map(account => [account.id, account]));
+    const supporterEnabled = accounts.some((account) => account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx });
     const recipients = pageIds.flatMap(id => {
         const account = accountsById.get(id);
         return account ? [projectStoredResourceRecipientEnvelopeCensusV1(
-            account, account.savedSecretResourceKeyEnvelopes[0]?.recipientContentPublicKeyFingerprint ?? null,
+            account, account.savedSecretResourceKeyEnvelopes[0]?.recipientContentPublicKeyFingerprint ?? null, supporterEnabled,
         )] : [];
     });
     return {
@@ -1832,6 +1849,7 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     const deploymentReferences = includeReferenceCensus
         ? await readDeploymentSavedSecretReferenceStatesInTx(tx, authorized.rows.map(row => row.id)) : null;
     const projectEnvelope = await captureSavedSecretRecipientCurrentnessInTx(tx, accountId, account, authorized.rows);
+    const supporterEnabled = await readSavedSecretProfileSupporterDecisionInTx(tx, authorized.rows);
     const projectedRows: SavedSecretResourceMaterialProjection[] = [];
     for (const row of authorized.rows) {
         const envelope = row.keyEnvelopes?.[0] ?? null;
@@ -1841,6 +1859,7 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
             accountId,
             status,
             authorized.qualifiedTeamIds,
+            supporterEnabled,
         );
         if (!entry) continue;
         const facts = { ownerAccountId: row.ownerAccountId, revision: row.revision };

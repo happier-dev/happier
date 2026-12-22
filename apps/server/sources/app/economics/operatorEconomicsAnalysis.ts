@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import {
     type HomeEconomicsAnalysisInputV1,
     type HomeEconomicsAnalysisV1,
@@ -247,13 +248,14 @@ export async function readOperatorEconomicsAnalysisInTx(
             accounts.sort((a, b) => b.lossCents - a.lossCents || a.accountId.localeCompare(b.accountId));
             const orderedIds = accounts.map(account => account.accountId);
             const profiles = new Map<string, NonNullable<RankedAccount['profile']>>();
+            const supporterEnabled = isServerFeatureEnabledForRequest('supporter', env);
             for (const ids of portableQueryChunks({ values: orderedIds, bindingsPerValue: 1, fixedBindings: 0 })) {
                 // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One set read per provider bind-limit chunk.
                 const rows = await tx.account.findMany({
                     where: { id: { in: [...ids] } },
                     select: ACCOUNT_DISPLAY_PROFILE_SELECT,
                 });
-                for (const row of rows) profiles.set(row.id, projectAccountDisplayProfileV1(row));
+                for (const row of rows) profiles.set(row.id, projectAccountDisplayProfileV1(row, supporterEnabled));
             }
             return {
                 view,

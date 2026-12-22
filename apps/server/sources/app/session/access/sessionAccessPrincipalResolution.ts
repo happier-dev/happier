@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { ResolveSessionAccessPrincipalsResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { projectAccountDisplayProfileV1, ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
 import { readShareEligibleAccountIdsInTx } from "@/app/teams/shareEligibility";
@@ -109,11 +110,13 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
         }
     }
     const groupLabelsById = new Map(grantableGroupLabels.map((group) => [group.id, group.name]));
+    const supporterEnabled = accounts.some((account) => account.supporterRing === true)
+        && await isServerFeatureEnabledForHome("supporter", { tx: input.tx });
     const result: ResolveSessionAccessPrincipalsResponseV1["principals"] = [];
     for (const subject of subjects) {
         if (subject.kind === "account") {
             const account = accountsById.get(subject.accountId);
-            if (account) result.push({ kind: "account", accountId: account.id, ...projectAccountDisplayProfileV1(account) });
+            if (account) result.push({ kind: "account", accountId: account.id, ...projectAccountDisplayProfileV1(account, supporterEnabled) });
             continue;
         }
         const context = contexts.get(subject.teamId);

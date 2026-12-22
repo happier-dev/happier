@@ -1,3 +1,4 @@
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, PendingDeliveryFailureCauseV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -389,6 +390,7 @@ ORDER BY op."__ord" ASC NULLS LAST`;
     const actors = pendingRows.length === 0
         ? []
         : await projectSessionMessageAccountActors({
+            readSupporterEnabled: () => isServerFeatureEnabledForHome("supporter"),
             account: {
                 findMany: async (args) => args.where.id.in.flatMap(id => {
                     const profile = profilesById.get(id);

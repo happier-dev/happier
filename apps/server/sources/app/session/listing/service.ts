@@ -67,7 +67,7 @@ import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessio
 import { readAccountFollowRuleProjectionRowsInTx, resolveAccountFollowCandidateWhereInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { mapV2SessionCompactListRow } from './rows';
+import { mapV2SessionCompactListRow, readSessionResponsibilitySupporterDecision } from './rows';
 
 /** PostgreSQL JIT-compiles the page's access predicate per statement, costing about 10× the scan itself. */
 function captureSessionListingSnapshot<T>(read: (tx: Tx) => Promise<T>): Promise<T> {
@@ -287,7 +287,7 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
         return ids;
     };
     const viewAccess = (sessionId: string) => projectSessionRuntimeManagedSubtreeAccess({ accountId: params.userId, sessionId });
-    const { page, ownerAccountModes } = await captureSessionListingSnapshot(async tx => {
+    const { page, ownerAccountModes, supporterEnabled } = await captureSessionListingSnapshot(async tx => {
         const ids = await readIds(tx);
         const source: SessionListReadSource = { kind: 'effective', reader: tx,
             accessMode: 'effective_access_v1', baseWhere: conjoinSessionListWhereInputs(
@@ -300,14 +300,15 @@ async function listSessionRuntimeManagedSubtree(params: Readonly<{
             orderBy: V2_SESSION_LIST_ORDER_BY, take: (query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT) + 1 });
         const page = createV2SessionListRowPage({ rows, limit: query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT });
         const ownerAccountModes = await readSessionListOwnerAccountModes(page.rows, tx);
-        return { page, ownerAccountModes };
+        const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx, env: params.retentionEnv });
+        return { page, ownerAccountModes, supporterEnabled };
     });
     return params.timing.measure("page", () => {
         const sessions = [];
         let metadataUpgradeRequiredCount = 0;
         for (const row of page.rows) {
             try {
-                const { share: _share, ...session } = mapV2SessionCompactListRow({ row, userId: params.userId, ownerAccountModes,
+                const { share: _share, ...session } = mapV2SessionCompactListRow({ row, userId: params.userId, ownerAccountModes, supporterEnabled,
                     omitViewer: true, effectiveAccess: viewAccess(row.id) });
                 sessions.push(session);
             } catch (error) {
@@ -366,8 +367,9 @@ async function listSessionRowsForAccount(params: Readonly<{
         const latestFailureSequences = await loadSessionLatestFailureSequencesInTx(params.readSource?.discussionReader ?? db, rows, params.observedAttentionFailureSequences);
         const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
             { accountId: userId, authentication: params.authentication, rows, ruleRows: params.readSource?.ruleRows });
+        const supporterEnabled = await readSessionResponsibilitySupporterDecision(rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
         return timing.measure("page", () => ({ ...mapV2SessionListRows({
-            rows, userId, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
             now: params.now,
@@ -410,9 +412,10 @@ async function listSessionRowsForAccount(params: Readonly<{
         const latestFailureSequences = await loadSessionLatestFailureSequencesInTx(params.readSource?.discussionReader ?? db, page.rows, params.observedAttentionFailureSequences);
         const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
             { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
+        const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
         return {
             ...mapV2SessionListRows({
-                rows: page.rows, userId, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+                rows: page.rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
                 qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
                 accessMode: params.readSource?.accessMode,
                 now: params.now,
@@ -496,9 +499,10 @@ async function listSessionRowsForAccount(params: Readonly<{
     const latestFailureSequences = await loadSessionLatestFailureSequencesInTx(params.readSource?.discussionReader ?? db, page.rows, params.observedAttentionFailureSequences);
     const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
         { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
+    const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
     return timing.measure("page", () => ({
         ...mapV2SessionListRows({
-            rows: page.rows, userId, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+            rows: page.rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
             now: params.now,
