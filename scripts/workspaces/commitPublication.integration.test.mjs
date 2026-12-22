@@ -1178,7 +1178,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         ? 'import "../../../../apps/cli/src/cli/commandDescriptors.ts"; export const label = "initial";'
         : 'export const label = "initial";',
       [unrelatedCli]: 'export const unrelated = 0;',
-      ...(scenario === 'unselected reader of CLI source' && {
+      ...((scenario === 'unselected reader of CLI source' || scenario === 'rerender bundle') && {
         'packages/plugins/other/package.json': '{"name":"@happier-dev/plugins-other"}',
         'packages/plugins/other/src/manifest.ts': 'export * from "../../../../' + unrelatedCli + '";',
       }),
@@ -1298,6 +1298,9 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       : source('after');
     if (scenario === 'new workspace importer after deletion') git('update-index', '--force-remove', 'packages/protocol/src/unused.ts');
     let candidate = commit(input, contribution);
+    // A single plugin and its own manifest use scoped admission. Move a
+    // second plugin in the packet to exercise the full replay reservation.
+    if (scenario === 'rerender bundle') commit('packages/plugins/other/src/manifest.ts', source('second'));
     if (suppliedManifest || scenario === 'rerender bundle') candidate = commit(asset, encoded('after'));
     if (scenario === 'same viewer input') candidate = commit(viewerOutputs[0], entrySource('after'));
     if (expandedViewer) candidate = commit(schema, 'new schema');
