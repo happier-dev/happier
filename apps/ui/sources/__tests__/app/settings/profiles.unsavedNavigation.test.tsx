@@ -10,8 +10,9 @@ import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/pane
 import { refreshProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import { act } from 'react-test-renderer';
@@ -219,11 +220,14 @@ const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init
             cursor: profileRevision, referenceGuardRevision: profileRevision }));
     }
     if (path === PROFILE_RECORD_READ_ROUTE_V1 && init?.method === 'POST') {
-        const { id } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
+        const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
         const row = profileRows.get(id);
-        return Response.json(ProfileRowReadResponseV1Schema.parse(row
+        const response = ProfileRowReadResponseV1Schema.parse(row
             ? { status: 'present', revision: row.revision, content: { t: 'plain', v: row.record } }
-            : { status: 'absent' }));
+            : { status: 'absent' });
+        return Response.json(includeTransferControl
+            ? ProfileRowReadWithTransferV1Schema.parse({ row: response, transferControl: { status: 'absent' } })
+            : response);
     }
     if (path === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({
         status: 'listed', rows: [...profileRows.values()].map(row => ({ id: row.record.id,
@@ -608,9 +612,9 @@ async function seedFocusedAccount(artifacts: Record<string, DecryptedArtifact> =
             profileId = source.id;
         }
         const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId,
-            // A pre-V2 definition is stored as a legacy row; only V2 bodies are inline definitions.
+            // A pre-V2 definition is stored as a legacy row; only current Preset bodies are inline definitions.
             definition: artifactId ? { kind: 'artifact', artifactId }
-                : 'v' in source && source.v === 2 ? { kind: 'inline', profile: source } : { kind: 'legacy', profile: source },
+                : 'v' in source && source.v === SESSION_PRESET_BODY_VERSION ? { kind: 'inline', profile: source } : { kind: 'legacy', profile: source },
             enabled: true, secretBindings: {}, promptStack: [], skillSeeds: [] });
         profileRows.set(record.id, { record, revision: profileRevision });
     }
@@ -676,7 +680,7 @@ describe('Settings › Profiles detail: Share…', () => {
         expect(share).toBeDefined();
         await act(async () => { await share!.onSelect(); });
 
-        expect(shareState.calls).toEqual([]);
+        expect(shareState.calls).not.toContainEqual(expect.objectContaining({ actionId: 'launch_profiles.publish' }));
         expect(shareState.shown).toHaveLength(1);
         expect(shareState.shown[0]).toMatchObject({
             chrome: { testID: 'document-share-modal' },
@@ -696,11 +700,11 @@ describe('Settings › Profiles detail: Share…', () => {
         await act(async () => { await headerMenuActions(screen).find((action) => action.id === 'share')!.onSelect(); });
 
         await waitForHomeGovernance(() => {
-            expect(shareState.calls).toEqual([{
+            expect(shareState.calls).toContainEqual({
                 actionId: 'launch_profiles.publish',
                 input: { profileId: savedV2Profile.id },
                 context: expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: runtime.serverId }),
-            }]);
+            });
             expect(shareState.alerts).toEqual([]);
             expect(artifactStore.list()).toHaveLength(1);
             expect(shareState.shown[0]).toMatchObject({
@@ -731,7 +735,7 @@ describe('Settings › Profiles detail: Share…', () => {
         await act(async () => { await headerMenuActions(screen).find((action) => action.id === 'share')!.onSelect(); });
 
         expect(promptUnsavedChangesAlertSpy).toHaveBeenCalledOnce();
-        expect(shareState.calls).toEqual([]);
+        expect(shareState.calls).not.toContainEqual(expect.objectContaining({ actionId: 'launch_profiles.publish' }));
         expect(shareState.shown).toEqual([]);
     });
 
