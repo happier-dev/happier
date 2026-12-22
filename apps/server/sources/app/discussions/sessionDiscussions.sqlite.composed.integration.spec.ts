@@ -37,7 +37,7 @@ import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { SessionPendingAdmissionSettlementResponseV1Schema, SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, SessionInputAdmissionReceiptV1Schema,
     settleSessionInputRequestV1, withSessionInputAuthorityV1, withSessionInputRequestV1,
@@ -63,6 +63,7 @@ import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/regist
 import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ApiSessionClient } from '../../../../cli/src/api/session/sessionClient';
@@ -256,7 +257,10 @@ describe('First-class Discussions service (SQLite)', () => {
     }>) {
         const machine = runner ? await db.machine.findUniqueOrThrow({ where: { id: runner.machineId } }) : await plainMachine(accountId);
         if (!runner) await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId, data: 'encrypted' } });
-        const socket = createAuthenticatedFakeSocket(runner ? { data: { ephemeralRunnerAdmission: { kind: 'session-runtime', principal: runner.principal } } } : {});
+        const socket = createAuthenticatedFakeSocket({
+            nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+            ...(runner ? { data: { ephemeralRunnerAdmission: { kind: 'session-runtime', principal: runner.principal } } } : {}),
+        });
         const presence = createSessionPublisherPresence();
         // Only Socket.IO is replaced. Current publisher admission and all writes remain real.
         sessionUpdateHandler(accountId, socket as never, { connectionType: 'session-scoped', socket, userId: accountId, sessionId } as never,
@@ -1284,7 +1288,8 @@ describe('First-class Discussions service (SQLite)', () => {
         app.addHook('onResponse', async (request, response) => {
             transportEvents.push(`${request.method} ${request.url.split('?')[0]} ${response.statusCode}`);
         });
-        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        // The real API admission owner: /v1/features responses need its serializer.
+        enableSchemaValidation(app);
         // Credential verification and Socket.IO forwarding are boundaries. All
         // resource admission, input custody, CLI preparation and writes stay real.
         app.decorate('authenticate', async (request: FastifyRequest) => {
