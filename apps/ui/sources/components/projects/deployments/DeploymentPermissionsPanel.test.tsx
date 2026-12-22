@@ -97,6 +97,52 @@ describe('Environment → Permissions: layout (dPerm KEEP, R2-D6)', () => {
 });
 
 describe('Environment → Permissions: approvals', () => {
+  it('reads and writes the Environment Home’s approval policy while another Home is focused', async () => {
+    const { Modal } = await import('@/modal');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const detail = manager({ id: 'scoped-approvals', serverId: account.scope.serverId });
+    const mounted = await captureLazyActionAccountContext(account.scope.serverId);
+    const initialSettings = account.persistedSettings;
+    const policy = (mode: 'required' | 'waived') => settingsParse({
+      actionsSettingsV1: setScopedActionApprovalPreference({
+        settings: initialSettings.actionsSettingsV1,
+        actionId: 'deployments.deploy',
+        scope: { kind: 'environment', environmentId: detail.environment.id },
+        surface: 'agent', mode,
+      }),
+    });
+    account.replaceSettings(policy('required'), { version: 7 });
+    const { settingsScope, settings, settingsVersion } = storage.getState();
+    const otherScope = { serverId: 'other-focused-home', accountId: 'other-focused-account' };
+    const otherSettings = policy('waived');
+    storage.setState({ settingsScope: otherScope, settings: otherSettings, settingsVersion: 1 });
+    const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    try {
+      const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never}
+        lifetime={mounted.accountLifetime} machineName={() => 'vps-1'} />);
+      try {
+        const deploy = `${prefix}.approvals.deployments.deploy`;
+        expect(screen.findByTestId(`${deploy}:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
+        expect(screen.findByTestId(`${deploy}:mode:allowed`)?.props.accessibilityState.checked).toBe(false);
+        await screen.pressByTestIdAsync(`${deploy}:mode:allowed`);
+        await vi.waitFor(() => {
+          expect(account.persistedSettings.actionsSettingsV1.scopedApprovalPreferences).toEqual(
+            otherSettings.actionsSettingsV1.scopedApprovalPreferences,
+          );
+          expect(screen.findByTestId(`${deploy}:mode:allowed`)?.props.accessibilityState.checked).toBe(true);
+        });
+        expect(account.settingsWrites).toHaveLength(1);
+        expect(storage.getState().settingsScope).toEqual(otherScope);
+        expect(storage.getState().settings.actionsSettingsV1).toEqual(otherSettings.actionsSettingsV1);
+      } finally { await screen.unmount(); }
+    } finally {
+      confirmation.mockRestore();
+      storage.setState({ settingsScope, settings, settingsVersion });
+      mounted.dispose();
+    }
+  });
+
   it.each([
     { parent: 'required' as const, child: 'waived' as const },
     { parent: 'waived' as const, child: 'required' as const },
