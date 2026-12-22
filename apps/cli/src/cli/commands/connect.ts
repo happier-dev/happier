@@ -28,7 +28,7 @@ import { fail, info, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-co
  * - connect gemini: Store Gemini OAuth (gemini)
  */
 export async function handleConnectCommand(args: string[]): Promise<void> {
-    const { includeExperimental, subcommand, options } = parseConnectArgs(args);
+    const { includeExperimental, subcommand, target: targetName, options } = parseConnectArgs(args);
 
     const allTargets = await loadConnectTargets({ includeExperimental: true });
     const visibleTargets = includeExperimental ? allTargets : allTargets.filter((t) => t.status === 'wired');
@@ -48,7 +48,12 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
       return;
     }
 
-    const target = targetById.get(normalized);
+    if (options.disconnect && !targetName) {
+      console.error(chalk.red('Usage: happier connect disconnect <target> --profile <id>'));
+      process.exit(1);
+    }
+
+    const target = targetById.get((targetName ?? normalized).toLowerCase());
     const visibleTarget = target && (includeExperimental || target.status === 'wired') ? target : undefined;
     if (!visibleTarget) {
       const hiddenTarget = target;
@@ -57,7 +62,7 @@ export async function handleConnectCommand(args: string[]): Promise<void> {
         console.error(chalk.gray(`Run: happier connect --all ${hiddenTarget.id}`));
         process.exit(1);
       }
-      console.error(chalk.red(`Unknown connect target: ${subcommand}`));
+      console.error(chalk.red(`Unknown connect target: ${targetName ?? subcommand}`));
       showConnectHelp(visibleTargets, { includeExperimental });
       process.exit(1);
     }
@@ -89,7 +94,7 @@ ${targetLines}
   happier connect --all ...    Include experimental providers
   happier connect <target> --profile <id>      Store under a specific profile (default: default)
   happier connect <target> --import --source <id>  Import a native login on this machine
-  happier connect <target> --disconnect --profile <id>  Remove a stored profile (add --remove-from-pools if a pool uses it)
+  happier connect disconnect <target> --profile <id>  Remove a stored profile (add --remove-from-pools if a pool uses it)
   happier connect <target> --paste             Headless mode: paste redirect URL
   happier connect <target> --device            Use device-code auth (Codex)
   happier connect codex --api-key              Store an OpenAI API key

@@ -33,15 +33,22 @@ describe('parseConnectArgs', () => {
     expect(res.options.token).toBe(true);
   });
 
-  it('parses --disconnect with an explicit profile and optional pool cleanup', () => {
-    expect(parseConnectArgs(['claude', '--disconnect', '--profile', 'Claude2']).options).toMatchObject({ disconnect: true, removeFromPools: false, profileId: 'Claude2' });
-    expect(parseConnectArgs(['claude', '--disconnect', '--remove-from-pools', '--profile', 'Claude2']).options).toMatchObject({ disconnect: true, removeFromPools: true });
+  it('parses the disconnect subcommand with its target, an explicit profile and optional pool cleanup', () => {
+    const res = parseConnectArgs(['disconnect', 'claude', '--profile', 'Claude2']);
+    expect(res).toMatchObject({ subcommand: 'disconnect', target: 'claude' });
+    expect(res.options).toMatchObject({ disconnect: true, removeFromPools: false, profileId: 'Claude2' });
+    expect(parseConnectArgs(['disconnect', 'claude', '--remove-from-pools', '--profile', 'Claude2']).options).toMatchObject({ disconnect: true, removeFromPools: true });
   });
 
-  it('requires a profile for --disconnect and rejects incompatible flags', () => {
-    expect(() => parseConnectArgs(['claude', '--disconnect'])).toThrow('--disconnect requires --profile');
-    expect(() => parseConnectArgs(['claude', '--disconnect', '--profile', 'x', '--paste'])).toThrow('cannot be combined');
-    expect(() => parseConnectArgs(['claude', '--disconnect', '--profile', 'x', '--import'])).toThrow('cannot be combined');
-    expect(() => parseConnectArgs(['claude', '--remove-from-pools', '--profile', 'x'])).toThrow('requires --disconnect');
+  it('keeps ordinary connect parsing unchanged and never treats --disconnect as a command', () => {
+    expect(parseConnectArgs(['claude', '--profile', 'work'])).toMatchObject({ subcommand: 'claude', target: 'claude' });
+    expect(parseConnectArgs(['claude', '--disconnect', '--profile', 'work']).options.disconnect).toBe(false);
+  });
+
+  it('requires a profile for disconnect and rejects incompatible flags', () => {
+    expect(() => parseConnectArgs(['disconnect', 'claude'])).toThrow('disconnect requires --profile');
+    expect(() => parseConnectArgs(['disconnect', 'claude', '--profile', 'x', '--paste'])).toThrow('cannot be combined');
+    expect(() => parseConnectArgs(['disconnect', 'claude', '--profile', 'x', '--import'])).toThrow('cannot be combined');
+    expect(() => parseConnectArgs(['claude', '--remove-from-pools', '--profile', 'x'])).toThrow('requires the disconnect subcommand');
   });
 });
