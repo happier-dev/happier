@@ -19,8 +19,6 @@ export type AnalyticsWindow = Readonly<{
     signal?: AbortSignal;
 }>;
 export type Page = Readonly<{ limit: number; offset?: number }>;
-export type ReferralQuery = AnalyticsWindow & Pick<
-    ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse>, 'attribution'>;
 
 export type AnalyticsExportInput = AnalyticsWindow & Page & { format?: 'json' | 'ndjson' };
 export type AnalyticsExportEvent = Extract<Result<'export'>, { format: 'json' }>['events'][number];
@@ -51,7 +49,7 @@ export interface AnalyticsStore {
         previous: AnalyticsVisitMetrics;
     }>;
     queryWebVitals(input: WebVitalsQuery): Promise<{ rows: WebVitalsRow[]; hasMore: boolean }>;
-    queryReferralChannels(input: ReferralQuery): Promise<Result<'referralChannels'>>;
+    queryReferralChannels(input: AnalyticsWindow): Promise<Result<'referralChannels'>>;
     queryBreakdown(input: AnalyticsWindow & Page & { dimension: AnalyticsBreakdownDimensionV1 }): Promise<Result<'breakdown'>>;
     queryOverviewBreakdowns?(input: AnalyticsWindow & { limit: number; kinds: readonly OverviewBreakdownKind[] }): Promise<
         Partial<Record<OverviewBreakdownKind, Result<'breakdown'>>>
