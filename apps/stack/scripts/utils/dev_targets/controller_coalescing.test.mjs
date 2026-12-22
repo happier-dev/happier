@@ -53,6 +53,34 @@ async function exactSocketPeer(t) {
   return { repo: fixture.root, nextPeer, close: () => peers.return() };
 }
 
+test('exact request status finds a draining resident after the new resident reports missing', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'exact-status-' });
+  const { controllerAddress } = await import('./controller_coalescing.mjs');
+  const address = controllerAddress(root, { exact: true });
+  await mkdir(dirname(address), { recursive: true, mode: 0o700 });
+  const id = randomUUID();
+  for (const path of [address, address.replace(/\/v\d+-/u, '/v7-')]) {
+    const server = createServer(socket => {
+      createInterface({ input: socket }).once('line', line => {
+        const request = JSON.parse(line);
+        const exactRequest = path !== address && request.status && request.requestId === id
+          ? { phase: 'RED', state: 'pending' } : { state: 'missing' };
+        socket.end(JSON.stringify({ status: { exactRequest } }) + '\n');
+      });
+    });
+    t.after(() => server.close());
+    server.listen(path);
+    await once(server, 'listening', { signal: t.signal });
+  }
+  const child = spawn(process.execPath, [owner, '--status', root, '--exact', '--request', id], { signal: t.signal });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  assert.deepEqual(await once(child, 'close'), [0, null]);
+  assert.deepEqual(JSON.parse(output), { phase: 'RED', state: 'pending' });
+});
+
 test('a granted GREEN refused before tests preserves RED and never reports zero executed cases', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {

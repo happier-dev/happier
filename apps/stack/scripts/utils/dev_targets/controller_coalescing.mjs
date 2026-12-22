@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, lstatSync, mkdirSync, realpathSync, unlinkSync, watch } from 'node:fs';
+import { chmodSync, closeSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync, watch } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { constants } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -859,28 +859,50 @@ async function attach(address, request) {
   send(socket, request);
 }
 
+async function readControllerStatus(address, requestId) {
+  try {
+    const socket = await connect(address);
+    send(socket, { status: true, requestId });
+    socket.setEncoding('utf8');
+    let response = '';
+    for await (const chunk of socket) response += chunk;
+    const { status } = JSON.parse(response);
+    return requestId === undefined ? status : status.exactRequest ?? { state: 'unsupported' };
+  } catch (error) {
+    if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
+    return requestId === undefined
+      ? { runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }
+      : { state: 'missing' };
+  }
+}
+
+async function controllerStatus(repo, exact, requestId) {
+  const address = controllerAddress(repo, { exact });
+  let status = await readControllerStatus(address, requestId);
+  if (!exact || requestId === undefined || status.state !== 'missing') return status;
+  // Only inspection follows draining residents. Admission always uses the current address.
+  const directory = dirname(address);
+  const suffix = basename(address).slice(basename(address).indexOf('-'));
+  let entries;
+  try { entries = readdirSync(directory, { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return status; throw error; }
+  for (const entry of entries) {
+    if (!entry.isSocket() || entry.name === basename(address)
+      || !/^v\d+-/u.test(entry.name) || entry.name.slice(entry.name.indexOf('-')) !== suffix) continue;
+    const peer = await readControllerStatus(join(directory, entry.name), requestId);
+    if (peer.state === 'pending' || peer.state === 'granted') return peer;
+    if (peer.state === 'unsupported') status = peer;
+  }
+  return status;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === entry) try {
   if (process.argv[2] === '--serve') await serve(process.argv[3]);
   else if (process.argv[2] === '--status') {
     const { values: { exact, request: requestId } } = parseArgs({
       args: process.argv.slice(4), options: { exact: { type: 'boolean' }, request: { type: 'string' } },
     });
-    try {
-      const socket = await connect(controllerAddress(process.argv[3], { exact }));
-      readMessages(socket, event => {
-        // A pre-lookup resident replies with aggregate counts, which cannot establish absence.
-        const status = requestId === undefined ? event.status : event.status.exactRequest ?? { state: 'unsupported' };
-        process.stdout.write(JSON.stringify(status) + '\n');
-      });
-      socket.on('error', () => { process.exitCode = 1; });
-      send(socket, { status: true, requestId });
-    } catch (error) {
-      if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
-      const status = requestId === undefined
-        ? { runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }
-        : { state: 'missing' };
-      process.stdout.write(JSON.stringify(status) + '\n');
-    }
+    console.log(JSON.stringify(await controllerStatus(process.argv[3], exact, requestId)));
   }
   else {
     const [repo, identityCwd, , names, command, mode] = process.argv.slice(2);
