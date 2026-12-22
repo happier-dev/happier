@@ -69,12 +69,12 @@ type WorkflowsActionExecution2 = undefined | {
         modelSelection?: ActionDtoShape_4ad63c68ada73c49;
         connectedServices?: ActionDtoShape_5087de9a360703a2;
         sessionConfigOptionOverrides?: ActionDtoShape_f59084a0bbacc6a6;
+        permissionModeUpdatedAt?: number | undefined;
         projectContext?: ActionDtoShape_332d7bf5230aed05;
         secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
         unlistedTools?: 'ask' | 'deny' | undefined;
         initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
         codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
-        permissionModeUpdatedAt?: number | undefined;
         acpSessionModeId?: null | string | undefined;
         runtimeDescriptorV1?: ActionDtoShape_3d421b8f01ed9ca7;
     };
