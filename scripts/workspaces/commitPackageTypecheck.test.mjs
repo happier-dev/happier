@@ -5470,7 +5470,6 @@ for (const retirement of ['busy', 'failed']) test(`replay returns completed rows
 });
 
 async function exerciseRollingPublishedInstall(t, { withdraw = false, packageDir = 'packages/protocol', useOwnInstall = false } = {}) {
-  const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
   const { prepareRevisionInstall } = await import('../../apps/stack/scripts/build/source_revision_install.mjs');
   const { basisTreesRoot, INSTALL_MARKER } = await import('../../apps/stack/scripts/build/source_revision_install_disk.mjs');
   const { readWorkspacePackages } = await import('../../packages/cli-common/sourceRuntimeEntries.mjs');
@@ -5523,41 +5522,36 @@ async function exerciseRollingPublishedInstall(t, { withdraw = false, packageDir
     env: publicationEnv, snapshotOnly: true,
   });
   assert.equal(publication.identity, installIdentity);
-  const originalSpawn = childProcess.spawn;
-  const grants = [];
-  const admission = t.mock.method(childProcess, 'spawn', (launcher, args, options) => {
-    if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
-    grants.push(args.find(arg => arg.startsWith('--class=')));
-    if (withdraw && grants.length === 1) {
-      // Retire this fixture publication after the offer, before the compiler can pin it.
-      fs.renameSync(join(publication.dir, INSTALL_MARKER), join(scratch, 'withdrawn-install.json'));
-    }
-    const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
-    return originalSpawn(executable, argv, options);
-  });
-  syncBuiltinESMExports();
-  const previous = Object.fromEntries(Object.keys(workerEnv).map(key => [key, process.env[key]]));
-  Object.assign(process.env, workerEnv);
-  let output = '';
-  t.mock.method(process.stdout, 'write', chunk => { output += chunk; return true; });
-  let result;
-  try {
-    result = await commitPackageTypecheckMain(['--worker-rows', '--slug=fixture', '--lane=attribution',
-      '--packages=' + packageDir, '--tree=' + tree, '--side=reader', '--ref=HEAD', '--verify-installed-lockfile']);
-  } finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    admission.mock.restore();
+  const grantLog = join(scratch, 'grants.log');
+  const broker = join(scratch, 'fixture-broker.mjs');
+  await writeFile(broker, `
+    import childProcess from 'node:child_process';
+    import { appendFileSync, existsSync, renameSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const originalSpawn = childProcess.spawn;
+    childProcess.spawn = (launcher, args, options) => {
+      if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
+      const log = ${JSON.stringify(grantLog)};
+      if (${withdraw} && !existsSync(log)) {
+        // Retire this publication after the offer, before the child can pin it.
+        renameSync(${JSON.stringify(join(publication.dir, INSTALL_MARKER))}, ${JSON.stringify(join(scratch, 'withdrawn-install.json'))});
+      }
+      appendFileSync(log, args.find(arg => arg.startsWith('--class=')) + '\\n');
+      const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
+      return originalSpawn(executable, argv, options);
+    };
     syncBuiltinESMExports();
-  }
+  `);
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, ['--import', broker, entry, '--worker-rows', '--slug=fixture', '--lane=attribution',
+    '--packages=' + packageDir, '--tree=' + tree, '--side=reader', '--ref=HEAD', '--verify-installed-lockfile'],
+  { env: { ...process.env, ...workerEnv }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
   const expectedGrants = withdraw ? ['--class=compilation', '--class=dependency-install', '--class=compilation']
     : useOwnInstall ? ['--class=dependency-install', '--class=compilation'] : ['--class=compilation'];
-  assert.deepEqual(grants, expectedGrants);
-  assert.equal(result, 0);
+  assert.deepEqual((await readFile(grantLog, 'utf8')).trim().split('\n'), expectedGrants);
   const witness = prepareDependencies ? 'compiled from prepared bytes' : 'compiled from published bytes';
-  const rows = JSON.parse(output.trim().slice('HAPPIER_ROLLING_ROWS '.length));
+  const rows = JSON.parse(result.stdout.trim().slice('HAPPIER_ROLLING_ROWS '.length));
   assert.deepEqual(rows[tree][packageDir], [
     { file: packageDir + '/src/index.ts', line: 1, column: 1, code: 2322, text: witness },
   ]);

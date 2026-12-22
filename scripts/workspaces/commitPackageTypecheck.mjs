@@ -606,7 +606,7 @@ export function treeDependencyPreparer({ repo, state, env = process.env, log = (
     if (!isRoutedCommandScratch(env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP)) return;
     const { exactRevisionInstalls } = await import('../testing/lib/exactTreeInput.mjs');
     const { basisInstallDiskDemand, hasPublishedBasisInstall } = await import('../../apps/stack/scripts/build/source_revision_install_disk.mjs');
-    const identities = await exactRevisionInstalls({ repo, green: tree });
+    const identities = await exactRevisionInstalls({ repo, green: tree }, readBlobs);
     const install = basisInstallDiskDemand(identities[tree], env);
     if (await hasPublishedBasisInstall(install)) return install.identity;
   };

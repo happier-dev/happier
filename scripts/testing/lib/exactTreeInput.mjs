@@ -403,8 +403,7 @@ export function exactBaselineRequest(request) {
 
 // Admission precedes the Git transfer. Send only the revision owner's install
 // keys, not the package set or a claim that the worker has an installation.
-export async function exactRevisionInstalls({ repo, red, green, baseline }) {
-  const { readBlobs } = await import('../../workspaces/commitPackageTypecheck.mjs');
+export async function exactRevisionInstalls({ repo, red, green, baseline }, readBlobs) {
   const { DEPENDENCY_INPUT } = await import('../../workspaces/commitLockfile.mjs');
   const { inspectDependencyTreeInputs, dependencyInputsIdentity } =
     await import('../../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
@@ -446,7 +445,10 @@ export async function exactRevisionInstalls({ repo, red, green, baseline }) {
 
 export async function prepareExactTreeRequest(cwd, argv) {
   const input = prepareExactTreeInput(cwd, argv);
-  if (!input.windowsTarget) input.revisionInstalls = await exactRevisionInstalls(input);
+  if (!input.windowsTarget) {
+    const { readBlobs } = await import('../../workspaces/commitPackageTypecheck.mjs');
+    input.revisionInstalls = await exactRevisionInstalls(input, readBlobs);
+  }
   if (!input.requiredTools?.split(',').includes('docker')) return input;
   const policy = await resolvePackageCommandPolicy(input.command, {
     repoRoot: input.repo, cwd: resolve(input.repo, input.component),
