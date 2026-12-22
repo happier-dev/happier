@@ -2389,7 +2389,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(artifactByteRead).toHaveBeenCalledTimes(2);
     });
 
-    it('finds a cold bundled Action without describing unrelated Actions or Resources in global Search', async () => {
+    it('finds a cold bundled Action without describing unrelated Actions, Resources or approval subjects in global Search', async () => {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const { CommandPalettePluginActionProjectionDemand } =
             await import('@/components/appShell/commandPalette/useCommandPalettePluginActionPresentation');
@@ -2418,9 +2418,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
             snapshots: [{ serverIdentityId: origin.serverIdentityId, machineId, materializations }],
         } });
         await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
-        const snapshot = buildDeferredDaemonProjectionSections({
-            protocolVersion: 1, projectionDigest: 'a'.repeat(64),
-            projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        const buildSnapshot = (title: string, generation: number) => buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: String(generation).repeat(64),
+            projection: PluginProjectionV2Schema.parse({ v: 2, generation,
                 installedPackagesById: Object.fromEntries([paletteId, sessionId].map(id => [id, {
                     id, displayName: id, version: '1.0.0', enabled: true, source: { kind: 'bundledFirstParty', locator: '/plugins/' + id },
                 }])),
@@ -2431,8 +2431,19 @@ describe('AppShellPluginUiProjectionProvider', () => {
                             occurrenceId: 'session-cost-install', available: true }];
                     })),
                     [paletteId + '/open']: { ...action, pluginId: paletteId,
-                        occurrenceId: materialization.materializationId, executionOrigin: origin, available: true },
+                        occurrenceId: materialization.materializationId, executionOrigin: origin, available: true, title },
                 },
+                familiesById: { subjectKinds: { family: 'subjectKinds',
+                    entriesById: Object.fromEntries(Array.from({ length: 64 }, (_, index) => {
+                        const id = 'unrelated-workflow-subject-' + index;
+                        const key = paletteId + '/' + id;
+                        return [key, { id: key, pluginId: paletteId, pluginVersion: '1.0.0', definition: {
+                            id, label: id, listAction: 'open', identitySchema: {
+                                type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false,
+                            },
+                        } }];
+                    })),
+                } },
                 resourcesById: Object.fromEntries(Array.from({ length: 512 }, (_, index) => {
                     const id = 'unused-session-resource-' + index;
                     return [sessionId + '/' + id, { id, pluginId: sessionId, resourceKind: 'config', scope: 'global',
@@ -2440,6 +2451,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                 })),
             }),
         });
+        let snapshot = buildSnapshot('Find this catalogue', 1);
         const replies: string[] = [];
         deferredProjectionDescribe.mockImplementation(params => {
             const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
@@ -2459,15 +2471,23 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await flushHookEffects({ cycles: 12 });
         expect(replies.filter(reply => reply.includes('Find this catalogue'))).toHaveLength(1);
         expect(replies.filter(reply => reply.includes('Other Session Action') || reply.includes('unused-session-resource-'))).toHaveLength(0);
+        expect.soft(replies.filter(reply => reply.includes('unrelated-workflow-subject-'))).toHaveLength(0);
         const count = replies.length;
-        expect(count).toBe(1);
+        expect.soft(count).toBe(1);
         await screen.update(view(true));
         await flushHookEffects();
         expect(replies).toHaveLength(count);
+        snapshot = buildSnapshot('Find the replaced catalogue', 2);
+        await act(async () => projectionRefreshState.publish());
+        await vi.waitFor(() => {
+            expect(replies.filter(reply => reply.includes('Find the replaced catalogue'))).toHaveLength(1);
+        });
+        expect(replies.slice(count).filter(reply => reply.includes('unrelated-workflow-subject-'))).toHaveLength(0);
+        const afterChange = replies.length;
         await screen.update(view(false));
         await act(async () => projectionRefreshState.publish());
         await flushHookEffects();
-        expect(replies).toHaveLength(count);
+        expect(replies).toHaveLength(afterChange);
     });
 
     it.each([

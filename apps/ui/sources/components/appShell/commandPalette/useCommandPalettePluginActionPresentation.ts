@@ -16,7 +16,7 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
@@ -60,9 +60,9 @@ export function CommandPalettePluginActionProjectionDemand() {
                 demand = { target: { serverIdentityId, machineId }, sections: new Set() };
                 byTarget.set(key, demand);
             }
-            // AppShell already presents complete mounted plugin slices while the rest
-            // of the Machine's catalogue stays passive.
-            for (const section of mountedPluginUiSections(plugin.pluginId)) demand.sections.add(section);
+            for (const section of slicePluginSections(COMMAND_PALETTE_PROJECTION_SECTIONS, plugin.pluginId)) {
+                demand.sections.add(section);
+            }
         }
         return [...byTarget].map(([key, { target, sections }]) => ({ key, target, sections: [...sections].sort() }));
     }, [installed]);
