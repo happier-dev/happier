@@ -323,7 +323,7 @@ describe('Prepare walkthrough preference', () => {
         const home = await addHome('Saved costs');
         const pending = createDeferred<unknown>();
         boundary.list = async () => pending.promise;
-        const view = (modelAvailable: boolean) => <WalkthroughSavedSettings
+        const view = (modelAvailable: boolean) => <WalkthroughSavedSettings explainEnabled
             machineId="cost-machine" serverId={home.id} machineName="Computer" machineAvailability="online"
             prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={modelAvailable} />;
         const screen = await renderSettingsView(view(false));
@@ -340,6 +340,21 @@ describe('Prepare walkthrough preference', () => {
         await screen.update(view(true));
         expect(screen.getTextContent()).toContain(expected);
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.chooseModelFirst'));
+        await screen.unmount();
+    });
+
+    it('names Explain changes, not the missing model, as why Prepare after each turn is unavailable while Explain is off', async () => {
+        const home = await addHome('Explain off');
+        boundary.list = async () => ({ success: true, results: [], count: 0, bytes: 0 });
+        const view = (explainEnabled: boolean) => <WalkthroughSavedSettings explainEnabled={explainEnabled}
+            machineId="explain-machine" serverId={home.id} machineName="Computer" machineAvailability="online"
+            prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={false} />;
+        const screen = await renderSettingsView(view(false));
+        expect(screen.getTextContent()).toContain(t('walkthroughSettings.explainOffFirst'));
+        expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.chooseModelFirst'));
+        await screen.update(view(true));
+        expect(screen.getTextContent()).toContain(t('walkthroughSettings.chooseModelFirst'));
+        expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.explainOffFirst'));
         await screen.unmount();
     });
 

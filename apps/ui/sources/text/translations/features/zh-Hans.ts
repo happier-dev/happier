@@ -21342,6 +21342,7 @@ const walkthroughSettingsTranslations = { 'zh-Hans': copy({
         loadModels: "查找更多模型",
         loadFailed: "无法加载已保存的导览。",
         chooseModelFirst: "请先选择摘要模型。",
+        explainOffFirst: "请先开启“解释变更”。",
         outputLanguage: "输出语言",
         outputLanguageDescription: "除非你选择其他语言，否则说明将使用应用语言。代码和引用保持不变。",
         appLanguage: "应用语言",

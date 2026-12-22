@@ -87,10 +87,13 @@ describe('LocalServicePreviewLanding', () => {
     expect(text).toContain('localServices.publicPreview.landing.publicSharingOff');
     expect(text).not.toContain('localServices.publicPreview.landing.ended');
     expect(text).toContain('localServices.publicPreview.landing.openHappier');
+    // The page could not show its preview: it draws the failed scene, never the crossed-out cloud that reads as offline.
+    expect(screen.findAllHostsByTestId('scene-planet').length).toBeGreaterThan(0);
   });
 
   it('retries an unreachable preview with the shared Retry', async () => {
     const screen = await renderLanding('preview_unreachable');
     expect(screen.getTextContent()).toContain('common.retry');
+    expect(screen.findAllHostsByTestId('scene-planet').length).toBeGreaterThan(0);
   });
 });

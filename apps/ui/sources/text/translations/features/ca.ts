@@ -21480,6 +21480,7 @@ const walkthroughSettingsTranslations = { ca: copy({
         loadModels: "Cerca més models",
         loadFailed: "No s’han pogut carregar els recorreguts desats.",
         chooseModelFirst: "Tria primer un model de resum.",
+        explainOffFirst: "Activa primer «Explica els canvis».",
         outputLanguage: "Idioma de sortida",
         outputLanguageDescription: "Les explicacions segueixen l’idioma de l’aplicació tret que en triïs un altre. El codi i les referències no canvien.",
         appLanguage: "Idioma de l’aplicació",

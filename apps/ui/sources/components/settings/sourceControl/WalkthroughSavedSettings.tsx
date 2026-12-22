@@ -119,7 +119,7 @@ export function WalkthroughSavedSettings(props: Readonly<{
     };
     return <>
         <SettingRow setting={SOURCE_CONTROL_SETTINGS.settings.prepareAfterTurn} showChevron={false} subtitleLines={0}
-            subtitle={[t('walkthroughSettings.prefetchDescription'), props.modelAvailable ? null : t('walkthroughSettings.chooseModelFirst'), costText].filter(Boolean).join('\n')}
+            subtitle={[t('walkthroughSettings.prefetchDescription'), !props.explainEnabled ? t('walkthroughSettings.explainOffFirst') : props.modelAvailable ? null : t('walkthroughSettings.chooseModelFirst'), costText].filter(Boolean).join('\n')}
             rightElement={<Switch value={props.prepareAfterTurn} disabled={!props.explainEnabled || (!props.prepareAfterTurn && !props.modelAvailable)}
                 onValueChange={value => { if (!value || props.modelAvailable) props.onPrepareAfterTurn(value); }} />}
             onPress={() => { if (props.explainEnabled && (props.prepareAfterTurn || props.modelAvailable)) props.onPrepareAfterTurn(!props.prepareAfterTurn); }} />

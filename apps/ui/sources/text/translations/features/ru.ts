@@ -21505,6 +21505,7 @@ const walkthroughSettingsTranslations = { ru: copy({
         loadModels: "Найти другие модели",
         loadFailed: "Не удалось загрузить сохранённые обзоры.",
         chooseModelFirst: "Сначала выберите модель для сводок.",
+        explainOffFirst: "Сначала включите «Объяснять изменения».",
         outputLanguage: "Язык результата",
         outputLanguageDescription: "Пояснения используют язык приложения, если вы не выберете другой. Код и ссылки не меняются.",
         appLanguage: "Язык приложения",

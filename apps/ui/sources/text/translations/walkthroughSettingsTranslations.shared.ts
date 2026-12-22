@@ -16,6 +16,7 @@ export const en = {
     loadModels: 'Find more models',
     loadFailed: 'Couldn’t load saved walkthroughs.',
     chooseModelFirst: 'Choose a summary model first.',
+    explainOffFirst: 'Turn on Explain changes first.',
     outputLanguage: "Output language",
     outputLanguageDescription: "Explanations follow the app language unless you choose another. Code and references stay unchanged.",
     appLanguage: "App language",

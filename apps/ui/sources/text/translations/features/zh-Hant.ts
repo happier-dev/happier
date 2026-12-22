@@ -21362,6 +21362,7 @@ const walkthroughSettingsTranslations = { 'zh-Hant': copy({
         loadModels: "尋找更多模型",
         loadFailed: "無法載入已儲存的導覽。",
         chooseModelFirst: "請先選擇摘要模型。",
+        explainOffFirst: "請先開啟「解釋變更」。",
         outputLanguage: "輸出語言",
         outputLanguageDescription: "除非你選擇其他語言，否則說明會使用應用程式語言。程式碼和引用保持不變。",
         appLanguage: "應用程式語言",

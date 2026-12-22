@@ -825,6 +825,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     return presentation !== 'fields' || props.engineFieldTitle === null ? <React.Fragment key={field}>{rendered}</React.Fragment>
                         : <Item key={field} testID={`${testIDPrefix}-${engineField}-row`}
                             title={props.engineFieldTitle === undefined ? t('workflows.page.sections.agentTitle') : props.engineFieldTitle} mode="info"
+                            {...(props.disabled === true ? { disabled: true } : {})}
                             // A select sits beside its label and moves beneath it on a narrow row (R3-12).
                             accessoryLayout="adaptive" fieldAccessory rightElement={rendered}
                             {...(props.engineFieldDescription === undefined ? {} : { subtitle: props.engineFieldDescription,

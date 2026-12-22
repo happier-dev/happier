@@ -21402,6 +21402,7 @@ const walkthroughSettingsTranslations = { ja: copy({
         loadModels: "他のモデルを探す",
         loadFailed: "保存したウォークスルーを読み込めませんでした。",
         chooseModelFirst: "先に要約モデルを選択してください。",
+        explainOffFirst: "先に「変更を説明」をオンにしてください。",
         outputLanguage: "出力言語",
         outputLanguageDescription: "別の言語を選ばない限り、説明はアプリの言語で表示されます。コードと参照は変更されません。",
         appLanguage: "アプリの言語",

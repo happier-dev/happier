@@ -20978,6 +20978,7 @@ const walkthroughSettingsTranslations = { de: copy({
         loadModels: "Weitere Modelle suchen",
         loadFailed: "Gespeicherte Walkthroughs konnten nicht geladen werden.",
         chooseModelFirst: "Wähle zuerst ein Modell für Zusammenfassungen.",
+        explainOffFirst: "Schalte zuerst „Änderungen erklären“ ein.",
         outputLanguage: "Ausgabesprache",
         outputLanguageDescription: "Erklärungen folgen der App-Sprache, sofern du keine andere wählst. Code und Verweise bleiben unverändert.",
         appLanguage: "App-Sprache",

@@ -21494,6 +21494,7 @@ const walkthroughSettingsTranslations = { pl: copy({
         loadModels: "Znajdź więcej modeli",
         loadFailed: "Nie udało się wczytać zapisanych przeglądów.",
         chooseModelFirst: "Najpierw wybierz model podsumowań.",
+        explainOffFirst: "Najpierw włącz „Wyjaśniaj zmiany”.",
         outputLanguage: "Język wyników",
         outputLanguageDescription: "Wyjaśnienia są w języku aplikacji, chyba że wybierzesz inny. Kod i odwołania pozostają bez zmian.",
         appLanguage: "Język aplikacji",
