@@ -2,13 +2,18 @@ import fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdownCancellationDomains';
-import { retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { acquireWorkflowRequesterCredentials, retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import type { ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
@@ -18,8 +23,14 @@ import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import type { StoredCredentials } from '@/persistence';
-import { createDaemonExternalActionExecution } from './execution';
-import type { DaemonApprovalExecutionOriginCurrentness } from './daemonExternalActionTargetResolver';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunStorageClient';
+import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -31,11 +42,19 @@ function unmounted<T>(name: string): T {
 const tokenFor = (accountId: string, signature: string) =>
   `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.${signature}`;
 
-type Custody = 'this Run' | 'another person' | 'another Run';
+const custodyCases = [
+  { custody: 'this Run', signedStart: false },
+  { custody: 'this Run', signedStart: true },
+  { custody: 'another person', signedStart: false },
+  { custody: 'another person', signedStart: true },
+  { custody: 'another Run', signedStart: false },
+  { custody: 'another Run', signedStart: true },
+  { custody: 'a Run owned by another Account', signedStart: false },
+] as const;
 
-it.each(['this Run', 'another person', 'another Run'] as const)(
-  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential (%s)',
-  async (custody: Custody) => {
+it.each(custodyCases)(
+  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart)',
+  async ({ custody, signedStart }) => {
     const endpoint = 'http://workflow-native-replay.test';
     await withConfiguredDaemonTestHome({ prefix: 'workflow-native-replay-', env: { HAPPIER_SERVER_URL: endpoint } }, async () => {
       vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
@@ -57,6 +76,63 @@ it.each(['this Run', 'another person', 'another Run'] as const)(
       app.get('/v1/features', async () => features);
       app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
         machineId, custodianAccountId: 'owner', effectiveAccessClass: 'full' }));
+      const installation = await readOrCreateInstallationIdentity();
+      const machineTarget = { kind: 'machine' as const, machineId };
+      // A signed Start retains its Home-admitted Account root in the accepted Run and every step.
+      const startRoot = signedStart ? ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start-root',
+        binding: { accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'plain', serverIdentityId: homeId, actionId: 'workflow.run.start', requestId: 'signed-start',
+          machineId, installationId: installation.installationId, target: machineTarget,
+          requestEnvelopeDigest: 'a'.repeat(43) } }) : undefined;
+      // Home verifies the signed Start root it admitted, and no other.
+      if (startRoot) app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(startRoot.binding.actionId), async (request, reply) =>
+        request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === startRoot.token
+          ? ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true })
+          : reply.code(403).send({ error: 'forbidden' }));
+      // Home's opaque Workflow Run storage; the real admission reader opens it with the installed credential.
+      const runOwnerAccountId = custody === 'a Run owned by another Account' ? 'mallory' : 'owner';
+      const requestId = `${runId}/review/0`;
+      const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: 'owner' } };
+      const input = { sessionId: null, intent: 'delegate',
+        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+        instructions: 'Review the pinned change', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response' };
+      const definition = { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'action', id: 'review', actionId: 'execution.run.start', input: {} } ] };
+      const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', authoredDefinition: definition, definition,
+        materializedLeaves: [{ sourceKey: '$root', blockId: 'review', kind: 'action', selection: {},
+          authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' }, actionId: 'execution.run.start',
+          actionInput: {}, actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } }],
+        frozenChildren: {}, workDepth: 0, metadata: null, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        source: { kind: 'inline' }, origin: { kind: 'direct', authenticatedStarterV1: starter },
+        authorization: { admittedPermissionCeiling: 'read-only', principal: { kind: 'host' },
+          ...(startRoot ? { externalActionExecutionAuthorization: startRoot } : {}) } });
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: runOwnerAccountId, runId }, acceptedSnapshot: accepted }));
+      const runStorage = createWorkflowRunStorageTestkit({ runId, accountId: runOwnerAccountId, machineId,
+        state: 'running', origin: { kind: 'direct' }, acceptedEnvelope });
+      const progressEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: runOwnerAccountId, runId, recordId: 'review', sequence: '1',
+          parentRecordId: 'root', memberOrdinal: '0', attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
+          blockKind: 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
+          logicalInvocationRecordId: 'review', execution: { kind: 'action', actionId: 'execution.run.start',
+            actionRequestId: requestId, localInputId: 'local', input } } }));
+      await runStorage.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: runStorage.run().revision,
+        checkpointEnvelope: '{}', invocations: [{ id: 'review', sequence: '1', parentRecordId: 'root', memberOrdinal: '0',
+          contentEnvelope: progressEnvelope }] });
+      await runStorage.execute({ operation: 'invocations.fact', runId, invocationId: 'review', invocationAttempt: '0',
+        expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'waiting_for_approval',
+        contentEnvelope: progressEnvelope });
+      app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async (request, reply) => {
+        try {
+          return await runStorage.execute(request.body as WorkflowRunStorageTestkitOperation);
+        } catch (error) {
+          const response = error && typeof error === 'object' && 'response' in error
+            ? error.response as { status?: number; data?: unknown } : null;
+          return reply.code(response?.status ?? 500).send(response?.data ?? { error: 'storage_failed' });
+        }
+      });
       const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
         const url = new URL(resource instanceof Request ? resource.url : String(resource));
         const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}` });
@@ -65,7 +141,6 @@ it.each(['this Run', 'another person', 'another Run'] as const)(
       const replaySignal = new AbortController();
       try {
         await app.ready();
-        const installation = await readOrCreateInstallationIdentity();
         const custodyAccountId = custody === 'another person' ? 'mallory' : 'owner';
         await retainWorkflowRequesterCredentials({ scopeId: custody === 'another Run' ? 'b9e2d7c4-1111-4222-8333-944455556666' : runId,
           credentials: runRequester, happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: homeId, fromRunClaim: true,
@@ -73,20 +148,23 @@ it.each(['this Run', 'another person', 'another Run'] as const)(
           machineAdmission: { actorAccountId: custodyAccountId, custodianAccountId: 'owner', role: 'use' } });
 
         // A person-started Run retains its authenticated starter in the accepted origin.
-        const caller = { kind: 'workflowRun' as const, runId,
-          authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const },
-          authenticatedStarterV1: { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: 'owner' } } };
-        const input = { sessionId: null, intent: 'delegate',
-          backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-          instructions: 'Review the pinned change', permissionMode: 'read_only', retentionPolicy: 'resumable',
-          runClass: 'bounded', ioMode: 'request_response' };
+        const caller = { kind: 'workflowRun' as const, runId, authorization: accepted.authorization,
+          authenticatedStarterV1: starter };
         // The native Workflow leaf's Ask, produced by the real origin owner.
         const origin = buildApprovalExecutionOriginV1({ actionId: 'execution.run.start', input, admittedInput: input,
           targetSessionId: null, context: { surface: 'agent', authority: 'account_automation', actionCaller: caller,
-            serverId, serverIdentityId: homeId, runtimeAccountId: 'owner', actionRequestId: `${runId}/review/0`,
+            serverId, serverIdentityId: homeId, runtimeAccountId: 'owner', actionRequestId: requestId,
             executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, callerPermissionMode: 'read-only',
-            executionRunTargetMachineId: machineId } });
-        if (!origin) throw new Error('Expected a native Workflow approval origin');
+            executionRunTargetMachineId: machineId,
+            // The installed ingress signs the exact bound input of a signed Run's step, as executeExternalAction does.
+            ...(startRoot ? { externalActionExecutionAuthorization: startRoot, externalActionTarget: machineTarget,
+              signExternalActionApprovalInput: ({ actionId, input: approvedInput, target, requesterConfirmation, sessionTargetsV1 }) =>
+                signExternalActionApprovalInputV1({ authorizationToken: startRoot.token, actionId, input: approvedInput, target,
+                  privateKey: installation.privateKey, ...(requesterConfirmation ? { requesterConfirmation } : {}),
+                  ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }) } : {}) } });
+        if (!origin || signedStart !== Boolean(origin.externalActionInputSignature)) {
+          throw new Error('Expected the native Workflow approval origin for this Start');
+        }
         const store = createCliApprovalsArtifactStore({ credentials: installed, serverId, serverHttpBaseUrl: endpoint });
         const created = await runWithServerHttpBaseUrl(endpoint, () => store.approvalsCreate({ request: ApprovalRequestV2Schema.parse({
           v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent' },
@@ -95,21 +173,12 @@ it.each(['this Run', 'another person', 'another Run'] as const)(
         const artifactId = created && typeof created === 'object' && 'artifactId' in created ? String(created.artifactId) : '';
         if (!artifactId) throw new Error(`Approval was not created: ${JSON.stringify(created)}`);
 
-        // Home's verification of the Run's accepted invocation is the boundary stubbed here.
-        // Like the real owner (daemonExternalActionTargetResolver.ts:433-445), a verified native
-        // Run origin admits its Run requester from that origin's own Account, Run and Machine.
-        const currentness: DaemonApprovalExecutionOriginCurrentness = async ({ origin, request,
-          onWorkflowRequesterAdmitted, onVerifiedDaemonReplayHome }) => {
-          if (origin.accountId !== 'owner' || origin.machineId !== machineId) return false;
-          if (origin.caller.kind === 'workflowRun' && !origin.externalActionExecutionAuthorization
-            && origin.serverIdentityId && request?.v === 2) {
-            onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
-              accountId: origin.accountId, machineId: origin.machineId, runId: origin.caller.runId, requestId: origin.requestId,
-              principal: origin.caller.authorization.principal.kind === 'host' ? 'host' : 'requester' });
-          }
-          if (origin.serverIdentityId) onVerifiedDaemonReplayHome?.(origin.serverIdentityId);
-          return true;
-        };
+        // The real currentness owner reads Home (features, Account, Workflow Run storage) over HTTP.
+        const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
+          serverUrl: endpoint, resolveCurrentMachineId: () => machineId });
+        const currentness = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials: installed,
+          machineId, serverId, serverApiUrl: endpoint, resolveCurrentMachineExecutionOriginContext });
+        if (!currentness) throw new Error('Expected the credentialed currentness owner');
 
         const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
           checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
@@ -134,17 +203,39 @@ it.each(['this Run', 'another person', 'another Run'] as const)(
         const apiMachine = new Proxy({ invokeLocalMachineAction, getMachineEncryptionMode: () => 'plain' as const },
           { get: (target, key) => key === 'then' ? undefined : key in target ? Reflect.get(target, key) : vi.fn() }) as never;
         const isCallerCurrent = async () => true;
+        // The daemon's installed ingress owner prepares a signed root's requester exactly as
+        // startDaemonSessionControlRuntime wires prepareInstalledRequesterAccountActionContext.
+        const ingressOwner: ExternalActionIngressOwner = {
+          currentServerId: serverId, currentServerHttpBaseUrl: endpoint,
+          resolveTarget: unmounted('ingressResolveTarget'), executor: unmounted('ingressExecutor'),
+          prepareRequesterAccountContext: async ({ authorization, purpose, signal }) => await prepareInstalledRequesterAccountActionContext({
+            authorization, purpose: purpose ?? { kind: 'external_action' }, isRetainedCustodyCurrent: async () => true,
+            machineId, serverId, serverHttpBaseUrl: endpoint, ownCredentials: installed,
+            resolveAuthenticatedOwnAccountId: async () => 'owner',
+            resolveWorkflowRunRequesterCustody: async (scopeId, attribution) => {
+              const retained = await acquireWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir,
+                serverId: attribution.serverId, machineId: attribution.machineId, installationId: attribution.installationId,
+                scopeId, accountId: attribution.accountId, homeServerIdentityId: authorization.binding.serverIdentityId,
+                serverHttpBaseUrl: endpoint, ...(signal ? { signal } : {}) });
+              return retained ? { credentials: retained.credentials, release: retained.release, isCurrent: async () => !signal?.aborted } : null;
+            },
+            resolveCurrentMachineExecutionOriginContext,
+            createExecutor: admitted => createExternal(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted),
+            ...(signal ? { signal } : {}) }),
+        };
         const createExternal = createDaemonExternalActionExecution({
           params: { machineId, serverId, serverBaseUrl: endpoint, credentials: installed,
             getApiMachineForSessions: () => apiMachine,
-            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }) },
+            resolveCurrentMachineExecutionOriginContext },
           requiresPortableSessionSpawnServerIdentity: () => false,
-          requesterAccountOperationContext: unmounted('requesterAccountOperationContext'),
+          requesterAccountOperationContext: createRequesterAccountOperationContext({
+            machineId, custodianAccountId: 'owner', installationIdentity: installation,
+          }),
           acquireDaemonPluginRuntimeRegistryLease: unmounted('pluginRegistry'),
           shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
           isSessionCallerCurrent: isCallerCurrent,
           externalActionApprovalExecutionOriginCurrentness: currentness,
-          externalActionIngressOwner: undefined,
+          externalActionIngressOwner: signedStart ? ingressOwner : undefined,
           externalActionContributedApprovalReplay: null,
           observeContributedPluginExecution: unmounted('pluginExecution'),
           relayDiscussionAgentPublication: unmounted('discussion'),
@@ -167,6 +258,7 @@ it.each(['this Run', 'another person', 'another Run'] as const)(
         const settled = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(endpoint,
           () => store.approvalsGet({ artifactId, serverId: null })));
         const evidence = JSON.stringify({ replayed, execution: settled.execution, status: settled.status,
+          runStorage: runStorage.operations(),
           machineCalls: machineCalls.map(call => ({ method: call.method, rpcContextKeys: Object.keys(call.rpcContext ?? {}) })) });
         const starts = machineCalls.filter(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START);
         // The installed custodian credential never stands in for the Run's requester.
@@ -181,16 +273,23 @@ it.each(['this Run', 'another person', 'another Run'] as const)(
             requesterSessionBootstrap: { credentials: { token: runRequester.token },
               attribution: { accountId: 'owner', machineId, installationId: installation.installationId } },
           });
-          const execution = settled.execution;
-          expect(execution?.ok === false ? execution.errorCode : null, evidence)
-            .not.toBe('project_requester_credentials_unavailable');
+          // The real owner opened the Run's admitted invocation from Home before admitting its requester.
+          expect(runStorage.operations(), evidence).toEqual(expect.arrayContaining(['get', 'invocations.get']));
+          expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
           return;
         }
-        // Custody retained for another person or another Run is never reopened for this Run.
+        // Custody retained for another person or another Run, or a Run Home reports for another
+        // Account, is never reopened for this replay.
+        if (signedStart) {
+          expect(starts, evidence).toHaveLength(0);
+          expect(settled.execution, evidence).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
+        }
         expect(starts.every(call => call.rpcContext?.requesterSessionBootstrap === undefined), evidence).toBe(true);
         expect(JSON.stringify(starts.map(call => call.rpcContext ?? null)), evidence).not.toContain(runRequester.token);
         expect(settled.execution, evidence).toMatchObject({ ok: false });
         expect(settled.execution?.ok, evidence).not.toBe(true);
+        // The foreign-Account refusal came from Home's Run read, not from a skipped read.
+        if (custody === 'a Run owned by another Account') expect(runStorage.operations(), evidence).toContain('get');
       } finally {
         replaySignal.abort();
         await channel.close();

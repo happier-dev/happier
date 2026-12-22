@@ -32,6 +32,7 @@ import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc
 import { CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { EXECUTION_RUN_CAPABILITY_ID } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { readContextRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { canUseAuthenticatedLocalRequesterForScmRpc } from '@/scm/actions/placement';
@@ -330,6 +331,13 @@ export function createCliMachineActionTransport(
           executionRunWorkflowRunId: input.context.executionRunWorkflowRunId ?? undefined },
       });
     }
+    // The exact approval already opened its Run's private requester; this
+    // passive descriptor read uses the same native transport as the Start.
+    const admittedWorkflowPreflight = direct?.machineId === input.machineId
+      && input.context && input.method === RPC_METHODS.CAPABILITIES_DESCRIBE
+      && input.request !== null && typeof input.request === 'object'
+      && 'capabilityId' in input.request && input.request.capabilityId === EXECUTION_RUN_CAPABILITY_ID
+      && direct.hasWorkflowApprovalRequester?.(input.context);
     const admittedLocalRequester = requester?.authorization.binding.machineId === input.machineId;
     const admittedLocalRequesterAction = admittedLocalRequester
       && requester?.authorization.binding.actionId === input.effectActionId;
@@ -471,7 +479,8 @@ export function createCliMachineActionTransport(
       && localRootCustody.serverIdentityId === params.serverIdentityId
       && localRootCustody.installationId === params.externalActionMachineInstallationId;
     const canInvokeDirect = !requiresScmSessionIngress && !requiresWorkflowStopIngress
-      && direct?.machineId === input.machineId && (!externalRequest || retainedLocalRequester || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
+      && direct?.machineId === input.machineId && (!externalRequest || admittedWorkflowPreflight || retainedLocalRequester
+        || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
       && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand
         || admittedLocalDirectoryPreflight || admittedLocalAction);
     const needsOwnAccountAdmission = canInvokeDirect && !externalRequest

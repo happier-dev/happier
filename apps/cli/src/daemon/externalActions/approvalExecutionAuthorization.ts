@@ -22,6 +22,10 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
   resolveCurrentMachineExecutionOriginContext?: (signal?: AbortSignal) => Promise<CurrentMachineExecutionOriginContext | null>;
   requesterAccountContext?: RequesterAccountActionContext;
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
+  /** Signed native Workflow custody already reopened by the exact approval origin. */
+  prepareWorkflowRequester?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
+    Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>>>,
+      'authorization' | 'actionsSettings'> | undefined;
   resolveEncryption?: ResolveExternalActionEncryption;
   /** Snapshot from this admitted requester's Account/Home owner, never the deciding caller's policy. */
   readAdmittedRequesterActionsSettings?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
@@ -134,7 +138,8 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     return { ...preparedContext, ...(actionsSettings == null ? {} : { actionsSettings }) };
   };
   return async request => {
-    const prepared = await prepareRequesterContext(request);
+    const workflowRequester = input.prepareWorkflowRequester?.(request);
+    const prepared: Awaited<ReturnType<typeof prepareRequesterContext>> = workflowRequester ?? await prepareRequesterContext(request);
     if (!prepared) return null;
     try {
       let authorization = prepared.authorization;
@@ -177,7 +182,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         await prepared.dispose?.();
         return null;
       }
-      const actionsSettings = authorization.invocationTransportKey ? undefined
+      const actionsSettings = workflowRequester ? workflowRequester.actionsSettings : authorization.invocationTransportKey ? undefined
         : readRequesterAccountActionContext(authorization)?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
           ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
       return { ...prepared, ...(actionsSettings ? { actionsSettings } : {}),

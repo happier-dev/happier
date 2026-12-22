@@ -180,6 +180,19 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       const admission = projectWorkflowApprovalReplayAdmission(approved.admission, origin.requestId);
       if (admission) onWorkflowStepAdmission(admission);
     };
+    // Any admitted Run principal replays with its Run's requester custody, as
+    // its live steps do, whether or not its Start was signed.
+    const admitApprovedWorkflow = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>,
+      runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>) => {
+      if (!sameStrictJsonValue(approved.effect.input, approved.approved.input)) return;
+      carryApprovedAutomation(approved);
+      if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
+        && approved.admission.run.machineId === origin.machineId) {
+        onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
+          accountId: origin.accountId, machineId: origin.machineId, runId: runCaller.runId, requestId: origin.requestId,
+          principal: runCaller.authorization.principal.kind === 'host' ? 'host' : 'requester' });
+      }
+    };
     try {
       // Descriptive PAT ids from legacy API approvals are never sufficient to
       // begin replay currentness checks. They lack the signed exact invocation.
@@ -313,7 +326,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             // only its accepted ceiling, never fresh authority over its operands.
             if (origin.callerPermissionMode === undefined || !doesCurrentPermissionModeAdmitApprovedMode(origin,
               approved.admission.accepted.authorization.admittedPermissionCeiling)) return stale('permission_changed');
-            if (sameStrictJsonValue(approved.effect.input, approved.approved.input)) carryApprovedAutomation(approved);
+            admitApprovedWorkflow(approved, retainedCaller);
           }
           return current();
         }
@@ -420,20 +433,12 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         if (!token) return stale('credential_changed');
         if (token.expiresAt !== null && Date.parse(token.expiresAt) <= now()) return stale('credential_expired');
       }
-      // Any admitted Run principal replays with its Run's requester custody, as its live steps do.
       if ((onWorkflowRequesterAdmitted || onWorkflowStepAdmission) && origin.caller.kind === 'workflowRun'
         && !externalAuthorization && origin.accountId && origin.machineId && origin.serverIdentityId && request?.v === 2) {
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved && sameStrictJsonValue(approved.effect.input, approved.approved.input)) {
-          carryApprovedAutomation(approved);
-          if (approved.admission.run.machineId === origin.machineId) {
-            onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
-              accountId: origin.accountId, machineId: origin.machineId, runId, requestId: origin.requestId,
-              principal: origin.caller.authorization.principal.kind === 'host' ? 'host' : 'requester' });
-          }
-        }
+        if (approved) admitApprovedWorkflow(approved, origin.caller);
       }
       return current();
     } catch (error) {

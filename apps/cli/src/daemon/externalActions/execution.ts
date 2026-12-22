@@ -41,7 +41,7 @@ import { resolveRuntimeActionExecutionFamily } from "@happier-dev/protocol/actio
 import { callExactMachineRpc } from "@/session/transport/rpc/machineRpc";
 import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createClientActionReverseDispatcher } from "@/session/actions/clientActionReverseDispatch";
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createHostExternalSessionActionAdapter, type HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
@@ -647,7 +647,21 @@ resolveServerFeaturesSnapshot?: () =>
       // A native replay spends the Workflow Run custody its verified origin admitted,
       // as the live Run transport and the contributed replay do.
       let workflowReplayRequester: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> = null;
+      let workflowReplayAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'];
+      const readWorkflowReplayRequester = (context?: Pick<RpcActionExecutorContext, 'executionRunWorkflowRunId' | 'actionRequestId'>) => {
+        const admitted = workflowReplayRequester?.context;
+        return admitted && context && context.executionRunWorkflowRunId === admitted.executionRunWorkflowRunId
+          && context.actionRequestId === admitted.actionRequestId ? admitted : undefined;
+      };
       const resolveRequesterIngress = (context?: RpcActionExecutorContext): RpcHandlerContext | undefined => {
+        const workflowRequester = readWorkflowReplayRequester(context);
+        if (workflowRequester) {
+          const { requesterSessionBootstrap, machineAdmission, verifyMachineAdmissionCurrent } = workflowRequester;
+          // The signed origin stays on the Action. Its Run custody is the
+          // receiving Machine's ingress, as on the live Workflow transport.
+          return { signal: context?.signal ?? replay?.signal ?? new AbortController().signal,
+            requesterSessionBootstrap, callerAuthority: 'account_automation', machineAdmission, verifyMachineAdmissionCurrent };
+        }
         // Replay restores the original private requester ports after constructing
         // this executor. Resolve them at the effect, not from approval.request.decide.
         const authorization = context?.externalActionExecutionAuthorization ?? requesterAccountContext?.authorization;
@@ -655,11 +669,6 @@ resolveServerFeaturesSnapshot?: () =>
         // Ordinary credentialed Session RPC already carries Home's verified
         // Machine ingress. Preserve it for the installed requester/runtime
         // owner; only that owner may select Account custody and assess readiness.
-        if (!requester && workflowReplayRequester) {
-          const { requesterSessionBootstrap, machineAdmission, verifyMachineAdmissionCurrent } = workflowReplayRequester.context;
-          return { ...context, signal: context?.signal ?? replay?.signal ?? new AbortController().signal,
-            requesterSessionBootstrap, callerAuthority: 'account_automation', machineAdmission, verifyMachineAdmissionCurrent };
-        }
         if (!requester) {
           // A complete effect-context pair wins. Never combine half of it with
           // a different replay ingress, and never replace the Artifact's root.
@@ -860,6 +869,7 @@ resolveServerFeaturesSnapshot?: () =>
             let admitted: AdmittedWorkflowApprovalRequester | undefined;
             if (!await invocationApprovalCurrentness({ ...args,
               onWorkflowRequesterAdmitted: requester => { admitted = requester; } })) return false;
+            if (admitted) workflowReplayAuthorization = args.origin.externalActionExecutionAuthorization;
             if (admitted && externalActionInstallationIdentity && !workflowReplayRequester) {
               workflowReplayRequester = await acquireWorkflowApprovalRequester({ requester: admitted,
                 serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir,
@@ -873,6 +883,14 @@ resolveServerFeaturesSnapshot?: () =>
         resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
         requesterAccountContext,
         prepareRequesterAccountContext: externalActionIngressOwner?.prepareRequesterAccountContext,
+        prepareWorkflowRequester: ({ authorization }) => {
+          if (!workflowReplayAuthorization || authorization.token !== workflowReplayAuthorization.token
+            || !sameStrictJsonValue(authorization.binding, workflowReplayAuthorization.binding)) return undefined;
+          if (!workflowReplayRequester) throw createActionExecuteFailureError({ ok: false,
+            errorCode: 'project_requester_credentials_unavailable', error: 'Project launch requester custody is unavailable', effectAttempted: false });
+          const snapshot = workflowReplayRequester.context.requesterSessionBootstrap.savedSecretOperationContext.readSnapshot();
+          return { authorization, actionsSettings: snapshot?.settings.actionsSettingsV1 };
+        },
         resolveEncryption: externalActionIngressOwner?.resolveEncryption,
         readAdmittedRequesterActionsSettings: async ({ authorization, signal }) => {
           const workSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
@@ -1746,6 +1764,8 @@ resolveServerFeaturesSnapshot?: () =>
               },
               machineActionDirectTargetTransport: {
                 machineId: params.machineId,
+                get workflowRunId() { return workflowReplayRequester?.context.executionRunWorkflowRunId ?? undefined; },
+                hasWorkflowApprovalRequester: context => readWorkflowReplayRequester(context) !== undefined,
                 prepareRequesterCredentials: apiMachineForSessions.prepareRequesterCredentials,
                 sessionDelete: async request => {
                   const ingress = resolveRequesterIngress(request.context);
