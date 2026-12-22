@@ -904,7 +904,8 @@ describe('Database workbench surfaces', () => {
       const exportSelected = toolbar?.querySelector<HTMLElement>('[aria-label="Export selected…"]');
       expect(exportSelected).toBeTruthy();
       await act(async () => { exportSelected?.click(); });
-      expect(await fixture.getByText('1 selected rows · every column')).toBeTruthy();
+      // One row reads in the singular, in every locale (Visual Check p311).
+      expect(await fixture.getByText('1 selected row · every column')).toBeTruthy();
       expect(sheetFooterButtons('Export rows')).toEqual(['Copy', 'Save file…']);
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
       await settle(20);
@@ -4451,6 +4452,7 @@ describe('Database workbench surfaces', () => {
           renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
           renderPopover: input => input.open ? phoneSheet(input, 240) : null,
           renderActionControl: ({ presentation }) => <Button title={presentation.title} onPress={() => {}} />,
+          useModalCardPhoneSheet: () => true,
         }}><HappierPageChromeProvider chrome={phoneChrome}>{renderPage(context)}</HappierPageChromeProvider></PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
@@ -4471,7 +4473,8 @@ describe('Database workbench surfaces', () => {
       // The header's "…" opens the same Export sheet as the selection bar, its actions pinned under the choices.
       await fixture.press(await fixture.findByRole('button', { name: 'Export…' }));
       expect(await fixture.getByRole('radio', { name: 'CSV' })).toBeTruthy();
-      expect(sheetFooterButtons('Export rows')).toEqual(['Copy', 'Save file…']);
+      // The shared phone footer stacks them full width, the main action on top (Visual Check p311).
+      expect(sheetFooterButtons('Export rows')).toEqual(['Save file…', 'Copy']);
     } finally { await fixture.dispose(); }
   });
   it('keeps the staged row and reads the table before another Apply when settlement is unknown', async () => {

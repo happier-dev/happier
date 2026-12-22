@@ -1979,9 +1979,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.export.scopeSelected'
     | 'plugins.database.export.selectedAction'
     | 'plugins.database.export.selectedLine'
+    | 'plugins.database.export.selectedLineOne'
     | 'plugins.database.export.sheetTitle'
     | 'plugins.database.export.title'
     | 'plugins.database.export.titleSelected'
+    | 'plugins.database.export.titleSelectedOne'
     | 'plugins.database.failure.database_cancelled'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_outcome_unknown'
@@ -7987,9 +7989,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.export.scopeSelected",
   "plugins.database.export.selectedAction",
   "plugins.database.export.selectedLine",
+  "plugins.database.export.selectedLineOne",
   "plugins.database.export.sheetTitle",
   "plugins.database.export.title",
   "plugins.database.export.titleSelected",
+  "plugins.database.export.titleSelectedOne",
   "plugins.database.failure.database_cancelled",
   "plugins.database.failure.database_connection_unavailable",
   "plugins.database.failure.database_outcome_unknown",
