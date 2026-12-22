@@ -11,7 +11,7 @@ import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
-import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
+import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorSqlPredicate, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
 
 import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
@@ -405,20 +405,16 @@ export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readon
     const uniqueAccountIds = [...new Set(accountIds)];
     const counts = new Map<string, number>();
     if (uniqueAccountIds.length === 0) return counts;
-    const { sql, identifier: id, dialect } = storageSql();
-    const monitor = configuredHomeMonitorWhere;
-    const kind = dialect === 'postgres' ? sql.sql`${monitor.kind}::"AutomationTriggerKind"` : monitor.kind;
+    const { sql, identifier: id } = storageSql();
+    const monitor = configuredHomeMonitorSqlPredicate();
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1,
-        fixedBindings: 4 + BUNDLED_HOME_MONITOR_SUBJECT_KINDS.length })) {
+        fixedBindings: monitor.values.length + BUNDLED_HOME_MONITOR_SUBJECT_KINDS.length })) {
         const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
             SELECT automation.${id('accountId')} AS ${id('accountId')}, COUNT(*) AS ${id('current')}
             FROM ${id('AutomationTrigger')} trigger_row
             JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}
             WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND automation.${id('deletedAt')} IS NULL
-              AND trigger_row.${id('kind')} = ${kind} AND trigger_row.${id('enabled')} = ${monitor.enabled}
-              AND trigger_row.${id('deletedAt')} IS NULL AND trigger_row.${id('watcherMachineId')} IS NULL
-              AND trigger_row.${id('eventPluginId')} = ${monitor.eventPluginId}
-              AND trigger_row.${id('eventLocalId')} = ${monitor.eventLocalId}
+              AND ${monitor}
               AND (trigger_row.${id('subjectKind')} IS NULL
                    OR trigger_row.${id('subjectKind')} NOT IN (${sql.join([...BUNDLED_HOME_MONITOR_SUBJECT_KINDS])}))
             GROUP BY automation.${id('accountId')}`);

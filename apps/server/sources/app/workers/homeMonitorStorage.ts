@@ -1,3 +1,4 @@
+import { storageSql } from '@/storage/storageSql';
 import { z } from 'zod/mini';
 import { HomeMonitorStoredAutomationDefinitionV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -19,7 +20,22 @@ export const configuredHomeMonitorWhere = {
     kind: 'pluginEvent', enabled: true, deletedAt: null,
     eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
     watcherMachineId: null,
-} as const;
+} as const satisfies Readonly<Record<string, string | boolean | null>>;
+
+/** SQL projection of the same flat storage criteria for grouped Home Monitor reads. */
+export function configuredHomeMonitorSqlPredicate() {
+    const { sql, identifier, dialect } = storageSql();
+    const columns = Object.entries(configuredHomeMonitorWhere);
+    const clauses = columns.map(([field, value]) => {
+        const column = sql.sql`trigger_row.${identifier(field)}`;
+        if (value === null) return sql.sql`${column} IS NULL`;
+        if (field === 'kind' && dialect === 'postgres') {
+            return sql.sql`${column} = ${value}::"AutomationTriggerKind"`;
+        }
+        return sql.sql`${column} = ${value}`;
+    });
+    return sql.join(clauses, ' AND ');
+}
 
 export const BUNDLED_HOME_MONITOR_DAEMON_SUBJECT = 'managedServerDaemon';
 // Existing unbound network checks can be edited into standalone checks.
