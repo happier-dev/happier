@@ -1,8 +1,9 @@
-"""Regression tests for the PostgreSQL D412 naming and transaction behavior."""
+"""Regression tests for server migration consolidation."""
 
 from contextlib import ExitStack
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,7 +33,7 @@ UNRELATED_DDL = """CREATE TABLE "public"."Other" (
 );"""
 
 
-class ConstraintNamesTest(unittest.TestCase):
+class ConsolidationTest(unittest.TestCase):
     def load_generator(self, provider):
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -51,6 +52,27 @@ class ConstraintNamesTest(unittest.TestCase):
             stack.callback(generator.LOG.close)
             self.addCleanup(stack.pop_all().close)
             return generator
+
+    def test_sqlite_deployer_returns_applied_migration_names(self):
+        sqlite = self.load_generator("sqlite")
+        sqlite.CFG["deploy_mjs"] = str(GENERATOR.with_name("deploy.mjs").resolve())
+        variant = Path(sqlite.JOB, "variant")
+        name = "20260101000000_create_probe"
+        migration = variant / "migrations" / name
+        migration.mkdir(parents=True)
+        (migration / "migration.sql").write_text("CREATE TABLE probe (id INTEGER PRIMARY KEY);\n")
+
+        with patch.dict(os.environ, {"HANDY_MASTER_SECRET": ""}):
+            deployer = sqlite.Deployer(str(GENERATOR.resolve().parents[3]))
+        self.addCleanup(deployer.p.wait)
+        self.addCleanup(deployer.p.stdout.close)
+        self.addCleanup(deployer.p.stdin.close)
+
+        with self.subTest(raw=True):
+            self.assertEqual(deployer.deploy("raw", str(variant), raw=True)["applied"], [name])
+        with self.subTest(raw=False):
+            self.assertEqual(deployer.deploy("ordinary", str(variant), raw=False)["applied"], [name])
+            self.assertEqual(deployer.deploy("ordinary", str(variant), raw=False)["applied"], [])
 
     def test_postgres_replays_authored_automation_stage_creation_order(self):
         postgres = self.load_generator("postgres")
