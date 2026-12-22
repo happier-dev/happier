@@ -95,3 +95,25 @@ it('admits strict Walkthrough output only on the prepared Responses endpoint', a
       .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
   }
 });
+
+
+it('admits strict Claude Walkthrough output only on the prepared Messages endpoint', async () => {
+  const parsed = ProviderModelDescriptorV1Schema.safeParse({
+    id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5',
+    apiCapabilities: { anthropic: { structuredOutput: 'supported' } },
+  });
+  expect(parsed.success).toBe(true);
+  if (!parsed.success) return;
+  const model = parsed.data;
+  const using = (protocol: 'anthropic' | 'openai-chat' | 'openai-responses') => ({
+    backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' },
+    intent: 'scm_diff_summary',
+    modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_test', modelId: model.id },
+    prepared: { providerBinding: { model, upstream: { protocol } } },
+  });
+  await expect(assertExecutionRunStructuredAnalysisModelAllowed(using('anthropic'))).resolves.toBeUndefined();
+  for (const protocol of ['openai-chat', 'openai-responses'] as const) {
+    await expect(assertExecutionRunStructuredAnalysisModelAllowed(using(protocol)))
+      .rejects.toMatchObject({ code: 'model_structured_output_unsupported' });
+  }
+});

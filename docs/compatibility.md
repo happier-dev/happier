@@ -15844,9 +15844,11 @@ Provider connection or Provider SDK contract on these paths.
 
 Unreleased 0.3 Provider model descriptors can also carry
 `apiCapabilities.openaiResponses.structuredOutput` for positively observed
-Responses models. Walkthrough admission reads this fact from the model with its
-selected endpoint protocol. Existing rows omit it and can be refreshed through
-the current catalog. Deploy the catalog producer and strict descriptor readers
+Responses models and `apiCapabilities.anthropic.structuredOutput` for
+positively observed Messages models. A Messages descriptor can carry this fact
+without reporting system prompt or tool update behavior. Walkthrough admission
+reads the fact for the selected endpoint protocol. Existing rows omit these
+fields and can be refreshed through the current catalog. Deploy the catalog producer and strict descriptor readers
 together, including the readers of retained Session bindings.
 
 Unreleased 0.3 plugin Session input sources and durable `pluginSession`

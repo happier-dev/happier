@@ -53,6 +53,29 @@ describe('OPENROUTER_PROVIDER_CONTRIBUTION', () => {
     }
   });
 
+  it('qualifies the observed Claude Haiku 5.5 schema tool on Messages only', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const catalog = PLUGIN_MANIFEST.contributes.providers[0]?.catalog;
+      if (catalog?.source !== 'probe') throw new Error('Expected the OpenRouter catalog probe');
+      const parser = kit.registration('providers', 'openrouter')?.catalogParsers?.[catalog.probes[0]!.parser];
+      const models = parser?.({ data: [
+        { id: 'anthropic/claude-haiku-5.5', supported_parameters: ['tools'] },
+        { id: 'anthropic/claude-haiku-4.5', supported_parameters: ['tools', 'structured_outputs'] },
+        { id: 'anthropic/claude-haiku-5.5:batch', supported_parameters: ['tools'] },
+      ] }).models;
+      const [withoutTools] = parser?.({ data: [
+        { id: 'anthropic/claude-haiku-5.5', supported_parameters: ['structured_outputs'] },
+      ] }).models ?? [];
+      expect(models?.[0]?.apiCapabilities).toEqual({ anthropic: { structuredOutput: 'supported' } });
+      expect(models?.[1]?.apiCapabilities).toEqual({ openaiResponses: { structuredOutput: 'supported' } });
+      expect(models?.[2]?.apiCapabilities).toBeUndefined();
+      expect(withoutTools?.apiCapabilities).toEqual({ openaiResponses: { structuredOutput: 'supported' } });
+    } finally {
+      await kit.dispose();
+    }
+  });
+
   it('declares OpenAI and Claude Code endpoints using the OpenRouter account key', () => {
     expect(PLUGIN_MANIFEST.contributes.providers[0]).toMatchObject({
       v: 1,

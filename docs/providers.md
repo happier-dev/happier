@@ -794,8 +794,10 @@ both values unset by default. [Response caching](https://openrouter.ai/docs/guid
 In 0.3 development, OpenRouter's catalog retains `structured_outputs` as
 evidence for the model's Responses endpoint. Strict Walkthrough admission uses
 the selected endpoint. The Walkthrough profile sends its output schema through
-the native Codex turn. A later OpenRouter refusal remains visible as a Run
-failure. [OpenRouter structured outputs](https://openrouter.ai/docs/guides/features/structured-outputs)
+the native turn. On Messages, the catalog qualifies Claude Haiku 5.5 when the
+model advertises tools. Claude Code uses its native `StructuredOutput` schema
+tool with other tools disabled. A later OpenRouter refusal remains visible as
+a Run failure. [OpenRouter structured outputs](https://openrouter.ai/docs/guides/features/structured-outputs)
 
 OpenRouter's ordinary key also supplies day/week/month/lifetime spend and its optional
 key allowance through `/api/v1/key`, labelled **this key**. Its separately bound

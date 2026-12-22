@@ -18,6 +18,9 @@ export const parseOpenRouterModelCatalog: ProviderCatalogFormatParser = input =>
       const upstream = typeof slug === 'string' ? /^([^/\s]+)\/([^/\s]+)$/u.exec(slug) : null;
       const supportedParameters = providerCatalogFields.optionalData(row, 'supported_parameters');
       const strictResponses = providerCatalogFields.listCapability(supportedParameters, 'structured_outputs') === 'supported';
+      // The signed Messages replay established the native StructuredOutput tool on this exact model.
+      const strictMessages = model.id === 'anthropic/claude-haiku-5.5'
+        && providerCatalogFields.listCapability(supportedParameters, 'tools') === 'supported';
       const reasoning = providerCatalogFields.optionalData(row, 'reasoning');
       const defaultEnabled = providerCatalogFields.optionalData(reasoning, 'default_enabled');
       const hasBinaryControl = providerCatalogFields.optionalData(reasoning, 'mandatory') === false
@@ -25,8 +28,12 @@ export const parseOpenRouterModelCatalog: ProviderCatalogFormatParser = input =>
         && typeof defaultEnabled === 'boolean';
       return {
         ...model,
-        ...(strictResponses ? {
-          apiCapabilities: { ...model.apiCapabilities, openaiResponses: { structuredOutput: 'supported' as const } },
+        ...(strictResponses || strictMessages ? {
+          apiCapabilities: {
+            ...model.apiCapabilities,
+            ...(strictResponses ? { openaiResponses: { structuredOutput: 'supported' as const } } : {}),
+            ...(strictMessages ? { anthropic: { ...model.apiCapabilities?.anthropic, structuredOutput: 'supported' as const } } : {}),
+          },
         } : {}),
         ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
         ...(hasBinaryControl ? {
