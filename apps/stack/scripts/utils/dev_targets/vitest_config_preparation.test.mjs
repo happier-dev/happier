@@ -1,11 +1,13 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { resolveVitestNodeCommand } from '../../../../../scripts/testing/vitestNodeCommand.mjs';
+import { CLI_IN_MEMORY_VITEST_CONFIG, CLI_SOURCE_ONLY_TESTS_ENV } from '../../../../cli/scripts/vitestPreparation.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 const policyOwner = fileURLToPath(new URL('./remote_commands.mjs', import.meta.url));
@@ -47,6 +49,38 @@ test('selected sibling CLI configs receive the same source preparation as the pr
     assert.equal(primary.workspaceLock, '', config);
     assert.deepEqual(probe(fixture.root, 'apps/cli', config), primary, config);
   }
+});
+
+test('CLI source-only collection stays within the approved literal files', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'vitest-cli-exact-collection-' });
+  const cwd = fixture.path('apps/cli');
+  const { command, argsPrefix } = resolveVitestNodeCommand(join(repoRoot, 'apps/cli'));
+  for (const file of [`apps/cli/${CLI_IN_MEMORY_VITEST_CONFIG}`, 'apps/cli/scripts/vitestPreparation.mjs']) {
+    await mkdir(dirname(fixture.path(file)), { recursive: true });
+    await copyFile(join(repoRoot, file), fixture.path(file));
+  }
+  await mkdir(fixture.path('node_modules'));
+  await symlink(dirname(argsPrefix[0]), fixture.path('node_modules/vitest'), 'junction');
+  // Use the real in-memory overlay with a small Vitest project instead of
+  // the CLI app's workspace resolver and generated feature policy.
+  await writeFile(join(cwd, 'vitest.config.ts'), "export default { test: { include: ['src/**/*.test.ts'] } };");
+  const selected = 'src/utils/proxy/parseProxyUrl.test.ts';
+  const overlap = `src/overlap/${selected}`;
+  for (const file of [selected, overlap]) {
+    await mkdir(dirname(join(cwd, file)), { recursive: true });
+    await writeFile(join(cwd, file), 'throw new Error("collection must not run a test body");');
+  }
+  const files = value => {
+    const env = { ...process.env };
+    if (value === undefined) delete env[CLI_SOURCE_ONLY_TESTS_ENV];
+    else env[CLI_SOURCE_ONLY_TESTS_ENV] = JSON.stringify(value);
+    const result = spawnSync(command, [...argsPrefix, 'list', '--filesOnly',
+      '--config', CLI_IN_MEMORY_VITEST_CONFIG, selected], { cwd, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n').sort();
+  };
+  assert.deepEqual(files(undefined), [overlap, selected].sort(), 'ordinary Vitest filters match path substrings');
+  assert.deepEqual(files([selected]), [selected]);
 });
 
 test('sibling inherited configs retain source preparation only with the complete resolver and known setup', async t => {

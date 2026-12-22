@@ -1218,11 +1218,12 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
   if (!identity) return null;
   const judgment = await admissionJudgment({ repoDir, component, commandArgs: command,
     selectedFiles: tests.map(file => join(component, file)), treeIds: [tree], projects });
+  const preparationScope = request.cliTestPreparations?.[tree]?.scope;
   return { ...identity, className, projects, judgment, requiredTools,
     ...(request.focusedWorktree === true ? { focusedWorktree: true } : {}),
     ...(request.focusedTestTrees?.includes(tree) ? { focusedPair: true } : {}),
     ...(request.revisionInstalls?.[tree] ? { revisionInstall: request.revisionInstalls[tree] } : {}),
-    exactPreparationScope: request.cliTestPreparations?.[tree]?.scope,
+    exactPreparationScope: preparationScope === 'host-native' ? preparationScope : undefined,
     cpuCost: resolveAdmissionCpuCost(className, command),
     measureCompilerMemory: measureCliCompilerMemory === true,
     explicitVitestArg: hasExplicitVitestWorkerFlag(command),

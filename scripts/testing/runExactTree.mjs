@@ -9,6 +9,7 @@ import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/d
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { readJsonIfExists } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
+import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPreparation.mjs';
 import { readOwnJobScopeMemoryMax } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { exactPayloadWrites, isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig, resolveExactTreeRunnerPlacement } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
@@ -343,9 +344,10 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         canRetainSource = true;
       } catch (error) { console.error(`[exact-tree] could not save focused checkout index (${error.code ?? error.name})`); }
     }
+    const sourceOnly = admittedPreparationScope === CLI_SOURCE_ONLY_PREPARATION;
     const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native', request.literalTests);
-    const unitFiles = flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration
-      ? tests : undefined;
+    const unitFiles = sourceOnly ? request.literalTests
+      : flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration ? tests : undefined;
     const failures = await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
       serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, reuseWorkerClients: scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
@@ -368,7 +370,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
           join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
         ).href);
         let preparationScope = admittedPreparationScope ?? requestedPreparationScope;
-        if (cli && !tests.length) {
+        if (cli && !tests.length && !sourceOnly) {
           const { argv, environment } = readExactTreeCommand(command);
           if (isDirectVitestCommand(argv, cwd)) {
             const policy = await resolveExactCheckoutPolicy({ source, cwd, argv, env, environment, signal });

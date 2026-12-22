@@ -7,6 +7,8 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { admissionArrival } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { selectsDefaultCompilerTest, sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
+import { CLI_IN_MEMORY_VITEST_CONFIG, CLI_SOURCE_ONLY_PREPARATION, CLI_SOURCE_ONLY_TESTS_ENV, isCliSourceOnlyTestPath } from '../../../apps/cli/scripts/vitestPreparation.mjs';
+import { authoredTestPreparation, nativeTestRequiredToolsDeclaration } from '../../../apps/stack/scripts/utils/fs/nativeTestInputs.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { directVitestSelection, isDirectVitestCommand, largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
   resolvePackageCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
@@ -15,6 +17,11 @@ import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './testFileNames.mjs';
 
 const CLI_PREPARATION_POLICY = 'apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 const CLI_UNIT_SETUP = 'src/test-setup.unit.ts';
+const CLI_SOURCE_ONLY_PREPARATION_INPUTS = [
+  'apps/cli/vitest.config.ts', `apps/cli/${CLI_IN_MEMORY_VITEST_CONFIG}`,
+  'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs',
+  'apps/cli/scripts/vitestPreparation.mjs',
+];
 export const CLI_UNIT_VITEST_CONFIG = 'vitest.config.ts';
 export const CLI_SOURCE_INTEGRATION_VITEST_CONFIG = 'vitest.source.integration.config.ts';
 const toolingRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -53,7 +60,14 @@ export function staleLauncherError({ id, repo, request, submittedAt, arrivedAt }
 export function takeStaleArrival(id, repo, request) {
   const file = staleFrame(id);
   const original = JSON.parse(readFileSync(file, 'utf8'));
-  if (repo !== original.repo || !isDeepStrictEqual(staleInput(original.request), JSON.parse(JSON.stringify(staleInput(request))))) {
+  const retained = staleInput(original.request);
+  const retried = JSON.parse(JSON.stringify(staleInput(request)));
+  // An older launcher retained the same authored command with implicit Go,
+  // before the source-only plan wrapped that command with its Vitest config.
+  const previousCliInput = request.cliTestPreparations?.[request.green]?.scope === CLI_SOURCE_ONLY_PREPARATION
+    ? { ...retried, command: readExactTreeCommand(request.command).argv.slice(0, -2), requiredTools: 'go' }
+    : undefined;
+  if (repo !== original.repo || (!isDeepStrictEqual(retained, retried) && !isDeepStrictEqual(retained, previousCliInput))) {
     throw new Error('A stale launcher replacement requires an identical exact request');
   }
   // Only the caller that removes the frame can carry its arrival.
@@ -171,16 +185,20 @@ function cliHostPreparationInputs(git, tests) {
         || !/^import \{ setup \} from '\.\/test-setup'\s+export default async function globalSetup\(\) \{\s+await setup\(\{ buildMode: 'none' \}\)\s+\}\s*$/u.test(readCli(CLI_UNIT_SETUP))) {
       return undefined;
     }
-    const files = paths.map(path => join(toolingRoot, path));
-    const hashes = git(['hash-object', '--no-filters', '--', ...files]).split('\n');
-    return new Map(paths.map((path, index) => [path, hashes[index]]));
+    return cliPreparationInputIdentities(git, paths);
   } catch (error) {
     if (error.code !== 'ENOENT' && typeof error.status !== 'number') throw error;
     return undefined;
   }
 }
 
-function hasCliHostPreparation(git, tree, inputs) {
+function cliPreparationInputIdentities(git, paths) {
+  const files = paths.map(path => join(toolingRoot, path));
+  const hashes = git(['hash-object', '--no-filters', '--', ...files]).split('\n');
+  return new Map(paths.map((path, index) => [path, hashes[index]]));
+}
+
+function hasCliPreparationInputs(git, tree, inputs) {
   if (!inputs) return false;
   const entries = git(['ls-tree', '-r', '-z', tree, '--', ...inputs.keys()]).split('\0').filter(Boolean);
   return entries.length === inputs.size && entries.every(entry => {
@@ -188,6 +206,27 @@ function hasCliHostPreparation(git, tree, inputs) {
     const [mode, type, hash] = metadata.split(' ');
     return mode.startsWith('100') && type === 'blob' && inputs.get(path) === hash;
   });
+}
+
+function cliSourceOnlyArguments(command, declaredTools, direct, files) {
+  if (declaredTools.length || direct?.config || !files?.every(isCliSourceOnlyTestPath)) return false;
+  const prefix = ['pnpm', 'exec', 'vitest', 'run'];
+  if (!prefix.every((arg, index) => command[index] === arg)) return false;
+  const indices = new Set(direct.indices);
+  return command.slice(prefix.length).every((arg, index) => indices.has(index + prefix.length) || /^--maxWorkers=\d+$/u.test(arg));
+}
+
+function hasCliSourceOnlyPreparation(git, tree, files) {
+  if (!files.every(file => {
+    const source = git(['cat-file', 'blob', `${tree}:apps/cli/${file}`], { trimOutput: false });
+    return authoredTestPreparation(source) === 'source' && !nativeTestRequiredToolsDeclaration(source);
+  })) return false;
+  try {
+    return hasCliPreparationInputs(git, tree, cliPreparationInputIdentities(git, CLI_SOURCE_ONLY_PREPARATION_INPUTS));
+  } catch (error) {
+    if (error.code === 'ENOENT' || typeof error.status === 'number') return false;
+    throw error;
+  }
 }
 
 // The raw source recipe uses env assignments ahead of the Vitest runner.
@@ -292,6 +331,15 @@ export function prepareExactTreeInput(cwd, argv) {
     && (!literalTests || !tests.some(file => CLI_INTEGRATION_RE.test(file)));
   const cliTestPreparations = cliSourceTests ? {} : undefined;
   const cliPreparationInputs = cliSourceTests ? cliHostPreparationInputs(git, tests) : undefined;
+  const focusedFiles = unitConfig && tests.length >= 1 && tests.length <= 2 && component !== '.' && component !== 'packages/tests'
+    && !values['server-source']
+    && tests.every(file => TEST_FILE_RE.test(file) && !CLI_INTEGRATION_RE.test(file)
+      && !/(^|[/.])(?:browser|composed|e2e|integration)[/.]/u.test(file))
+    && !selectsDefaultCompilerTest(component, tests, `/${component}`);
+  const cliSourceOnly = cliSourceTests && focusedFiles && !red
+    && (!values.class || values.class === 'focused-validation-cli')
+    && cliSourceOnlyArguments(command, declaredTools, direct, literalTests)
+    && sourceTestNativeScope(component, tests, `/${component}`) === 'host-native';
   const judgedTrees = new Set([green, red].filter(Boolean));
   const regularTestTrees = [];
   const config = direct?.config && !posix.isAbsolute(direct.config) ? direct.config : undefined;
@@ -313,9 +361,12 @@ export function prepareExactTreeInput(cwd, argv) {
       if (regularFiles && regularPackage) regularTestTrees.push(tree);
       if (cliTestPreparations) {
         const packageRoot = `/${component}`;
-        const scope = regularFiles && hasCliHostPreparation(git, tree, cliPreparationInputs)
-          ? sourceTestNativeScope(component, tests.map(file => posix.join(packageRoot, file)), packageRoot)
-          : undefined;
+        let scope;
+        if (regularFiles && regularPackage && cliSourceOnly && hasCliSourceOnlyPreparation(git, tree, tests)) {
+          scope = CLI_SOURCE_ONLY_PREPARATION;
+        } else if (regularFiles && hasCliPreparationInputs(git, tree, cliPreparationInputs)) {
+          scope = sourceTestNativeScope(component, tests.map(file => posix.join(packageRoot, file)), packageRoot);
+        }
         cliTestPreparations[tree] = { regularFiles, scope };
       }
     }
@@ -343,20 +394,21 @@ export function prepareExactTreeInput(cwd, argv) {
     if (error) throw error;
     uiPairLayoutChanged = exactTreeLayoutChanged(status);
   }
-  const tools = new Set(preparationComponent === 'apps/cli' && placement.validationKind !== 'typecheck' ? ['go'] : []);
+  const sourceOnly = cliTestPreparations?.[green]?.scope === CLI_SOURCE_ONLY_PREPARATION;
+  const tools = new Set(preparationComponent === 'apps/cli' && !sourceOnly && placement.validationKind !== 'typecheck' ? ['go'] : []);
   for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
   for (const tool of declaredTools) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
   // Only an explicit unit selection in a single package earns the small-run
   // offer order. The worker's resource reservation still covers the full prep.
-  const focusedTestTrees = unitConfig && tests.length >= 1 && tests.length <= 2 && component !== '.' && component !== 'packages/tests'
-    && !values['server-source'] && (!requiredTools || (component === 'apps/cli' && requiredTools === 'go'))
+  const focusedTestTrees = focusedFiles && (!requiredTools || (component === 'apps/cli' && requiredTools === 'go'))
     && FOCUSED_TEST_ADMISSION_CLASSES.includes(placement.resourceClass)
-    && tests.every(file => TEST_FILE_RE.test(file) && !CLI_INTEGRATION_RE.test(file)
-      && !/(^|[/.])(?:browser|composed|e2e|integration)[/.]/u.test(file))
-    && !selectsDefaultCompilerTest(component, tests, `/${component}`)
-    ? regularTestTrees.filter(tree => component !== 'apps/cli' || cliTestPreparations[tree]?.scope === 'host-native') : [];
-  const testCommand = command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests];
+    ? regularTestTrees.filter(tree => component !== 'apps/cli' || cliTestPreparations[tree]?.scope === 'host-native' || sourceOnly) : [];
+  // Carry the matching setup in the command so older grant-time launchers also
+  // run this prepared profile when native tools were omitted from admission.
+  const testCommand = sourceOnly ? ['env', `${CLI_SOURCE_ONLY_TESTS_ENV}=${JSON.stringify(literalTests)}`,
+    ...command, '--config', CLI_IN_MEMORY_VITEST_CONFIG]
+    : command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests];
   let baseline;
   if (!expectedRedErrors.length && red && red !== base && green !== base && (tests.length
     || isDirectVitestCommand(readExactTreeCommand(command).argv, resolve(repo, component)))) {

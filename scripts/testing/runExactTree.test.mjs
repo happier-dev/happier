@@ -18,7 +18,7 @@ import { createAdmissionBroker } from '../../apps/stack/scripts/utils/proc/admis
 import { projectExactAdmission, requestAdmissionSample, runAdmittedTask } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runExactTreeValidation, runGitTypecheckWorker, stageExactTreePhase } from '../workspaces/commitPackageTypecheck.mjs';
-import { prepareExactTreeInput, prepareExactTreeRequest } from './lib/exactTreeInput.mjs';
+import { prepareExactTreeInput, prepareExactTreeRequest, retainStaleSubmission, takeStaleArrival } from './lib/exactTreeInput.mjs';
 import { exactTestFailureKey } from './lib/exactTreeVerdict.mjs';
 import { runTest } from './runExactTree.mjs';
 
@@ -288,6 +288,89 @@ test('direct CLI unit files receive the named offer without promoting integratio
   const integration = prepareExactTreeInput(repo, [...selection, '--', 'pnpm', 'exec', 'vitest', 'run',
     '--config=vitest.integration.config.ts', candidate]);
   assert.equal((await admission(integration)).focusedPair, undefined);
+});
+
+function cliSourceOnlyFixture(t) {
+  const component = 'apps/cli';
+  const parser = 'src/utils/proxy/parseProxyUrl.test.ts';
+  const unknown = 'src/unknown.test.ts';
+  const { repo, git, baseTree } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, component, 'package.json'), '{"name":"fixture-cli"}');
+    const inputs = [
+      `${component}/vitest.config.ts`, `${component}/vitest.inMemory.config.ts`,
+      `${component}/scripts/vitestPreparation.mjs`,
+      'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs',
+    ];
+    for (const file of inputs) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      copyFileSync(new URL(`../../${file}`, import.meta.url), join(root, file));
+    }
+    mkdirSync(dirname(join(root, component, parser)), { recursive: true });
+    const parserSource = readFileSync(new URL(`../../${component}/${parser}`, import.meta.url), 'utf8');
+    writeFileSync(join(root, component, parser), parserSource.replace(/^\/\/ @happier-test-preparation source\n/u, ''));
+    writeFileSync(join(root, component, unknown), 'export {};\n');
+  } });
+  const input = (files, { patch, options = [], launcherOptions = [] } = {}) => prepareExactTreeInput(repo,
+    ['--base', baseTree, '--component', component, ...launcherOptions, ...(patch ? ['--patch', patch] : []),
+      '--', 'pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...options, ...files]);
+  const parserPath = join(component, parser);
+  writeFileSync(join(repo, parserPath), '// @happier-test-preparation source\n' + readFileSync(join(repo, parserPath), 'utf8'));
+  const patch = join(repo, 'source-preparation.patch');
+  writeFileSync(patch, git('diff', '--binary', 'HEAD', '--', parserPath) + '\n');
+  return { repo, git, parser, parserPath, unknown, input, patch };
+}
+
+test('ordinary literal CLI selection omits native tools only with a submitted source declaration', async t => {
+  const { repo, git, parser, parserPath, unknown, input, patch } = cliSourceOnlyFixture(t);
+  assert.equal(input([parser]).requiredTools, 'go', 'unsubmitted declarations cannot narrow preparation');
+  const request = input([parser], { patch });
+  assert.equal(request.requiredTools, undefined);
+  assert.equal(request.cliTestPreparations[request.green].scope, 'cli-source-only');
+  assert.deepEqual(request.focusedTestTrees, [request.green]);
+  assert.deepEqual(request.command, ['env', `HAPPIER_EXACT_CLI_SOURCE_TESTS=${JSON.stringify([parser])}`,
+    'pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', parser, '--config', 'vitest.inMemory.config.ts']);
+  const offer = await projectExactAdmission({ repoDir: repo, request, phase: 'GREEN' });
+  assert.equal(offer.entry, 'vitest');
+  assert.equal(offer.requiredTools, undefined);
+  assert.equal(offer.exactPreparationScope, undefined, 'this preparation still uses the ordinary Vitest memory key');
+  assert.equal(input([parser, unknown], { patch }).requiredTools, 'go', 'mixed selections keep host setup');
+  assert.equal(input([parser], { patch, options: ['--config=vitest.inMemory.config.ts'] }).requiredTools,
+    'go', 'explicit configs keep their current preparation');
+  const conflicting = join(repo, 'conflicting-preparation.patch');
+  const authored = readFileSync(join(repo, parserPath), 'utf8');
+  writeFileSync(join(repo, parserPath), authored.replace('// @happier-test-preparation source\n',
+    '// @happier-test-preparation source\n// @happier-test-required-tools go\n'));
+  writeFileSync(conflicting, git('diff', '--binary', 'HEAD', '--', parserPath) + '\n');
+  assert.equal(input([parser], { patch: conflicting }).requiredTools, 'go', 'an authored tool keeps ordinary preparation');
+});
+
+test('an ordinary exact CLI retry carries its arrival across the source-only launcher transition', t => {
+  const { repo, parser, unknown, input, patch } = cliSourceOnlyFixture(t);
+  const current = input([parser], { patch });
+  // The old planner derived Go and passed the original Vitest arguments on the same judged tree.
+  const legacy = input([parser], { patch, launcherOptions: ['--required-tools=go'] });
+  assert.equal(legacy.green, current.green);
+  assert.equal(legacy.requiredTools, 'go');
+  assert.equal(current.requiredTools, undefined);
+  const submittedAt = Date.now();
+  const arrivedAt = submittedAt - 60_000;
+  const retain = request => {
+    const id = randomUUID();
+    t.after(() => rmSync(join(tmpdir(), `exact-tree-${id}.stale.json`), { force: true }));
+    retainStaleSubmission({ id, repo, request, submittedAt, arrivedAt });
+    return id;
+  };
+  const old = retain(legacy);
+  const changedFlag = input([parser], { patch, options: ['--maxWorkers=2'] });
+  assert.throws(() => takeStaleArrival(old, repo, changedFlag), /identical exact request/);
+  assert.throws(() => takeStaleArrival(old, repo, input([unknown], { patch })), /identical exact request/);
+  assert.throws(() => takeStaleArrival(old, repo, input([parser])), /identical exact request/);
+  assert.equal(takeStaleArrival(old, repo, current), arrivedAt);
+  assert.throws(() => takeStaleArrival(old, repo, current), { code: 'ENOENT' });
+
+  const same = retain(current);
+  assert.throws(() => takeStaleArrival(same, repo, legacy), /identical exact request/);
+  assert.equal(takeStaleArrival(same, repo, current), arrivedAt);
 });
 
 test('named CLI exact phases separate proven host preparation from legacy Vitest memory history', async t => {

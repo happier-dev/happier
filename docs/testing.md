@@ -2665,6 +2665,8 @@ If a queued exact run ends with `stale-launcher` and prints `--retry-stale=<id>`
 put that option first after the current primary `runExactTree.mjs` and repeat
 the original arguments in the same checkout. The identical request can claim
 the refused submission's timestamp once. A changed request needs a normal submission.
+An ordinary CLI request keeps its timestamp when the current launcher selects
+source-only preparation for the same submitted tree and arguments.
 Keep an existing replacement running. Never submit it twice or add `--queue-first`.
 
 Single focused checks staged after admission use the coordinating checkout's
@@ -2883,6 +2885,15 @@ admission memory history and still requires Go. Symlinks, changed preparation
 inputs, placed Session helpers, and raw commands keep the existing reservation
 history and resolve preparation on the worker. Brokers that predate the separate
 history keep the original Vitest reservation and recording key.
+
+In 0.3 development, a single-phase `pnpm exec vitest run <file>` routed from
+a sparse CLI checkout can use the in-memory Vitest setup when every selected file starts with
+`// @happier-test-preparation source`. Use this declaration for tests whose
+source and fixtures need only the installed test dependencies. The exact
+runner limits collection to those files and skips Go, native custody and UI
+asset preparation. Mixed, undeclared, custom-config and artifact selections
+use their existing preparation. The worker still admits and reserves the
+checkout and test normally.
 
 Before dispatch, an exact Git transfer retries a recognized SSH connection
 failure once on the same worker and turn, sharing the existing Git lock

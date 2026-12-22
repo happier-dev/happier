@@ -12,6 +12,7 @@ import { writeJsonAtomic } from '../fs/json.mjs';
 import { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 import { resolveRemoteValidationPreparationComponents } from './validation_preparation_policy.mjs';
 import { prepareServerSourceAssets } from './remote_server_source_preparation.mjs';
+import { CLI_IN_MEMORY_VITEST_CONFIG, CLI_SOURCE_ONLY_PREPARATION } from '../../../../cli/scripts/vitestPreparation.mjs';
 export { resolveRemoteValidationPreparationEnv } from './validation_env.mjs';
 export { sourceTestNativeScope } from './compiler_test_suites.mjs';
 
@@ -155,6 +156,10 @@ export async function prepareRemoteValidationWorkspace({
   if (!componentPath) return { ok: true, built: [], skipped: ['repository-root-script-owned'] };
   const normalizedComponentPath = componentPath.replaceAll('\\', '/');
   if (validationKind === 'source-test') {
+    if (normalizedComponentPath === 'apps/cli' && preparationScope === CLI_SOURCE_ONLY_PREPARATION
+      && vitestConfig === CLI_IN_MEMORY_VITEST_CONFIG) {
+      return { ok: true, built: [], skipped: [CLI_SOURCE_ONLY_PREPARATION] };
+    }
     const nativeCustody = resolveCliNativeCustodyOptions({
       componentRelativeDir: normalizedComponentPath, validationKind, requiredTools, preparationScope,
     });

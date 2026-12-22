@@ -4,12 +4,14 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import cliDistBuildManifest from '../../../../../packages/cli-common/cliDistBuildManifest.cjs';
 import { collectInternalWorkspaceDependencyNames } from '../../../../../scripts/workspaces/workspacePackageDependencies.mjs';
 
+export function authoredTestPreparation(source) {
+  return /^\/\/ @happier-test-preparation (source|source-condition|host-native)\r?\n/u.exec(source)?.[1];
+}
+
 export function nativeTestPreparationDeclaration(path, source) {
-  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path) && /^\/\/ @happier-test-preparation host-native\r?\n/u.test(source)) {
-    return 'host-native';
-  }
-  return /\.test\.mjs$/.test(path)
-    ? /^\/\/ @happier-test-preparation (source|source-condition)\r?\n/.exec(source)?.[1] : undefined;
+  const preparation = authoredTestPreparation(source);
+  if (preparation === 'host-native') return /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path) ? preparation : undefined;
+  return /\.test\.mjs$/u.test(path) ? preparation : undefined;
 }
 
 export function nativeTestRequiredToolsDeclaration(source) {

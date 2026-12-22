@@ -1416,6 +1416,27 @@ export async function prepareSourceUiAssets(options) {
   await assertNativeAdmissionIdle(native);
 });
 
+test('proved CLI source-only preparation leaves UI asset producers untouched', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-cli-source-only-' });
+  const native = await installWorkspaceAdmissionProcessFixture(t, fixture.root);
+  const cli = fixture.path('apps/cli');
+  const producer = fixture.path('apps/ui/scripts/prepareUiBrowserBundles.mjs');
+  const observed = fixture.path('browser-bundles-prepared');
+  mkdirSync(cli, { recursive: true });
+  writeFileSync(join(cli, 'vitest.source.integration.config.ts'), "import { hooks } from '../tests/vitest.uiProductionHooks';");
+  mkdirSync(dirname(producer), { recursive: true });
+  writeFileSync(producer, `import { writeFileSync } from 'node:fs';
+export async function prepareUiBrowserBundles() { writeFileSync(${JSON.stringify(observed)}, 'prepared'); }
+`);
+  const base = { repoDir: fixture.root, componentRelativeDir: 'apps/cli', validationKind: 'source-test',
+    focusedTest: true, vitestConfig: 'vitest.inMemory.config.ts', env: native.env };
+  const result = await prepareRemoteValidationWorkspace({ ...base, preparationScope: 'cli-source-only' });
+  assert.equal(result.ok, true);
+  assert.equal(existsSync(observed), false);
+  await prepareRemoteValidationWorkspace(base);
+  assert.equal(readFileSync(observed, 'utf8'), 'prepared');
+});
+
 test('source-test readers leave cold, current and stale outputs to their producers', async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-preparation-' });
   const native = await installWorkspaceAdmissionProcessFixture(t, root);
