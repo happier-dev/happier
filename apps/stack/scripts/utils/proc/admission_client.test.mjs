@@ -48,11 +48,11 @@ async function restartFixture(t) {
     children.set(child, closed);
     return { child, closed };
   };
-  const start = (payload, options = [], { className = 'validation' } = {}) => {
+  const start = (payload, options = [], { className = 'validation', env = {} } = {}) => {
     const client = own(spawn(process.execPath, [native.admissionClientPath, '--run',
       `--root=${native.admissionRoot}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
       `--repo=${fixture.root}`, '--failure-id=restart-client', ...options, '--', process.execPath, '-e', payload],
-    { env: buildNativeAdmissionFixtureEnv(), stdio: ['pipe', 'pipe', 'pipe'] }));
+    { env: { ...buildNativeAdmissionFixtureEnv(), ...env }, stdio: ['pipe', 'pipe', 'pipe'] }));
     let stdout = '', stderr = '';
     client.child.stdout.on('data', value => { stdout += value; });
     client.child.stderr.on('data', value => { stderr += value; });
@@ -1586,6 +1586,136 @@ test('a command identity names the program it runs, not its env prefix or packag
   assert.equal(identity('vitest', 'sources/c.test.ts'), 'vitest');
 });
 
+test('an exact grant carries two judgments only for the published dependency basis', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await restartFixture(t);
+  const acquisitions = [];
+  const peer = createServer(socket => {
+    const admittedAt = Date.now();
+    const slotAddress = fixture.path('slot');
+    const lines = createInterface({ input: socket });
+    lines.on('line', line => {
+      const frame = JSON.parse(line);
+      if (frame.kind === 'acquire') {
+        acquisitions.push(frame);
+        socket.write(JSON.stringify({ kind: 'reserved', floorKiB: frame.floorKiB, slotAddress }) + '\n');
+      }
+      if (frame.kind === 'ready') {
+        socket.write(JSON.stringify({ kind: 'admitted', slotId: 'fixture', admittedAt }) + '\n');
+      }
+    });
+  });
+  peer.listen(brokerAddress(fixture.native.admissionRoot));
+  await once(peer, 'listening');
+  t.after(() => new Promise(resolve => peer.close(resolve)));
+  const red = 'a'.repeat(40);
+  const green = 'b'.repeat(40);
+  const installIdentity = 'c'.repeat(64);
+  const scratch = fixture.path('scratch');
+  const storage = fixture.path('storage');
+  await mkdir(scratch, { mode: 0o700 });
+  const request = { red, green, command: ['pnpm', 'exec', 'vitest', 'run', 'one.test.ts'],
+    tests: ['one.test.ts'], component: 'apps/stack', resourceClass: 'focused-validation',
+    revisionInstalls: { [red]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } };
+  const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, request, phase: 'RED' });
+  const launch = pair => fixture.start('process.exit(42)', ['--no-wait', `--exact-admission=${JSON.stringify({ ...admission, ...pair })}`], {
+    className: request.resourceClass,
+    env: { HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_STACK_STORAGE_DIR: storage,
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.root },
+  });
+  const cold = launch({ pairedJudgmentTreeId: green });
+  assert.deepEqual(await cold.closed, [42, null], cold.stderr());
+  assert.deepEqual(acquisitions.at(-1).judgment.treeIds, [red]);
+  assert.match(cold.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:fixture:\d+$/mu);
+  const install = join(storage, 'source-revision-trees', 'installs', installIdentity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
+  const legacyCarrier = launch({ pairedTreeId: green });
+  assert.deepEqual(await legacyCarrier.closed, [42, null], legacyCarrier.stderr());
+  assert.deepEqual(acquisitions.at(-1).judgment.treeIds, [red]);
+  assert.match(legacyCarrier.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:fixture:\d+$/mu);
+  const warm = launch({ pairedJudgmentTreeId: green });
+  assert.deepEqual(await warm.closed, [42, null], warm.stderr());
+  assert.deepEqual(acquisitions.at(-1).judgment.treeIds, [red, green]);
+  assert.match(warm.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:fixture:\d+:pair$/mu);
+});
+
+test('a scoped carrier forwards a warm pair grant and cancels before Git transfer', {
+  skip: process.platform !== 'linux', timeout: 30_000,
+}, async t => {
+  const fixture = await restartFixture(t);
+  const checkout = dirname(fixture.native.memoryOverridePath);
+  const driver = join(checkout, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs');
+  await copyFile(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url), driver);
+  const storage = fixture.path('storage');
+  const installIdentity = 'c'.repeat(64);
+  const install = join(storage, 'source-revision-trees', 'installs', installIdentity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
+  const red = 'a'.repeat(40);
+  const green = 'b'.repeat(40);
+  const capacityWatchId = 'pair-watch';
+  const admittedAt = Date.now();
+  const slotId = 'pair-slot';
+  const connections = new Set();
+  const acquisitions = [];
+  const send = (stream, frame) => stream.write(JSON.stringify(frame) + '\n');
+  const broker = createServer(socket => {
+    connections.add(socket);
+    socket.once('close', () => connections.delete(socket));
+    createInterface({ input: socket }).on('line', line => {
+      const request = JSON.parse(line);
+      if (request.kind === 'watch') send(socket, { kind: 'sample', capacityWatchId,
+        capacityChanged: false, capacityWatchSequence: 0, capacityHeadSupported: true });
+      if (request.kind === 'acquire') {
+        acquisitions.push(request);
+        send(socket, { kind: 'reserved', floorKiB: request.floorKiB, slotAddress: fixture.path('slot') });
+      }
+      if (request.kind === 'ready') send(socket, { kind: 'admitted', slotId, admittedAt });
+    });
+  });
+  t.after(() => {
+    for (const socket of connections) socket.destroy();
+    broker.close();
+  });
+  broker.listen(brokerAddress(fixture.native.admissionRoot));
+  await once(broker, 'listening');
+  const { child, closed } = fixture.own(spawn(process.execPath, [driver, '--scope', fixture.path('cli'), 'fixture'], {
+    cwd: checkout, env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_STORAGE_DIR: storage,
+      HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.root }, stdio: ['pipe', 'pipe', 'pipe'],
+  }));
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    for (;;) {
+      const { value, done } = await lines.next();
+      assert.equal(done, false, stderr);
+      const { ioFullPressureAvg10, ...frame } = JSON.parse(value);
+      if (frame.kind !== 'stream') return frame;
+      send(child.stdin, { kind: 'output-written', attemptId: frame.attemptId, stream: frame.stream });
+    }
+  };
+  assert.equal((await next()).capacityWatchId, capacityWatchId);
+  const admission = await admissionClient.projectExactAdmission({ repoDir: checkout, phase: 'RED',
+    request: { resourceClass: 'focused-validation', component: '.', command: ['node', '--test'], tests: [], red, green,
+      revisionInstalls: { [red]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } } });
+  for (const pairGrant of [undefined, true]) {
+    const attemptId = pairGrant ? 'ready-pair' : 'legacy-offer';
+    send(child.stdin, { kind: 'offer', attemptId, capacityWatchId, arrivedAt: Date.now(), pairGrant,
+      admission: { ...admission, pairedTreeId: green } });
+    assert.deepEqual(await next(), { kind: 'grant', attemptId, slotId, admittedAt, ...(pairGrant && { paired: true }) });
+    assert.deepEqual(acquisitions.at(-1).judgment.treeIds, pairGrant ? [red, green] : [red]);
+    assert.deepEqual(await next(), { kind: 'transfer', attemptId });
+    send(child.stdin, { kind: 'cancel', attemptId });
+    assert.deepEqual(await next(), { kind: 'settled', attemptId, status: 130 });
+  }
+  child.stdin.end();
+  assert.deepEqual(await closed, [0, null], stderr);
+});
+
 test('an exact admission offer carries the same identity and judgment without sending authored argv',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
@@ -1639,6 +1769,7 @@ test('an exact admission offer carries the same identity and judgment without se
       assert.doesNotMatch(reference.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:/mu);
       assert.match(reference.stderr(), /^HSTACK_ADMISSION_BUSY:restart-client$/mu);
       const admission = await admissionClient.projectExactAdmission({ repoDir: fixture.root, request, phase });
+      if (phase === 'RED') admission.pairedTreeId = green;
       assert.doesNotMatch(JSON.stringify(admission), /private(?:[\/_-])/u);
       assert.equal(admission.entry, entry);
       const offered = fixture.start('process.exit(42)', [...arrival, `--exact-admission=${JSON.stringify(admission)}`],

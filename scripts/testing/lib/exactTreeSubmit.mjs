@@ -30,8 +30,8 @@ async function loadPlacementTooling(submission, signal, canRetry) {
 }
 
 // Count records travel in the same frames as worker output.
-export function observePhaseResult(phase, onResult) {
-  const prefix = `[exact-tree] phase-result ${phase}=`;
+export function observePhaseResult(phase, onResult, onError) {
+  const prefix = '[exact-tree] phase-';
   let tail = '';
   return async ({ stream, data }) => {
     if (onResult && stream === 'stdout') {
@@ -40,10 +40,18 @@ export function observePhaseResult(phase, onResult) {
       // Retain a fractured result record while dropping unrelated long lines.
       tail = partial.startsWith(prefix) || prefix.startsWith(partial) ? partial : ' ';
       for (const line of lines) {
-        const value = line.startsWith(prefix) ? line.slice(prefix.length) : '';
+        if (!line.startsWith(prefix)) continue;
+        const record = /^(result|error) (RED|GREEN|BASELINE)=(.+)$/u.exec(line.slice(prefix.length));
+        if (!record) continue;
+        const [, kind, name, value] = record;
+        if (phase === 'PAIR' ? name === 'BASELINE' : name !== phase) continue;
+        if (kind === 'error') {
+          if (/^exact-tree-test-[a-z-]+$/u.test(value)) onError?.(value, name);
+          continue;
+        }
         const count = value.split(':', 1)[0];
         if (/^(?:opaque|\d+)(?::[A-Za-z0-9_-]+)?$/u.test(value)
-          && (count === 'opaque' || Number.isSafeInteger(Number(count)))) onResult(readExactPhaseResult(value));
+          && (count === 'opaque' || Number.isSafeInteger(Number(count)))) onResult(readExactPhaseResult(value), name);
       }
     }
     if (process.env.HAPPIER_EXACT_TREE_SERVICE === '1') return recordExactOutput({ stream, data });
@@ -60,6 +68,9 @@ export async function runExactSubmission(submission, { signal, counts }) {
   let baselineFailures;
   let hasGrant = false;
   async function runPhase(phase, phaseSubmission = submission, offeredPhase = phase) {
+    const canPair = phase === 'RED' && phaseSubmission.phaseRequests.RED?.pairedTreeId !== undefined;
+    let paired = false;
+    let phaseError;
     const phaseRequestedAt = Date.now();
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
     const result = await runScheduledExactPhase({ repo: selection.repo, signal,
@@ -77,10 +88,14 @@ export async function runExactSubmission(submission, { signal, counts }) {
       request: { id, phase: offeredPhase, arrivedAt, queueFirst: request.queueFirst, placement: selection.placement, workers: selection.workers,
         admission: phaseSubmission.phaseRequests[offeredPhase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
-      onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision }) => {
+      onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision, paired: admittedPair }) => {
         hasGrant = true;
+        paired = canPair && admittedPair === true;
         // Override the skipped-phase zero until the worker reports an actual count.
-        if (counts) counts[phase] = undefined;
+        if (counts) {
+          counts[phase] = undefined;
+          if (paired) delete counts.GREEN; // A skipped GREEN defaults to zero only when reporting.
+        }
         // The configured pool is not a claim that every broker could grant.
         const pool = selection.workers.map(candidate => candidate.name).join(',');
         const samples = ioDecision?.samples.map(({ name, pressure, ageMs, position }) => {
@@ -89,28 +104,32 @@ export async function runExactSubmission(submission, { signal, counts }) {
         });
         const preference = (ioPreferredOver ? ` ioPreferredOver=${ioPreferredOver}` : '')
           + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
-        console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}`);
+        console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}${paired ? ' paired=true' : ''}`);
       },
-      onOutput: observePhaseResult(phase, counts && (({ count, failures }) => {
-        counts[phase] = count;
-        if (phase === 'RED') redFailures = failures;
-        if (phase === 'BASELINE') baselineFailures = failures;
-      })),
+      onOutput: observePhaseResult(canPair ? 'PAIR' : phase, counts && (({ count, failures }, name) => {
+        if (name !== phase && !paired) return;
+        counts[name] = count;
+        if (name === 'RED') redFailures = failures;
+        if (name === 'BASELINE') baselineFailures = failures;
+      }), (code, name) => {
+        if (name === phase || paired) phaseError = code;
+      }),
       onCleanupError: error => console.error(`[exact-tree] request=${id} phase=${phase} failed to release staging: ${error.message}`),
       preparePayload: ({ worker, signal: lifetime }) => runActiveStage(phaseSubmission, {
-        phase: offeredPhase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
+        phase: paired ? 'PAIR' : offeredPhase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
       }),
     });
-    if (result.status === 0 && counts && counts[phase] === undefined) {
+    if (result.status !== 0 && phaseError && !result.code && !result.refusal?.code) {
+      return { ...result, code: phaseError };
+    }
+    if (result.status === 0 && counts && (counts[phase] === undefined || (paired && counts.GREEN === undefined))) {
       return { ...result, status: 1, code: 'exact-tree-phase-result-missing' };
     }
-    return result;
+    return paired ? { ...result, paired } : result;
   }
-  if (request.red) {
-    const red = await runPhase('RED');
-    if (red.status !== 0) return red;
-  }
-  const green = await runPhase('GREEN');
+  const red = request.red ? await runPhase('RED') : undefined;
+  if (red && red.status !== 0) return red;
+  const green = red?.paired ? red : await runPhase('GREEN');
   if (green.status !== 0 || !redFailures) return green;
   if (request.baseline) {
     // The base is a single-tree observation carried by the existing GREEN offer.

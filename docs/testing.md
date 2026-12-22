@@ -2618,6 +2618,13 @@ committed runner at grant time. This lets queued checks pick up launcher fixes.
 The submitted source stays fixed. Paired checks and their baseline use the
 same runner revision selected at submission.
 
+Compatible focused RED and GREEN inputs can share one grant when the selected
+worker already has their dependency installation. The phases use independent
+source checkouts and report RED before GREEN runs. Cases that require baseline
+comparison or host-native CLI preparation use separate turns, as do workers
+without a confirmed compatible installation. Interactive focused runs release
+their grant after each run.
+
 The controller offers a phase with one or two eligible unit files in one
 package ahead of ordinary suite requests. Use `--test` or name literal files
 in a direct Vitest run from that package. The runner checks those files and

@@ -84,7 +84,7 @@ async function forwardAttemptOutput(readable, observe, isPayload, forward) {
   if (pending.length) await forward(pending);
 }
 
-function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
+function startAttempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
   hostDiskFloorBytes }, cliHomeDir, worker) {
   const execution = randomUUID();
   // The launcher's Go-only check resolves the executable with command -v.
@@ -96,7 +96,9 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
   if (hostDiskFloorBytes !== undefined) env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = String(hostDiskFloorBytes);
   if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;
   delete env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
-  const exactAdmission = { ...admission, capacityOfferId: capacityOfferId === attemptId ? attemptId : undefined };
+  // Both ends must relay a paired grant before the native client can judge GREEN.
+  const exactAdmission = { ...admission, pairedJudgmentTreeId: pairGrant === true ? admission.pairedTreeId : undefined,
+    capacityOfferId: capacityOfferId === attemptId ? attemptId : undefined };
   const child = spawn('bash', [custody, 'run', join(cliHomeDir, 'remote-exec', `${execution}.pid`), execution,
     launcher, '--heavyweight-admission', `--class=${admission.className}`, `--machine=${worker}`,
     '--no-wait', `--failure-id=${attemptId}`, `--arrived-at=${arrivedAt}`,
@@ -134,11 +136,11 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
   };
   const stderr = forwardAttemptOutput(child.stderr, line => {
     if (line.startsWith(grant) && !granted) {
-      const [slotId, stamp] = line.slice(grant.length).split(':');
+      const [slotId, stamp, variant] = line.slice(grant.length).split(':');
       const admittedAt = Number(stamp);
       if (slotId && Number.isSafeInteger(admittedAt) && admittedAt > 0) {
         granted = true;
-        sendCapacity({ kind: 'grant', attemptId, slotId, admittedAt });
+        sendCapacity({ kind: 'grant', attemptId, slotId, admittedAt, ...(variant === 'pair' && { paired: true }) });
         requestPayload();
         return true;
       }

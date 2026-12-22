@@ -245,8 +245,13 @@ async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
     failures = await executeAdmittedPhase([name, ...args.slice(1)], signal, request, { scoped, onCount: executed => { count = executed; } });
     validated = true;
   } catch (error) {
-    if (count === undefined && !String(error.code).startsWith('exact-tree-test-')) {
+    const code = String(error.code);
+    if (count === undefined && !code.startsWith('exact-tree-test-')) {
       console.error(`[exact-tree] ${name} verdict=not-run: ${error.message}`);
+    }
+    if (scoped && !signal.aborted) {
+      console.log(`[exact-tree] phase-error ${name}=${code.startsWith('exact-tree-test-') ? code : 'exact-tree-test-setup-failed'}`);
+      count ??= null;
     }
     throw error;
   } finally {
@@ -340,7 +345,11 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
           preparationScope, pairedUiAssets, uiAssetPreparation, env, signal });
       }
       try {
-        if (env.HAPPIER_ADMISSION_DISK_SLOT) {
+        const pairedRed = flags.includes('--paired-red');
+        // A paired grant still needs its writer and setup allowance for GREEN.
+        if (pairedRed) {
+          delete env.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
+        } else if (env.HAPPIER_ADMISSION_DISK_SLOT) {
           const { argv } = readExactTreeCommand(command);
           if (isDirectVitestCommand(argv, cwd)) {
             await handOffPreparedVitestWriter(env, argv, { repoDir: source, componentRelativeDir: component });
@@ -351,7 +360,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         const runPayload = payloadEnv => runTest({ phase: name, expected: Number(expected), cwd, scratch,
           tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount,
           expectedRedErrors: request.expectedRedErrors,
-          deferRedFailures: name === 'RED' && request.base !== undefined && request.red !== request.base });
+          deferRedFailures: name === 'RED' && !pairedRed && request.base !== undefined && request.red !== request.base });
         if (workspaceCustody) {
           // The phase already holds capacity and the dependency view. Its
           // private checkout is the namespace the nested CLI will consume.
@@ -412,7 +421,8 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
     measureCliCompilerMemory, cliTestPreparations, uiPairLayoutChanged } = request;
   const phases = exactTreePhases(request);
   if (phase === undefined && request.baseline) phases.push({ name: 'BASELINE', tree: request.baseline.tree, expected: 0 });
-  const selectedPhases = phase === undefined ? phases : phases.filter(({ name }) => name === phase);
+  const paired = phase === 'PAIR';
+  const selectedPhases = phase === undefined || paired ? phases : phases.filter(({ name }) => name === phase);
   if (!selectedPhases.length) throw new Error(`Unknown exact phase ${phase}`);
   const recovery = waitingPhase ? await readFile(join(dirname(waitingPhase), 'recovery-phase'), 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -429,8 +439,7 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
   if (phase === undefined) await assertWorkerDisk(scratch);
   const commits = new Map(git(repository, ['log', `-${selectedPhases.length + 1}`, '--format=%T %H', `refs/heads/${ref}`, '--'])
     .split('\n').map(line => line.split(' ')));
-  // Only the admitted phase was transferred. The original paired worker
-  // still verifies both dependency inputs before either phase waits.
+  // Verify every tree transferred for this grant before running the first test.
   let checkedDependencyTree;
   const regularTestTrees = new Set();
   const preflight = (tree, tests) => {
@@ -445,11 +454,16 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
       checkedDependencyTree = tree;
     }
   };
-  for (const tree of new Set(selectedPhases.filter(({ name }) => name !== 'BASELINE').map(({ tree }) => tree))) {
-    preflight(tree, tests);
+  try {
+    for (const tree of new Set(selectedPhases.filter(({ name }) => name !== 'BASELINE').map(({ tree }) => tree))) {
+      preflight(tree, tests);
+    }
+  } catch (error) {
+    if (paired && !signal.aborted) console.log('[exact-tree] phase-error RED=exact-tree-test-setup-failed');
+    throw error;
   }
   // Older requests leave the layout comparison to the paired worker.
-  const reuseUiAssets = phase === undefined && red && validationKind !== 'typecheck'
+  const reuseUiAssets = (phase === undefined || paired && request.preparationComponent === 'apps/ui') && red && validationKind !== 'typecheck'
     && !(uiPairLayoutChanged ?? exactTreeLayoutChanged(await run('git', exactTreeLayoutDiff(red, green), {
       cwd: repository, signal,
     })));
@@ -463,8 +477,10 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
     signal.throwIfAborted();
     const flags = regularTestTrees.has(tree) ? ['--regular-tests'] : [];
     if (phase !== undefined) {
+      if (paired && name === 'RED') flags.push('--paired-red');
+      if (reuseUiAssets) flags.push('--paired-ui-assets');
       await runAdmittedPhase([name, tree, commits.get(tree), expected, undefined, ...flags], signal, request);
-      return;
+      continue;
     }
     if (waitingPhase) {
       let marker = name;

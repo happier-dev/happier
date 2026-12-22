@@ -262,7 +262,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     if (frame.kind === 'grant' && !attempt.granted) {
       observeIo(frame);
       attempt.granted = true;
-      attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt });
+      attempt.onGrant?.({ slotId: frame.slotId, admittedAt: frame.admittedAt, ...(frame.paired === true && { paired: true }) });
     } else if (frame.kind === 'transfer' && attempt.granted && !attempt.preparation && !attempt.transfer.signal.aborted) {
       attempt.preparation = Promise.resolve().then(async () => {
         const launch = await attempt.preparePayload({ signal: attempt.transfer.signal });
@@ -335,7 +335,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
         send({ kind: 'drop-capacity-head', capacityWatchId, capacityHeadId });
       }
     },
-    async attempt({ attemptId, admission, arrivedAt, queueFirst, capacityHeadId, capacityOfferId, signal: attemptSignal,
+    async attempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, capacityHeadId, capacityOfferId, signal: attemptSignal,
       floors = { hostDiskFloorBytes }, onGrant, preparePayload, onOutput }) {
       const offeredWatchId = capacityWatchId;
       const cancelled = Promise.withResolvers();
@@ -361,6 +361,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       attempts.set(attemptId, attempt);
       try {
         send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
+          ...(pairGrant && { pairGrant: true }),
           hostDiskFloorBytes: floors.hostDiskFloorBytes });
         attemptSignal?.addEventListener('abort', attempt.cancel, { once: true });
         if (attemptSignal?.aborted) attempt.cancel();

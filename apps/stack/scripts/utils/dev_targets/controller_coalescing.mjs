@@ -324,6 +324,7 @@ function createExactPendingQueue(onIdle) {
         }
         offered = true;
         result = await session.attempt({ attemptId: attempt.id, capacityOfferId: attempt.id, admission: call.admission,
+          pairGrant: call.admission.pairedTreeId !== undefined,
           arrivedAt: call.arrivedAt, queueFirst: call.queueFirst, signal: attempt.stop.signal,
           capacityHeadId: attempt.capacityHead?.id, floors: call.workers.get(worker),
           onGrant(facts) {
@@ -817,8 +818,8 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
           continue;
         }
         if (event.state === 'granted' && !attempt.grant) {
-          const { slotId, admittedAt } = event.facts;
-          attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt };
+          const { slotId, admittedAt, paired } = event.facts;
+          attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt, ...(paired === true && { paired: true }) };
           onGrant?.({ ...attempt.grant, ...(event.ioPreferredOver && { ioPreferredOver: event.ioPreferredOver }),
             ...(event.ioDecision && { ioDecision: event.ioDecision }) });
           continue;

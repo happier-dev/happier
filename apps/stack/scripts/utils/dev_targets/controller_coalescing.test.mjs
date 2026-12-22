@@ -82,6 +82,103 @@ test('exact request status finds a draining resident after the new resident repo
   assert.deepEqual(JSON.parse(output), { phase: 'RED', state: 'pending' });
 });
 
+test('a focused pair only offers GREEN with RED when the same grant can judge both', { skip: process.platform !== 'linux' }, async t => {
+  const { prepareExactTreeSubmission } = await import('../../../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { root: repo } = await createTempFixture(t, { prefix: 'exact-pair-offer-' });
+  execFileSync('git', ['init', '-q'], { cwd: repo });
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(launcher), { recursive: true });
+  await writeFile(launcher, "#!/bin/sh\nfor name in nl3 nl4; do printf '%s\\0' \"$name\" worker /config /home /bin '' '' /repo; done\n", { mode: 0o700 });
+  const tree = 'b'.repeat(40);
+  const submissionEnv = { ...process.env, HAPPIER_EXEC_CONFIG_PATH: join(repo, 'targets') };
+  const red = 'a'.repeat(40);
+  const install = { x64: 'same', arm64: 'same' };
+  const pair = { green: tree, component: 'apps/ui', preparationComponent: 'apps/ui',
+    resourceClass: 'focused-validation-ui', command: ['pnpm', 'exec', 'vitest', 'run', 'one.test.ts'],
+    tests: ['one.test.ts'], red, uiPairLayoutChanged: false, focusedTestTrees: [red, tree],
+    revisionInstalls: { [red]: install, [tree]: install } };
+  const prepare = async (overrides, toolingTree) => (await prepareExactTreeSubmission({
+    repo, toolingTree, request: { ...pair, ...overrides }, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 nl4' },
+  })).phaseRequests;
+  for (const incompatible of [{ uiPairLayoutChanged: true }, { focusedTestTrees: [red] }, { baseline: { tree } },
+    { component: 'apps/cli', preparationComponent: 'apps/cli',
+      cliTestPreparations: { [red]: { scope: 'host-native' }, [tree]: { scope: 'host-native' } } },
+    { revisionInstalls: { [red]: install, [tree]: { ...install, x64: 'different' } } }]) {
+    const offered = await prepare(incompatible);
+    assert.deepEqual(Object.keys(offered), ['RED', 'GREEN']);
+    assert.equal(offered.RED.pairedTreeId, undefined);
+  }
+  assert.deepEqual(Object.keys(await prepare({}, '0'.repeat(40))), ['RED', 'GREEN']);
+  const offered = await prepare({});
+  assert.deepEqual(Object.keys(offered), ['RED', 'GREEN']);
+  assert.deepEqual(offered.RED.judgment.treeIds, [red]);
+  assert.equal(offered.RED.pairedTreeId, tree);
+});
+
+test('a paired grant requires both phase records without scheduling a second turn', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runExactSubmission } = await import('../../../../../scripts/testing/lib/exactTreeSubmit.mjs');
+  for (const scenario of ['warm-pair', 'cold', 'old-carrier', 'missing', 'setup', 'cancel']) {
+    const { repo, nextPeer } = await exactSocketPeer(t);
+    const counts = { RED: 0, GREEN: 0 };
+    const stop = new AbortController();
+    const submission = { id: randomUUID(), arrivedAt: Date.now(), request: { red: 'red', green: 'green',
+      resourceClass: 'focused-validation' }, selection: { repo, workers: [{ name: 'worker' }] },
+      phaseRequests: { RED: { pairedTreeId: 'green' }, GREEN: {} } };
+    const result = runExactSubmission(submission, { signal: AbortSignal.any([t.signal, stop.signal]), counts });
+    void result.catch(() => {});
+    const { request, publish, next } = await nextPeer();
+    assert.equal(request.phase, 'RED');
+    const attempt = { attemptId: request.id, worker: 'worker' };
+    publish({ ...attempt, state: 'offer' });
+    assert.equal((await next()).state, 'accept');
+    const combined = scenario !== 'cold' && scenario !== 'old-carrier';
+    publish({ ...attempt, state: 'granted', facts: { slotId: 'one', admittedAt: Date.now(),
+      ...(scenario === 'old-carrier' ? {} : { paired: combined }) } });
+    publish({ ...attempt, stream: 'stdout', data: Buffer.from('[exact-tree] phase-result RED=2\n').toString('base64') });
+    assert.equal((await next()).state, 'output-written');
+    assert.equal(counts.RED, 2, 'the RED record reaches the caller while the worker still owns the grant');
+    if (scenario === 'cancel') {
+      stop.abort();
+      await assert.rejects(result, { name: 'AbortError' });
+      assert.equal(counts.GREEN, undefined);
+      continue;
+    }
+    const emit = async (target, frame, line) => {
+      target.publish({ ...frame, stream: 'stdout', data: Buffer.from(line).toString('base64') });
+      assert.equal((await target.next()).state, 'output-written');
+    };
+    if (combined) {
+      if (scenario === 'warm-pair') {
+        await emit({ publish, next }, attempt, '[exact-tree] phase-res');
+        await emit({ publish, next }, attempt, 'ult GREEN=3\n');
+      }
+      if (scenario === 'setup') {
+        await emit({ publish, next }, attempt, '[exact-tree] phase-error GREEN=exact-tree-test-setup-failed\n');
+      }
+      publish({ ...attempt, state: 'settled', result: { status: Number(scenario === 'setup') } });
+    } else {
+      publish({ ...attempt, state: 'settled', result: { status: 0 } });
+      const green = await nextPeer();
+      assert.equal(green.request.phase, 'GREEN');
+      const promoted = { attemptId: 'separate-green', worker: 'worker' };
+      green.publish({ ...promoted, state: 'offer' });
+      assert.equal((await green.next()).state, 'accept');
+      green.publish({ ...promoted, state: 'granted', facts: { slotId: 'two', admittedAt: Date.now() } });
+      await emit(green, promoted, '[exact-tree] phase-result GREEN=3\n');
+      green.publish({ ...promoted, state: 'settled', result: { status: 0 } });
+    }
+    const settled = combined
+      ? await Promise.race([result, nextPeer().then(() => assert.fail('requested another grant'))])
+      : await result;
+    assert.equal(settled.status, Number(scenario === 'missing' || scenario === 'setup'));
+    if (scenario === 'missing') assert.equal(settled.code, 'exact-tree-phase-result-missing');
+    if (scenario === 'setup') assert.equal(settled.code, 'exact-tree-test-setup-failed');
+    assert.equal(counts.GREEN, ['warm-pair', 'cold', 'old-carrier'].includes(scenario) ? 3 : undefined);
+  }
+});
+
 test('a granted GREEN refused before tests preserves RED and never reports zero executed cases', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {

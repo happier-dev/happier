@@ -565,9 +565,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const diskClass = resourceClass === 'gate-entry-loads' || legacyExactCompilerCheckout
       ? 'validation' : resolveAdmissionDiskClass(className);
     let revisionInstall;
+    let paired = false;
     if (exactCheckout && diskScratch && cacheBaseDir) {
       const { estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
       revisionInstall = await estimateBasisInstallDisk(exactAdmission?.revisionInstall ?? legacyRevisionInstall, env);
+      paired = exactAdmission?.pairedJudgmentTreeId !== undefined && revisionInstall === undefined;
     }
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
       ...(revisionInstall ? { revisionInstall } : {}),
@@ -588,7 +590,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(modernInherited && requiredAdditionalBytes > 0 ? { inheritedDiskSlot: Number(modernInherited) } : {}),
       ...(appSeatUnit ? { appSeatUnit } : {}),
       pid: process.pid, arrivedAt,
-      repoDir, cacheBaseDir, noWait, locks, projects, judgment, acceptsInheritedGrant: true,
+      repoDir, cacheBaseDir, noWait, locks, projects, acceptsInheritedGrant: true,
+      judgment: paired ? { ...judgment, treeIds: [...judgment.treeIds, exactAdmission.pairedJudgmentTreeId] } : judgment,
       ...(typeof entry === 'string' && typeof component === 'string' ? { component, entry, exactPreparationScope } : {}),
       // The routed run this preparation step belongs to; the broker ranks a preparation class by it.
       ...(env.HAPPIER_ADMISSION_PREPARES_CLASS ? { preparesClass: env.HAPPIER_ADMISSION_PREPARES_CLASS } : {}) };
@@ -781,7 +784,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           }
           if (response.kind === 'admitted' && !payload) {
             if (response.slotId && response.admittedAt !== undefined) {
-              if (exactAdmission && failureId) console.error(`HSTACK_ADMISSION_GRANT:${failureId}:${response.slotId}:${response.admittedAt}`);
+              if (exactAdmission && failureId) {
+                console.error(`HSTACK_ADMISSION_GRANT:${failureId}:${response.slotId}:${response.admittedAt}${paired ? ':pair' : ''}`);
+              }
               admittedDuration = { kind: 'slot-duration', slotId: response.slotId, admittedAt: response.admittedAt,
                 className: request.className, durationClass: request.durationClass, p99DurationMs: request.p99DurationMs };
             }
@@ -1155,7 +1160,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
 function readExactAdmission(encoded, { className, requiredTools, failureId, capacityWatchId }) {
   const facts = JSON.parse(encoded);
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
-    exactPreparationScope, capacityOfferId } = facts ?? {};
+    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
@@ -1164,6 +1169,7 @@ function readExactAdmission(encoded, { className, requiredTools, failureId, capa
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
     || !Number.isSafeInteger(cpuCost) || cpuCost < 1
     || !Array.isArray(judgment?.treeIds) || judgment.treeIds.length !== 1 || !GIT_TREE_ID.test(judgment.treeIds[0] ?? '')
+    || (pairedJudgmentTreeId !== undefined && !GIT_TREE_ID.test(pairedJudgmentTreeId))
     || typeof judgment.commandDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(judgment.commandDigest)
     || typeof measureCompilerMemory !== 'boolean' || typeof explicitVitestArg !== 'boolean' || typeof finiteDirectVitest !== 'boolean') {
     throw new Error('Invalid exact admission envelope');
@@ -1171,6 +1177,7 @@ function readExactAdmission(encoded, { className, requiredTools, failureId, capa
   return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest, exactPreparationScope,
     ...(facts.revisionInstall ? { revisionInstall: facts.revisionInstall } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
+    pairedJudgmentTreeId,
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };
 }
 

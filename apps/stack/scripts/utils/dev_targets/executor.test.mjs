@@ -74,7 +74,7 @@ send({kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerV
 // An obsolete marker can neither replace this baseline nor admit a turn.
 send({kind: 'scope-ready'});
 createInterface({input: process.stdin}).on('line', line => {
-  const {kind, attemptId, launch, capacityWatchId, hostMemoryFloorKiB, hostDiskFloorBytes} = JSON.parse(line);
+  const {kind, attemptId, launch, capacityWatchId, hostMemoryFloorKiB, hostDiskFloorBytes, pairGrant} = JSON.parse(line);
   if (kind === 'offer' && capacityWatchId !== watch) {
     send({kind: 'settled', attemptId, status: 1, code: 'fixture-wrong-watch'});
     return;
@@ -100,7 +100,7 @@ createInterface({input: process.stdin}).on('line', line => {
       {kind: 'baseline', capacityWatchId: watch, capacityWatchSequence: 0, offerVersion: 2},
     ].map(frame => JSON.stringify(frame) + '\\n').join(''));
   } else if (kind === 'offer') {
-    send({kind: 'grant', attemptId, slotId: 'original-slot', admittedAt: 1700000000000});
+    send({kind: 'grant', attemptId, slotId: 'original-slot', admittedAt: 1700000000000, ...(pairGrant && {paired: true})});
     send({kind: 'transfer', attemptId});
   } else if (kind === 'payload' && launch === 'prepared phase') {
     send({kind: 'stream', attemptId, stream: 'stdout', data: Buffer.from([0xff, 0x0a]).toString('base64')});
@@ -150,13 +150,13 @@ createInterface({input: process.stdin}).on('line', line => {
   ]);
   assert.deepEqual(await interruptedOffer, { worker: target.name, status: 75, code: 'worker-admission-broker-disconnected' });
   timeline.length = 0;
-  const granted = await scope.attempt({ attemptId: 'granted-1', admission, arrivedAt,
-    onGrant: ({ slotId }) => timeline.push(slotId),
+  const granted = await scope.attempt({ attemptId: 'granted-1', admission, arrivedAt, pairGrant: true,
+    onGrant: ({ slotId, paired }) => timeline.push({ slotId, paired }),
     preparePayload: () => { timeline.push('transfer'); return 'prepared phase'; },
     onOutput: ({ data }) => timeline.push([...Buffer.from(data, 'base64')]),
   });
   assert.deepEqual(granted, { worker: target.name, status: 0 });
-  assert.deepEqual(timeline, ['original-slot', 'transfer', [0xff, 0x0a]]);
+  assert.deepEqual(timeline, [{ slotId: 'original-slot', paired: true }, 'transfer', [0xff, 0x0a]]);
   stop.abort();
   await scope.completion;
   const executions = readFileSync(trace, 'utf8').trim().split('\n');

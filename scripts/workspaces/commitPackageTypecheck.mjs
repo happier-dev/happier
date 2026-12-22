@@ -2696,8 +2696,9 @@ function exactGrantedWorkerLaunch({ remoteRepo, turnRef, commit, controllerTree,
 /** Prepare only the worker and phase selected by the real admission grant. */
 export async function stageExactTreePhase({ repo, selection, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt, arrivedAt }, { phase, worker, connection, signal, env = process.env }) {
   const { exactTreePhases, readExactTreeCommand, staleLauncherError } = await import('../testing/lib/exactTreeInput.mjs');
-  const selected = exactTreePhases(request).find(candidate => candidate.name === phase);
-  if (!selected) throw new Error(`Unknown exact phase ${phase}`);
+  const phases = exactTreePhases(request);
+  const selected = phase === 'PAIR' && request.red ? phases : phases.filter(candidate => candidate.name === phase);
+  if (!selected.length) throw new Error(`Unknown exact phase ${phase}`);
   // Only legacy submitters can still carry the pre-9b2dee80f872 launcher.
   // Its direct policy call waits on the worker's own checkout writer. Throw
   // before Git transfer so the existing failed-preparation path releases it.
@@ -2721,7 +2722,7 @@ export async function stageExactTreePhase({ repo, selection, toolingRoot = resol
   // Single checks can wait hours behind a broken launcher. Take the controller's
   // committed runner at grant, keeping both sides of comparisons on one runner.
   const runner = request.red || request.baselineProbe ? toolingTree : gitAt(toolingRoot)(['rev-parse', 'HEAD^{tree}']).trim();
-  const result = await stage([selected.tree], { label: `exact tests ${phase}`, toolingTree: runner, request, signal,
+  const result = await stage(selected.map(({ tree }) => tree), { label: `exact tests ${phase}`, toolingTree: runner, request, signal,
     granted: { phase, worker, connection, requestId: id }, unavailable: (code, worker) => ({ code, worker }) });
   if (!result.launch) {
     throw Object.assign(new Error(`Exact tree ${phase} Git transfer failed on ${worker}`), { code: result.code });
@@ -2744,9 +2745,20 @@ export async function prepareExactTreeSubmission({ repo, toolingTree, request, i
     && request.serverSource) return null;
   const { exactTreePhases } = await import('../testing/lib/exactTreeInput.mjs');
   const { projectExactAdmission } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+  const { red, green, focusedTestTrees, revisionInstalls, uiPairLayoutChanged, cliTestPreparations } = request;
+  // The command, required tools and resource class already cover both trees.
+  // Only fold focused unit selections with the same worker install and preparation.
+  const paired = red && !request.baseline && focusedTestTrees?.includes(red) && focusedTestTrees.includes(green)
+    && revisionInstalls?.[red] && isDeepStrictEqual(revisionInstalls[red], revisionInstalls[green])
+    && cliTestPreparations?.[red]?.scope !== 'host-native' && cliTestPreparations?.[green]?.scope !== 'host-native'
+    && (request.preparationComponent !== 'apps/ui' || uiPairLayoutChanged === false)
+    // A linked submitter can be newer than the committed worker it pins.
+    && (!toolingTree || readBlobs(resolve(import.meta.dirname, '../..'),
+      [`${toolingTree}:scripts/testing/runExactTree.mjs`])[0]?.includes("phase === 'PAIR'"));
   const phaseRequests = Object.fromEntries(await Promise.all(exactTreePhases(request).map(async ({ name }) =>
     [name, await projectExactAdmission({ repoDir: repo, request, phase: name })])));
   if (Object.values(phaseRequests).includes(null)) return null;
+  if (paired) phaseRequests.RED.pairedTreeId = green;
   signal?.throwIfAborted();
 
   const git = gitAt(repo);

@@ -987,6 +987,101 @@ function warmExactToolingTip(git, remote) {
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
 
+workerTest('a scoped pair runs isolated trees in order and preserves failed phase verdicts', async t => {
+  const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url).href;
+  const { request, remote, git, repo, env, toolingTree } = await workerFixture(t, {
+    scoped: true,
+    inputCommand: ['--', process.execPath, 'vitest.mjs', 'run', 'case.test.mjs'],
+    setupSource(root) {
+      writeFileSync(join(root, 'component/package.json'), '{"name":"fixture"}');
+      writeFileSync(join(root, 'component/vitest.config.mjs'), 'export default { test: { globals: true } };');
+      writeFileSync(join(root, 'component/case.test.mjs'), `
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        test('materializes the fixed source', () => {
+          const bytes = readFileSync('value');
+          if (bytes.toString() === 'red\\n') writeFileSync('red-only', '');
+          else expect(existsSync('red-only')).toBe(false);
+          expect([...bytes]).toEqual([0, 0xff, 0x10, 0x0d, 0x0a]);
+        });
+      `);
+      writeFileSync(join(root, 'component/vitest.mjs'), `
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        import { fileURLToPath } from 'node:url';
+        import assert from 'node:assert/strict';
+        if (process.env.CASE === 'valid') {
+          process.argv[1] = fileURLToPath(${JSON.stringify(vitest)});
+          await import(${JSON.stringify(vitest)});
+        } else {
+          const red = readFileSync('value', 'utf8') === 'red\\n';
+          if (red) writeFileSync('red-only', '');
+          else {
+            assert.deepEqual(readFileSync('value'), Buffer.from([0, 0xff, 0x10, 0x0d, 0x0a]));
+            assert.equal(existsSync('red-only'), false);
+          }
+          const failed = Number(red && process.env.CASE !== 'invalid-red');
+          const unrelated = red && process.env.CASE === 'unrelated-red';
+          const setupFailure = !red && process.env.CASE === 'setup-green';
+          writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
+            setupFailure,
+            testResults: setupFailure ? [] : [{ name: 'case.test.mjs', passed: 1 - failed, failed, assertionFailures: unrelated ? 0 : failed,
+              ...(unrelated && { namedFailures: [{ name: 'case', assertion: false }] }), executed: 1 }],
+          }));
+          process.exitCode = setupFailure ? 1 : failed;
+        }
+      `);
+    },
+  });
+  const scratch = mkdtempSync('/var/tmp/hstack-');
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  // Stand in for the pnpm executable while the real gate extracts the selected Git inputs.
+  writeFileSync(join(scratch, 'pnpm'), '#!/bin/sh\necho checked >> "$CHECKS"\n', { mode: 0o700 });
+  warmExactToolingTip(git, remote);
+  // Pin the working runner in the fixture object store, including before publication.
+  const runner = 'scripts/testing/runExactTree.mjs';
+  const gitTool = (args, input) => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8',
+    env: { ...process.env, GIT_INDEX_FILE: join(repo, 'worker.index') } }).trim();
+  gitTool(['read-tree', toolingTree]);
+  const blob = gitTool(['hash-object', '-w', '--stdin'], readFileSync(new URL('./runExactTree.mjs', import.meta.url)));
+  gitTool(['update-index', '--cacheinfo', '100644', blob, runner]);
+  const pinned = gitTool(['write-tree']);
+  writeFileSync(join(repo, 'ssh'), '#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 });
+  const { HOME, PATH } = process.env;
+  t.after(() => { process.env.HOME = HOME; process.env.PATH = PATH; });
+  process.env.HOME = repo;
+  process.env.PATH = `${repo}:${scratch}:${PATH}`;
+  const workerEnv = { ...buildNativeAdmissionFixtureEnv(env), HOME: repo, PATH: process.env.PATH, TMPDIR: scratch,
+    HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state'),
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_DEV_TARGET_EXECUTION: '1' };
+  const connection = { alias: 'fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'),
+    remotePath: process.env.PATH.split(':'), hostMemoryFloorKiB: 0, hostDiskFloorBytes: 0 };
+  for (const scenario of ['valid', 'invalid-red', 'unrelated-red', 'setup-green']) {
+    const checks = join(scratch, 'checks-' + scenario);
+    const staged = await stageExactTreePhase({ repo, request, id: randomUUID(), toolingTree: pinned },
+      { phase: 'PAIR', worker: 'linux1', connection, signal: t.signal, env: workerEnv });
+    const result = spawnSync('/bin/bash', ['-c', staged.launch], { encoding: 'utf8',
+      env: { ...workerEnv, CHECKS: checks, CASE: scenario } });
+    await staged.cleanup(result);
+    assert.equal(result.status, Number(scenario !== 'valid'), result.stdout + result.stderr);
+    const refusedRed = scenario.endsWith('-red');
+    assert.deepEqual(result.stdout.match(/phase-result [A-Z]+=\d+/gu),
+      refusedRed ? ['phase-result RED=1'] : ['phase-result RED=1',
+        scenario === 'valid' ? 'phase-result GREEN=1' : 'phase-result GREEN=0'], result.stdout + result.stderr);
+    assert.equal(result.stdout.includes('GREEN tree='), !refusedRed);
+    if (!refusedRed) {
+      assert.match(result.stdout, /RED exit=1 .* verdict=valid-red[\s\S]*GREEN tree=/u);
+    }
+    const errors = [...result.stdout.matchAll(/phase-error ([^\n]+)/gu)].map(match => match[1]);
+    assert.deepEqual(errors, scenario === 'valid' ? [] : [
+      {
+        'setup-green': 'GREEN=exact-tree-test-setup-failed',
+        'invalid-red': 'RED=exact-tree-test-unexpected-pass',
+        'unrelated-red': 'RED=exact-tree-test-unrelated-failure',
+      }[scenario],
+    ]);
+    assert.equal(readFileSync(checks, 'utf8'), 'checked\n');
+  }
+});
+
 workerTest('exact writer turns cover builds and snapshot updates but yield for prepared tests', async t => {
   const { request, green, remote, repo, env } = await workerFixture(t, {
     setupSource(root) {
