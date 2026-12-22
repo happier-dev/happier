@@ -15,8 +15,10 @@ export function isPluginTestSupportPath(specifier) {
 // Voice activation imports. Data-only projections do not make a package required.
 export const REQUIRED_BUNDLED_PLUGIN_PACKAGES = Object.freeze([
   '@happier-dev/plugins-codex',
+  '@happier-dev/plugins-design',
   '@happier-dev/plugins-elevenlabs',
   '@happier-dev/plugins-openai',
+  '@happier-dev/plugins-scm-github',
   '@happier-dev/plugins-xai',
 ]);
 

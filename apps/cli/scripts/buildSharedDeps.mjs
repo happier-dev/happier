@@ -13,6 +13,7 @@ import {
   readWorkspaceBuildFileDigest,
   readWorkspacePackageInputFingerprint,
 } from '../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+import { isTerminalBuildFailure } from '../../../scripts/workspaces/buildInputConvergence.mjs';
 import {
   collectPackageBuildOutputTargets,
   isLocalPackageBuildOutputTarget,
@@ -2662,7 +2663,9 @@ async function publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts 
       publishBundledPluginArtifactsImpl: opts.publishBundledPluginArtifactsImpl,
     });
   } catch (error) {
-    if (typeof opts.onBundledPluginPublicationError !== 'function') throw error;
+    // The workspace owner already isolates optional packages. A terminal build
+    // failure escaping that phase cannot yield a usable host preparation.
+    if (isTerminalBuildFailure(error) || typeof opts.onBundledPluginPublicationError !== 'function') throw error;
     bundledPluginPublicationFailed = true;
     bundledPluginPublicationAttempted = rebuiltPluginWorkspaceNames.length > 0;
     opts.onBundledPluginPublicationError(error);
