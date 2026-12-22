@@ -26,7 +26,7 @@ function contexts(workflow) {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: { retry_version: '', has_apk: 'true' } }]));
   return ['', '123'].flatMap(resume_run_id => ['', '1.2.3'].flatMap(retry_version =>
     ['build_and_submit', 'retry_android_store_submit', 'retry_store_publication', 'retry_testflight_distribution', 'ota'].map(action =>
-      ({ inputs: { ...inputs, resume_run_id, retry_version, action, environment: 'production', platform: 'all' }, needs: structuredClone(needs) }))));
+      ({ inputs: { ...inputs, build_only: false, resume_run_id, retry_version, action, environment: 'production', platform: 'all' }, needs: structuredClone(needs) }))));
 }
 function callers(workflow) {
   const guard = workflow.jobs.release_actor_guard;
@@ -111,7 +111,7 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
       if (file === root) continue;
       const context = github(root, root === 'nightly-alpha.yml' ? 'refs/heads/v0.3' : 'refs/heads/dev', event);
       const guard = workflow.jobs.release_actor_guard;
-      const fixtures = contexts(workflow).map(fixture => ({ ...fixture, inputs: { ...fixture.inputs, build_only: false } }));
+      const fixtures = contexts(workflow);
       const { inputs, needs } = fixtures[0];
       if (root === 'release-build-dry-run.yml' && file === 'publish-docker.yml') {
         const call = Object.values(workflows[root].jobs).find(job => job.uses === `./.github/workflows/${file}`);

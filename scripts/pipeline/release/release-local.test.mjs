@@ -36,7 +36,10 @@ test('local alpha checks exact manual CI before touching native build tools', { 
           schemaVersion: 1, runId: '42', sourceSha: '${sha}', failures: [],
           lanes: [{id:'release-contracts', result:'success', outputs:{
             source_suite:'release-contracts', source_profile:'stable', source_policy:'production', source_sha:'${sha}',
-          }}],
+          }}, ...[
+            'gate-prepare', 'gate-source-policy', 'gate-compiler', 'gate-build-artifacts',
+            'gate-protocol', 'gate-ui-smoke', 'e2e-core',
+          ].map(id => ({ id, result: 'success', outputs: {} }))],
         }));
         process.exit(0);
       }
@@ -70,7 +73,7 @@ test('local alpha checks exact manual CI before touching native build tools', { 
   assert.match(dirty.stderr, /worktree is dirty/);
   if (process.platform !== 'darwin') {
     const admitted = run('alpha', { ciSha: sha });
-    assert.match(admitted.stdout, /admitted alpha [a-f0-9]{40} with CI 42/);
+    assert.match(admitted.stdout, /admitted alpha [a-f0-9]{40} with CI 42/, admitted.stderr);
     assert.match(admitted.stderr, /local iOS and desktop builds require macOS/);
   }
 });
