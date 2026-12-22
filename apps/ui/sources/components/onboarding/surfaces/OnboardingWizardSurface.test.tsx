@@ -674,6 +674,30 @@ describe('OnboardingWizardSurface', () => {
         }
     });
 
+    it('keeps the pending sign-in destination when a chosen service returns to Welcome', async () => {
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const abandon = vi.fn();
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait',
+            isDesktopShell: false,
+            initialStepId: 'auth_restore',
+            authEntryOptions: baseAuthOptions,
+            onAbandonAuthentication: abandon,
+            onSelectAccountService: async () => ({ kind: 'selected' as const }),
+        }));
+        try {
+            await pressOnboarding(screen, 'welcome-account-service-choose');
+            await act(async () => {
+                screen.changeTextByTestId('account-service-url-input', 'https://service.example.test');
+            });
+            await pressOnboarding(screen, 'account-service-url-submit');
+            expect(getOnboardingStepId(screen)).toBe('welcome');
+            expect(abandon, 'choosing a service continues the sign-in').not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     const enterRemoteRelayAccess = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
         await pressOnboarding(screen, 'onboarding-wizard-relay:remoteComputer');
         await pressOnboarding(screen, 'onboarding-wizard-primary');

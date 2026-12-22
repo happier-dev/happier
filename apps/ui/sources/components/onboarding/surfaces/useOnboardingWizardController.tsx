@@ -262,11 +262,14 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         const previous = currentState.current;
         const next = wizardReducer(previous, action);
         if (next === previous) return;
+        const moveKind = kind ?? (action.type === 'wizard/back' ? 'back' : 'step');
         const commit = () => {
             homeAddressAttempt.current?.abort();
             currentState.current = next;
             setState(next);
-            if (previous.currentStepId !== 'welcome' && next.currentStepId === 'welcome') onAbandonAuthentication?.();
+            // Only Back gives up the sign-in. Choosing a service or signing in again also returns to Welcome,
+            // and the root gate still owes that attempt its destination.
+            if (moveKind === 'back' && previous.currentStepId !== 'welcome' && next.currentStepId === 'welcome') onAbandonAuthentication?.();
         };
         if (next.currentStepId === previous.currentStepId) {
             commit();
@@ -274,7 +277,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         }
         runStepMove({
             layer: 'workflow',
-            kind: kind ?? (action.type === 'wizard/back' ? 'back' : 'step'),
+            kind: moveKind,
             fromWelcome: previous.currentStepId === 'welcome',
             toWelcome: next.currentStepId === 'welcome',
             commit,
