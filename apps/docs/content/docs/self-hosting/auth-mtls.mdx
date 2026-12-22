@@ -170,9 +170,11 @@ Avoid deploying a different rule over the saved values.
 
 ### Native app handoff
 
-On iOS and Android, the system browser can present a client certificate during sign-in. The mobile app cannot present one on its own HTTPS and WebSocket connections to the Home. If your gateway requires a certificate on every connection, serve the Happier web app and API from the same HTTPS origin and open the web app in a browser configured with the certificate. With separate origins, a browser's CORS preflight can fail before the API request reaches Happier.
+In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests reached a certificate-enforcing gateway from both apps over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. The iOS development certificate transport was verified on a direct route and currently refuses a connection when the system requires a proxy. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
 
-The released CLI and daemon use the ordinary Home route. If your policy permits private access, set `HAPPIER_LOCAL_SERVER_URL` on those machines to the private API address for the same Home. Keep the public address for pairing links. The 0.3 development CLI can trial certificate files during Home discovery. See [CLI Home certificate setup](/apps/cli#try-a-client-certificate-for-a-home-03-development).
+On releases that use the system browser for certificate sign-in, the browser presents its own certificate. If the gateway requires a certificate on every connection, serve the Happier web app and API from the same HTTPS origin and open the web app in a browser configured with the certificate. With separate origins, a browser's CORS preflight can fail before the API request reaches Happier.
+
+For CLI and daemon releases that use the ordinary Home route, set `HAPPIER_LOCAL_SERVER_URL` to the private API address for the same Home if your policy permits private access. Keep the public address for pairing links. On a 0.3 development CLI or daemon, provision certificate files on the computer that needs to reach the gateway. See [CLI Home certificate setup](/apps/cli#try-a-client-certificate-for-a-home-03-development).
 
 To test a certificate requirement with nginx, use `ssl_verify_client on` with the trusted client CA. Check that a request without a certificate fails. With `optional`, nginx accepts requests without a certificate unless you add a separate access rule.
 
@@ -203,7 +205,7 @@ A working session opens the Home directly. In the 0.3 development builds, signin
 - `HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID=mtls`
 - Disable anonymous signup: `AUTH_ANONYMOUS_SIGNUP_ENABLED=0`
 
-On mobile, this will open the system browser to start the certificate-authenticated flow.
+The 0.3 development mobile app can start certificate sign-in over HTTPS when an approved certificate is available for that Home. When the sign-in flow needs the system browser, the app offers the manual sign-in choice.
 
 For the full canonical list, see [Deployment → Environment variables](/self-hosting/env).
 

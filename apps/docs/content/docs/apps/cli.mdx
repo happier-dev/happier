@@ -1080,8 +1080,10 @@ An unsupported proxy URL stops the connection. A matching `NO_PROXY` entry
 explicitly allows a direct connection. Protected WebSockets through CONNECT
 require Bun 1.4.4 or newer when running the CLI with Bun.
 
-Installed service reconnect and operating-system identity support still require
-validation before deployment. See the [mTLS configuration guide](/self-hosting/auth-mtls).
+Installed Linux, macOS, and Windows development services have reconnected
+after certificate rotation in testing. Verify the service account's file access and
+proxy route before deployment. For interactive OS-held identities and the
+remaining platform checks, see [Organization policy](/self-hosting/organization-policy#managed-certificate-policy-03-development).
 
 ### Target a server for one command
 
