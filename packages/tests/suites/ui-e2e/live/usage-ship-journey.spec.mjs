@@ -383,9 +383,10 @@ function journey(live, fixture) {
                 const html_url = `https://github.com/${repository}`;
                 if (pathname === `/repos/${repository}`) return { statusCode: 200, body: { full_name: repository, html_url, default_branch: 'main', private: true } };
                 if (pathname !== `/repos/${repository}/pulls`) return undefined;
-                return { statusCode: 200, body: merged && searchParams.get('state') !== 'open' ? [{ number: 1, title, state: 'closed', merged: true,
-                    draft: false, merged_at: merged.at, html_url: `${html_url}/pull/1`, merge_commit_sha: merged.merge,
-                    base: { ref: 'main', sha: base }, head: { ref: 'work', sha: merged.head } }] : [] };
+                const pull = number => ({ number, title, state: 'closed', merged: true, draft: false, merged_at: merged.at,
+                    html_url: `${html_url}/pull/${number}`, merge_commit_sha: merged.merge,
+                    base: { ref: 'main', sha: base }, head: { ref: 'work', sha: merged.head } });
+                return { statusCode: 200, body: merged && searchParams.get('state') !== 'open' ? merged.pulls.map(pull) : [] };
             } });
             try {
                 const bin = join(scratch, 'bin');
@@ -430,7 +431,7 @@ function journey(live, fixture) {
                     return { state: row?.pullRequest.state, cost };
                 };
                 assert.deepEqual(await outcome(session), { state: undefined, cost: 0 }, 'Nothing is allocated before the merge');
-                merged = { head, merge, at: new Date().toISOString() };
+                merged = { head, merge, at: new Date().toISOString(), pulls: [1] };
                 let seen;
                 await waitFor(async () => (seen = await outcome(session)).state === 'merged' && seen.cost === 1.25,
                     { ...observed, timeoutMs: 3 * minute, context: 'merged Work outcome' }).catch(error => { emit('work_outcome', seen); throw error; });
@@ -439,6 +440,11 @@ function journey(live, fixture) {
                 const row = page.getByTestId(/\.body\.merged-row-[0-9]+$/u).filter({ hasText: sessionTitle });
                 await expect(row.getByText('$1.25', { exact: true })).toBeVisible({ timeout: 2 * minute });
                 emit('merged_work_allocated', { cost: seen.cost });
+                // Two merged pull requests claim the same commit: the turn belongs to neither, so its cost goes to none.
+                merged.pulls = [1, 2];
+                await waitFor(async () => (seen = await outcome(session)).cost === 0,
+                    { ...observed, timeoutMs: 3 * minute, context: 'conflicting Work stays unallocated' }).catch(error => { emit('work_outcome', seen); throw error; });
+                emit('conflicting_work_unallocated');
                 await stop(session);
                 await relaunch();
             } finally { await github.stop(); }
@@ -743,6 +749,79 @@ function journey(live, fixture) {
             await live.capture(page, 'snapshot-posted');
             await stop(session);
             emit('snapshot_posted_and_reopened', { value: 731 });
+        },
+
+        async choices() {
+            // Dismiss and Snooze change what a person sees of one finding, never its evidence, and can be taken back.
+            const query = { period: { endMs: Date.now() }, includeComparison: false, includeQuota: false };
+            const coach = async () => (await usageQuery(query)).coach;
+            const { findings: [found], evaluations } = await coach();
+            assert(found, 'Imported native history must give Coach a finding');
+            const insufficient = evaluations.filter(concept => concept.status === 'insufficient_evidence');
+            assert(insufficient.length > 0 && insufficient.every(concept => concept.missingEvidence.length > 0),
+                'A check without evidence must name what is missing');
+            const reads = async () => (await coach()).findings.find(finding => finding.evidenceKey === found.evidenceKey);
+            const reference = { query, evidenceKey: found.evidenceKey };
+            for (const dismissed of [true, false]) {
+                await act('usage.coach.dismiss', { ...reference, dismissed }, true);
+                assert.equal((await reads()).state.dismissed, dismissed);
+            }
+            for (const untilMs of [Date.now() + day, null]) {
+                await act('usage.coach.snooze', { ...reference, untilMs }, true);
+                const seen = await reads();
+                assert.deepEqual([seen.state.snoozedUntilMs, seen.evidence], [untilMs, found.evidence]);
+            }
+            emit('coach_choices_kept', { detector: found.detectorId, insufficient: insufficient.length });
+        },
+
+        async views() {
+            // A person's own view: rename, reorder, select, reread and delete through the same Actions the App uses.
+            const surface = { serverId, accountId, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } };
+            const list = async () => (await act('widgets.area.layout.list', { surface })).layouts;
+            const known = (await list()).length;
+            const [first, second] = [randomUUID(), randomUUID()];
+            for (const [layoutId, name] of [[first, 'First view'], [second, 'Second view']]) {
+                await act('widgets.area.layout.create', { surface, layoutId, name }, true);
+            }
+            const at = async layoutId => (await list()).find(layout => layout.surface.owner.layoutId === layoutId);
+            const change = async (action, layoutId, fields = {}) => act(`widgets.area.layout.${action}`,
+                { surface: { ...surface, owner: { ...surface.owner, layoutId } }, expectedRevision: (await at(layoutId)).revision, ...fields }, true);
+            const outdated = (await at(first)).revision;
+            await change('rename', first, { name: 'Renamed view' });
+            await change('reorder', second, { position: { anchorId: (await at(first)).artifactId, placement: 'before' } });
+            const layouts = await list();
+            assert.equal(layouts.length, known + 2);
+            assert.equal(layouts.find(layout => layout.surface.owner.layoutId === first).name, 'Renamed view');
+            const order = layouts.map(layout => layout.surface.owner.layoutId);
+            assert(order.indexOf(second) < order.indexOf(first), 'The moved view must come first');
+            const stale = await act('widgets.area.layout.rename', { surface: { ...surface, owner: { ...surface.owner, layoutId: first } },
+                expectedRevision: outdated, name: 'Lost edit' }, true).then(() => 'accepted', () => 'refused');
+            assert.equal(stale, 'refused', 'A rename from an outdated view must not win');
+            for (const layoutId of [first, second]) await change('delete', layoutId);
+            assert.equal((await list()).length, known);
+            emit('user_views_managed', { created: 2, deleted: 2 });
+        },
+
+        async baselines() {
+            // An older Codex rollout reports its Session's running total. A period counts only what was added inside it.
+            const [month, week] = [await readUsage(30), await readUsage(7)];
+            const id = randomUUID();
+            const rollout = join(native.codex.sessions, `rollout-${id}.jsonl`);
+            const running = (age, input, output) => ({ timestamp: new Date(Date.now() - age).toISOString(), type: 'event_msg',
+                payload: { type: 'token_count', info: { total_token_usage: codexUsage(input, output) } } });
+            await writeFile(rollout, jsonl([
+                { timestamp: new Date(Date.now() - 10 * day).toISOString(), type: 'session_meta', payload: { id, cwd: scratch } },
+                { timestamp: new Date(Date.now() - 10 * day).toISOString(), type: 'turn_context', payload: { turn_id: randomUUID(), cwd: scratch, model: 'gpt-5.4' } },
+                running(10 * day, 400, 100), running(minute, 440, 120),
+            ]));
+            await reaches(month.total + 560, 'spanning cumulative Session');
+            await reaches(week.total + 60, 'cumulative Session inside the period', 7);
+            await appendFile(rollout, jsonl([running(0, 450, 125)]));
+            await reaches(month.total + 575, 'appended cumulative total');
+            await reaches(week.total + 75, 'appended cumulative total inside the period', 7);
+            total = month.total + 575;
+            await openOverview(total);
+            emit('cumulative_baseline_kept', { month: 575, week: 75 });
         },
 
         async remeasure() {
