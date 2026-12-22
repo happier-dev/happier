@@ -403,6 +403,42 @@ describe("Home settings routes", () => {
         }
     });
 
+    it.each([
+        ["keyless", "would_provision"],
+        ["keyed", "invitation_required"],
+    ])("tests a keyed-only certificate offer when public signup denies %s", async (deniedMode, eligibility) => {
+        vi.stubEnv("AUTH_ANONYMOUS_SIGNUP_ENABLED", "0");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__ENABLED", "0");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__MODE", "forwarded");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS", "1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION", "1");
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "required_e2ee");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "0");
+        vi.stubEnv("HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS", "mtls");
+        vi.stubEnv("HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES", deniedMode);
+        vi.stubEnv("HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES", "*");
+        try {
+            const owner = await createAccount("owner");
+            const app = createTestApp("certificate_gateway");
+            const result = await app.inject({
+                method: "POST",
+                url: "/v1/home/mtls/test",
+                headers: {
+                    authorization: `Bearer ${owner.token}`,
+                    "x-happier-client-cert-email": "new-operator@example.test",
+                },
+                payload: {},
+                remoteAddress: "127.0.0.1",
+            });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ status: "recognized", eligibility });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('projects the runtime configuration warning only to the owner on read and apply', async () => {
         const app = createTestApp();
         const owner = await createAccount('owner');

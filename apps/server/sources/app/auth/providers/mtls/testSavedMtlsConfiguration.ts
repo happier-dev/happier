@@ -10,7 +10,7 @@ import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeC
 import { projectHomeSettings } from "@/app/home/settings/homeConfigOverlay";
 import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from "@/app/home/settings/homeSettings";
 import { readHomeDeploymentEnv, readStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
-import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
+import { resolvePublicSignupProvisioningActionMode } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { inReadSnapshot } from "@/storage/inTx";
 import { readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { acceptsMtlsIdentityBinding, extractSubjectCommonName, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveNewMtlsMappingAdmissionInTx } from "./mtlsIdentity";
@@ -78,10 +78,12 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
             env: { ...env, HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1" },
             homeAuthenticationPolicy: enabledPolicy,
             ...(invitation ? { admission: { kind: "team_invitation" as const } } : {}),
-        }).some(method => method.id === "mtls" && method.actions.some(action => action.id === "provision" && action.enabled));
-        if (canProvision(false) && !shouldDenyPublicSignupProvisioningAction({
-            env, requestIp: input.requestIp, methodId: "mtls", mode: "keyless",
-        })) return { status: "recognized", identity: displayIdentity, eligibility: "would_provision" };
+        }).some(method => method.id === "mtls" && method.actions.some(action =>
+            action.id === "provision" && action.enabled && (invitation || resolvePublicSignupProvisioningActionMode({
+                env, requestIp: input.requestIp, methodId: method.id, mode: action.mode,
+            }) !== null),
+        ));
+        if (canProvision(false)) return { status: "recognized", identity: displayIdentity, eligibility: "would_provision" };
         if (canProvision(true)) return { status: "recognized", identity: displayIdentity, eligibility: "invitation_required" };
         return unavailable("not_eligible");
     });
