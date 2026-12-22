@@ -845,7 +845,9 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
         return { status: 'migration_incomplete' };
     }
 
-    const currentRecipients = await readExplicitResourceRecipientAccountsInTx(tx, [input.accountId]);
+    const currentRecipients = input.fromMode === 'e2ee'
+        ? await readExplicitResourceRecipientAccountsInTx(tx, [input.accountId])
+        : [];
     const currentRecipientsById = new Map(
         currentRecipients.map((recipient) => [recipient.id, recipient]),
     );

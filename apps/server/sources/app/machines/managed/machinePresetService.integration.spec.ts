@@ -25,7 +25,7 @@ import { db } from "@/storage/db";
 import { AccountStatus } from '@/storage/enums.generated';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
-import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
@@ -377,7 +377,15 @@ describe("Machine preset relational owner", () => {
         await db.managedMachine.update({ where: { id: managedId }, data: { admittedInput: {
             enrollmentAccountId: accountId, currentAdmission: { kind: 'control', request, resizeSettled: true },
         } } });
-        expect(await inTx(tx => migrateAccountManagedMachinePresetsForModeInTx(tx, input))).toEqual({ status: 'applied' });
+        let plainSourceAccountReads = 0;
+        const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === 'Account' && action === 'findMany') plainSourceAccountReads++;
+        } });
+        try {
+            expect(await inTx(tx => migrateAccountManagedMachinePresetsForModeInTx(tx, input))).toEqual({ status: 'applied' });
+        } finally {
+            stopObserving();
+        }
         const migrated = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
         expect(migrated.admittedInput).toMatchObject({ enrollmentAccountId: accountId, currentAdmission: {
             kind: 'control', resizeSettled: true, request: { action: request.action, requestId: request.requestId,
@@ -392,6 +400,7 @@ describe("Machine preset relational owner", () => {
             input: { homeId, managedId, presetContentOverride: request.input.presetContentOverride },
         } }))
             .rejects.toMatchObject({ code: 'account_mode_mismatch' });
+        expect(plainSourceAccountReads, 'Plain preset sources have no recipient keys to load').toBe(0);
     });
 
     it('refuses a tagged preset whose content mode disagrees with the author Account mode', async () => {
