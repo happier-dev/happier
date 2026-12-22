@@ -452,16 +452,8 @@ setInterval(() => {}, 1e6);
     advance(29);
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
     advance(2);
-    let timer;
-    try {
-      const closed = await Promise.race([
-        exited,
-        new Promise(resolve => { timer = setTimeout(resolve, 2000, null); }),
-      ]);
-      assert.deepEqual(closed, [124, null], 'the idle job settles and releases its worktree lease');
-    } finally {
-      clearTimeout(timer);
-    }
+    const closed = await once(child, 'close', { signal: t.signal });
+    assert.deepEqual(closed, [124, null], 'the idle job settles and releases its worktree lease');
     assert.match(stderr, /HSTACK_ADMISSION_STALLED/);
     await waiter.admit();
     await assert.rejects(lstat(lock), { code: 'ENOENT' });
@@ -2456,21 +2448,14 @@ test('the broker rechecks pressure between fitting offers in one recovery burst'
   await active.release();
 });
 
-test('records admission queue wait by class at the broker grant', async (t) => {
-  const { root } = await fixture(t);
+test('broker shutdown finishes recording the final grant and its queue wait', async (t) => {
+  const { root, broker } = await fixture(t);
   const enqueuedAt = Date.now() - 100;
   const client = await acquire(root, 1, t, { arrivedAt: enqueuedAt });
   const { admitted } = await client.admit();
   const path = join(root, 'dev-target-command-load-native', 'provenance.jsonl');
-  const deadline = Date.now() + 1000;
-  let rows = '';
-  while (!rows.trim() && Date.now() < deadline) {
-    rows = await readFile(path, 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return '';
-      throw error;
-    });
-    if (!rows.trim()) await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await broker.close();
+  const rows = await readFile(path, 'utf8');
   assert.ok(rows.trim(), 'broker grant must emit an execution provenance record');
   const record = JSON.parse(rows.trim());
   assert.equal(record.executionId, admitted.slotId);

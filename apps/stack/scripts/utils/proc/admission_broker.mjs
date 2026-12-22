@@ -406,6 +406,7 @@ export function createAdmissionBroker({ root,
   let arrivalOrder = 0;
   let headPledge;
   let serial = Promise.resolve();
+  const pendingGrantWrites = new Set();
   let closing = false;
   let server;
   let started = false;
@@ -2770,11 +2771,13 @@ export function createAdmissionBroker({ root,
             floorKiB: item.slot.floorKiB, cpuCores: item.slot.cpuCores, workers: item.slot.workers,
             ...(checkHostMemoryFloor ? { hostMemoryFloorChecked: true } : {}) });
           const { admittedAt, slotId } = item.slot;
-          void appendExecutionProvenance(root, {
+          const grantWrite = appendExecutionProvenance(root, {
             phase: 'admitted', executionId: slotId, timestamp: admittedAt, target: hostname(),
             commandClass: item.className, className: item.className,
             enqueuedAt: item.arrivedAt, admittedAt, waitMs: Math.max(0, admittedAt - item.arrivedAt),
           }).catch(recordFailure);
+          pendingGrantWrites.add(grantWrite);
+          void grantWrite.then(() => pendingGrantWrites.delete(grantWrite));
           refreshWatchers();
         } catch { refuse(item, 'HSTACK_SLOT_UNAVAILABLE'); await releaseDecision(); return; }
         if (protectedOffer || publicationTurnReleased) await drain();
@@ -3088,6 +3091,9 @@ export function createAdmissionBroker({ root,
         closeSync(heldOldLockFd);
         heldOldLockFd = undefined;
       }
+      // Grant delivery and slot handoff stay independent of disk latency.
+      // Finish the final appends before returning the root to its owner.
+      await Promise.all(pendingGrantWrites);
     },
   };
 }
