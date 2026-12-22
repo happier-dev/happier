@@ -3110,7 +3110,7 @@ console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows }));
   const posts = readFileSync(join(repo, BOARD_PATH), 'utf8').split(/(?=^### )/mu);
   assert.match(posts.find(post => post.includes('Changed tests RED')) ?? '', /FIXTURE-OWNER[^\n]*RED[\s\S]*realFailure/u);
   const fault = posts.find(post => post.includes('Changed tests INCOMPLETE')) ?? '';
-  assert.match(fault, /ROLLING-CHECKS-1207 — HOLD[^\n]*INCOMPLETE[\s\S]*test-worker[\s\S]*Generated client missing/u);
+  assert.match(fault, /P03 ORCH — HOLD[^\n]*INCOMPLETE[\s\S]*test-worker[\s\S]*Generated client missing/u);
   assert.doesNotMatch(fault, /FIXTURE-OWNER|realFailure/u);
 });
 
@@ -3252,10 +3252,10 @@ process.exitCode = ${status};
   }
   const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
   assert.equal(board.split('— INFO — Changed tests INCOMPLETE').length - 1, 3);
-  assert.equal(board.split('→ ROLLING-CHECKS-1207 — INFO').length - 1, 3);
+  assert.equal(board.split('→ P03 ORCH — INFO').length - 1, 3);
   assert.ok(board.includes(checked));
   assert.match(board, /test-worker[^\n]*not run/u);
-  assert.doesNotMatch(board, /Changed tests RED|→ P03 ORCH/u);
+  assert.doesNotMatch(board, /Changed tests RED|→ P03 ORCH \(act\)/u);
 });
 
 test('an exact-tree worker reads the Git payload even when the source mirror cannot flush', { skip: process.platform === 'win32' }, async t => {
@@ -3563,7 +3563,7 @@ test('rolling runtime loads publish one stall and recovery across newer HEADs', 
   assert.ok(logged.includes(`[rolling-entry-loads] not run ${first}: worker lost its connection`));
   assert.equal(logged.some(line => line.includes(' RED ')), false);
   assert.equal(posted.length, 1);
-  assert.match(posted[0], /ROLLING-CHECKS-1207 — HOLD — Runtime entry-load verdict stalled/u);
+  assert.match(posted[0], /P03 ORCH — HOLD — Runtime entry-load verdict stalled/u);
   assert.ok(posted[0].includes(first));
   assert.match(posted[0], /Backlog at onset: 2 commits/u);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, anchor);
@@ -5104,6 +5104,7 @@ for (const missing of ['head', 'base']) {
     assert.deepEqual([...ledger.matchAll(/ROLLING-HEAD status=INCOMPLETE .*?head=(\w+)/gu)].map(match => match[1]), [first, second]);
     assert.deepEqual(reports.map(entry => [...entry.matchAll(/(packages\/\S+:\d+:\d+ TS\d+)/gu)].map(match => match[1])),
       [[file + ':1:14 TS2322'], [file + ':2:14 TS2345']]);
+    for (const entry of reports) assert.match(entry, /→ P03 ORCH \(act\) — CLAIM — Rolling new diagnostics for packages/u);
   });
 }
 
