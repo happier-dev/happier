@@ -8,7 +8,8 @@ import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
-import type { StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { fetchAccountProfile } from '@/api/accountProfile';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
@@ -24,6 +25,7 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import { replacePrivateBearerFile } from '../privateBearerFile';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
+import { restoreLocalRequesterAccountContentRoot } from '../sessionEncryption/restoreLocalRequesterAccountContentRoot';
 import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string; scopeId: string;
@@ -547,7 +549,7 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
 export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & Readonly<{ serverHttpBaseUrl: string }>, automationId?: string) {
   const stored = await readBinding(input, automationId);
   if (!stored) return null;
-  const credentials = await resolveRequesterSessionCredentials({ ...stored.value, serverHttpBaseUrl: input.serverHttpBaseUrl,
+  let credentials = await resolveRequesterSessionCredentials({ ...stored.value, serverHttpBaseUrl: input.serverHttpBaseUrl,
     verifyMachineAdmissionCurrent: async () => true, signal: input.signal });
   if (!credentials) return null;
   // A Run claim fixes the occurrence's authority. The requester can still restrict
@@ -567,6 +569,21 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     if (!access.success || 'kind' in access.data || access.data.machineId !== input.machineId
       || access.data.access.effectiveAccessClass !== 'full'
       || (stored.stored.machineAdmission && access.data.custodian.accountId !== stored.stored.machineAdmission.custodianAccountId)) return null;
+    // Retained custody never stores the Account content root. When Home names this requester as the Machine's
+    // custodian, their own sign-in here completes it. Another person's Run keeps its typed refusal.
+    if (access.data.custodian.accountId === stored.value.attribution.accountId) {
+      credentials = await restoreLocalRequesterAccountContentRoot({
+        requester: credentials,
+        requesterAccountId: stored.value.attribution.accountId,
+        readInstalledCredentials: async () => {
+          const installed = await readStoredCredentialsForServerId(input.serverId);
+          return hasStoredSessionCredentialProvenance(installed) ? installed : null;
+        },
+        resolveInstalledAccountId: async installed => (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+          () => fetchAccountProfile({ token: installed.token, projection: 'self', signal: input.signal }))).id,
+      });
+      input.signal?.throwIfAborted();
+    }
   } catch (error) {
     input.signal?.throwIfAborted();
     rethrowRequesterHomeReadFailure(error);
