@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { readLinuxFullPressureAvg10 } from '../proc/admission_memory.mjs';
 import { readAdmissionNextServiceClass, receiveExactLaunch, resolveNativeHostAdmissionContext, watchAdmissionSamples } from '../proc/admission_client.mjs';
-import { exactTestStartPipe, exactTestStartStdio, inheritExactTestStart } from './exact_test_start.mjs';
+import { FOCUSED_PREPARATION_NEEDS_BUILD, exactTestStartPipe, exactTestStartStdio, inheritExactTestStart } from './exact_test_start.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const custody = './apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh';
@@ -134,11 +134,18 @@ function startAttempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, 
   let cancelled = false;
   let failure;
   const outputs = new Map();
+  let needsBuild = false;
   const start = exactTestStartPipe(child);
   if (start) {
     const records = createInterface({ input: start });
     records.once('line', line => {
       records.close();
+      // The admitted runner alone owns this one-shot descriptor. A test
+      // start consumes it permanently, even if a later setup step fails.
+      if (line === 'needs-build' && admission.requiredFocusedSourceRepo && launchSent && !cancelled) {
+        needsBuild = true;
+        return;
+      }
       const workerElapsedMs = Number(line);
       if (launchSent && !cancelled && /^\d+$/u.test(line) && Number.isSafeInteger(workerElapsedMs)) {
         send({ kind: 'test-start', attemptId, workerElapsedMs });
@@ -213,7 +220,8 @@ function startAttempt({ attemptId, admission, pairGrant, arrivedAt, queueFirst, 
     sendCapacity({ kind: 'settled', attemptId, status: cancelled ? 130 : completedWithoutPayload ? 1 : status ?? 1,
       ...(retiredBeforeGrant && refused ? refused : retiredBeforeGrant && status === 64 && ineligible ? {
         code: 'HSTACK_COMMAND_REQUIREMENTS_MISSING', ineligible: true,
-      } : completedWithoutPayload ? { code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' } : failure ? { code: failure } : {}),
+      } : completedWithoutPayload ? { code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' } : failure ? { code: failure }
+        : needsBuild && status === 80 && !cancelled ? { code: FOCUSED_PREPARATION_NEEDS_BUILD } : {}),
     });
   });
   return {

@@ -1164,7 +1164,8 @@ for (const server of [false, true]) workerTest(server
   });
   const scratch = mkdtempSync('/var/tmp/hstack-');
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  await prepareExactGateWorktree({ repo: remote, state: focusedSourceDirectory(scratch), ref: green, tree: request.green });
+  const source = focusedSourceDirectory(scratch);
+  await prepareExactGateWorktree({ repo: remote, state: source, ref: green, tree: request.green });
   const workerRequest = join(repo, 'focused-worker.json');
   writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true, literalTests: ['case.test.ts'],
     cliTestPreparations: { [request.green]: { scope: CLI_SOURCE_ONLY_PREPARATION } } }));
@@ -1178,15 +1179,19 @@ exit 1
   const result = spawnSync('systemd-run', ['--user', '--scope', '--quiet', '--slice=happier-jobs.slice',
     '--unit=happier-jobs-' + process.pid + '-' + randomUUID() + '.scope', process.execPath,
     fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)), '--worker', `--ref=${ref}`, '--phase=GREEN'],
-  { encoding: 'utf8', env: { ...buildNativeAdmissionFixtureEnv(env), HAPPIER_GIT_WORKER_REPOSITORY: remote,
-    HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_DEV_TARGET_EXECUTION: '1',
-    HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED: installIdentity, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, PATH: `${scratch}:${env.PATH}` } });
+  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', ...Array(7).fill('ignore'), 'pipe'],
+    env: { ...buildNativeAdmissionFixtureEnv(env), HAPPIER_GIT_WORKER_REPOSITORY: remote,
+      HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED: installIdentity, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch,
+      HAPPIER_EXACT_TEST_START_FD: '1', PATH: `${scratch}:${env.PATH}` } });
   const output = result.stdout + result.stderr;
   assert.match(output, /reused=true/u);
   assert.equal(existsSync(installer), false, output);
   assert.match(output, server ? /Server clients require a disk writer/u
     : new RegExp('no published dependency installation matches ' + installIdentity, 'u'));
   assert.equal(result.status, 80, output);
+  assert.equal(existsSync(source), false, output);
+  assert.equal(result.output[10], server ? 'needs-build\n' : '', output);
 });
 
 workerTest('a seed refuses missing custody or a borrowed checkout before materialization', {

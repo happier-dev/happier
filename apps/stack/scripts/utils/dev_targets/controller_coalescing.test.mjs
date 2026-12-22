@@ -138,7 +138,7 @@ test('exact request status finds a draining resident after the new resident repo
   const address = controllerAddress(root, { exact: true });
   await mkdir(dirname(address), { recursive: true, mode: 0o700 });
   const residents = [
-    ...['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
+    ...['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
       id: randomUUID(), turn: { phase: 'RED', state: 'pending' } })),
     { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
   ];
@@ -913,6 +913,7 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
 const sourceOffer = { focusedWorktree: true, component: 'apps/cli', focusedSourceRepo: 'store/repo.git',
   revisionInstall: { nodeAbi: '147', x64: 'a'.repeat(64) } };
 for (const [scenario, title, className, expectedWorker, admission] of [
+  ['handback', 'a pre-test build handback keeps one pending arrival and releases staging before peer execution', 'focused-validation-cli'],
   ['primary', 'ordinary UI waits for its focused primary before looking at a free writer', 'focused-validation-ui', 'primary', { focusedWorktree: true }],
   ['fallback', 'ordinary CLI opens the compatible pool at one minute of original age after a missing publication', 'focused-validation-cli', 'peer', { focusedWorktree: true }],
   ['inactive', 'a worker can still grant while the nominee is waiting for its capacity edge', 'focused-validation'],
@@ -1108,6 +1109,83 @@ syncBuiltinESMExports();
   const first = scopes.find(scope => scope.name === 'primary');
   const alternate = scopes.find(scope => scope.name === 'peer');
   assert.ok(first && alternate);
+  if (scenario === 'handback') {
+    for (const scope of scopes) {
+      baseline(scope, scope.name);
+      park(scope, await offer(scope, 1700000000000, scope.name));
+    }
+    primary.connection.focusedPrimaryRepo = 'store/repo.git';
+    const arrivedAt = Date.now();
+    const events = [];
+    const judgment = { treeIds: ['a'.repeat(40)], commandDigest: 'b'.repeat(64) };
+    const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+      request: { id: 'handback', phase: 'GREEN', arrivedAt, workers: pool, admission: { className, ...sourceOffer, judgment } },
+      refreshWorkers: async () => pool,
+      onPending: () => events.push('pending'),
+      onGrant: ({ worker }) => events.push('grant-' + worker),
+      onTestStart: () => events.push('start'),
+      onNeedsBuild: ({ worker }) => events.push('build-' + worker),
+      preparePayload: ({ worker }) => ({ launch: 'exit 0', cleanup: () => events.push('released-' + worker) }),
+    });
+    void result.catch(() => {});
+    const primaryOffer = await first.next();
+    assert.equal(primaryOffer.admission.focusedSourceRepo, sourceOffer.focusedSourceRepo);
+    assert.equal(primaryOffer.admission.requiredFocusedSourceRepo, 'store/repo.git');
+    const firstOffer = primaryOffer.attemptId;
+    grant(first, firstOffer);
+    await transfer(first, firstOffer);
+    first.send({ kind: 'settled', attemptId: firstOffer, status: 80, code: 'HSTACK_FOCUSED_NEEDS_BUILD' });
+    const second = await Promise.race([alternate.next(), result]);
+    assert.equal(second.kind, 'offer', JSON.stringify(second));
+    assert.equal(second.arrivedAt, arrivedAt);
+    assert.equal(second.capacityHeadId, 'handback:GREEN');
+    assert.equal(second.admission.requiredFocusedSourceRepo, undefined);
+    assert.equal(second.admission.focusedSourceRepo, undefined);
+    assert.deepEqual(second.admission.revisionInstall, sourceOffer.revisionInstall);
+    assert.deepEqual(second.admission.judgment, judgment);
+    alternate.send({ kind: 'settled', attemptId: second.attemptId, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
+      preGrant: true, capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0 });
+    alternate.send({ kind: 'edge', capacityWatchId: alternate.name, capacityWatchSequence: 1, capacityReason: 'disk' });
+    const retry = await alternate.next();
+    assert.equal(retry.arrivedAt, arrivedAt);
+    assert.deepEqual(retry.admission, second.admission);
+    grant(alternate, retry.attemptId);
+    await transfer(alternate, retry.attemptId);
+    alternate.send({ kind: 'test-start', attemptId: retry.attemptId, workerElapsedMs: 1 });
+    alternate.send({ kind: 'settled', attemptId: retry.attemptId, status: 81 });
+    assert.deepEqual(await result, { worker: 'peer', status: 81 });
+    assert.deepEqual(events, ['pending', 'grant-primary', 'released-primary', 'build-primary', 'grant-peer', 'start', 'released-peer']);
+    // A prior preparation refusal can only advise this same tree and selector.
+    for (const scope of scopes) scope.pending = scope.next();
+    for (const [id, input, expected] of [
+      ['identical', judgment, 'peer'],
+      ['changed-import', { ...judgment, treeIds: ['c'.repeat(40)] }, 'primary'],
+      ['different-test', { ...judgment, commandDigest: 'd'.repeat(64) }, 'primary'],
+    ]) {
+      const probe = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+        request: { id, phase: 'GREEN', arrivedAt, workers: pool, admission: { className, ...sourceOffer, judgment: input } },
+        preparePayload: () => ({ launch: 'exit 0' }),
+      });
+      void probe.catch(() => {});
+      const winner = await Promise.race(scopes.map(async scope => {
+        const attempt = await scope.pending;
+        return { scope, attempt };
+      }));
+      assert.equal(winner.scope.name, expected);
+      assert.equal(winner.attempt.admission.focusedSourceRepo, expected === 'peer' ? undefined : sourceOffer.focusedSourceRepo);
+      assert.deepEqual(winner.attempt.admission.revisionInstall, sourceOffer.revisionInstall);
+      assert.deepEqual(winner.attempt.admission.judgment, input);
+      grant(winner.scope, winner.attempt.attemptId);
+      await transfer(winner.scope, winner.attempt.attemptId);
+      winner.scope.pending = winner.scope.next();
+      winner.scope.send({ kind: 'settled', attemptId: winner.attempt.attemptId, status: 0 });
+      assert.equal((await probe).status, 0);
+    }
+    for (const scope of scopes) void scope.pending.catch(() => {});
+    cancelOlder.abort();
+    await assert.rejects(original, { name: 'AbortError' });
+    return;
+  }
   if (scenario === 'reacquire' || scenario === 'inactive') {
     // While the nominee waits for memory, another worker can try this phase.
     const third = scopes.find(scope => scope.name === 'third');
@@ -3319,7 +3397,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v17-/u);
+  assert.match(exactStatus.socketPath, /\/v18-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

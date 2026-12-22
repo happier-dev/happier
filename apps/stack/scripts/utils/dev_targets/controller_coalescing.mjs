@@ -5,14 +5,18 @@ import { constants } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { FOCUSED_PREPARATION_NEEDS_BUILD } from './exact_test_start.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
-// New requests use the resident that honors focused-primary placement.
+const canBuild = worker => !worker.connection.focusedPrimaryRepo;
+// A build needs the worker's writer even if it has another warm checkout.
+const buildAdmission = admission => ({ ...admission, focusedSourceRepo: undefined });
+// New requests can reuse an observed pre-test build requirement.
 // Older residents drain their existing requests on their own sockets.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v17' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v18' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -67,6 +71,9 @@ async function createExactPendingQueue(onIdle) {
   const calls = new Map();
   const workers = new Map();
   const placementWatches = new Map();
+  // Only the most recent refusal during this resident's lifetime. A miss
+  // takes the normal primary route and never authorizes skipping preparation.
+  let lastBuild;
 
   // One directory watch survives atomic config replacement. Let the usual
   // worker selection serialize offers, including the client's pre-accept refresh.
@@ -352,6 +359,9 @@ async function createExactPendingQueue(onIdle) {
           onOutput: event => forwardOutput(call, attempt, event),
         });
       }
+      if (attempt.granted && worker.endpoint.name === call.primary && result.code === FOCUSED_PREPARATION_NEEDS_BUILD) {
+        lastBuild = call.admission.judgment;
+      }
       if (attempt.capacityHead && attempt.capacityHead === call.capacityHead) {
         if (result.ineligible) dropCapacityHead(call);
         // The same-watch acquire replaces the previous head before its definitive refusal.
@@ -545,17 +555,23 @@ async function createExactPendingQueue(onIdle) {
       }
       // The original arrival survives refresh and reconnect. A parked refusal
       // need not produce another broker edge when the fallback pool opens.
-      const primary = request.workers.find(worker => worker.connection.focusedPrimaryRepo);
+      const { judgment } = admission;
+      const preferBuilders = admission.focusedWorktree && lastBuild?.commandDigest && lastBuild.commandDigest === judgment?.commandDigest
+        && lastBuild.treeIds?.length === 1 && judgment.treeIds?.length === 1 && lastBuild.treeIds[0] === judgment.treeIds[0]
+        && request.workers.some(canBuild);
+      const pool = preferBuilders ? request.workers.filter(canBuild) : request.workers;
+      if (preferBuilders) call.admission = buildAdmission(admission);
+      const primary = pool.find(worker => worker.connection.focusedPrimaryRepo);
       const remaining = call.arrivedAt + 60_000 - Date.now();
       call.primary = primary?.name;
       call.primaryRepo = primary?.connection.focusedPrimaryRepo;
-      if (primary && request.workers.length > 1 && remaining > 0) {
+      if (primary && pool.length > 1 && remaining > 0) {
         call.fallback = setTimeout(() => {
           call.fallback = undefined;
           for (const worker of call.workers.keys()) wake(worker);
         }, remaining);
       }
-      for (const { name, connection } of request.workers) {
+      for (const { name, connection } of pool) {
         const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostDiskFloorBytes } = connection;
         // Transport and its selection lock belong to the worker. The disk floor belongs to the offer.
         const key = JSON.stringify([name, alias, config, cliHomeDir, executorRepoDir, remotePath]);
@@ -827,9 +843,10 @@ export function exactWaitTransport(repo, request, testStart, script) {
 }
 
 export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload,
-  onPending, onGrant, onTestStart, onOutput, onCleanupError, attachedFd }) {
+  onPending, onGrant, onTestStart, onNeedsBuild, onOutput, onCleanupError, attachedFd }) {
   const address = controllerAddress(repo, { exact: true });
   let announced = attachedFd !== undefined;
+  let needsBuild = false;
   for (;;) {
     signal?.throwIfAborted();
     const attached = attachedFd !== undefined;
@@ -845,11 +862,18 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
     socket.once('close', stop);
     const lines = createInterface({ input: socket, signal: lifetime.signal });
     let attempt;
+    let cleanupFailed = false;
     try {
       signal?.throwIfAborted();
       // Older resident services recognize status and return their old shape.
       // A caller can report upgrade needed without replaying or opening SSH.
-      if (!attached) send(socket, exactEnvelope(request, onTestStart));
+      if (!attached) {
+        // Keep the original pool for placement refresh, but never send a build
+        // to the dedicated worker, even after a controller reconnect.
+        const workers = needsBuild ? request.workers.filter(canBuild) : request.workers;
+        if (needsBuild && !workers.length) return { code: FOCUSED_PREPARATION_NEEDS_BUILD };
+        send(socket, exactEnvelope({ ...request, workers }, onTestStart));
+      }
       // Worker credit bounds output to one frame per stream until delivery.
       // Keep reading this socket so EOF can interrupt a blocked destination.
       for await (const line of lines) {
@@ -905,6 +929,15 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
         }
         if (event.state === 'settled') {
           attempt.outcome = event.result;
+          if (!needsBuild && attempt.payloadSent && !attempt.started && event.result?.code === FOCUSED_PREPARATION_NEEDS_BUILD
+            && request.workers.some(worker => worker.name === attempt.worker && worker.connection.focusedPrimaryRepo)
+            && request.workers.some(canBuild)) {
+            // The scope has exited before test launch. Finish releasing the
+            // original staging owner before offering the same arrival again.
+            request = { ...request, admission: buildAdmission(request.admission) };
+            needsBuild = true;
+            break;
+          }
           if (event.result?.code === 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' && !attempt.payloadSent) break;
           return attempt.outcome;
         }
@@ -920,6 +953,7 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
           continue;
         }
         if (event.state === 'test-start') {
+          attempt.started = true;
           if (attempt.grant) onTestStart?.({ workerElapsedMs: event.workerElapsedMs });
           continue;
         }
@@ -946,9 +980,17 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
       signal?.removeEventListener('abort', stop);
       stop();
       try { await attempt?.cleanup?.(attempt.outcome); }
-      catch (error) { onCleanupError?.(error); }
+      catch (error) {
+        onCleanupError?.(error);
+        cleanupFailed = true;
+      }
     }
     signal?.throwIfAborted();
+    if (attempt?.outcome?.code === FOCUSED_PREPARATION_NEEDS_BUILD) {
+      if (cleanupFailed) return attempt.outcome;
+      onNeedsBuild?.(attempt.grant);
+      continue;
+    }
     if (attempt?.payloadSent) return { worker: attempt.worker, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' };
     if (attempt) process.stderr.write(`[exact-tree] admission interrupted on ${attempt.worker}; requeuing original arrival\n`);
   }

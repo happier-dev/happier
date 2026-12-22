@@ -1,5 +1,6 @@
 import { fstatSync, writeSync } from 'node:fs';
 
+export const FOCUSED_PREPARATION_NEEDS_BUILD = 'HSTACK_FOCUSED_NEEDS_BUILD';
 const controlFd = 10;
 
 export function exactTestStartStdio(stdio, kind) {

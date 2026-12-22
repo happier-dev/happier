@@ -148,8 +148,12 @@ export async function runExactSubmission(submission, { signal, counts, resumed }
           + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
         const phaseWaitMs = exactMonotonicMs() - phaseRequestedTick;
         console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}${paired ? ' paired=true' : ''} phaseWaitMs=${phaseWaitMs}${exactRouteFields(submission)}`);
-        if (focusedPhase && !grantAudit) grantAudit = recordFocusedExactEvent(submission, 'grant',
-          { target: worker, waitMs: phaseWaitMs });
+        if (focusedPhase) grantAudit = recordFocusedExactEvent(submission, 'grant',
+          { target: worker, waitMs: phaseWaitMs }, grantAudit);
+      },
+      onNeedsBuild: ({ worker }) => {
+        phaseError = undefined;
+        grantAudit = recordFocusedExactEvent(submission, 'needs-build', { target: worker }, grantAudit);
       },
       onTestStart: focusedPhase ? ({ workerElapsedMs }) => {
         if (!startAudit) startAudit = recordFocusedExactEvent(submission, 'test-start', { workerElapsedMs }, grantAudit);

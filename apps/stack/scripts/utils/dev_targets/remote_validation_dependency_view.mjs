@@ -19,6 +19,7 @@ import { readJsonIfExists, writeJsonAtomic } from '../fs/json.mjs';
 import { isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
 import { withTemporaryDependencyModules } from '../proc/temporary_dependency_modules.mjs';
 import { renderCommandReplicaOwner } from './remote_commands.mjs';
+import { FOCUSED_PREPARATION_NEEDS_BUILD } from './exact_test_start.mjs';
 
 async function pathExists(path) {
   return await lstat(path).then(() => true, error => {
@@ -123,7 +124,7 @@ export async function withRemoteValidationDependencies({
   const needsServerClients = prepareServerClients && (serverSource || await runsServerSource(componentRelativeDir, repoDir, unitFiles));
   // Prepared exact checkouts have no replica writer for run-local generation.
   if (prepared && !workerRepoDir && needsServerClients) {
-    throw Object.assign(new Error('Exact Server clients require a disk writer'), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    throw Object.assign(new Error('Exact Server clients require a disk writer'), { code: FOCUSED_PREPARATION_NEEDS_BUILD });
   }
   const shared = sharePinnedView && commandOwned && !needsServerClients;
   // The broker reacquired the replica writer for a prepared test. A cold

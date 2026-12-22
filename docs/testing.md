@@ -2901,7 +2901,15 @@ After that interval other compatible workers may also grant it. Refreshing
 placement or reconnecting preserves the arrival. If the primary is outside
 the eligible pool, the remaining workers can offer immediately.
 
-New scoped exact requests use the v17 controller on the coordinating checkout.
+When the primary confirms a build is required before starting tests, its
+worker exits and the submitter releases staging before offering the same
+arrival to compatible peers. The original slot and the peer slot each retain
+their grant in provenance. A normal setup failure or a lost connection after
+launch cannot trigger this handback. While the resident is active it can
+reuse the latest observed build requirement for an identical tree and command
+selection. A change to either input restores the ordinary primary offer.
+
+New scoped exact requests use the v18 controller on the coordinating checkout.
 It uses the worker broker's offer order when the worker publishes one. For an
 ordinary CLI request eligible for source-only preparation with a published
 installation, the controller can offer work to a worker with more room while

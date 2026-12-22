@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { FOCUSED_PREPARATION_NEEDS_BUILD } from '../../apps/stack/scripts/utils/dev_targets/exact_test_start.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { readJsonIfExists } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, focusedSourceSeedSlot } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
@@ -346,6 +347,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   const workerStartedTick = reportTestStart && exactMonotonicMs();
   let completedTest = false;
   let canRetainSource = false;
+  let needsBuild = false;
   try {
     const { clone, materialize, policies, reused } = await prepareExactGateWorktree({
       repo: repository, state: source, ref: revision, tree, signal,
@@ -471,6 +473,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     completedTest = true;
     return failures;
   } catch (error) {
+    needsBuild = focusedSourceClaimed && error.code === FOCUSED_PREPARATION_NEEDS_BUILD;
     completedTest = seedCount === undefined && error.code === 'exact-tree-test-assertion-failure';
     throw error;
   } finally {
@@ -481,6 +484,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
       } else {
         removeOwnedDirectorySync(source);
       }
+      if (needsBuild && !signal.aborted) reportTestStart?.('needs-build');
     } catch (error) { console.error(`[exact-tree] source cleanup failed (${error.code ?? error.name})`); }
     console.log(`[exact-tree] ${name} cleanup=${seconds(performance.now() - cleanupStarted)}s`);
   }

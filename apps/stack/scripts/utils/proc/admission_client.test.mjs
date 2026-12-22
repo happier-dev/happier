@@ -1822,7 +1822,9 @@ test('a checkout seed batch starts only when its scratch filesystem receives the
   assert.deepEqual(acquired.map(row => row.requiredAdditionalBytes), [bytes, bytes]);
 });
 
-test('a scoped carrier preserves pair grants and forwards test starts from the admitted control pipe', {
+for (const handback of [true, false]) test(handback
+  ? 'the scoped carrier forwards only an authenticated pre-test build handback after custody exits'
+  : 'a scoped carrier preserves pair grants and forwards test starts from the admitted control pipe', {
   skip: process.platform !== 'linux', timeout: 90_000,
 }, async t => {
   const fixture = await restartFixture(t);
@@ -1859,6 +1861,7 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
       if (request.kind === 'ready') {
         const nextServiceClass = [undefined, 'aged', 'focused', 'unknown'][acquisitions.length - 1];
         send(socket, { kind: 'admitted', slotId, admittedAt,
+          ...(acquisitions.at(-1).requiredFocusedSourceRepo && { focusedSourceClaimed: true }),
           ...(nextServiceClass && { nextServiceClass, capacityWatchId, capacityWatchSequence: acquisitions.length }) });
       }
     });
@@ -1893,7 +1896,7 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
   const admission = await admissionClient.projectExactAdmission({ repoDir: checkout, phase: 'RED',
     request: { resourceClass: 'focused-validation', component: '.', command: ['node', '--test'], tests: [], red, green,
       revisionInstalls: { [red]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } } });
-  for (const pairGrant of [undefined, true]) {
+  if (!handback) for (const pairGrant of [undefined, true]) {
     const attemptId = pairGrant ? 'ready-pair' : 'legacy-offer';
     send(child.stdin, { kind: 'offer', attemptId, capacityWatchId, arrivedAt: Date.now(), pairGrant,
       admission: { ...admission, pairedTreeId: green } });
@@ -1904,7 +1907,7 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
     send(child.stdin, { kind: 'cancel', attemptId });
     assert.deepEqual(await next(), { kind: 'settled', attemptId, status: 130 });
   }
-  for (const testStarts of [false, true]) {
+  if (!handback) for (const testStarts of [false, true]) {
     const attemptId = testStarts ? 'actual-start' : 'setup-only';
     send(child.stdin, { kind: 'offer', attemptId, capacityWatchId, arrivedAt: Date.now(), testStart: true, admission });
     assert.deepEqual(await next(), { kind: 'grant', attemptId, slotId, admittedAt, capacityWatchId,
@@ -1917,6 +1920,20 @@ test('a scoped carrier preserves pair grants and forwards test starts from the a
     send(child.stdin, { kind: 'payload', attemptId, launch });
     if (testStarts) assert.deepEqual(await next(), { kind: 'test-start', attemptId, workerElapsedMs: 150 });
     assert.deepEqual(await next(), { kind: 'settled', attemptId, status: testStarts ? 0 : 80 });
+  }
+  if (handback) for (const [attemptId, command] of [
+    ['stdout-only', 'printf "needs-build\\n"'],
+    ['started', 'printf "150\\nneeds-build\\n" >&10'],
+    ['handback', 'printf "needs-build\\n" >&10'],
+  ]) {
+    send(child.stdin, { kind: 'offer', attemptId, capacityWatchId, arrivedAt: Date.now(), testStart: true,
+      admission: { ...admission, requiredFocusedSourceRepo: 'store/repo.git', focusedWorktree: true } });
+    assert.equal((await next()).kind, 'grant', stderr);
+    assert.deepEqual(await next(), { kind: 'transfer', attemptId });
+    send(child.stdin, { kind: 'payload', attemptId, launch: command + '\nexit 80' });
+    if (attemptId === 'started') assert.deepEqual(await next(), { kind: 'test-start', attemptId, workerElapsedMs: 150 });
+    assert.deepEqual(await next(), { kind: 'settled', attemptId, status: 80,
+      ...(attemptId === 'handback' && { code: 'HSTACK_FOCUSED_NEEDS_BUILD' }) });
   }
   child.stdin.end();
   assert.deepEqual(await closed, [0, null], stderr);
