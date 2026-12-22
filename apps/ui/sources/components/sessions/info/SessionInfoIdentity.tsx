@@ -129,7 +129,7 @@ export const SessionInfoIdentity = React.memo(function SessionInfoIdentity(
         testID="session-info-header"
         alwaysShowTitle
         cancelAction={{
-          title: t('common.close'),
+          title: t('common.back'),
           testID: 'session-info-close',
           onPress: props.onClose,
         }}
