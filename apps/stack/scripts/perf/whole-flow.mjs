@@ -12,12 +12,23 @@ export function isWholeFlowRecord(record, startMs, endMs) {
   return shouldIncludeLogRecord(record, startMs, endMs);
 }
 
-export function joinWholeFlow(records, { startMs, endMs }, { browser = false } = {}) {
+export function assertSameWholeFlowRuntime(initial, snapshot, roles) {
+  for (const role of roles) {
+    const identity = snapshot.identity.roles[role];
+    const before = initial.identity.roles[role];
+    if (!identity?.loaded || identity.selected !== identity.loaded || identity.loaded !== before?.loaded
+      || !snapshot[role] || snapshot[role].pid !== initial[role]?.pid) {
+      throw new Error(`${role} loaded runtime identity or PID changed during the capture`);
+    }
+  }
+}
+
+export function joinWholeFlow(records, { startMs, endMs }, { browser = false, browserEvidence } = {}) {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
     throw new Error('Whole-flow capture requires startMs and endMs on the Home wall clock');
   }
   const requests = [], rpcCalls = [], spans = [], cliSpans = [], freezes = [];
-  const http = [], rpc = [];
+  const http = [], rpc = [], unjoinedHomeRequests = [];
   let unmeasuredHomeRequests = 0;
   for (const record of records) {
     if (!isWholeFlowRecord(record, startMs, endMs)) continue;
@@ -29,7 +40,11 @@ export function joinWholeFlow(records, { startMs, endMs }, { browser = false } =
       const row = { ...fields, timestamp, fingerprint: null };
       if (module === 'home-http') {
         http.push(row);
-        if (!browser || fields.origin?.process !== 'ui') requests.push(row);
+        if (browser && (fields.origin?.process === 'ui' || browserEvidence?.requestIds.has(fields.requestId))) continue;
+        // Without a browser-side request ID, an untagged Home completion can
+        // describe the same request or independently observed background work.
+        if (browserEvidence?.hasUncorrelatedRequests && !fields.origin) unjoinedHomeRequests.push(row);
+        else requests.push(row);
       } else {
         rpc.push(row);
         if (fields.origin && fields.origin.process !== 'ui') rpcCalls.push(row);
@@ -47,6 +62,6 @@ export function joinWholeFlow(records, { startMs, endMs }, { browser = false } =
   cliSpans.sort((a, b) => a.startMs - b.startMs);
   http.sort((a, b) => a.timestamp - b.timestamp);
   rpc.sort((a, b) => a.timestamp - b.timestamp);
-  return { requests, rpcCalls, unmeasuredHomeRequests, serverTimeline: { http, rpc }, daemonTimeline: { spans, cliSpans, freezes,
+  return { requests, rpcCalls, unmeasuredHomeRequests, unjoinedHomeRequests, serverTimeline: { http, rpc }, daemonTimeline: { spans, cliSpans, freezes,
     longSpans: spans.filter(span => span.durationMs > JOURNEY_GAP_LIMIT_MS) } };
 }

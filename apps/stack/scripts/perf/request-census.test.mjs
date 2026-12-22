@@ -1,4 +1,6 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -7,8 +9,92 @@ import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { registeredBudgets } from './journeys/registry.mjs';
 import { summarizeHowYouWorkEvidenceRequest } from './journeys/usage.mjs';
 import { budgetsFromRuns, censusRouteKey, checkCensusBudgets, summarizeCensusFlow } from './request-census.mjs';
+import { joinWholeFlow } from './whole-flow.mjs';
 
 const frame = (type, extra = '') => ({ direction: 'received', opcode: 1, payload: `42["update",{"body":{"t":"${type}"${extra}}}]` });
+
+test('a mounted journey records only its action window and keeps unavailable roles explicit', async () => {
+  const { createJourneyCensus } = await import('./journey-census.mjs');
+  const origin = 'https://private-home.test';
+  const marketplace = 'https://private-marketplace.test';
+  const cdp = new EventEmitter();
+  cdp.send = async method => {
+    if (method === 'Network.enable') return {};
+    if (method === 'Network.getResponseBody') return { body: 'private-response' };
+    assert.fail(`Unexpected command on a mounted page: ${method}`);
+  };
+  const request = (requestId, url, method = 'POST', type = 'Fetch') => {
+    cdp.emit('Network.requestWillBeSent', { requestId, timestamp: 2, wallTime: Date.now() / 1000, type,
+      request: { url, method, headers: { authorization: 'private-header' }, postData: 'private-body' } });
+    cdp.emit('Network.responseReceived', { requestId, response: { status: 200, headers: { 'x-request-id': 'req-secret' } } });
+    cdp.emit('Network.dataReceived', { requestId, dataLength: 23, encodedDataLength: 14 });
+    cdp.emit('Network.loadingFinished', { requestId, timestamp: 2.035, encodedDataLength: 38 });
+  };
+  const census = await createJourneyCensus({ cdp, serverOrigin: origin, publicOrigins: { marketplace },
+    routeTemplates: ['/v2/account/settings/history/:version/restore'] });
+  request('before', origin + '/v1/features');
+  await census.start('restore');
+  request('in-window', origin + '/v2/account/settings/history/9/restore?token=private-query');
+  request('unknown', origin + '/v1/unregistered/private-item');
+  request('marketplace', marketplace + '/api/private-catalog', 'GET');
+  request('image', marketplace + '/v1/images/private-thumbnail', 'GET', 'Image');
+  request('out-of-origin', 'https://external.test/v1/private-external');
+  cdp.emit('Network.requestWillBeSent', { requestId: 'redirect', timestamp: 3, type: 'Fetch',
+    request: { url: marketplace + '/private-image-redirect', method: 'GET' } });
+  cdp.emit('Network.requestWillBeSent', { requestId: 'redirect', timestamp: 3.02, type: 'Fetch',
+    request: { url: 'https://external.test/private-cdn-image', method: 'GET' }, redirectResponse: { status: 302 } });
+  cdp.emit('Network.dataReceived', { requestId: 'redirect', dataLength: 59, encodedDataLength: 53 });
+  cdp.emit('Network.loadingFinished', { requestId: 'redirect', timestamp: 3.05, encodedDataLength: 76 });
+  const row = await census.stop();
+  assert.equal(row.status, 'ok');
+  assert.equal(row.requests, 4);
+  assert.deepEqual(row.routeBytes['POST /v2/account/settings/history/:version/restore'],
+    { count: 1, up: 12, encoded: 38, decoded: 23, bodyWire: 14 });
+  assert.equal(row.requestDetails[0].process, 'ui');
+  assert.equal(row.routes['POST [route 1]'], 1);
+  assert.equal(row.routes['GET [marketplace route 1]'], 1);
+  assert.deepEqual(row.routeBytes['GET [marketplace route 2]'], { count: 1, up: 0 });
+  assert.deepEqual(row.coverage, { uiNetwork: 'observed', uiWebSocket: 'unobserved', reactProbe: 'unobserved', homeLog: 'unobserved',
+    uiNetworkOrigins: { home: { requests: 2, preflights: 0, assets: 0 }, marketplace: { requests: 2, preflights: 0, assets: 1 } },
+    daemonSpans: 'unobserved', sessionLogSpans: 'unobserved', cliTransport: 'unobserved' });
+  assert.doesNotMatch(JSON.stringify(row), /private-|req-secret/u);
+});
+
+test('a signed CLI bracket joins Home-side observations without claiming CLI transport coverage', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
+  const { createJourneyCensus } = await import('./journey-census.mjs');
+  const { parseLogRecords } = await import('./analysis.mjs');
+  const runtime = { server: { pid: 7 }, identity: { roles: { server: { selected: 'build', loaded: 'build' } } } };
+  const sampleRequests = async ({ startMs, endMs }) => {
+    if (endMs === undefined) return runtime;
+    const records = parseLogRecords(JSON.stringify({ time: startMs, msg: 'request completed', reqId: 'req-secret', responseTime: 0,
+      res: { route: '/v2/account/settings/history/:version/restore', method: 'POST', requestBytes: 16, responseBodyWireBytes: 41,
+        requestOrigin: { process: 'cli', owner: 'settings', purpose: 'restore' } }, body: 'private-body' }));
+    return { ...runtime, logs: { homeLogAvailable: true, records: records.map(record => ({ ...record, role: 'server' })) } };
+  };
+  const census = await createJourneyCensus({ sampleRequests });
+  await census.start('restore-cli');
+  t.mock.timers.tick(5);
+  const row = await census.stop();
+  assert.equal(row.wholeFlow.status, 'captured');
+  assert.equal(row.coverage.uiNetwork, 'unobserved');
+  assert.equal(row.coverage.homeLog, 'observed');
+  assert.equal(row.coverage.cliTransport, 'unobserved');
+  assert.equal(row.requests, 1);
+  assert.equal(row.requestDetails[0].process, 'cli');
+  assert.equal(row.bytes.httpBodyWire, 41);
+  assert.doesNotMatch(JSON.stringify(row), /private-|req-secret/u);
+});
+
+test('a mounted capture keeps unmatched Home requests separate when browser correlation is incomplete', () => {
+  const completed = (requestId, origin) => ({ module: 'home-http', role: 'server', atMs: 105, durationMs: 2,
+    method: 'GET', url: '/v2/changes', requestId, origin });
+  const records = [completed('req-matched'), completed('req-untagged'), completed('req-cli', { process: 'cli' })];
+  const joined = joinWholeFlow(records, { startMs: 100, endMs: 110 }, { browser: true,
+    browserEvidence: { requestIds: new Set(['req-matched']), hasUncorrelatedRequests: true } });
+  assert.deepEqual(joined.requests.map(row => row.requestId), ['req-cli']);
+  assert.deepEqual(joined.unjoinedHomeRequests.map(row => row.requestId), ['req-untagged']);
+});
 
 test('a flow counts requests by route, socket events by type and full snapshot reads', () => {
   const flow = summarizeCensusFlow({

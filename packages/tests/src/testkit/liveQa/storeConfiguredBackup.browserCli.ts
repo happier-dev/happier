@@ -51,8 +51,8 @@ import { runCliJson } from '../uiE2e/cliJson';
 function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
-        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'check-signed-secret': { type: 'boolean' },
-        'restore-check': { type: 'boolean' }, 'restore-settlement': { type: 'boolean' }, 'offline-check': { type: 'boolean' }, 'denied-check': { type: 'boolean' },
+        'app-sha': { type: 'string' }, 'request-census': { type: 'boolean' }, 'check-config': { type: 'boolean' }, 'check-signed-secret': { type: 'boolean' },
+        'restore-check': { type: 'boolean' }, 'restore-settlement': { type: 'boolean' }, 'restore-notice': { type: 'boolean' }, 'offline-check': { type: 'boolean' }, 'denied-check': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -65,7 +65,9 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        restoreCheck: values['restore-check'] === true, restoreSettlement: values['restore-settlement'] === true, offlineCheck: values['offline-check'] === true, deniedCheck: values['denied-check'] === true, checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
+        requestCensus: values['request-census'] === true || values['restore-notice'] === true,
+        restoreCheck: values['restore-check'] === true, restoreSettlement: values['restore-settlement'] === true || values['restore-notice'] === true,
+        restoreNotice: values['restore-notice'] === true, offlineCheck: values['offline-check'] === true, deniedCheck: values['denied-check'] === true, checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -87,10 +89,20 @@ async function replay(config: ReturnType<typeof configuration>) {
     let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
     let step = 'verify the selected Home identity';
     const recoveryPath = join(testDir, 'recovery');
-    const cli = (args: string[], stdin?: string) => runCliJson({
-        testDir, cliHomeDir, serverUrl: config.home, webappUrl: config.app, env, args, stdin,
-        label: randomUUID(), timeoutMs: null, acceptedExitCodes: [1], launchOptions: { preferSourceEntrypoint: true },
-    });
+    let browserCensus: { setPhase(phase: string): void; stop(): Promise<unknown> } | undefined;
+    let cdp: Awaited<ReturnType<import('@playwright/test').BrowserContext['newCDPSession']>> | undefined;
+    let restoredInboxNotice = false;
+    const cliOperations: Array<{ operation: string; ms: number }> = [];
+    const cli = async (args: string[], stdin?: string) => {
+        const start = performance.now();
+        const operation = args[0] === 'actions' && args[1] === 'invoke' ? args[2] ?? 'actions' : args[0] ?? 'cli';
+        try {
+            return await runCliJson({
+                testDir, cliHomeDir, serverUrl: config.home, webappUrl: config.app, env, args, stdin,
+                label: randomUUID(), timeoutMs: null, acceptedExitCodes: [1], launchOptions: { preferSourceEntrypoint: true },
+            });
+        } finally { cliOperations.push({ operation, ms: Math.round(performance.now() - start) }); }
+    };
     const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown> : {};
     const note = (facts: Record<string, unknown>) => console.log(JSON.stringify({ journey: 'store-configured-backup', appSha: config.appSha, step, ...facts }));
@@ -165,15 +177,47 @@ async function replay(config: ReturnType<typeof configuration>) {
             note({ result: 'signed-create-list-joined' });
             return;
         }
+        step = 'enroll the disposable Machine';
+        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env });
+        step = 'read the enrolled Machine from the signed Home';
+        const machineResponse = await fetch(new URL('/v1/machines', config.home), {
+            headers: {
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                Authorization: `Bearer ${auth.token}`,
+            },
+            redirect: 'error',
+        });
+        note({ status: machineResponse.status });
+        assert.equal(machineResponse.status, 200);
+        const machineResult: MachineIdentityRow[] | { machines: MachineIdentityRow[] } = await machineResponse.json();
+        const machines = Array.isArray(machineResult) ? machineResult : machineResult.machines;
+        assert.equal(machines.length, 1);
+        assert(machines[0].active);
+        machineId = machines[0].id;
+
         step = 'recover that same Account in the Browser';
         browser = await chromium.launch();
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
-        page.setDefaultTimeout(65_000);
+        const navigationTimeout = config.restoreNotice ? 180_000 : 90_000;
+        page.setDefaultTimeout(config.restoreNotice ? 180_000 : 65_000);
+        if (config.requestCensus) {
+            const { createJourneyCensus } = await import('../../../../../apps/stack/scripts/perf/journey-census.mjs');
+            cdp = await page.context().newCDPSession(page);
+            const census = await createJourneyCensus({ cdp, serverOrigin: config.home, publicOrigins: { app: config.app }, routeTemplates: [
+                '/v1/features', '/v1/account/profile', '/v1/auth/ping', '/v1/auth/entry',
+                '/v1/machines', '/v1/updates', '/v2/changes', '/v1/artifacts', '/v1/artifacts/:id',
+                '/v1/actions/deployments.environments.get', '/v1/actions/deployments.environments.list',
+                '/v1/actions/deployments.backups.inventory', '/v1/actions/deployments.backups.history',
+                '/v1/actions/deployments.backups.restore', '/v1/actions/action.operations.get',
+            ] });
+            await census.start('store-restore-verify-recover-inbox');
+            browserCensus = census;
+        }
         const visible = (id: string) => page.getByTestId(id).filter({ visible: true }).first();
         const open = (path: string) => {
             const url = new URL(path, config.app);
             url.searchParams.set('happier_hmr', '0');
-            return page.goto(url.href, { waitUntil: 'commit', timeout: 90_000 });
+            return page.goto(url.href, { waitUntil: 'commit', timeout: navigationTimeout });
         };
         const reads = (response: Response, path: string, status: number) => {
             const url = new URL(response.url());
@@ -197,24 +241,6 @@ async function replay(config: ReturnType<typeof configuration>) {
         await open('/settings/account');
         await visible('settings-account-id').getByText(accountId, { exact: true }).waitFor();
 
-        step = 'enroll the disposable Machine';
-        daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env });
-        step = 'read the enrolled Machine from the signed Home';
-        const machineResponse = await fetch(new URL('/v1/machines', config.home), {
-            headers: {
-                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-                Authorization: `Bearer ${auth.token}`,
-            },
-            redirect: 'error',
-        });
-        note({ status: machineResponse.status });
-        assert.equal(machineResponse.status, 200);
-        const machineResult: MachineIdentityRow[] | { machines: MachineIdentityRow[] } = await machineResponse.json();
-        const machines = Array.isArray(machineResult) ? machineResult : machineResult.machines;
-        assert.equal(machines.length, 1);
-        assert(machines[0].active);
-        machineId = machines[0].id;
-
         const control = (id: string) => page.getByTestId(id).and(page.locator('input, textarea'))
             .or(page.getByTestId(id).locator('input, textarea')).filter({ visible: true }).first();
         const prepare = (suffix: string) => visible(`store.app.prepare.${suffix}`);
@@ -233,23 +259,27 @@ async function replay(config: ReturnType<typeof configuration>) {
         await visible('store.app.listing.header').getByText('Uptime Kuma', { exact: true }).waitFor();
         await visible('store.app.listing:primary').click();
 
-        step = 'review the pinned App for the exact disposable Machine and new Project';
+        step = 'open the mounted preparation form for the pinned App';
         await control('store.app.prepare.environmentName').fill(name);
         const domains = page.locator('input[data-testid^="store.app.prepare.domain."], [data-testid^="store.app.prepare.domain."] input')
             .filter({ visible: true });
         for (const [index, domain] of (await domains.all()).entries()) await domain.fill(`${name}-${index}.example.test`);
+        step = 'open the exact Machine selector in the mounted preparation form';
         await prepare('machine').waitFor();
         await prepare('machine.trigger').or(prepare('machine')).first().click();
+        step = 'select the exact enrolled disposable Machine';
         const candidate = prepare(`machine-machine-option:${machineId}`);
         await candidate.waitFor();
         assert.equal(await page.getByTestId(/^store\.app\.prepare\.machine-machine-option:/).filter({ visible: true }).count(), 1);
         await candidate.and(page.locator(':not([aria-disabled="true"])')).click();
+        step = 'name the new owned Project in the preparation form';
         const project = control('store.app.prepare.project.newName');
         if (!await project.isVisible()) {
             await prepare('project').click();
             await page.getByText('New project', { exact: true }).filter({ visible: true }).first().click();
         }
         await project.fill(name);
+        step = 'open the native review and verify the prepared name';
         await prepare('review').click();
         const prepared = prepare('prepared');
         await prepared.waitFor();
@@ -602,6 +632,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 } finally {
                     await rename(offlineRepository, repository);
                 }
+
             }
 
             step = 'reopen exact native Backups and find Restore after backup history changes';
@@ -639,6 +670,78 @@ async function replay(config: ReturnType<typeof configuration>) {
                 assert.equal(before.environment.id, row.id);
                 assert.equal(before.environment.controllerMachineId, machineId);
 
+                let failedRestoreNotice: string | null = null;
+                if (config.restoreNotice) {
+                    const scope = { serverId: config.homeId, machineId };
+                    const beforeConfirm = Date.now();
+                    const settled = page.getByTestId(/^project-deployments\.restore\.result\./).filter({ visible: true }).first();
+                    const done = visible(`${restore}.done`);
+                    step = 'interrupt only the owned repository after native Restore Check';
+                    await rename(repository, offlineRepository);
+                    try {
+                        await confirm.click();
+                        await settled.or(refused).or(visible('inbox.request.header')).first().waitFor({ timeout: 180_000 });
+                        const resultId = await settled.isVisible() ? await settled.getAttribute('data-testid') : null;
+                        const wayOut = await done.or(cancel).or(refused).first().isVisible();
+                        note({ result: 'native-restore-failure', resultId, wayOut });
+                        assert(wayOut);
+                        assert.notEqual(resultId, `${restore}.result.restored`);
+                    } finally {
+                        await rename(offlineRepository, repository);
+                    }
+                    step = 'match the Restore failure to its exact signed operation';
+                    const list = ActionOperationListV1ResponseSchema.parse(await invoke(ACTION_OPERATION_LIST_ACTION_ID_V1,
+                        { ...scope, createdAtFromMs: beforeConfirm }, target));
+                    const matches = list.items.filter(operation => operation.actionId === restoreAction);
+                    assert.equal(matches.length, 1);
+                    const failure = ActionOperationGetV1ResponseSchema.parse(await invoke(ACTION_OPERATION_GET_ACTION_ID_V1,
+                        { ...scope, operationId: matches[0].operationId, environmentId: row.id, waitForTerminal: true }, target));
+                    assert.equal(failure.kind, 'found');
+                    assert.equal(failure.operation.scope.accountId, accountId);
+                    assert.equal(failure.operation.scope.machineId, machineId);
+                    assert.equal(failure.operation.actionId, restoreAction);
+                    const terminal = readActionOperationTerminalResultV1(failure.operation);
+                    assert(terminal);
+                    const outcome = terminal.ok ? DeploymentBackupRestoreResultV1Schema.parse(terminal.result).kind : failure.operation.error?.errorCode;
+                    note({ result: 'signed-native-restore-failure', operationId: failure.operation.operationId, outcome });
+                    assert(outcome && outcome !== 'restored' && outcome !== 'prepared');
+                    step = 'open the independently retained Restore failure in Inbox';
+                    browserCensus?.setPhase('restore-inbox-failure');
+                    await open('/inbox?view=updates');
+                    const notice = page.getByTestId(/^inbox\.item\.notice:/).filter({
+                        visible: true, hasText: `${name}: backup restore failed`,
+                    }).first();
+                    await notice.waitFor();
+                    failedRestoreNotice = await notice.getAttribute('data-testid');
+                    assert(failedRestoreNotice);
+                    await notice.click();
+                    await visible('inbox.notice.header').getByText(new RegExp(failure.operation.operationId)).waitFor();
+                    await visible('inbox.notice.dismiss').waitFor();
+                    note({ result: 'restore-failure-notice', noticeId: failedRestoreNotice });
+                    step = 'return from the failed Inbox notice to the exact Backups';
+                    browserCensus?.setPhase('restore-return-to-backups');
+                    await open(backToBackups.pathname + backToBackups.search);
+                    await openRestore.waitFor();
+                    note({ result: 'backups-after-restore-failure' });
+                    step = 'open Restore again from the same Backups';
+                    await openRestore.click();
+                    await visible(restore).waitFor();
+                    await cancel.waitFor();
+                    step = 'find the original snapshot after the repository reconnects';
+                    await choice.or(choicesFailed).or(choicesEmpty).first().waitFor();
+                    note({ result: 'native-reconnect-choices', exact: await choice.isVisible(),
+                        failed: await choicesFailed.isVisible(), empty: await choicesEmpty.isVisible(), cancel: await cancel.isVisible() });
+                    assert(await cancel.isVisible());
+                    assert(await choice.isVisible(), 'Restore recovery must retain the original snapshot');
+                    await choice.click();
+                    step = 'check the original snapshot again after the repository reconnects';
+                    await check.click();
+                    await confirm.or(refused).first().waitFor();
+                    await cancel.waitFor();
+                    note({ result: 'native-reconnect-check', confirm: await confirm.isVisible(), refused: await refused.isVisible(), cancel: true });
+                    assert(await confirm.isVisible(), 'Restore recovery must reach Confirm on the original snapshot');
+                }
+
                 step = 'confirm and wait for the real native Restore to settle';
                 const createdAtFromMs = Date.now();
                 await confirm.click();
@@ -673,6 +776,21 @@ async function replay(config: ReturnType<typeof configuration>) {
                 const history = DeploymentBackupHistoryResultV1Schema.parse(await invoke(historyAction, recorded.backupTarget, target));
                 assert.equal(history.lastSuccessfulBackup?.operationId, run.operationId);
                 assert.equal(history.lastVerification?.operationId, verification.operationId);
+                if (failedRestoreNotice) {
+                    step = 'open the same native Restore notice after recovery';
+                    browserCensus?.setPhase('restore-inbox-recovered');
+                    await open('/inbox?view=updates');
+                    const recovered = page.getByTestId(failedRestoreNotice).filter({
+                        visible: true, hasText: `${name}: backup restore recovered`,
+                    }).first();
+                    await recovered.click();
+                    await visible('inbox.notice.header').getByText(new RegExp(observed.operation.operationId)).waitFor();
+                    await visible('inbox.notice.dismiss').waitFor();
+                    await open(backToBackups.pathname + backToBackups.search);
+                    await openRestore.waitFor();
+                    restoredInboxNotice = true;
+                    note({ result: 'same-restore-notice-recovered', noticeId: failedRestoreNotice });
+                }
                 note({ result: 'verified-restore-and-return', operationId: observed.operation.operationId, environmentId: row.id,
                     snapshotId: manifest.snapshot.snapshotId, preservedRun: run.operationId, preservedVerify: verification.operationId });
                 return;
@@ -826,6 +944,15 @@ async function replay(config: ReturnType<typeof configuration>) {
             process: readLoggedCommandProcessOutcome(error) }));
         process.exitCode = 1;
     } finally {
+        if (browserCensus) {
+            try {
+                const requests = await browserCensus.stop();
+                note({ result: 'request-profile', restoredInboxNotice, cliOperations, requests });
+            } catch (error) {
+                note({ result: 'request-profile-failed', errorType: error instanceof Error ? error.name : 'unknown' });
+            }
+        }
+        await cdp?.detach().catch(() => cleanupFailures.push('detach the browser request census'));
         if (applyAttempted) await retire?.().catch(() => cleanupFailures.push('retire the exact owned deployment and Environment'));
         await browser?.close().catch(() => cleanupFailures.push('close the Browser'));
         await daemon?.stop().catch(() => cleanupFailures.push('stop the disposable daemon'));
