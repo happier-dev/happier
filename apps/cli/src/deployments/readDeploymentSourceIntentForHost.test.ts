@@ -710,7 +710,14 @@ it("exports an admitted own-server repository commit without agentIsolation when
     });
 });
 
-it.each(['branch acquisition', 'pull request materialization', 'partial checkout acquisition', 'partial checkout export'] as const)(
+it.each([
+    'branch acquisition',
+    'pull request materialization',
+    'partial checkout acquisition',
+    'explicit compact commit acquisition',
+    'explicit typed commit acquisition',
+    'partial checkout export',
+] as const)(
     'keeps Machine Git custody for a member’s %s', async mode => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
@@ -739,9 +746,10 @@ it.each(['branch acquisition', 'pull request materialization', 'partial checkout
     }) });
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: forge.sourceRepositoryPath, encoding: 'utf8' }).trim();
     const pullRequest = mode === 'pull request materialization';
-    const partial = mode === 'partial checkout acquisition' || mode === 'partial checkout export';
+    const explicitCommit = mode === 'explicit compact commit acquisition' || mode === 'explicit typed commit acquisition';
     const missingCommit = mode === 'partial checkout acquisition';
-    const missingObject = missingCommit ? sha : execFileSync('git', ['rev-parse', `${sha}:sentinel.txt`],
+    const partial = missingCommit || mode === 'partial checkout export';
+    const missingObject = explicitCommit || missingCommit ? sha : execFileSync('git', ['rev-parse', `${sha}:sentinel.txt`],
         { cwd: forge.sourceRepositoryPath, encoding: 'utf8' }).trim();
     if (partial) execFileSync('git', ['config', 'uploadpack.allowFilter', 'true'], { cwd: forge.bareRepositoryPath });
     const objectIsLocal = (checkout: string) => spawnSync('git', ['cat-file', '-e', missingObject], {
@@ -771,7 +779,12 @@ it.each(['branch acquisition', 'pull request materialization', 'partial checkout
         const checkout = join(forge.rootDirectory, actorAccountId);
         await mkdir(checkout);
         const git = (args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' });
-        if (partial) {
+        if (explicitCommit) {
+            // A complete checkout of main cannot lazily fetch the selected branch's missing commit.
+            git(['clone', '--quiet', '--single-branch', '--branch', 'main', pathToFileURL(forge.bareRepositoryPath).href, '.']);
+            git(['remote', 'set-url', 'origin', cloneUrl]);
+            expect(objectIsLocal(checkout)).toBe(false);
+        } else if (partial) {
             // Use a file transport with no credentials. Each caller gets a fresh partial checkout.
             git(['clone', '--quiet', '--single-branch', '--branch', missingCommit ? 'main' : forge.branch,
                 '--filter=blob:none', '--no-checkout', pathToFileURL(forge.bareRepositoryPath).href, '.']);
@@ -779,15 +792,20 @@ it.each(['branch acquisition', 'pull request materialization', 'partial checkout
         } else {
             git(['init', '--quiet']);
             git(['remote', 'add', 'origin', cloneUrl]);
+        }
+        if (!partial) {
             git(['config', 'url.' + forge.url + '.insteadOf', cloneUrl]);
             git(['config', 'http.proxy', '']);
             git(['config', 'http.extraHeader', 'Authorization: ' + ownerAuthorization]);
         }
         mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'home',
             machineId: 'controller', rootPath: checkout, createdAtMs: 1, source: { sourceId, revision: 1 } })]);
+        const commit = mode === 'explicit typed commit acquisition' ? {
+            sourceIntent: { kind: 'repository', projectSourceId: sourceId, sourceRevision: 1, sha } satisfies DeploymentSourceIntentV1,
+        } : explicitCommit || missingCommit ? { sha } : {};
         return runWithRequesterScmCommandRunner(runGit, async () => {
             const captured = await readDeploymentSourceIntentForHost({ host, request: { environment, actionId: 'deployments.deploy',
-                ...(missingCommit ? { sha } : {}),
+                ...commit,
                 context: { authority: 'present_user', machineAdmission: { actorAccountId, custodianAccountId: 'owner',
                     machineId: 'controller', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
                     verifyMachineAdmissionCurrent: async () => true } } });
@@ -815,7 +833,18 @@ it.each(['branch acquisition', 'pull request materialization', 'partial checkout
         });
     };
 
-    const owner = await read('owner').catch(error => {
+    const ownerRead = read('owner');
+    if (explicitCommit) {
+        await expect(ownerRead).resolves.toMatchObject({ sourceIntent: { kind: 'repository', sha } });
+        expect(objectIsLocal(join(forge.rootDirectory, 'owner'))).toBe(true);
+        const successfulOwnerRequests = forge.requests.filter(request => request.status === 200).length;
+        expect(successfulOwnerRequests).toBeGreaterThan(0);
+        await expect(read('member')).rejects.toMatchObject({ code: expect.stringMatching(/^deployment_source_(?:unavailable|checkout_required)$/) });
+        expect(objectIsLocal(join(forge.rootDirectory, 'member'))).toBe(false);
+        expect(forge.requests.filter(request => request.status === 200)).toHaveLength(successfulOwnerRequests);
+        return;
+    }
+    const owner = await ownerRead.catch(error => {
         throw new Error(JSON.stringify({ fetches, requests: forge.requests }), { cause: error });
     });
     expect(owner).toMatchObject({ sourceIntent: { kind: 'repository', sha } });

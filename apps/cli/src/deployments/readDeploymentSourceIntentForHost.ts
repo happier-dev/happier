@@ -272,6 +272,9 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     const pullRequestHead = intent?.kind === 'repository' ? intent.pullRequestHead : previewHead;
     let sha = request.sha ?? (previewHead && definition.kind === 'repository' ? ScmCommitOidSchema.safeParse(definition.ref).data : undefined);
     const pinnedSha = intent?.kind === 'repository' ? intent.sha : sha;
+    const fetchableCommitSha = request.sha ?? (
+        request.sourceIntent?.kind === 'repository' && !request.retainedSourceIntent ? request.sourceIntent.sha : undefined
+    );
     if (repository && needsWorkspace) {
         await runWithAdmittedDaemonScmRunner(signal, async () => {
         let checkoutMissingCommit: typeof workspace;
@@ -319,7 +322,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                         if (resolved !== pinnedSha) return refuse('deployment_conflict');
                     } catch (error) {
                         if (error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND) {
-                            if (request.sha) checkoutMissingCommit ??= checkout;
+                            if (fetchableCommitSha) checkoutMissingCommit ??= checkout;
                             continue;
                         }
                         throw error;
@@ -335,15 +338,14 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             workspace = checkout;
             break;
         }
-        if (!workspace && checkoutMissingCommit && request.sha && sourceRepository) {
+        if (!workspace && checkoutMissingCommit && fetchableCommitSha && sourceRepository) {
             const cloneUrl = sourceRepository.protocol === 'ssh'
                 ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
             if (!cloneUrl) return refuse('deployment_source_unavailable');
             try {
                 const { rootPath: sourcePath } = checkoutMissingCommit;
-                const commitSha = request.sha;
                 await runRepositoryGit(() => fetchWorkspaceCommitRef({ sourcePath, cloneUrl,
-                    ref: commitSha, expectedCommitSha: commitSha, signal }));
+                    ref: fetchableCommitSha, expectedCommitSha: fetchableCommitSha, signal }));
                 workspace = checkoutMissingCommit;
             } catch (error) {
                 if (!(error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND)) {
