@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { API_TOKEN_FULL_GRANT_V1, AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import {
   defineProtocolObject,
   defineProtocolString,
@@ -33,6 +33,7 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import {
@@ -40,19 +41,14 @@ import {
   createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
 
-const token = (accountId: string) =>
-  `e30.${Buffer.from(JSON.stringify({
-    sub: accountId,
-    provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal },
-  })).toString('base64url')}.signature`;
-const installed = {
-  token: token('installed-account'),
-  encryption: null,
-} as const;
-const requesterCredentials = {
-  token: token('requester-account'),
-  encryption: null,
-} as const;
+const identities = createRequesterHopFixture({
+  installed: { accountId: 'installed-account', kind: 'terminal' },
+  requester: { accountId: 'requester-account', kind: 'terminal' },
+  foreign: { accountId: 'other-account', kind: 'terminal' },
+  sessionId: 'c-agent-session-0000000000',
+});
+const installed = identities.installed.credentials;
+const requesterCredentials = identities.requester.credentials;
 const machineId = 'sessions-requester-machine';
 const homeUrl = 'http://sessions-requester-home.test';
 const attachmentSource = join(configuration.happyHomeDir, 'note.txt');
@@ -214,7 +210,7 @@ function rootFor(accountId: string, requester: Requester) {
     token: `root-${accountId}`,
     binding: {
       accountId,
-      custodianAccountId: 'installed-account',
+      custodianAccountId: identities.installed.accountId,
       ...(requester === 'pat'
         ? { principalId: 'pat-principal', credentialId: 'pat-credential', grant: API_TOKEN_FULL_GRANT_V1 }
         : { authentication: { kind: 'account', tokenEpoch: 1 } }),
@@ -232,7 +228,7 @@ function rootFor(accountId: string, requester: Requester) {
             sessionActionSource: { machineId, installationId: 'installation-1' },
             sessionActionOrigin: {
               v: 1,
-              caller: { kind: 'session', sessionId: 'c-agent-session-0000000000', starterDepth: 0, turnDepth: 0 },
+              caller: { ...identities.agentSession, starterDepth: 0, turnDepth: 0 },
               sourceTurnId: 'turn-1',
               callerPermissionMode: null,
               requestId: `request-${accountId}`,
@@ -341,10 +337,11 @@ async function setup(requester: Requester, options: Readonly<{
       },
     }),
   );
+  const hopCredentials = { ...requesterHeld, token: identities.atHop.credentials.token };
   const requesterAccount =
     requester === 'member' || requester === 'agent'
       ? createInvocationSavedSecretOperationContextV1({
-          credentials: requesterHeld,
+          credentials: hopCredentials,
           serverHttpBaseUrl: homeUrl,
           isCurrent: async () => true,
           snapshot: {
@@ -355,12 +352,12 @@ async function setup(requester: Requester, options: Readonly<{
             settingsVersion: 1,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey(requesterHeld),
+            scopeKey: resolveAccountSettingsScopeKey(hopCredentials),
           },
         })
       : undefined;
   const actorAccountId =
-    requester === 'foreign' ? 'other-account' : 'requester-account';
+    requester === 'foreign' ? identities.foreign.accountId : identities.requester.accountId;
   const authorization = rootFor(actorAccountId, requester);
   let requesterCurrent = true;
   if (requester === 'pat') {

@@ -1,3 +1,4 @@
+import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,18 +6,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { reloadConfiguration } from '@/configuration';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import type { RpcActionExecutorContext } from '../_actionDispatchAdapter';
 import { createExecutionRunRpcActionExecutor } from './dispatchExecutionRunRpcAction';
 
 describe('detached Run starting Account isolation', () => {
+  const identities = createRequesterHopFixture({
+    installed: { accountId: 'alice' }, requester: { accountId: 'bob' },
+    foreign: { accountId: 'mallory' }, sessionId: 'detached-run-requesting-session',
+  });
   let directory: string;
   let manager: ExecutionRunHostBridge;
-  const attribution = { serverId: 'home', accountId: 'alice', machineId: 'machine', installationId: 'installation' };
+  const attribution = { serverId: 'home', accountId: identities.installed.accountId, machineId: 'machine', installationId: 'installation' };
   const cases = [
     { actionId: 'execution.run.get', input: {} },
     { actionId: 'execution.run.wait', input: {} },
@@ -46,7 +53,7 @@ describe('detached Run starting Account isolation', () => {
     };
     await retainExecutionRunState(run);
     await retainExecutionRunState({ ...run, runId: 'bob-run', callId: 'bob-call', sidechainId: 'bob-sidechain',
-      requesterWorkAttributionV1: { ...attribution, accountId: 'bob' } });
+      requesterWorkAttributionV1: { ...attribution, accountId: identities.requester.accountId } });
     await retainExecutionRunState({ ...run, runId: 'legacy-run', callId: 'legacy-call', sidechainId: 'legacy-sidechain',
       requesterWorkAttributionV1: undefined });
     manager = new ExecutionRunHostBridge({ parentProvider: 'daemon.executionRuns', cwd: directory, sendAcp: async () => {} });
@@ -114,15 +121,29 @@ describe('detached Run starting Account isolation', () => {
   });
 
   it('stamps an external-action start without Machine admission and keeps owner control', async () => {
+    const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+    const appliedBackend = readBackendTargetRefV2(backendTarget);
+    const agentStartContext = resolveCliAgentStartContextV1({
+      sessionId: identities.agentSession.sessionId,
+      machineId: attribution.machineId, directory, backendTarget: appliedBackend,
+      metadata: {}, roles: {},
+      appliedChildSelection: { status: 'applied', backendTarget, connectedServices: null },
+      starterDepth: 0, turnDepth: 0, callerPermissionMode: 'read_only', settings: null,
+    });
+    if ('ok' in agentStartContext || agentStartContext.caller.kind !== 'session') {
+      throw new Error(JSON.stringify(agentStartContext));
+    }
     const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-private-root', binding: {
-      accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountId: identities.atHop.accountId, custodianAccountId: identities.installed.accountId, authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
       actionId: 'execution.run.start', requestId: 'external-start', requestEnvelopeDigest: 'a'.repeat(43),
       target: { kind: 'machine', machineId: 'machine' },
     } });
-    const context: RpcActionExecutorContext = { surface: 'rpc', authority: 'present_user', serverId: 'home', callerInputAuthorization };
+    const context: RpcActionExecutorContext = { surface: 'rpc', authority: 'present_user', serverId: 'home',
+      callerInputAuthorization, actionCaller: agentStartContext.caller, agentStartContext,
+      callerPermissionMode: 'read_only' };
     const start = await executor().execute('execution.run.start', { sessionId: null, intent: 'agent',
-      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Keep starting Account on retained failure',
+      backendTarget, instructions: 'Keep starting Account on retained failure',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
     }, context);
     // Native preparation is deliberately absent: the real start must retain its
@@ -130,9 +151,12 @@ describe('detached Run starting Account isolation', () => {
     const created = manager.listPublic().filter(run => !['alice-run', 'bob-run', 'legacy-run'].includes(run.runId));
     expect(created, JSON.stringify(start)).toHaveLength(1);
     const run = manager.get(created[0]!.runId)!;
-    expect(run.requesterWorkAttributionV1).toEqual({ ...attribution, accountId: 'bob' });
+    expect(run.requesterWorkAttributionV1).toEqual({ ...attribution, accountId: identities.requester.accountId });
     expect(await executor().execute('execution.run.get', { sessionId: null, runId: run.runId }, context))
       .toMatchObject({ ok: true, result: { run: { runId: run.runId } } });
+    expect(await executor().execute('execution.run.get', { sessionId: null, runId: run.runId },
+      requester(identities.foreign.accountId, 'use')))
+      .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
   });
 
   it('keeps the starting Account read and stop path available', async () => {
