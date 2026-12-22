@@ -5,6 +5,20 @@ export const PERSONAL_HOME_CREATE_ACTION_ID_V1 = 'homes.personal.create' as cons
 export const HOME_SWITCH_ACTION_ID_V1 = 'homes.switch' as const;
 export const HOME_FORGET_ACTION_ID_V1 = 'homes.forget' as const;
 export const HOME_CONNECT_AND_FOCUS_ACTION_ID_V1 = 'homes.connect_and_focus' as const;
+/** Only the initiating App holds the live input for these device mutations. */
+export const HOME_DEVICE_CERTIFICATE_ACTIONS = {
+    ids: {
+        replace: 'homes.clientCertificate.replace',
+        remove: 'homes.clientCertificate.remove',
+    },
+    delivery: {
+        executionPlacement: 'client',
+        surfaces: { ui: true, agent: false, mcp: false, cli: false, voice: false, rpc: false, api: false },
+    },
+    appInvocationRequirement: 'The initiating App supplies the private certificate change input.',
+} as const;
+export type HomeDeviceCertificateActionId = typeof HOME_DEVICE_CERTIFICATE_ACTIONS.ids[keyof typeof HOME_DEVICE_CERTIFICATE_ACTIONS.ids];
+
 export const HOME_CLIENT_SELECTION_ACTION_IDS = [
     HOME_SWITCH_ACTION_ID_V1, HOME_FORGET_ACTION_ID_V1, HOME_CONNECT_AND_FOCUS_ACTION_ID_V1,
 ] as const;

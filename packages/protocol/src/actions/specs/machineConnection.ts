@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, HOME_FORGET_ACTION_ID_V1, HOME_SWITCH_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
+import { HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, HOME_DEVICE_CERTIFICATE_ACTIONS, HOME_FORGET_ACTION_ID_V1, HOME_SWITCH_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 import { MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1, MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 import { MachineSecurityInspectInputV1Schema, MachineSecurityInspectResultV1Schema } from '../../machines/security/machineSecurityInspectV1.js';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
@@ -505,20 +505,20 @@ function createMachineConnectionActionSpecs() {
       { path: 'acceptCanonicalUrl', title: 'Use the advertised canonical address', widget: 'boolean' }] },
   },
   {
-    id: 'homes.clientCertificate.replace', approval: { result: 'required' }, title: 'Replace Home client certificate',
+    ...HOME_DEVICE_CERTIFICATE_ACTIONS.delivery,
+    id: HOME_DEVICE_CERTIFICATE_ACTIONS.ids.replace, approval: { result: 'required' }, title: 'Replace Home client certificate',
     description: 'Verify the identity selected on this device and associate it with the saved Home’s HTTPS origin.',
-    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client', placements: [],
-    surfaces: { ui: true, agent: false, mcp: false, cli: false, voice: false, rpc: false, api: false },
+    safety: 'danger', sideEffectClass: 'write', placements: [],
     inputSchema: HomeClientCertificateChangeInputSchema, outputSchema: HomeClientCertificateChangeOutputSchema,
     inputHints: { description: 'Replace the certificate association for the saved Home address.', fields: [
       { path: 'address', title: 'Home address', widget: 'text', required: true },
     ] },
   },
   {
-    id: 'homes.clientCertificate.remove', approval: { result: 'required' }, title: 'Remove Home client certificate',
+    ...HOME_DEVICE_CERTIFICATE_ACTIONS.delivery,
+    id: HOME_DEVICE_CERTIFICATE_ACTIONS.ids.remove, approval: { result: 'required' }, title: 'Remove Home client certificate',
     description: 'Remove this device’s certificate association for the saved Home’s HTTPS origin.',
-    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client', placements: [],
-    surfaces: { ui: true, agent: false, mcp: false, cli: false, voice: false, rpc: false, api: false },
+    safety: 'danger', sideEffectClass: 'write', placements: [],
     inputSchema: HomeClientCertificateChangeInputSchema, outputSchema: HomeClientCertificateChangeOutputSchema,
     inputHints: { description: 'Remove the certificate association for the saved Home address.', fields: [
       { path: 'address', title: 'Home address', widget: 'text', required: true },

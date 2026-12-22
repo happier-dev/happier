@@ -31,6 +31,7 @@ import type {
 } from './metadata.js';
 import {
   INTERNAL_ACTION_REASONS,
+  isAppInvocationOnlyActionId,
   isHumanSecretApiExcludedActionId,
   isInternalActionId,
   isPluginSurfaceExcludedActionId,
@@ -233,6 +234,7 @@ export function isSignedRootActionSpec<TSpec extends Pick<NormalizedActionSpec, 
 ): spec is TSpec & Readonly<{ id: SignedRootActionId; outputSchema: z.ZodMiniType }> {
   return !isInternalActionId(spec.id)
     && !isHumanSecretApiExcludedActionId(spec.id)
+    && !isAppInvocationOnlyActionId(spec.id)
     && spec.outputSchema !== undefined;
 }
 

@@ -6,6 +6,7 @@ import {
   REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
+import { HOME_DEVICE_CERTIFICATE_ACTIONS, type HomeDeviceCertificateActionId } from './specs/machineConnectionActionIdsV1.js';
 
 /** Host lifecycle/plumbing operations that are not author-facing Actions. */
 export const INTERNAL_ACTION_REASONS = Object.freeze({
@@ -85,6 +86,18 @@ export function readPluginSurfaceRefusal(actionId: ActionId) {
   }
 }
 
+const appInvocationOnlyExclusions = Object.fromEntries(
+  Object.values(HOME_DEVICE_CERTIFICATE_ACTIONS.ids).map(actionId => [
+    actionId, HOME_DEVICE_CERTIFICATE_ACTIONS.appInvocationRequirement,
+  ]),
+) as Readonly<Record<HomeDeviceCertificateActionId, string>>;
+
+export type AppInvocationOnlyActionId = keyof typeof appInvocationOnlyExclusions;
+
+export function isAppInvocationOnlyActionId(actionId: string): actionId is AppInvocationOnlyActionId {
+  return Object.hasOwn(appInvocationOnlyExclusions, actionId);
+}
+
 /**
  * The one policy owner for Actions omitted from trusted-plugin discovery and
  * invocation. It is intentionally independent of ActionSpec payload schemas so
@@ -96,6 +109,7 @@ export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
     'Scheduled wake control belongs to the calling Session’s live Agent tool host.',
   ])) as Readonly<Record<(typeof SESSION_WAKE_ACTION_IDS_V1)[number], string>>,
   ...currentWindowPluginExclusions,
+  ...appInvocationOnlyExclusions,
   'supporter.code.apply': 'A supporter code is a bearer credential entered by the present person.',
   [SUPPORTER_GITHUB_LINK_ACTION_ID_V1]: 'Linking GitHub requires interactive OAuth on the current device.',
   'github.star': 'Starring requires a direct user interaction.',

@@ -10706,36 +10706,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `mtlsMappingConfirmation` (text): Mtls mapping confirmation
 - `mtlsMappingCursor` (text): Mtls mapping cursor
 
-## `homes.clientCertificate.remove`
-
-**Remove Home client certificate** — Remove this device’s certificate association for the saved Home’s HTTPS origin.
-
-- Safety: `danger`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
-
-### Input guidance
-
-- `address` (text, required): Home address
-- `clientId` (text): Client id
-
-## `homes.clientCertificate.replace`
-
-**Replace Home client certificate** — Verify the identity selected on this device and associate it with the saved Home’s HTTPS origin.
-
-- Safety: `danger`; side effect: `write`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
-
-### Input guidance
-
-- `address` (text, required): Home address
-- `clientId` (text): Client id
-
 ## `homes.connect`
 
 **Connect a Home by address** — Check and save a Home address, returning the canonical connection outcome. Device focus stays with the current Home.

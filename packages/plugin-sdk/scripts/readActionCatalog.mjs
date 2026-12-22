@@ -47,6 +47,8 @@ export function createActionCatalogReader(readSource = path => readFileSync(path
     node = unwrap(node);
     if (ts.isIdentifier(node)) return bindings.has(node.text) ? bindings.get(node.text) : value(path, node.text);
     if (ts.isStringLiteral(node)) return node.text;
+    if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
     if (ts.isPropertyAccessExpression(node)) {
       if (ts.isIdentifier(node.expression) && !bindings.has(node.expression.text)) {
         const namespace = source(path).statements.find(statement => ts.isImportDeclaration(statement)

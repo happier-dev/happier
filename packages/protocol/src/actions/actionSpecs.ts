@@ -188,6 +188,7 @@ import {
   PluginInvocableActionIdSchema,
   isPluginSurfaceExcludedActionId,
   isWorkflowStepOnlyActionIdV1,
+  type AppInvocationOnlyActionId,
   type HumanSecretApiExcludedActionId,
   type InternalActionId,
   type PluginInvocableActionId,
@@ -1039,6 +1040,7 @@ export type SignedRootActionId = Exclude<
   ActionId,
   InternalActionId
     | HumanSecretApiExcludedActionId
+    | AppInvocationOnlyActionId
 >;
 
 // Declarations by id, so one lookup normalizes one Action, not the catalog

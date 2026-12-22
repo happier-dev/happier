@@ -39,6 +39,21 @@ describe('prepareCallerHostedHtmlSurface', () => {
         expect(Object.keys(prepared).sort()).toEqual(['advertisedHostMethods', 'capabilityManifest', 'frameSource', 'kind']);
     });
 
+    it('advertises only the requested Actions that the caller-hosted frame can invoke', async () => {
+        const prepared = await prepareCallerHostedHtmlSurface({
+            source: artifactHtmlBundleFromBodyV1('<p>Actions</p>'),
+            requestedCapabilities: {
+                hostMethods: ['executeAction'],
+                actions: ['homes.clientCertificate.replace', 'homes.connect', 'homes.clientCertificate.remove'],
+            },
+            admittedHostMethods: ['executeAction'],
+        });
+        expect(prepared).toMatchObject({
+            kind: 'admitted',
+            capabilityManifest: { requested: { actions: ['homes.connect'] } },
+        });
+    });
+
     it('forwards explicit open admission through the physical frame input', async () => {
         const input = { source: artifactHtmlBundleFromBodyV1('<p>Hello</p>'), admittedHostMethods: [] };
         const open = await prepareCallerHostedHtmlSurface({ ...input, requestedCapabilities: { network: 'open' } });

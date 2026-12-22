@@ -1100,6 +1100,11 @@ have run; the host does not automatically retry it.
 CLI availability follows each Action's declared surfaces. An Action that enables
 CLI still needs an eligible connected app to reach its mounted or device-local
 owner.
+
+Replace or remove a device's Home client certificate in that device's app. The
+initiating app holds the private input for the change. To manage certificate
+files on a Machine, use `machines.homeClientCertificate.set`.
+
 Plugin-declared `execution: { target: 'client', ... }` Actions keep the separate
 artifact and plugin-lifecycle contract described above. The generated
 [host Action reference](/plugins/api/host-actions) identifies each Action's
