@@ -94,7 +94,7 @@ export function HappierShareRowAction(props: HappierShareRowActionProps) {
       justifyContent: 'center', paddingHorizontal: 8,
       paddingLeft: props.startsRow ? 0 : 8,
       paddingRight: props.trailing || props.endsRow ? 0 : 8,
-      ...happierFocusRingStyle({ visible: state.focused, color: host.focusColor }),
+      ...happierFocusRingStyle({ visible: state.focused, color: host.focusColor, shapeless: true }),
     })}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
       <Text tone={props.tone ?? (props.selected ? 'selected' : 'primary')}>{props.label}</Text>{props.trailing}

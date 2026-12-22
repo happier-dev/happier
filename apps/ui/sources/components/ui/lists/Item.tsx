@@ -35,7 +35,7 @@ import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ItemCompactAccessoryContext, type ItemCompactAccessory } from './itemCompactAccessory';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import {
@@ -442,6 +442,24 @@ const MENU_ROW_PADDING_STYLE = {
     paddingHorizontal: MENU_ROW_SHAPE.paddingHorizontal,
 } as const;
 const MENU_ROW_HIGHLIGHT_SHAPE = { marginHorizontal: MENU_ROW_SHAPE.marginHorizontal, borderRadius: MENU_ROW_SHAPE.borderRadius } as const;
+
+/** How far a ring reaches past the box that draws it: its gap and its stroke. */
+const FOCUS_RING_REACH_PX = HAPPIER_FOCUS_RING_V1.gapPx + HAPPIER_FOCUS_RING_V1.widthPx;
+
+/** Keep the outline inside the row's horizontal edges and clear of its contents. */
+const FLAT_ROW_FOCUS_RING_INLINE_INSET_PX = 4;
+
+function FlatRowFocusRing(props: Readonly<{ color: string }>) {
+    const inline = FOCUS_RING_REACH_PX + FLAT_ROW_FOCUS_RING_INLINE_INSET_PX;
+    const frame: ViewStyle = {
+        position: 'absolute',
+        top: FOCUS_RING_REACH_PX,
+        bottom: FOCUS_RING_REACH_PX,
+        left: inline,
+        right: inline,
+    };
+    return <View pointerEvents="none" style={[frame, focusRingStyle({ focused: true, color: props.color, shapeless: true })]} />;
+}
 
 const WRAPPED_DETAIL_TEXT_STYLE: TextStyle & { overflowWrap?: 'anywhere' } =
     Platform.OS === 'web' ? { overflowWrap: 'anywhere' } : {};
@@ -2494,10 +2512,10 @@ function ItemRow(props: ItemProps & Readonly<{
     const pressableBackground = RNStyleSheet.flatten(pressableStyle)?.backgroundColor;
     const resolveInteractiveRowStyle = React.useCallback((pressed: boolean, focused?: boolean) => {
         // A row on a drawn sheet draws its keyboard ring inside its own box, on the sheet's corners: an outset
-        // ring would overhang the rounded sheet and its neighbours. A row of a sheetless section has nothing to
-        // clip it, so it takes the one ring everywhere: outset, with a gap in the page colour.
-        const focusRing = isWeb ? focusRingStyle({ focused: resolveHappierFocusRingVisible(focused), color: theme.colors.border.focus,
-            placement: bareSectionRow ? 'outset' : 'inset' }) : null;
+        // ring would overhang the rounded sheet and its neighbours. A flat row draws it inside its edges
+        // (`FlatRowFocusRing`), never on its full-bleed box, so the browser's own ring stays off that box too.
+        const focusRing = isWeb && !flatRow ? focusRingStyle({ focused: resolveHappierFocusRingVisible(focused), color: theme.colors.border.focus,
+            placement: 'inset' }) : null;
         const backgroundColor = (() => {
             if (pressed && isIOS && !isWeb) return theme.colors.surface.pressedOverlay;
             if (pressed && splitRow) return theme.colors.surface.pressed;
@@ -2526,7 +2544,7 @@ function ItemRow(props: ItemProps & Readonly<{
             typeof pressableBackground === 'string' ? { backgroundColor: paintColor(pressableBackground) } : null,
             // The selected fill's top light on dark (owner 2026-12-11); the keyboard ring, when shown, draws over it.
             backgroundColor === theme.colors.surface.selected && typeof pressableBackground !== 'string' ? resolveThemeSelectedRowRimStyle(theme) : null,
-            focusRing,
+            isWeb && flatRow ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : focusRing,
         ];
     }, [
         theme,
@@ -2538,7 +2556,7 @@ function ItemRow(props: ItemProps & Readonly<{
         directoryEdges,
         paintColor,
         groupCornerRadius,
-        bareSectionRow,
+        flatRow,
         hoverBackgroundColor,
         hoverFill,
         fieldCardField,
@@ -2698,6 +2716,8 @@ function ItemRow(props: ItemProps & Readonly<{
                     >
                         {rightAccessory}
                     </View> : null}
+                    {isWeb && flatRow && resolveHappierFocusRingVisible(isSplitPrimaryFocused)
+                        ? <FlatRowFocusRing color={theme.colors.border.focus} /> : null}
                 </View>
                 {bottom}
                 {dividerNode}
@@ -2771,7 +2791,13 @@ function ItemRow(props: ItemProps & Readonly<{
                     foreground: true
                 } : undefined}
             >
-                {content}
+                {isWeb && flatRow ? (state) => (
+                    <>
+                        {content}
+                        {resolveHappierFocusRingVisible((state as typeof state & { focused?: boolean }).focused)
+                            ? <FlatRowFocusRing color={theme.colors.border.focus} /> : null}
+                    </>
+                ) : content}
             </ListOptionPressable>
         );
         return bottomBelowPressable ? <>{pressable}{bottom}{dividerNode}</> : pressable;

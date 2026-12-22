@@ -80,6 +80,15 @@ export type WebLayoutMeasurement = Readonly<{
     tabStops: readonly (string | null)[];
     /** Boxes of every element whose own text is exactly `text`. */
     textRects: (text: string) => readonly WebLayoutRect[];
+    /** Every drawn outline (a keyboard focus ring), in document order. */
+    focusRings: readonly WebLayoutFocusRing[];
+}>;
+
+/** An outline as the browser draws it: its outer edge (the box grown by its offset and width) and the radius it follows. */
+export type WebLayoutFocusRing = Readonly<{
+    top: number; bottom: number; left: number; right: number;
+    /** The top-left corner radius the outline follows (the element's own). */
+    radius: number;
 }>;
 
 type ElementGeometry = Readonly<{ rect: WebLayoutRect; scrollHeight: number; scrollWidth: number }>;
@@ -443,7 +452,17 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                     }
                 }
             }
-            return { byTestId, byText };
+            const focusRings: Array<{ top: number; bottom: number; left: number; right: number; radius: number }> = [];
+            for (const element of Array.from(document.querySelectorAll('body *'))) {
+                const computed = getComputedStyle(element);
+                const width = parseFloat(computed.outlineWidth);
+                if (computed.outlineStyle === 'none' || !(width > 0)) continue;
+                const r = element.getBoundingClientRect();
+                const reach = (parseFloat(computed.outlineOffset) || 0) + width;
+                focusRings.push({ top: r.top - reach, bottom: r.bottom + reach, left: r.left - reach, right: r.right + reach,
+                    radius: parseFloat(computed.borderTopLeftRadius) || 0 });
+            }
+            return { byTestId, byText, focusRings };
         }, { texts: options.texts ?? [], textBaselines: options.textBaselines ?? [], edgeProbeTestIds: options.edgeProbeTestIds ?? [] });
         if (options.screenshotPath) await page.screenshot({ path: options.screenshotPath });
         const rects = new Map<string, WebLayoutRect[]>();
@@ -457,6 +476,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                 return found;
             },
             textRects: (text) => measured.byText.filter(([own]) => own === text).map(([, rect]) => rect),
+            focusRings: measured.focusRings,
         };
     } finally {
         // newPage owns its isolated context; close it before disconnecting a CDP connection.
