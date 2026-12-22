@@ -6450,10 +6450,9 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       // Nothing is open until a press; the list names the tables of the first database.
-      // Controls in order: the database picker, Console, the public schema, then its tables (invoices first).
-      const controls = await fixture.getAllByRole('button');
-      expect(controls).toHaveLength(5);
-      await act(async () => { await fixture.press(controls[3]!); });
+      expect(openSurface).not.toHaveBeenCalled();
+      const invoices = (await fixture.getAllByRole('button')).find(control => control.name?.startsWith('invoices'));
+      await act(async () => { await fixture.press(invoices!); });
       expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
         view: expect.objectContaining({ localId: 'database-session-details' }), instanceKey: expect.any(String),
         input: expect.objectContaining({ place: 'data/public/invoices', descriptor: expect.objectContaining({ label: 'billing_dev' }) }) }));

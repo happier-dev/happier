@@ -385,35 +385,39 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             },
         });
 
-        const wrappedExecutions = new WeakMap<object, unknown>();
-        const observedStatuses: string[] = [];
-        let wrappedHits = 0;
+        // The list reads what `execute` resolves to, so the count is taken on that answer.
+        type Execute = ReturnType<typeof hostApiModule.useExecutePluginAction>['execute'];
+        const countedExecutes = new WeakMap<Execute, Execute>();
+        let countedAnswers = 0;
+        const counted = (execute: Execute): Execute => {
+            const known = countedExecutes.get(execute);
+            if (known) return known;
+            const wrapped = (async (...args: Parameters<Execute>) => {
+                const execution = await execute(...args);
+                if (execution.status !== 'success' || !execution.result || typeof execution.result !== 'object'
+                    || !('findings' in execution.result)) return execution;
+                const source = execution.result as unknown as { findings: unknown[] };
+                countedAnswers += 1;
+                const findings = new Proxy(source.findings, {
+                    get(target, prop, receiver) {
+                        if (prop === '0') rawFindingsPropertyReads += 1;
+                        return Reflect.get(target, prop, receiver);
+                    },
+                    // The schema copies plain JSON through descriptors, so a parse shows up here.
+                    getOwnPropertyDescriptor(target, prop) {
+                        if (prop === '0') rawFindingsPropertyReads += 1;
+                        return Reflect.getOwnPropertyDescriptor(target, prop);
+                    },
+                });
+                return { ...execution, result: { ...source, findings } };
+            }) as Execute;
+            countedExecutes.set(execute, wrapped);
+            return wrapped;
+        };
         const originalUseExecute = hostApiModule.useExecutePluginAction;
-        const execSpy = vi.spyOn(hostApiModule, 'useExecutePluginAction').mockImplementation(((...args: unknown[]) => {
-            const controller = (originalUseExecute as (...a: unknown[]) => { execution: { status: string; result?: unknown }; execute: unknown })(...args);
-            const exec = controller.execution;
-            observedStatuses.push(exec.status);
-            if (exec.status === 'success' && exec.result && typeof exec.result === 'object' && 'findings' in exec.result) {
-                let wrapped = wrappedExecutions.get(exec);
-                if (!wrapped) {
-                    const source = exec.result as { findings: unknown[] } & Record<string, unknown>;
-                    const proxiedFindings = new Proxy(source.findings, {
-                        get(target, prop, receiver) {
-                            if (prop === '0') rawFindingsPropertyReads += 1;
-                            return Reflect.get(target, prop, receiver);
-                        },
-                        getOwnPropertyDescriptor(target, prop) {
-                            if (prop === '0') rawFindingsPropertyReads += 1;
-                            return Reflect.getOwnPropertyDescriptor(target, prop);
-                        },
-                    });
-                    wrapped = { ...exec, result: { ...source, findings: proxiedFindings } };
-                    wrappedExecutions.set(exec, wrapped);
-                    wrappedHits += 1;
-                }
-                return { ...controller, execution: wrapped };
-            }
-            return controller;
+        const execSpy = vi.spyOn(hostApiModule, 'useExecutePluginAction').mockImplementation(((...args: Parameters<typeof originalUseExecute>) => {
+            const controller = originalUseExecute(...args);
+            return { ...controller, execute: counted(controller.execute) };
         }) as typeof hostApiModule.useExecutePluginAction);
 
         const { instance } = makeWorkbench(async () => { throw new Error('unused'); }, 'insights');
@@ -452,9 +456,7 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             });
             await settle(20);
             expect(listActionCalls).toBe(1);
-            expect(execSpy).toHaveBeenCalled();
-            expect(observedStatuses).toContain('success');
-            expect(wrappedHits).toBe(1);
+            expect(countedAnswers).toBe(1);
             const settledReads = rawFindingsPropertyReads;
             expect(settledReads).toBeGreaterThanOrEqual(1);
             expect(settledReads).toBeLessThanOrEqual(3);

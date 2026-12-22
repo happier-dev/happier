@@ -213,6 +213,13 @@ async function openMore(page: PluginUiTestkit) {
   await settle();
 }
 
+/** A ranked statement by its own text, whatever controls stand above the list. */
+async function statementRow(page: PluginUiTestkit, shape: string) {
+  const row = (await page.getAllByRole('button')).find(button => button.name?.includes(shape));
+  if (!row) throw new Error(`No statement row reads ${shape}`);
+  return row;
+}
+
 async function settle(rounds = 20) {
   for (let index = 0; index < rounds; index += 1)
     await act(async () => {
@@ -511,6 +518,12 @@ describe('Database Insights surfaces', () => {
       expect(statementRows).toHaveLength(1);
       expect(statementRows[0]?.name).toContain('3 calls');
       const before = { resourceReads, watchOpens, listActions: reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) };
+      // The page's last own commit can land after `settle`; count the neighbor's from a page at rest.
+      await vi.waitFor(async () => {
+        const seen = commits.mock.calls.length;
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        expect(commits.mock.calls.length).toBe(seen);
+      });
       const beforeNeighbor = commits.mock.calls.length;
       const afterOpen = renderQueries.mock.calls.length;
       const listAfterOpen = queryListRenders();
@@ -584,7 +597,7 @@ describe('Database Insights surfaces', () => {
       expect(await page.queryByText('This finding has expired. Select a current finding in Insights.')).toBeTruthy();
       handoff.mockClear();
       // Said for a person, not the capture's evidence wording (DESIGN-ACCEPT-DBW-1214 round 3).
-      expect(await page.queryByText('9 ms · Repeated with different parameter values')).toBeTruthy();
+      expect(await page.queryByText('9 ms in the database · Repeated with different parameter values')).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       await page.press(await page.getByRole('button', { name: 'Show older' }));
       await settle();
@@ -1893,17 +1906,17 @@ describe('Database Insights surfaces', () => {
       handlers: { ...resourceHandlers(), executeAction, openSurface: async () => {} },
     });
     // Rail rows draw their selection only; the opened row reads differently from the row under it.
-    // Controls: the database picker, then the ranked statements (costliest first).
     const rowStyles = () => {
-      const controls = document.querySelectorAll<HTMLElement>('[role="button"]');
-      return [controls[1]!.getAttribute('style'), controls[2]!.getAttribute('style')] as const;
+      const controls = [...document.querySelectorAll<HTMLElement>('[role="button"]')];
+      const styleOf = (shape: string) => controls.find(control => control.textContent?.includes(shape))!.getAttribute('style');
+      return [styleOf(SLOW), styleOf(LINES)] as const;
     };
     const before = await mountRail('rail-before-trip');
     try {
       await settle();
       const [opened, next] = rowStyles();
       expect(opened).toBe(next);
-      await act(async () => { await before.press((await before.getAllByRole('button'))[1]!); });
+      await act(async () => { await before.press(await statementRow(before, SLOW)); });
       const [openedNow, nextNow] = rowStyles();
       expect(openedNow).not.toBe(nextNow);
     } finally {
@@ -1964,8 +1977,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(chooserSubscription).toEqual(expect.any(String));
       expect(await details.getByText(SLOW)).toBeTruthy();
-      const [, firstStatement] = await details.getAllByRole('button');
-      await act(async () => { await details.press(firstStatement!); });
+      await act(async () => { await details.press(await statementRow(details, SLOW)); });
       await settle();
       expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         instanceKey: restoredKey, input: expect.objectContaining({ place: 'q-slow' }),
@@ -2070,9 +2082,8 @@ describe('Database Insights surfaces', () => {
       expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 1);
       expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
         .toHaveLength(2);
-      const [, firstStatement] = await rail.getAllByRole('button');
       await act(async () => {
-        await rail.press(firstStatement!);
+        await rail.press(await statementRow(rail, refreshedStatement));
       });
       expect(openSurface).toHaveBeenCalledWith(
         expect.objectContaining({
