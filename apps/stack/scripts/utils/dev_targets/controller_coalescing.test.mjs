@@ -190,8 +190,9 @@ test('a granted GREEN refused before tests preserves RED and never reports zero 
   await writeFile(preload, `import { appendFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 registerHooks({ load(url, context, next) {
-  if (['admission_client', 'remote_commands', 'exactTreeInput', 'commitPackageTypecheck']
-    .some(name => url.endsWith('/' + name + '.mjs'))) {
+  if (url === 'node:child_process' || url === 'node:util'
+    || ['admission_client', 'remote_commands', 'exactTreeInput', 'commitPackageTypecheck', 'released_spawn', 'command_resources']
+      .some(name => url.endsWith('/' + name + '.mjs'))) {
     appendFileSync(${JSON.stringify(trace)}, url + '\\n');
   }
   return next(url, context);

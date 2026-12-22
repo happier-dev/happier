@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync, watch } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
@@ -6,9 +5,6 @@ import { constants } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from 'node:util';
-import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
-import { isAdmissionOverdue, requiresAdmissionDiskWrite } from './command_resources.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -66,7 +62,8 @@ function writeOutput(output, data, { resolve, reject }) {
   }
 }
 
-function createExactPendingQueue(onIdle) {
+async function createExactPendingQueue(onIdle) {
+  const { isAdmissionOverdue, requiresAdmissionDiskWrite } = await import('./command_resources.mjs');
   const calls = new Map();
   const workers = new Map();
   const placementWatches = new Map();
@@ -571,9 +568,10 @@ async function serve(address) {
       unlinkSync(address);
     }
   }
+  const { spawn } = await import('node:child_process');
   const groups = new Map();
   const connections = new Set();
-  const exact = createExactPendingQueue(() => idle());
+  const exact = await createExactPendingQueue(() => idle());
   let closing = false;
   const idle = () => {
     if (!closing && !process.connected && !groups.size && !connections.size && exact.idle()) {
@@ -716,6 +714,7 @@ async function connectController(address) {
   try { socket = await connect(address); }
   catch (error) {
     if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
+    const { resolveReleasedSpawn } = await import('../proc/released_spawn.mjs');
     const start = resolveReleasedSpawn();
     bootstrap = start('/bin/sh', ['-c', 'umask 077; exec 8>"$1"; flock -x 8 || exit; exec "$2" "$3" --serve "$4"',
       'hstack-coalesce-bootstrap', address + '.lock', process.execPath, entry, address], {
@@ -915,6 +914,7 @@ async function controllerStatus(repo, exact, requestId) {
 if (process.argv[1] && resolve(process.argv[1]) === entry) try {
   if (process.argv[2] === '--serve') await serve(process.argv[3]);
   else if (process.argv[2] === '--status') {
+    const { parseArgs } = await import('node:util');
     const { values: { exact, request: requestId } } = parseArgs({
       args: process.argv.slice(4), options: { exact: { type: 'boolean' }, request: { type: 'string' } },
     });

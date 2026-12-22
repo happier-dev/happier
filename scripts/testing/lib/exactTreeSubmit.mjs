@@ -1,4 +1,3 @@
-import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,6 +18,8 @@ async function loadPlacementTooling(submission, signal, canRetry) {
 
     // A queued client can have linked an old dependency before a symbol move.
     // A fresh import must work before advising a retry with the same input.
+    const { spawn } = await import('node:child_process');
+    signal?.throwIfAborted();
     const probe = spawn(process.execPath, ['--input-type=module', '-e', 'await import(process.argv[1])', placementTooling.href],
       { signal, stdio: 'ignore' });
     const [status] = await once(probe, 'close').catch(() => []);
@@ -173,6 +174,7 @@ export async function reportExactResult(submission, run, signal) {
 const stageError = ({ code, message }) => Object.assign(new Error(message), { code });
 
 async function runActiveStage(submission, { phase, worker, connection, signal }) {
+  const { fork } = await import('node:child_process');
   signal.throwIfAborted();
   const child = fork(entry, ['--stage'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   const cancel = () => child.kill('SIGTERM');
