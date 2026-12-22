@@ -49,6 +49,13 @@ can enforce read-only workspace access. The Agent picker lists eligible
 Agents for the selected Machine. An existing Session keeps its current
 workspace permissions when you add it as a reviewer.
 
+When a native Codex or Claude Code Review starts from the repository directory,
+the Agent can read project instructions from that checkout. Put Codex guidance
+in `AGENTS.md` and Claude Code guidance in `CLAUDE.md` with project instruction
+loading enabled. The Agent's own instruction settings determine what it loads.
+See [Codex project instructions](https://developers.openai.com/codex/guides/agents-md)
+and [Claude Code project instructions](https://code.claude.com/docs/en/memory).
+
 Setup and unsupported-scope reasons belong to the selected reviewer. Repair its
 setup or choose another reviewer. Happier does not silently replace a captured
 comparison with the ambient checkout. In particular,
