@@ -1,5 +1,8 @@
 import { createServer, type ClientRequest } from 'node:http';
 import type { Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { TLSSocket } from 'node:tls';
+import type { ServerOptions } from 'http-proxy';
 
 type HomeCarrierOrigin = Readonly<{
   origin: string;
@@ -9,7 +12,7 @@ type HomeCarrierOrigin = Readonly<{
 
 /** The daemon's local origin outlives the verified upstream carrier leases. */
 export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCarrierOrigin> {
-  let target = upstream;
+  let target = new URL(upstream);
   const sockets = new Set<Socket>();
   const requests = new Set<ClientRequest>();
   const { default: httpProxy } = await import('http-proxy');
@@ -24,8 +27,8 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
   };
   const abandonRequest = (request: ClientRequest) => {
     // Cancellation must remain observable behind unread upload bytes.
-    // A normal FIN is a valid half-close, so signal abandonment with RST.
-    request.socket?.resetAndDestroy();
+    // A normal FIN is a valid half-close on a raw TCP carrier.
+    if (request.socket && !(request.socket instanceof TLSSocket)) request.socket.resetAndDestroy();
     request.destroy();
   };
   proxy.on('proxyReq', (upstreamRequest, request, response) => {
@@ -56,9 +59,30 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
     // Preserve network failure without exposing native errors or request data.
     response.destroy();
   });
-  const server = createServer((request, response) => proxy.web(request, response, { target }));
+  const forward = (socket: Duplex, send: (options: ServerOptions) => void) => {
+    const destination = target;
+    if (destination.protocol !== 'https:') {
+      send({ target: destination.href });
+      return;
+    }
+    void import('@/utils/proxy/resolveHomeTransportForUrl').then(async (homeTransport) => {
+      homeTransport.assertManagedClientCertificateAvailable(destination.href, { unattended: true });
+      const transport = await homeTransport.resolveConfiguredHomeTransportForUrl(destination.href, undefined, process.env, true);
+      if (target !== destination || socket.destroyed) return;
+      if (transport && 'managed' in transport) {
+        socket.destroy();
+        return;
+      }
+      send({ target: destination.href, agent: transport?.socketAgent });
+    }).catch(() => socket.destroy());
+  };
+  const server = createServer((request, response) => {
+    forward(request.socket, options => proxy.web(request, response, options));
+  });
   server.on('connection', trackSocket);
-  server.on('upgrade', (request, socket, head) => proxy.ws(request, socket, head, { target }));
+  server.on('upgrade', (request, socket, head) => {
+    forward(socket, options => proxy.ws(request, socket, head, options));
+  });
   const disconnect = () => {
     for (const request of requests) abandonRequest(request);
     for (const socket of sockets) socket.destroy();
@@ -78,8 +102,9 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
   return {
     origin,
     setVerifiedUpstream(upstream: string) {
-      if (target === upstream) return;
-      target = upstream;
+      const replacement = new URL(upstream);
+      if (target.href === replacement.href) return;
+      target = replacement;
       // Existing streams belong to the retired lease. Their ordinary clients
       // reconnect through this same listener, now reaching the verified lease.
       disconnect();
