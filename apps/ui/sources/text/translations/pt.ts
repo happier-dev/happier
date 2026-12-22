@@ -8738,6 +8738,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       failedToForkSession: "Falha ao derivar sessão",
       connectedAccountsUnavailable: 'Suas contas conectadas não estão disponíveis agora. Verifique a conexão e tente novamente.',
       daemonUnavailableTitle: "O Happier não está em execução nesta máquina",
+      sessionStopNotApplied: 'A sessão não foi interrompida.',
+      machineStatusUnknown: 'Estado da máquina desconhecido',
       daemonUnavailableBody:
         "O Happier não consegue acessar o daemon nesta máquina. Ele pode estar offline, iniciando ou desconectado do Home.",
       agentIsolationMemberSetupAskManager: "Peça a quem gere a máquina para configurar utilizadores separados para si.",

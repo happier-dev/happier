@@ -8449,6 +8449,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       failedToForkSession: "Impossible de forker la session",
       connectedAccountsUnavailable: 'Tes comptes connectés ne sont pas disponibles pour le moment. Vérifie ta connexion et réessaie.',
       daemonUnavailableTitle: "Happier ne tourne pas sur cette machine",
+      sessionStopNotApplied: 'La session n’a pas été arrêtée.',
+      machineStatusUnknown: 'État de la machine inconnu',
       daemonUnavailableBody:
         "Happier n’arrive pas à joindre le daemon sur cette machine. Il est peut-être hors ligne, en cours de démarrage ou déconnecté du Home.",
       agentIsolationMemberSetupAskManager: "Demandez à une personne qui gère la machine de configurer des utilisateurs séparés pour vous.",

@@ -7376,6 +7376,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             `登入 ${home} 已停止，因為其位址未經確認。`,
         failedToForkSession: '分支工作階段失敗',
         daemonUnavailableTitle: 'Happier 未在這部機器上執行',
+        sessionStopNotApplied: '工作階段未停止。',
+        machineStatusUnknown: '機器狀態未知',
         daemonUnavailableBody:
             'Happier 無法連線到此機器上的守護程序。它可能離線、仍在啟動，或與Home中斷連線。',
         agentIsolationMemberSetupAskManager: "請讓機器管理員為你設定獨立使用者。",

@@ -8857,6 +8857,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       failedToForkSession: "Impossibile derivare la sessione",
       connectedAccountsUnavailable: 'I tuoi account collegati non sono disponibili al momento. Controlla la connessione e riprova.',
       daemonUnavailableTitle: "Happier non è in esecuzione su questa macchina",
+      sessionStopNotApplied: 'La sessione non è stata interrotta.',
+      machineStatusUnknown: 'Stato della macchina sconosciuto',
       daemonUnavailableBody:
         "Happier non riesce a raggiungere il daemon su questa macchina. Potrebbe essere offline, in avvio o disconnesso dall’Home.",
       agentIsolationMemberSetupAskManager: "Chiedi a chi gestisce la macchina di configurare utenti separati per te.",

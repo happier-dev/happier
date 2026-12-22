@@ -8624,6 +8624,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         failedToForkSession: 'Session konnte nicht geforkt werden',
         connectedAccountsUnavailable: 'Deine verbundenen Konten sind gerade nicht verfügbar. Prüfe deine Verbindung und versuch es noch einmal.',
         daemonUnavailableTitle: 'Happier läuft auf dieser Maschine nicht',
+        sessionStopNotApplied: 'Die Session wurde nicht gestoppt.',
+        machineStatusUnknown: 'Status der Maschine unbekannt',
         daemonUnavailableBody:
             'Happier erreicht den Daemon auf diesem Rechner nicht. Er ist womöglich offline, startet noch oder ist vom Home getrennt.',
         agentIsolationMemberSetupAskManager: "Bitte eine Person mit Verwaltungszugriff auf den Rechner, getrennte Benutzer für dich einzurichten.",

@@ -63,7 +63,10 @@ describe('the composer failure presenter', () => {
         const retry = vi.mocked(Modal.alert).mock.lastCall?.[2]?.find(button => button.text === t('common.retry'))?.onPress;
         expect(openedAlert()).toMatchObject({
             title: t('errors.daemonUnavailableTitle'),
-            message: expect.stringContaining(t('errors.daemonUnavailableBody')),
+            message: [
+                `${t('errors.sessionStopNotApplied')} ${t('errors.daemonUnavailableBody')}`,
+                t('errors.machineStatusUnknown'),
+            ].join('\n\n'),
             disclosed: { code: 'RPC_FORBIDDEN', causeCode: 'machine_unavailable', requestId, effectAttempted: 'false' },
         });
         expect(retry).toBeTypeOf('function');

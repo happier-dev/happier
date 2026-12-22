@@ -8943,6 +8943,8 @@ localTailscale: {
       failedToForkSession: "セッションの分岐に失敗しました",
       connectedAccountsUnavailable: '接続済みアカウントは現在利用できません。接続を確認して、もう一度お試しください。',
       daemonUnavailableTitle: "このマシンで Happier が動作していません",
+      sessionStopNotApplied: 'セッションは停止されませんでした。',
+      machineStatusUnknown: 'マシンの状態は不明です',
       daemonUnavailableBody:
         "このマシン上のデーモンに接続できません。オフライン、起動中、またはHomeから切断されている可能性があります。",
       agentIsolationMemberSetupAskManager: "マシン管理者に、個別ユーザーの設定を依頼してください。",

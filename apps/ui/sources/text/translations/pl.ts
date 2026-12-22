@@ -8478,6 +8478,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       failedToForkSession: "Nie udało się utworzyć gałęzi sesji",
       connectedAccountsUnavailable: 'Połączone konta są teraz niedostępne. Sprawdź połączenie i spróbuj ponownie.',
       daemonUnavailableTitle: "Happier nie działa na tej maszynie",
+      sessionStopNotApplied: 'Sesja nie została zatrzymana.',
+      machineStatusUnknown: 'Stan maszyny jest nieznany',
       daemonUnavailableBody:
         "Happier nie może połączyć się z demonem na tej maszynie. Może być offline, w trakcie uruchamiania lub odłączony od Home.",
       agentIsolationMemberSetupAskManager: "Poproś osobę zarządzającą maszyną o skonfigurowanie dla Ciebie oddzielnych użytkowników.",

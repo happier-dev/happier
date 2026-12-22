@@ -8628,6 +8628,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       failedToForkSession: "No se pudo bifurcar la sesión",
       connectedAccountsUnavailable: 'Tus cuentas conectadas no están disponibles ahora. Comprueba la conexión e inténtalo de nuevo.',
       daemonUnavailableTitle: "Happier no se está ejecutando en esta máquina",
+      sessionStopNotApplied: 'La sesión no se detuvo.',
+      machineStatusUnknown: 'Estado de la máquina desconocido',
       daemonUnavailableBody:
         "Happier no puede comunicarse con el daemon en esta máquina. Puede estar sin conexión, iniciándose o desconectado del Home.",
       agentIsolationMemberSetupAskManager: "Pide a alguien que administre la máquina que configure usuarios separados para ti.",

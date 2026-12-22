@@ -8111,6 +8111,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         failedToForkSession: 'No s’ha pogut bifurcar la sessió',
         connectedAccountsUnavailable: 'Els teus comptes connectats no estan disponibles ara. Comprova la connexió i torna-ho a provar.',
         daemonUnavailableTitle: 'Happier no s’executa en aquesta màquina',
+        sessionStopNotApplied: 'La sessió no s’ha aturat.',
+        machineStatusUnknown: 'Estat de la màquina desconegut',
         daemonUnavailableBody:
             'Happier no pot connectar amb el dimoni en aquesta màquina. Pot estar fora de línia, iniciant-se o desconnectat del Home.',
         agentIsolationMemberSetupAskManager: "Demana a un gestor de la màquina que configuri usuaris separats per a tu.",

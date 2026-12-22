@@ -9170,6 +9170,8 @@ const enErrors = {
   failedToForkSession: 'Failed to fork session',
   connectedAccountsUnavailable: 'Your connected accounts aren’t available right now. Check your connection and try again.',
   daemonUnavailableTitle: 'Happier isn’t running on this Machine',
+  sessionStopNotApplied: 'The Session wasn’t stopped.',
+  machineStatusUnknown: 'Machine status unknown',
   daemonUnavailableBody:
     'Happier can’t reach the daemon on this machine. It may be offline, still starting, or disconnected from the Home.',
   agentIsolationMemberSetupAskManager: "Ask a Machine manager to set up separate users for you.",

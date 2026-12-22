@@ -8379,6 +8379,8 @@ export const ru: TranslationStructure = {
       failedToForkSession: "Не удалось создать ветку сессии",
       connectedAccountsUnavailable: 'Подключённые аккаунты сейчас недоступны. Проверьте подключение и повторите попытку.',
       daemonUnavailableTitle: "Happier не запущен на этой машине",
+      sessionStopNotApplied: 'Сеанс не был остановлен.',
+      machineStatusUnknown: 'Состояние машины неизвестно',
       daemonUnavailableBody:
         "Happier не может подключиться к демону на этой машине. Он может быть офлайн, ещё запускаться или быть отключён от Home.",
       agentIsolationMemberSetupAskManager: "Попросите управляющего машиной настроить для вас отдельных пользователей.",

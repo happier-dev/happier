@@ -39,32 +39,36 @@ function hasActivity(machine: MachineStatusLineInput): machine is NonNullable<Ma
 }
 
 export function buildMachineStatusLine(machine: MachineStatusLineInput): string {
+    const machineName = resolveMachineName(machine);
+    const unknownStatusKey = machineName ? 'status.unknown' : 'errors.machineStatusUnknown';
     const activity = hasActivity(machine) ? readMachineActivity(machine) : machine;
     const machineStatus = (() => {
-        if (!hasActivity(machine)) return t('status.unknown');
+        if (!hasActivity(machine)) return t(unknownStatusKey);
         const online = isMachineOnline(machine);
-        if (online === null) return t('status.unknown');
+        if (online === null) return t(unknownStatusKey);
         if (online) return t('status.online');
         const activeAt = activity?.activeAt;
         return typeof activeAt === 'number' && Number.isFinite(activeAt) && activeAt > 0
             ? t('status.lastSeen', { time: formatLastSeen(activeAt, false) })
-            : t('status.unknown');
+            : t(unknownStatusKey);
     })();
 
-    const machineName = resolveMachineName(machine);
     return machineName ? `${machineName} — ${machineStatus}` : machineStatus;
 }
 
 export function showDaemonUnavailableAlert(params: Readonly<{
     titleKey: TranslationKey;
     bodyKey: TranslationKey;
+    bodyPrefixKey?: TranslationKey;
     machine?: MachineStatusLineInput;
     onRetry?: (() => void) | null;
     shouldContinue?: (() => boolean) | null;
     onShowDetails?: () => void;
 }>): void {
     const statusLine = buildMachineStatusLine(params.machine);
-    const message = `${t(params.bodyKey)}\n\n${statusLine}`;
+    const body = t(params.bodyKey);
+    const summary = params.bodyPrefixKey ? `${t(params.bodyPrefixKey)} ${body}` : body;
+    const message = `${summary}\n\n${statusLine}`;
     const guardedRetry = params.onRetry
         ? () => {
               if (params.shouldContinue && !params.shouldContinue()) {

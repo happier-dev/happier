@@ -8351,6 +8351,8 @@ export const zhHans: TranslationStructure = {
       failedToForkSession: "分叉会话失败",
       connectedAccountsUnavailable: "你的已连接账户暂时不可用。请检查网络连接后重试。",
       daemonUnavailableTitle: "Happier 未在这台机器上运行",
+      sessionStopNotApplied: '会话未停止。',
+      machineStatusUnknown: '机器状态未知',
       daemonUnavailableBody:
         "Happier 无法连接到此机器上的守护进程。它可能离线、仍在启动，或与Home断开连接。",
       agentIsolationMemberSetupAskManager: "请让机器管理员为你设置独立用户。",

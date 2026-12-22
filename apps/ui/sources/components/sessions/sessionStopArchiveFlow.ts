@@ -103,6 +103,7 @@ export function tryShowSessionStopDaemonUnavailable(
         ...presentation,
         titleKey: 'errors.daemonUnavailableTitle',
         bodyKey: 'errors.daemonUnavailableBody',
+        bodyPrefixKey: refusedBeforeEffect ? 'errors.sessionStopNotApplied' : undefined,
         onShowDetails: code ? () => showActionFailureDetails({
             code, failureCause: failure.failureCause,
             context: { ...readSafeFailureDetails(failure.details),
