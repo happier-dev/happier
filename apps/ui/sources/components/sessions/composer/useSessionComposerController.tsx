@@ -9038,7 +9038,9 @@ export function useSessionComposerController({
                             clearSessionGoal: canEditSessionGoals
                                 ? () => clearSessionGoalForView()
                                 : undefined,
-                            modalAlert: (_title, msg) => Modal.alert(t('common.error'), msg),
+                            modalAlert: resolved.kind === 'goal'
+                                ? Modal.alert
+                                : (_title, message) => Modal.alert(t('common.error'), message),
                         });
                         return;
                     }

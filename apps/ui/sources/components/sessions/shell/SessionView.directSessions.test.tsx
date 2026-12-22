@@ -5294,6 +5294,32 @@ describe('SessionView (direct sessions)', () => {
     );
   });
 
+  it('presents the localized Goal Pause refusal and retains the command', async () => {
+    featureEnabledState['agents.goals'] = true;
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      access: createSessionAccessFixture('owner'),
+      accessLevel: 'owner',
+      metadata: { ...metadata, flavor: 'claude' },
+      agentState: { capabilities: { sessionGoalSetSupported: true } },
+    };
+    storageState.machines['machine-1'] = { metadata: { daemonSessionGoalControlsSupported: true } };
+    goalRpcFailure = { ok: false, error: 'Claude could not change the goal', errorCode: 'claude_goal_mutation_unsupported' };
+
+    const screen = await renderSessionViewAndSettle();
+    await act(async () => { findAgentInput(screen).props.onChangeText('/goal pause'); });
+    await act(async () => { await findAgentInput(screen).props.onSend(); });
+
+    expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      targetId: 's1',
+      method: SESSION_RPC_METHODS.SESSION_GOAL_SET,
+      payload: { status: 'paused' },
+    }));
+    expect(readComposerText(findAgentInput(screen))).toBe('/goal pause');
+    expect(modalAlertSpy).toHaveBeenCalledWith('session.workState.notChangedTitle', 'session.workState.notChangedMessage');
+  });
+
   it.each(['panel', 'view'] as const)('finishes confirmed Clear from the mounted Goal chip after %s dismissal', async (dismissal) => {
     featureEnabledState['agents.goals'] = true;
     storageState.sessions.s1 = { ...storageState.sessions.s1,
