@@ -1661,7 +1661,6 @@ export const deploymentEditorsTranslations = {
     certInvalid: 'Zertifikat ungültig',
     domainsCount: ({ count }) => `${count} ${count === 1 ? 'Domain' : 'Domains'}`,
     domainsLede: 'Jede Adresse, der Dienst, den sie erreicht, und der Stand von DNS und Zertifikat.',
-    outsideCheckNeedsController: 'Externe Prüfungen brauchen einen Controller auf einem anderen Rechner als dem Edge-Server.',
     domainColumnDomain: 'Domain',
     domainColumnReaches: 'Erreicht',
     domainColumnEnvironment: 'Umgebung',
