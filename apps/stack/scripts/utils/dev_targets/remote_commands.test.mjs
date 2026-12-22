@@ -126,6 +126,7 @@ test('retained daemon-only connection survives an exited native worker for recov
     await writeFile(join(root, 'controller-env'), `HAPPIER_STACK_REPO_DIR=${repoDir}\n`);
     // Only the launched native processes are substituted: the worker exits
     // without runtime publication, while the real producer and env writer run.
+    await writeFile(join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'), '');
     await writeFile(join(repoDir, 'apps/stack/bin/hstack.mjs'), 'process.exitCode = 0;\n');
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), 'process.exitCode = 0;\n');
     await writeFile(join(repoDir, 'apps/stack/scripts/utils/env/env_file.mjs'),
@@ -3290,11 +3291,13 @@ test('source snapshot launches the canonical Stack entry directly and preserves 
   // is a separate process boundary, covered with a real owner in its suite.
   mkdirSync(join(repoDir, 'apps/stack/scripts/utils/dev_targets'), { recursive: true });
   writeFileSync(join(repoDir, 'apps/stack/scripts/utils/dev_targets/runtime_observer.mjs'), '');
+  mkdirSync(join(repoDir, 'apps/stack/bin'), { recursive: true });
+  writeFileSync(join(repoDir, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'), '');
   // The remote JavaScript executable is an OS/process boundary; Stack argument
   // selection and shell error propagation remain the real command owner.
   // Source builders admit their finite work themselves; startup must not hold
   // an outer payload envelope while those builders acquire their leases.
-  writeFileSync(join(binDir, 'node'), `#!/bin/sh\ncase "$1" in ./apps/stack/bin/hstack.mjs) ;; *) exec '${process.execPath}' "$@" ;; esac\nprintf '%s\\n' "$*" >> '${recorded}'\nif [ "$3" = new ] && [ "\${FAIL_NEW:-0}" = 1 ]; then exit 23; fi\nif [ "$3" = start ]; then [ -z "\${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN:-}" ] || exit 99; fi\n`);
+  writeFileSync(join(binDir, 'node'), `#!/bin/sh\ncase "$3" in ./apps/stack/bin/hstack.mjs) shift 2 ;; *) exec '${process.execPath}' "$@" ;; esac\nprintf '%s\\n' "$*" >> '${recorded}'\nif [ "$3" = new ] && [ "\${FAIL_NEW:-0}" = 1 ]; then exit 23; fi\nif [ "$3" = start ]; then [ -z "\${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN:-}" ] || exit 99; fi\n`);
   chmodSync(join(binDir, 'node'), 0o755);
   chmodSync(launcher, 0o755);
   writeFakeBin({ root, name: 'uname', content: '#!/bin/sh\nprintf "Linux\\n"\n' });
@@ -3432,8 +3435,9 @@ test('source snapshot server placement exports its UI unless borrowed or disable
 const args = process.argv.slice(2);
 if (args[0] === '-e') {
   process.exitCode = require('node:child_process').spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
-} else if (args[2] === 'start') {
-  process.stdout.write(JSON.stringify(args));
+} else {
+  const script = args.indexOf('./apps/stack/bin/hstack.mjs');
+  if (script >= 0 && args[script + 2] === 'start') process.stdout.write(JSON.stringify(args.slice(script)));
 }
 ` });
   const paths = resolveRemoteStackStatePaths(target, options);

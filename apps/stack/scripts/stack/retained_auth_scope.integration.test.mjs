@@ -59,6 +59,7 @@ async function createScopeFixture(t) {
   // must select its retained home; the controller CLI cannot perform this login.
   const targetBin = join(fixture.monoRoot, 'apps/stack/bin/hstack.mjs');
   await mkdir(dirname(targetBin), { recursive: true });
+  await writeFile(join(dirname(targetBin), 'localSourceRuntimeBootstrap.mjs'), '');
   await writeFile(targetBin, `import {mkdirSync,writeFileSync} from 'node:fs'; import {join,dirname} from 'node:path';
     const file=join(process.env.HAPPIER_HOME_DIR,'servers',process.env.HAPPIER_ACTIVE_SERVER_ID,'access.key');
     mkdirSync(dirname(file),{recursive:true}); writeFileSync(file,JSON.stringify({token:process.env.HSTACK_TEST_FRESH_AUTH}));`);

@@ -263,6 +263,9 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
     const database = join(root, 'apps/stack/scripts/stack/stack_database_identity.mjs');
     const dotenv = join(root, 'apps/stack/scripts/utils/env/dotenv.mjs');
     await mkdir(dirname(launcher), { recursive: true });
+    for (const name of ['localSourceRuntimeBootstrap.mjs', 'localToolingPackagePin.mjs']) {
+      await copyFile(new URL(`../../../bin/${name}`, import.meta.url), join(dirname(launcher), name));
+    }
     await mkdir(dirname(observer), { recursive: true });
     await writeFile(launcher, witness === 'moving' ? 'const = malformedStack;\n' : `
       import assert from 'node:assert/strict';
@@ -278,6 +281,11 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
           assert.equal(runner.stdout.trim(), process.cwd(), 'named runner must inherit the worker-selected tooling');
         } });
       }
+      if (process.argv[3] === 'auth') {
+        const { outputSource } = await import('@happier-dev/cli-common/output');
+        assert.equal(globalThis.fixtureControlSourceLoaded, true);
+        console.log(outputSource + ' ' + process.argv.slice(3).join(' '));
+      }
       if (['start','daemon'].includes(process.argv[3])) console.log(${JSON.stringify(witness)} + ' ' + process.argv.slice(3).join(' '));
     `);
     await writeFile(observer, '');
@@ -285,6 +293,13 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
     await mkdir(dirname(database), { recursive: true });
     await mkdir(dirname(dotenv), { recursive: true });
     await writeFile(sourceBootstrap, 'globalThis.fixtureControlSourceLoaded = true;');
+    // Model the worker's workspace link without emitting the default export.
+    const outputPackage = join(root, 'node_modules/@happier-dev/cli-common');
+    await mkdir(join(outputPackage, 'src'), { recursive: true });
+    await writeFile(join(outputPackage, 'package.json'), JSON.stringify({ type: 'module', exports: {
+      './output': { 'happier-source': './src/output.js', import: './dist/output.js' },
+    } }));
+    await writeFile(join(outputPackage, 'src/output.js'), `export const outputSource = ${JSON.stringify(witness)};`);
     await writeFile(dotenv, 'export const parseEnvToObject = () => ({});');
     await writeFile(join(dirname(dotenv), 'env_file.mjs'),
       `export { ensureEnvFileMutated } from ${JSON.stringify(new URL('../env/env_file.mjs', import.meta.url).href)};\n`);
@@ -315,6 +330,8 @@ test('placed activation, rollback and named daemon commands use the runtime’s 
   assert.match((await run(buildRemoteStackCommand(target, options))).stdout, /replacement start disposable/);
   assert.match((await run(buildRemoteStackCommand(target, { ...options, sourceSelectionRollback: true }))).stdout, /incumbent start disposable/);
   await restoreSourceSelectionRollback({ stackBaseDir });
+  assert.match((await run(buildRemoteStackOperationCommand(target, { ...options, operation: 'auth',
+    passthrough: ['login', '--identity=owner'] }))).stdout, /incumbent auth disposable login --identity=owner/);
   assert.match((await run(buildRemoteStackOperationCommand(target, { ...options, operation: 'daemon',
     passthrough: ['start', '--identity=participant'] }))).stdout, /incumbent daemon disposable start --identity=participant/);
   assert.deepEqual(JSON.parse((await run(buildRemoteStackDatabaseIdentityCommand(target, options))).stdout),

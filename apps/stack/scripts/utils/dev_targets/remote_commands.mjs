@@ -3359,13 +3359,13 @@ function buildPosixRemoteStackInitializationCommands(target, invocation, project
   ];
 }
 
-function remoteStackLauncher(invocation, quiet = false) {
-  // Source QA executes the existing repository entry using the target toolchain
-  // PATH selected at provisioning. Runtime children still use the managed JS
-  // launch owner; no package-manager wrapper or publication belongs here.
-  return invocation.runtimeMode === 'source-snapshot'
-    ? 'node ./apps/stack/bin/hstack.mjs'
-    : `pnpm ${quiet ? '--silent ' : ''}--filter @happier-dev/stack run`;
+function remoteStackLauncher(invocation, { quiet = false, scriptPath } = {}) {
+  // The selected tooling root supplies its own bootstrap. Preload it before
+  // Node links the entry so direct scripts and hstack use the same source graph.
+  if (invocation.runtimeMode === 'source-snapshot') {
+    return `node --conditions=happier-source --import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs ${scriptPath ?? './apps/stack/bin/hstack.mjs'}`;
+  }
+  return scriptPath ? `node ${scriptPath}` : `pnpm ${quiet ? '--silent ' : ''}--filter @happier-dev/stack run`;
 }
 
 export function buildRemoteStackStopCommand(target, options) {
@@ -3387,7 +3387,7 @@ export function buildRemoteStackStopCommand(target, options) {
         ...(retainedCuts === null ? [] : [`$env:${RETAINED_QA_CUTS_ENV} = ${powershellQuote(retainedCuts)}`]),
         "$env:HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES = '0'",
         "$env:HAPPIER_STACK_UPDATE_CHECK = '0'",
-        `${remoteStackLauncher(invocation, true)} stack stop ${powershellQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
+        `${remoteStackLauncher(invocation, { quiet: true })} stack stop ${powershellQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
         'exit $LASTEXITCODE',
       ].join('; '),
     );
@@ -3399,7 +3399,7 @@ export function buildRemoteStackStopCommand(target, options) {
       ...(retainedCuts === null ? [] : [`export ${RETAINED_QA_CUTS_ENV}=${posixQuote(retainedCuts)}`]),
       'export HAPPIER_STACK_SYNC_BUNDLED_WORKSPACES=0',
       'export HAPPIER_STACK_UPDATE_CHECK=0',
-      `exec ${remoteStackLauncher(invocation, true)} stack stop ${posixQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
+      `exec ${remoteStackLauncher(invocation, { quiet: true })} stack stop ${posixQuote(invocation.stackName)} --yes --no-docker${preserveDaemonArg} --json`,
     ].join('; '),
   );
 }
@@ -3437,9 +3437,10 @@ export function buildRemoteStackCommand(target, options) {
   return { command, input: encode(projection.payload) };
 }
 
-function remoteStackObserverInvocation(target, paths, observeStdin = false) {
+function remoteStackObserverInvocation(target, invocation, observeStdin = false) {
   const quote = target.platform === 'windows' ? powershellQuote : posixQuote;
-  return `node ./apps/stack/scripts/utils/dev_targets/runtime_observer.mjs ${quote(paths.stackBaseDir + '/stack.runtime.json')}${observeStdin ? ' --stdin-lifetime' : ''}`;
+  const launcher = remoteStackLauncher(invocation, { scriptPath: './apps/stack/scripts/utils/dev_targets/runtime_observer.mjs' });
+  return `${launcher} ${quote(invocation.stackBaseDir + '/stack.runtime.json')}${observeStdin ? ' --stdin-lifetime' : ''}`;
 }
 
 export function buildRemoteStackAttachCommand(target, { stackName, runtimeMode = 'source' }) {
@@ -3459,10 +3460,10 @@ export function buildRemoteStackOperationCommand(target, { stackName, runtimeMod
     controlComponent: ['happier', 'daemon', 'auth'].includes(operation) ? 'daemon' : 'server' };
   const quote = target.platform === 'windows' ? powershellQuote : posixQuote;
   const command = operation === 'server-readiness'
-    ? 'node ./apps/stack/scripts/utils/server/readiness_probe.mjs'
+    ? remoteStackLauncher(invocation, { scriptPath: './apps/stack/scripts/utils/server/readiness_probe.mjs' })
     : operation === 'server-data-check'
-      ? 'node --conditions=happier-source --import ./apps/stack/bin/localSourceRuntimeBootstrap.mjs ./apps/stack/scripts/utils/dev_targets/retained_server_data.mjs'
-      : `${remoteStackLauncher(invocation, quiet)} stack ${operation} ${quote(invocation.stackName)}`;
+      ? remoteStackLauncher(invocation, { scriptPath: './apps/stack/scripts/utils/dev_targets/retained_server_data.mjs' })
+      : `${remoteStackLauncher(invocation, { quiet })} stack ${operation} ${quote(invocation.stackName)}`;
   if (target.platform === 'windows') {
     return wrapRemoteScript(target, [
       ...buildWindowsRemoteStackPrelude(target, invocation),
