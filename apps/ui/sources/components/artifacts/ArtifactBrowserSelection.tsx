@@ -60,7 +60,7 @@ export function ArtifactBrowserSelection(props: Readonly<{
     const operations = useArtifactOperations(null, id => { forget(id); props.onDeleted(id); });
     const folders = useArtifactFolderCommands();
     const remove = async () => {
-        const manageable = selected.filter(artifact => artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact.access).canManage);
+        const manageable = selected.filter(artifact => artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact).canManage);
         if (running || !manageable.length) return;
         setRunning(true);
         try {
@@ -97,7 +97,7 @@ export function ArtifactBrowserSelection(props: Readonly<{
                 onPress: () => fireAndForget(move(), { tag: 'ArtifactBrowserSelection.move' }) },
             { id: 'delete', label: t('artifacts.delete'), testID: 'artifacts:selection:delete', emphasis: 'destructive',
                 renderIcon: (color: string, size: number) => <Icon name="trash" size={size} color={color} />,
-                disabled: running || !selected.some(artifact => readArtifactAccessCapabilities(artifact.access).canManage), busy: running,
+                disabled: running || !selected.some(artifact => readArtifactAccessCapabilities(artifact).canManage), busy: running,
                 onPress: () => fireAndForget(remove(), { tag: 'ArtifactBrowserSelection.delete' }) },
         ]}
         dismiss={{ label: t('common.cancel'), testID: 'artifacts:selection:dismiss', disabled: running, onPress: () => props.store.exit() }} />;

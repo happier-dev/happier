@@ -326,7 +326,7 @@ function usePresentedInstalledAssetRows(enabled: boolean, includePackBodies: boo
 export function useInstalledAssetCopies(presented: boolean): readonly InstalledAssetRow[] {
     const { installed } = usePresentedInstalledAssetRows(presented, false);
     return React.useMemo(() => installed.rows.filter(row => row.publication !== null
-        && readArtifactAccessCapabilities(row.artifact.access).isOwner), [installed.rows]);
+        && readArtifactAccessCapabilities(row.artifact).isOwner), [installed.rows]);
 }
 
 type InstalledAssetCopyMatch = Readonly<{ copy: InstalledAssetRow | null; exact: boolean }>;

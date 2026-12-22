@@ -126,9 +126,15 @@ async function readWriteRefusal(response: Response, fallback: string): Promise<H
 
 const artifactCreationProjectionSchema = pick(ArtifactCreateHttpResponseV1Schema, { created: true });
 
-const artifactAuthorityProjectionSchema = pick(ArtifactAccessRecipientCensusResponseV1Schema, {
-    ownerAccountId: true, access: true, encryptionMode: true,
+const artifactAuthorityProjectionSchema = pick(ArtifactHttpReadV1Schema, {
+    ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true, encryptionMode: true,
 });
+
+/** Released Homes send the owner Account alone. A second owner fact must agree with it, never replace it. */
+function hasOneArtifactOwner({ owner, ownerAccountId }: Pick<Artifact, 'owner' | 'ownerAccountId'>): boolean {
+    if (owner?.kind === 'team') return ownerAccountId === undefined;
+    return ownerAccountId !== undefined && (owner === undefined || owner.accountId === ownerAccountId);
+}
 
 function readArtifactResponse(value: unknown): Artifact {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -136,17 +142,19 @@ function readArtifactResponse(value: unknown): Artifact {
     }
     const projection = artifactAuthorityProjectionSchema.safeParse({
         ownerAccountId: Reflect.get(value, 'ownerAccountId'),
+        owner: Reflect.get(value, 'owner'),
         access: Reflect.get(value, 'access'),
+        canManageGrants: Reflect.get(value, 'canManageGrants'),
+        canDelete: Reflect.get(value, 'canDelete'),
         encryptionMode: Reflect.get(value, 'encryptionMode'),
     });
-    // This reader opens Account-owned rows only; a Team-owned row carries no owner Account.
-    if (!projection.success || projection.data.ownerAccountId === null) {
+    if (!projection.success || !hasOneArtifactOwner(projection.data)) {
         throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
     }
     if ((projection.data.encryptionMode === 'plain') !== isPlainArtifactDataKeyMarker(Reflect.get(value, 'dataEncryptionKey'))) {
         throw new HappyError('Artifact content does not match its owner Account mode', false, { code: 'artifact_account_mode_mismatch' });
     }
-    return { ...value as Artifact, ...projection.data, ownerAccountId: projection.data.ownerAccountId,
+    return { ...value as Artifact, ...projection.data,
         ...(Object.hasOwn(value, 'storedSizeBytes') ? { storedSizeBytes: ArtifactStoredSizeBytesV1Schema.parse(Reflect.get(value, 'storedSizeBytes')) } : {}),
         ...(Object.hasOwn(value, 'hasBinaryBody') ? { hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema.parse(Reflect.get(value, 'hasBinaryBody')) } : {}),
         ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')),
@@ -162,7 +170,7 @@ function reportSkippedArtifactRows(source: 'list' | 'batch', skippedRows: number
 function readArtifactListItem(value: unknown): ArtifactListItem {
     if (value && typeof value === 'object' && Object.hasOwn(value, 'availability')) {
         const locked = ArtifactHttpLockedListItemV1Schema.safeParse(value);
-        if (!locked.success) throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
+        if (!locked.success || !hasOneArtifactOwner(locked.data)) throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
         return locked.data;
     }
     return readArtifactResponse(value);

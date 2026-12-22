@@ -35,13 +35,13 @@ export type ArtifactOperationCapabilities = Readonly<{
 }>;
 
 export function isManageableArtifact(artifact: DecryptedArtifact | null): artifact is DecryptedArtifact {
-    return artifact !== null && artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact.access).canManage;
+    return artifact !== null && artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact).canManage;
 }
 
 /** Pure access & shareability policy shared by row actions, panes, and pages without per-row hooks. */
 export function readArtifactOperationCapabilities(artifact: DecryptedArtifact | null): ArtifactOperationCapabilities {
     const canRead = artifact !== null && artifact.isDecrypted !== false;
-    const access = readArtifactAccessCapabilities(artifact?.access);
+    const access = readArtifactAccessCapabilities(artifact);
     const canEdit = canRead && access.canEdit;
     const canManage = isManageableArtifact(artifact);
     const header = artifact?.rawHeader ?? artifact?.header ?? {};
@@ -88,7 +88,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     };
     const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>) => {
         const targetCanRead = target.isDecrypted !== false;
-        const targetCanEdit = targetCanRead && readArtifactAccessCapabilities(target.access).canEdit;
+        const targetCanEdit = targetCanRead && readArtifactAccessCapabilities(target).canEdit;
         if (targetCanRead && client) showArtifactHistorySheet({
             artifactId: target.id,
             name: target.title || t('artifacts.untitled'),

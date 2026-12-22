@@ -2,6 +2,7 @@ import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, Artif
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactCallerAccessV1, ArtifactHttpLockedListItemV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -23,8 +24,11 @@ export interface Artifact {
     /** Omitted means legacy; explicit null is classified with no exact discriminator. */
     kindHint?: string | null;
     id: string;
-    /** Authenticated sharing and owner Account-mode projection from HTTP. */
-    ownerAccountId: string;
+    /** Authenticated sharing and ownership projection from HTTP. A Team-owned row names its Team in `owner` and has no owner Account. */
+    ownerAccountId?: string;
+    owner?: ArtifactOwnerV1;
+    canManageGrants?: boolean;
+    canDelete?: boolean;
     ownerDisplayName?: string | null;
     access: ArtifactCallerAccessV1;
     encryptionMode: 'plain' | 'e2ee';
@@ -96,6 +100,9 @@ export interface DecryptedArtifactBase {
     /** HTTP grant projection; content-only socket events do not carry authority. */
     access?: ArtifactCallerAccessV1;
     ownerAccountId?: string;
+    owner?: ArtifactOwnerV1;
+    canManageGrants?: boolean;
+    canDelete?: boolean;
     ownerDisplayName?: string | null;
     sharedTeamIds?: readonly string[];
     /** Authenticated exact-read exposure; missing/socket/list facts never establish privacy. */

@@ -18,6 +18,7 @@ import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import type { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions/executor/canvasEditDecision';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, type CanvasEditDecisionInputV1,
   type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { z } from 'zod/mini';
@@ -175,10 +176,16 @@ const retryArtifactRevisionUpdate = createBackoff({
 });
 
 export type ArtifactRequestAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; body?: unknown }>) => Promise<RequesterAccountAuthorizationHeaders>;
-export type AccountArtifact = Readonly<{
-  ownerAccountId: string;
-  ownerDisplayName?: string | null;
+/** A Team-owned Artifact names its Team in `owner` and has no owner Account. Its caller access is never `owner`. */
+type ArtifactOwnerAccess = Readonly<{
+  ownerAccountId?: string;
+  owner?: ArtifactOwnerV1;
   access: ArtifactCallerAccessV1;
+  canManageGrants?: boolean;
+  canDelete?: boolean;
+}>;
+export type AccountArtifact = ArtifactOwnerAccess & Readonly<{
+  ownerDisplayName?: string | null;
   sharedTeamIds?: readonly string[];
   shared?: boolean;
   publicAudience?: ArtifactPublicAudienceV1;
@@ -191,10 +198,8 @@ export type AccountArtifact = Readonly<{
   createdAt: number;
   updatedAt: number;
 }>;
-export type AccountArtifactHeader = Readonly<{
-  ownerAccountId: string;
+export type AccountArtifactHeader = ArtifactOwnerAccess & Readonly<{
   ownerDisplayName?: string | null;
-  access: ArtifactCallerAccessV1;
   sharedTeamIds?: readonly string[];
   publicAudience?: ArtifactPublicAudienceV1;
   availability?: ArtifactLockedAvailabilityV1;
@@ -210,10 +215,8 @@ export function encodeAccountArtifactListCursor(item: Pick<AccountArtifactHeader
   return Buffer.from(JSON.stringify({ updatedAt: item.updatedAt, id: item.artifactId }), 'utf8').toString('base64url');
 }
 
-type StoredArtifactHeader = Readonly<{
-  ownerAccountId: string;
+type StoredArtifactHeader = ArtifactOwnerAccess & Readonly<{
   ownerDisplayName?: string | null;
-  access: ArtifactCallerAccessV1;
   sharedTeamIds?: readonly string[];
   publicAudience: ArtifactPublicAudienceV1;
   encryptionMode: 'plain' | 'e2ee';
@@ -515,22 +518,36 @@ function parseStoredArtifact(raw: unknown): StoredArtifact | null {
     ? { ...header, body, bodyVersion: header.bodyVersion } : null;
 }
 
-const artifactAuthorityProjectionSchema = z.pick(ArtifactAccessRecipientCensusResponseV1Schema, { ownerAccountId: true, access: true, encryptionMode: true });
+const artifactOwnerAccessSchema = z.pick(ArtifactHttpReadV1Schema, { ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true });
 
-function readStoredAccess(value: Record<string, unknown>): Pick<StoredArtifact, 'ownerAccountId' | 'access' | 'encryptionMode'> {
-  const projection = artifactAuthorityProjectionSchema
-    .safeParse({ ownerAccountId: value.ownerAccountId, access: value.access, encryptionMode: value.encryptionMode });
-  // This reader opens Account-owned rows only; a Team-owned row carries no owner Account.
-  if (!projection.success || projection.data.ownerAccountId === null) throw new ArtifactEncryptionMaterialUnavailableError();
-  return { ...projection.data, ownerAccountId: projection.data.ownerAccountId };
+function readOwnerAccess(value: Readonly<Record<string, unknown>>): ArtifactOwnerAccess {
+  const parsed = artifactOwnerAccessSchema.safeParse({ ownerAccountId: value.ownerAccountId, owner: value.owner, access: value.access,
+    canManageGrants: value.canManageGrants, canDelete: value.canDelete });
+  if (!parsed.success) throw new ArtifactEncryptionMaterialUnavailableError();
+  const { owner, ownerAccountId } = parsed.data;
+  // Released Homes send the owner Account alone. A second owner fact must agree with it, never replace it.
+  if (owner?.kind === 'team' ? ownerAccountId !== undefined
+    : ownerAccountId === undefined || owner !== undefined && owner.accountId !== ownerAccountId) throw new ArtifactEncryptionMaterialUnavailableError();
+  return projectOwnerAccess(parsed.data);
+}
+
+function projectOwnerAccess(row: ArtifactOwnerAccess): ArtifactOwnerAccess {
+  return { ...(row.ownerAccountId === undefined ? {} : { ownerAccountId: row.ownerAccountId }), ...(row.owner === undefined ? {} : { owner: row.owner }),
+    access: row.access, ...(row.canManageGrants === undefined ? {} : { canManageGrants: row.canManageGrants }),
+    ...(row.canDelete === undefined ? {} : { canDelete: row.canDelete }) };
+}
+
+function readStoredAccess(value: Record<string, unknown>): ArtifactOwnerAccess & Pick<StoredArtifact, 'encryptionMode'> {
+  const encryptionMode = ArtifactHttpReadV1Schema.shape.encryptionMode.safeParse(value.encryptionMode);
+  if (!encryptionMode.success) throw new ArtifactEncryptionMaterialUnavailableError();
+  return { ...readOwnerAccess(value), encryptionMode: encryptionMode.data };
 }
 
 /** Every wire fact one list row needs, checked together before any of its content opens. */
 function admitListRow(value: Record<string, unknown>) {
   if ('availability' in value) {
     const row = ArtifactHttpLockedListItemV1Schema.parse(value);
-    if (row.ownerAccountId === undefined) throw new ArtifactEncryptionMaterialUnavailableError();
-    return { locked: true, row: { ...row, ownerAccountId: row.ownerAccountId } } as const;
+    return { locked: true, row, ownerAccess: readOwnerAccess(row) } as const;
   }
   if ((value.provenance != null && typeof value.provenance !== 'string')
     || (value.provenanceDataEncryptionKey != null && typeof value.provenanceDataEncryptionKey !== 'string')) {
@@ -1055,7 +1072,7 @@ export function createAccountArtifactStore(params: Readonly<{
     candidateHeader: Readonly<Record<string, unknown>>, signal?: AbortSignal, candidateBody?: ArtifactBodyV1 | null,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
     if (!artifactKindRequiresSharedAudienceV1(currentHeader.kind) && !artifactKindRequiresSharedAudienceV1(candidateHeader.kind)) return undefined;
-    const current = { artifactId: stored.id, header: currentHeader, ownerAccountId: stored.ownerAccountId, access: stored.access,
+    const current = { artifactId: stored.id, header: currentHeader, ...projectOwnerAccess(stored),
       publicAudience: stored.publicAudience };
     if (candidateBody !== undefined && canShareArtifactWriteContentV1(current, candidateHeader, candidateBody)) return undefined;
     const shared = await readArtifactSharedAudienceV1({ current, signal,
@@ -1092,7 +1109,7 @@ export function createAccountArtifactStore(params: Readonly<{
     ]);
     options?.signal?.throwIfAborted();
     return { artifactId: stored.id, header: header as Readonly<Record<string, unknown>>,
-      ownerAccountId: stored.ownerAccountId, access: stored.access,
+      ...projectOwnerAccess(stored),
       ...(stored.ownerDisplayName === undefined ? {} : { ownerDisplayName: stored.ownerDisplayName }),
       ...(stored.sharedTeamIds === undefined ? {} : { sharedTeamIds: stored.sharedTeamIds }),
       publicAudience: stored.publicAudience,
@@ -1153,7 +1170,7 @@ export function createAccountArtifactStore(params: Readonly<{
       : await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint));
     const header = decode(codec, stored.header);
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
-    return { codec, resource: { artifactId: stored.id, ownerAccountId: stored.ownerAccountId, access: stored.access,
+    return { codec, resource: { artifactId: stored.id, ...projectOwnerAccess(stored),
       header: header as Readonly<Record<string, unknown>>, encryptionMode: codec.mode, dataKey: codec.dataKey } };
   };
   const readKeyholdingContent = async (artifactId: string, options?: KeyholdingReadOptions) => {
@@ -1337,7 +1354,7 @@ export function createAccountArtifactStore(params: Readonly<{
         return { artifactId: stored.id, header: header as Readonly<Record<string, unknown>>,
           ...(provenance ? { provenance } : {}),
           ...(stored.ownerDisplayName === undefined ? {} : { ownerDisplayName: stored.ownerDisplayName }),
-          ownerAccountId: stored.ownerAccountId, access: stored.access, publicAudience: stored.publicAudience,
+          ...projectOwnerAccess(stored), publicAudience: stored.publicAudience,
           ...(stored.sharedTeamIds === undefined ? {} : { sharedTeamIds: stored.sharedTeamIds }),
           headerVersion: stored.headerVersion, ...(stored.bodyVersion === undefined ? {} : { bodyVersion: stored.bodyVersion }),
           seq: stored.seq, createdAt: stored.createdAt, updatedAt: stored.updatedAt };
@@ -1372,8 +1389,8 @@ export function createAccountArtifactStore(params: Readonly<{
       try { admitted = admitListRow(value); } catch { continue; }
       if (admitted.locked) {
         const row = admitted.row;
-        items.push({ artifactId: row.id, ownerAccountId: row.ownerAccountId,
-          ownerDisplayName: row.ownerDisplayName, access: row.access, sharedTeamIds: row.sharedTeamIds,
+        items.push({ artifactId: row.id, ...admitted.ownerAccess,
+          ownerDisplayName: row.ownerDisplayName, sharedTeamIds: row.sharedTeamIds,
           publicAudience: row.publicAudience, availability: row.availability, sharedWithTeamScope: row.sharedWithTeamScope, header: {},
           headerVersion: row.headerVersion, bodyVersion: row.bodyVersion,
           ...(row.storedSizeBytes === undefined ? {} : { storedSizeBytes: row.storedSizeBytes }),
@@ -1430,7 +1447,7 @@ export function createAccountArtifactStore(params: Readonly<{
         }
       }
       items.push({ artifactId: value.id, header: header as Readonly<Record<string, unknown>>,
-        ...content, ...admitted.facts, ownerAccountId: access.ownerAccountId, access: access.access,
+        ...content, ...admitted.facts, ...projectOwnerAccess(access),
         headerVersion, seq, createdAt, updatedAt });
     }
     return items;

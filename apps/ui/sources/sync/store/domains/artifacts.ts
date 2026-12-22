@@ -1,6 +1,7 @@
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { settleMountedWidgetAreaLayoutDeletion } from '../../domains/widgets/widgetAreaLayoutSelection';
+import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '../../domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '../../domains/artifacts/artifactTypes';
 import type { ArtifactInventoryPublication, ArtifactInventorySelection } from '../../domains/artifacts/artifactInventory';
 import { doesArtifactInventoryViewMatchRow, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection } from '../../domains/artifacts/artifactInventory';
@@ -87,11 +88,12 @@ function retainOpenedContent(
   previous: DecryptedArtifact | undefined,
   incoming: DecryptedArtifact,
 ): Readonly<{ artifact: DecryptedArtifact; sameRawHeader: boolean }> {
+  const incomingOwner = readArtifactOwnerKey(incoming), previousOwner = previous && readArtifactOwnerKey(previous);
   if (!previous?.isDecrypted || !incoming.isDecrypted
     || incoming.bodyVersion === undefined || incoming.bodyVersion !== previous.bodyVersion
     || incoming.headerVersion !== previous.headerVersion || incoming.storageMode !== previous.storageMode
     || incoming.access === undefined || (previous.access !== undefined && incoming.access !== previous.access)
-    || !incoming.ownerAccountId || (previous.ownerAccountId !== undefined && incoming.ownerAccountId !== previous.ownerAccountId)) {
+    || incomingOwner === undefined || (previousOwner !== undefined && incomingOwner !== previousOwner)) {
     return { artifact: incoming, sameRawHeader: false };
   }
   const sameRawHeader = sameStrictJsonValue(incoming.rawHeader, previous.rawHeader);
@@ -107,7 +109,7 @@ function retainOpenedContent(
   const retainBody = incoming.body === undefined && previous.body !== undefined;
   // First HTTP grant enrichment confirms body access, not omitted private attribution.
   // Known grant changes still invalidate all retained content above.
-  const retainProvenance = incoming.access === previous.access && incoming.ownerAccountId === previous.ownerAccountId
+  const retainProvenance = incoming.access === previous.access && incomingOwner === previousOwner
     && !Object.hasOwn(incoming, 'provenance') && Object.hasOwn(previous, 'provenance');
   const retainAdmission = incoming.body === undefined && previous.evictedOpenApprovalAdmission !== undefined;
   if (!retainBody && !retainProvenance && !retainAdmission) return { artifact: incoming, sameRawHeader: true };
@@ -135,20 +137,21 @@ function reconcileArtifacts(
         && incomingArtifact.bodyVersion < before.bodyVersion))) continue;
     // Content-only socket events have no grant projection. Only HTTP/grant
     // producers can replace known access; content must neither erase nor grant it.
+    const missingKnownOwner = before && readArtifactOwnerKey(incomingArtifact) === undefined && readArtifactOwnerKey(before) !== undefined;
     const missingKnownAccess = before && (
       (incomingArtifact.access === undefined && before.access !== undefined)
-      || (incomingArtifact.ownerAccountId === undefined && before.ownerAccountId !== undefined)
+      || missingKnownOwner
       || (incomingArtifact.sourceServerId === undefined && before.sourceServerId !== undefined)
     );
     const withKnownAccess = missingKnownAccess ? {
       ...incomingArtifact,
       ...(before.access !== undefined ? { access: incomingArtifact.access ?? before.access } : {}),
-      ...(before.ownerAccountId !== undefined ? { ownerAccountId: incomingArtifact.ownerAccountId ?? before.ownerAccountId } : {}),
+      ...(missingKnownOwner ? projectArtifactOwnerFacts(before) : {}),
       ...(before.sourceServerId !== undefined ? { sourceServerId: incomingArtifact.sourceServerId ?? before.sourceServerId } : {}),
     } : incomingArtifact;
     const retainSize = before?.storedSizeBytes !== undefined && withKnownAccess.storedSizeBytes === undefined
       && withKnownAccess.headerVersion === before.headerVersion && withKnownAccess.bodyVersion === before.bodyVersion
-      && withKnownAccess.ownerAccountId === before.ownerAccountId && withKnownAccess.storageMode === before.storageMode;
+      && readArtifactOwnerKey(withKnownAccess) === readArtifactOwnerKey(before) && withKnownAccess.storageMode === before.storageMode;
     const opened = retainOpenedContent(before, retainSize
       ? { ...withKnownAccess, storedSizeBytes: before.storedSizeBytes } : withKnownAccess);
     const artifact = retainArtifactSlices(before, opened.artifact, opened.sameRawHeader);

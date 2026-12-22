@@ -174,7 +174,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         for (const row of linkedRead.attachedPage?.attached ?? []) {
             if (row.relation === 'direct' && row.setUpBy.accountId === scope?.accountId
                 && parseWorkflowDefinitionRefV1(row.workflowDefinitionId)?.kind === 'artifact'
-                && readArtifactAccessCapabilities(row.workflowAccess?.access).canShare) refs.add(row.workflowDefinitionId);
+                && readArtifactAccessCapabilities({ access: row.workflowAccess?.access }).canShare) refs.add(row.workflowDefinitionId);
         }
         return [...refs].map(ref => ({ ref }));
     }, [linkedRead.attachedPage, scope?.accountId]);

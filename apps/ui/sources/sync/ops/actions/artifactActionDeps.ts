@@ -18,6 +18,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { ArtifactQuotaExceededError } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
 import type { LazyActionAccountContext } from './actionAccountContext';
+import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -509,7 +510,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     if (!artifact.isDecrypted || !artifact.rawHeader || artifact.bodyVersion === undefined) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
                     const document = ArtifactDocumentV1Schema.parse({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
                         provenance: artifact.provenance,
-                        ownerAccountId: artifact.ownerAccountId, access: artifact.access, seq: artifact.seq,
+                        ...projectArtifactOwnerFacts(artifact), access: artifact.access, seq: artifact.seq,
                         publicAudience: artifact.publicAudience,
                         createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
                         revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } });

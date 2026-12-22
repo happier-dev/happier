@@ -526,7 +526,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const [submitOpen, setSubmitOpen] = React.useState(false);
   const [peopleOpen, setPeopleOpen] = React.useState(false);
   const selectionKey = JSON.stringify([scope?.serverId, scope?.accountId, artifact.id, selectedRound]);
-  const canEdit = readArtifactAccessCapabilities(artifact.access).canEdit;
+  const canEdit = readArtifactAccessCapabilities(artifact).canEdit;
   const [changesReviewer, setChangesReviewer] = React.useState<Readonly<{ key: string; engineId: string | null }>>({ key: selectionKey, engineId: null });
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
   const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit && !embedded });

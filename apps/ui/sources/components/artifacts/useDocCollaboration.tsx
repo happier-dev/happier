@@ -8,6 +8,7 @@ import {
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
 import type { ArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
+import { projectArtifactOwnerFacts } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
@@ -116,7 +117,7 @@ export function useDocCollaboration(
   const audience = useArtifactAudience(prose ? {
     artifactId: prose.id,
     header: prose.rawHeader ?? {},
-    ownerAccountId: prose.ownerAccountId,
+    ...projectArtifactOwnerFacts(prose),
     access: prose.access,
     publicAudience: prose.publicAudience,
   } : null, scope?.serverId);
@@ -160,7 +161,7 @@ export function useDocCollaboration(
     // The list can establish membership while the parallel body read is still pending.
     if (!prose || !scope || prose.bodyVersion === undefined) return { status: 'loading' };
     return { status: 'ready', value: { ref: { kind: 'doc', serverId: scope.serverId, artifactId: prose.id },
-      artifact: ArtifactDocumentV1Schema.parse({ artifactId: prose.id, ownerAccountId: prose.ownerAccountId, access: prose.access,
+      artifact: ArtifactDocumentV1Schema.parse({ artifactId: prose.id, ...projectArtifactOwnerFacts(prose), access: prose.access,
         publicAudience: prose.publicAudience, header: prose.rawHeader ?? {}, body: prose.body, provenance: prose.provenance,
         seq: prose.seq, createdAt: prose.createdAt, updatedAt: prose.updatedAt,
         revision: { headerVersion: prose.headerVersion, bodyVersion: prose.bodyVersion } }), openCommentCount: membership.count } };

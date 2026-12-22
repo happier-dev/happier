@@ -350,7 +350,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
   }, [artifactId, base.bodyVersion, busy, client, disposition, operationKey, settleUndo]);
 
   const docTitle = typeof admitted?.header.title === 'string' ? admitted.header.title : null;
-  const admittedAccess = admitted ? readArtifactAccessCapabilities(admitted.access) : null;
+  const admittedAccess = admitted ? readArtifactAccessCapabilities(admitted) : null;
   const readOnly = refusal === 'cantEdit' || admittedAccess?.canEdit === false;
   const canRestore = refusal === 'cantEdit' ? false : admittedAccess?.canEdit;
   const refusalMessage = refusal && typeof refusal === 'object'

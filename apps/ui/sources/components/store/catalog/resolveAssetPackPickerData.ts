@@ -54,7 +54,7 @@ export function projectInstalledAssetPackHeader(artifact: Omit<InstalledAssetPac
     itemType: listing.success ? listing.data.itemType : null,
     publication: publishedPackId && lineage.success ? { packId: publishedPackId, version: lineage.data.source.version } : null,
     // A pack the Account made itself (Design's Save as pack) carries no Store copy header; a shared one is not ours.
-    madeHere: storeCopy === undefined && readArtifactAccessCapabilities(artifact.access).isOwner,
+    madeHere: storeCopy === undefined && readArtifactAccessCapabilities(artifact).isOwner,
   };
 }
 

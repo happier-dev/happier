@@ -4,6 +4,7 @@ import { artifactKindRequiresTextBodyV1 } from '@happier-dev/protocol/artifacts/
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { HappyError } from '@/utils/errors/errors';
+import { projectArtifactOwnerFacts, readArtifactOwnerKey } from './artifactOwnerAccess';
 import type { Artifact, ArtifactHeader, DecryptedArtifact } from './artifactTypes';
 import { projectArtifactHeaderForDisplay } from './projectArtifactHeaderForDisplay';
 
@@ -39,10 +40,10 @@ export function artifactStorageIdentity(artifact: Pick<Artifact, 'dataEncryption
 }
 
 export function artifactAccessProjection(artifact: Pick<Artifact, 'dataEncryptionKey' | 'provenanceDataEncryptionKey' | 'header'>
-    & Partial<Pick<Artifact, 'kind' | 'kindHint' | 'access' | 'ownerAccountId' | 'storedSizeBytes' | 'ownerDisplayName' | 'sharedTeamIds' | 'publicAudience'>>, previous?: DecryptedArtifact) {
+    & Partial<Pick<Artifact, 'kind' | 'kindHint' | 'access' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'storedSizeBytes' | 'ownerDisplayName' | 'sharedTeamIds' | 'publicAudience'>>, previous?: DecryptedArtifact) {
     const identity = previous?.storageIdentity;
     return { kind: artifact.kind, ...(Object.hasOwn(artifact, 'kindHint') ? { kindHint: artifact.kindHint } : {}),
-        access: artifact.access, ownerAccountId: artifact.ownerAccountId,
+        access: artifact.access, ...projectArtifactOwnerFacts(artifact),
         ...(artifact.storedSizeBytes === undefined ? {} : { storedSizeBytes: artifact.storedSizeBytes }),
         ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
@@ -115,7 +116,7 @@ export function normalizePlainArtifactRow(artifact: ArtifactRow & Partial<Artifa
         updatedAt: artifact.updatedAt,
         isDecrypted: true,
         storageMode: 'plain',
-        ...(artifact.ownerAccountId !== undefined && artifact.access !== undefined
+        ...(readArtifactOwnerKey(artifact) !== undefined && artifact.access !== undefined
             ? artifactAccessProjection(artifact, options.previous)
             : { storageIdentity: artifactStorageIdentity(artifact) }),
     };

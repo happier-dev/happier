@@ -476,7 +476,7 @@ export function showArtifactHistorySheet(params: Readonly<{
         commandBridge: params.commandBridge,
         component: ArtifactHistoryModal,
         props: { artifactId: params.artifactId, client, currentArtifact,
-            canRestore: params.canRestore ?? readArtifactAccessCapabilities(currentArtifact?.access).canEdit,
+            canRestore: params.canRestore ?? readArtifactAccessCapabilities(currentArtifact).canEdit,
             ...(params.compareFromBodyVersion === undefined ? {} : { compareFromBodyVersion: params.compareFromBodyVersion }),
             ...(params.memoryReceipt === undefined ? {} : { memoryReceipt: params.memoryReceipt }),
             ...(params.acceptedVersions ? { acceptedVersions: params.acceptedVersions } : {}) },

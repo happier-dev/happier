@@ -66,6 +66,7 @@ import type {
     ArtifactUpdateResponse,
     DecryptedArtifact,
 } from '@/sync/domains/artifacts/artifactTypes';
+import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
 import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactSavedByV1Schema, type ArtifactBodyEnvelopeV1, type ArtifactSavedByV1, type ArtifactWorkspaceSourceV1, ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -122,12 +123,12 @@ async function sharedArtifactWriteContext(params: Readonly<{
     if (!artifactKindRequiresSharedAudienceV1(currentHeader?.kind) && !artifactKindRequiresSharedAudienceV1(params.header.kind)) return undefined;
     if (!currentHeader) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'content_unavailable' });
     const candidate = { artifactId: params.artifactId, header: currentHeader,
-        ownerAccountId: params.current.ownerAccountId, access: params.current.access };
+        ...projectArtifactOwnerFacts(params.current), access: params.current.access };
     if (params.candidateBody !== undefined && canShareArtifactWriteContentV1(candidate, params.header, params.candidateBody)) return undefined;
     // A cached private row can precede publication. Re-read exposure at the same
     // authenticated boundary as CLI writes instead of trusting cached none.
     const artifact = await fetchArtifactApi(params.credentials, params.artifactId, { ...params, fresh: true });
-    const current = { ...candidate, ownerAccountId: artifact.ownerAccountId, access: artifact.access,
+    const current = { artifactId: params.artifactId, header: currentHeader, ...projectArtifactOwnerFacts(artifact), access: artifact.access,
         publicAudience: artifact.publicAudience };
     const shared = await readArtifactSharedAudienceV1({ current, signal: params.signal,
         readGrants: () => createArtifactAccessApi(params.credentials, params).list({ artifactId: params.artifactId }, params.signal) });
@@ -411,7 +412,7 @@ function createLockedArtifactView(params: Readonly<{
         ...(!('sourceServerId' in artifact) || artifact.sourceServerId === undefined ? {} : { sourceServerId: artifact.sourceServerId }),
         kind: artifact.kind,
         ...(Object.hasOwn(artifact, 'kindHint') ? { kindHint: artifact.kindHint } : {}),
-        ...(artifact.ownerAccountId === undefined ? {} : { ownerAccountId: artifact.ownerAccountId }),
+        ...projectArtifactOwnerFacts(artifact),
         ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
         ...(artifact.access === undefined ? {} : { access: artifact.access }),
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
@@ -504,7 +505,7 @@ function readReusableArtifactHeader(params: Readonly<{
     const { artifact, previous, storageMode } = params;
     if (!previous?.isDecrypted || !previous.rawHeader || !previous.header
         || previous.storageMode !== storageMode || previous.access !== artifact.access
-        || previous.ownerAccountId !== artifact.ownerAccountId
+        || readArtifactOwnerKey(previous) !== readArtifactOwnerKey(artifact)
         || previous.storageIdentity?.contentKeyEnvelope !== artifact.dataEncryptionKey
         || previous.storageIdentity.header !== artifact.header) return null;
     if (storageMode === 'e2ee') {
@@ -1089,14 +1090,15 @@ function projectInventoryHeader(row: DecryptedArtifact,
         && Object.hasOwn(previous, 'kindHint') === Object.hasOwn(row, 'kindHint') && previous.kindHint === row.kindHint
         && previous.isDecrypted === row.isDecrypted && previous.lockedReason === lockedReason
         && previous.storageMode === storageMode && previous.access === row.access
-        && previous.ownerAccountId === row.ownerAccountId && previous.headerVersion === row.headerVersion
+        && readArtifactOwnerKey(previous) === readArtifactOwnerKey(row)
+        && previous.canManageGrants === row.canManageGrants && previous.canDelete === row.canDelete && previous.headerVersion === row.headerVersion
         && previous.bodyVersion === row.bodyVersion && previous.seq === row.seq
         && previous.createdAt === row.createdAt && previous.updatedAt === row.updatedAt
         && sameStrictJsonValue(previous.rawHeader, rawHeader)) return previous;
     return { id: row.id, kind: row.kind, ...(Object.hasOwn(row, 'kindHint') ? { kindHint: row.kindHint } : {}),
         rawHeader, isDecrypted: row.isDecrypted,
         ...(row.isDecrypted ? {} : { lockedReason }),
-        storageMode, access: row.access, ownerAccountId: row.ownerAccountId,
+        storageMode, access: row.access, ...projectArtifactOwnerFacts(row),
         headerVersion: row.headerVersion, bodyVersion: row.bodyVersion, seq: row.seq,
         createdAt: row.createdAt, updatedAt: row.updatedAt };
 }

@@ -59,7 +59,7 @@ const FORBIDDEN_PROFILE_WRITE: ActionExecuteFailure = { ok: false, errorCode: 'f
 function readApprovalProfileCapabilities(access: ReadableApprovalProfileV1['access'] | null): ApprovalProfileCapabilities | null {
   if (access === null) return null;
   const isOwner = access === 'owner';
-  return { ...readArtifactAccessCapabilities(access), isOwner, canDelete: isOwner, canCopy: true };
+  return { ...readArtifactAccessCapabilities({ access }), isOwner, canDelete: isOwner, canCopy: true };
 }
 
 /**
