@@ -537,7 +537,7 @@ export async function scanGithubTriageSource(
     }, { client: opened.client, now, signal: context.signal });
     if (result.kind === 'failed') return { kind: 'failed', failure: toTriageFailure(result.failure) };
     const observations = result.observations.map(toTriageScanObservation);
-    const evidence = toTriageScanEvidence(result.evidence);
+    const evidence = toTriageScanEvidence(result.evidence, result.laneFailures[0]);
     return result.kind === 'complete' ? { kind: 'complete', observations, evidence }
       : settleGithubTriageScanPage(observations, evidence, result.continuation);
   };

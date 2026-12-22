@@ -59,6 +59,40 @@ import {
 const REPOSITORY_KEY = `${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`.toLowerCase();
 
 describe('registered GitHub REST → Triage source contract', () => {
+  it.each(['all lanes', 'one lane'])('reports a GitHub outage in %s without dropping successful observations', async (outage) => {
+    const transport = createStubGithubTransport({ respond: request => {
+      const url = new URL(request.url);
+      const query = url.searchParams.get('q') ?? '';
+      if (url.pathname !== '/search/issues') return undefined;
+      if (outage === 'all lanes' || query.includes('review-requested:@me')) {
+        return { status: 503, body: { message: 'Service Unavailable' } };
+      }
+      return { status: 200, body: githubSearchResponse({
+        items: query.includes('author:@me') ? [GITHUB_SEARCH_ISSUE_ITEM] : [],
+      }) };
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: await import('../activate.js'), services: {
+      http: transport.context.services.http,
+      connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    try {
+      const result = TriageScanResultV1Schema.parse(await plugin.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.scan,
+        { v: 1, instance: configuredInstance({ scope: 'repository' }), page: { kind: 'initial', limit: 64 } },
+        { surface: 'plugin' }));
+      expect(result.kind).toBe('complete');
+      if (result.kind !== 'complete') throw new Error('Expected settled scan');
+      if (outage === 'all lanes') {
+        expect(result.observations).toEqual([]);
+      } else {
+        expect(result.observations).toMatchObject([{ kind: 'present', localRef: { kindId: 'issue' },
+          snapshot: { title: GITHUB_SEARCH_ISSUE_ITEM.title } }]);
+      }
+      expect(result.evidence).toMatchObject({ kind: 'partial', reason: 'lane-unresolved', failure: {
+        class: 'transient', code: 'github_server_error',
+      } });
+    } finally { await plugin.dispose(); }
+  });
+
   it('returns the preserved host refusal from the registered public scan Action', async () => {
     const stub = createStubGithubTransport({ respond: () => undefined });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: await import('../activate.js'), services: {

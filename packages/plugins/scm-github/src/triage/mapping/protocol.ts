@@ -379,11 +379,13 @@ export function toTriageScanObservation(
 
 export function toTriageScanEvidence(
   evidence: GithubTriageScanEvidenceV1,
+  laneFailure: GithubTriageFailureV1 | undefined,
 ): TriageSourceScanEvidenceV1 {
   if (evidence.kind === 'walkFinished') return Object.freeze({ kind: 'walkFinished' as const });
   return Object.freeze({
     kind: 'partial' as const,
     reason: evidence.reason,
+    ...(laneFailure === undefined ? {} : { failure: toTriageFailure(laneFailure) }),
     ...(evidence.omittedItemCount === undefined
       ? {}
       : { omittedItemCount: evidence.omittedItemCount }),
