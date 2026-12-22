@@ -489,7 +489,7 @@ import { SearchConversationsInputV1Schema } from './actionSpecs.js';
 import { resolveSubagentLaunchStructuredSend } from '../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
-import { ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
@@ -868,6 +868,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   prepare: (actionId: ActionId, input: unknown, context?: ActionExecutorContext,
     options?: import('./executor/types.js').ActionPrepareOptions) => Promise<ActionPrepareResult>;
   execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
+  /** Host-only consent for an effect already admitted by its owning boundary. Never transported. */
+  requestApprovalForAdmittedInvocation: (args: Readonly<{
+    actionId: ActionId; input: unknown; context: ActionExecutorContext;
+    execute: () => Promise<ActionExecuteResult>;
+  }>) => Promise<ActionExecuteResult>;
   /** Trusted client transport continuation only: its ingress already admitted this exact request. */
   executeAdmittedClientAction: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   /** Receiving plugin host admission for an explicitly read-only Session set. */
@@ -1089,6 +1094,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     actionId: ActionId; input: unknown; actionArgs: unknown; preview: unknown; context: ActionExecutorContext;
     approval: NonNullable<ApprovalRequestV2['approval']>; sharedRequesterRequest: boolean;
     approvalProfileSource?: NonNullable<ApprovalRequestV2['executionOriginV1']>['approvalProfileSource'];
+    retainedInvocation?: boolean;
     discussionDraftReview?: true;
     humanApprovalRequired?: boolean;
     deciderRequirement?: ApprovalRequestV2['deciderRequirement'];
@@ -1127,6 +1133,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       input: args.actionArgs, required: args.sharedRequesterRequest });
     if (!requesterAdmission.ok) return requesterAdmission;
     const { requesterConfirmation } = requesterAdmission;
+    // Requester confirmation resumes at its persona Session; a daemon-local
+    // retained invocation has no recipient on that routed decision path.
+    if (args.retainedInvocation && requesterConfirmation) {
+      return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
+    }
     const originAdmission = await prepareApprovalExecutionOrigin({ actionId, input: args.actionArgs,
       admittedInput: input, preview: args.preview, context: ctx, targetSessionId, hostChild: args.hostChild === true,
       ...(args.approvalProfileSource ? { approvalProfileSource: args.approvalProfileSource } : {}),
@@ -2029,6 +2040,111 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return null;
   }
 
+  async function awaitBlockingApproval(args: Readonly<{
+    artifactId: string; request: ApprovalRequest; actionId: ActionId; ctx: ActionExecutorContext;
+    retainHostOperationApproval?: boolean;
+    retainedInvocation?: boolean;
+    hostApprovalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime'];
+    retainedPluginPublication?: boolean;
+  }>): Promise<ActionExecuteResult | Readonly<{ kind: 'approved'; request: ApprovalRequest;
+    context: ActionExecutorContext; tokenExecution?: import('./blockingApprovalCoordinator.js').BlockingApprovalTokenExecution }>> {
+    const { artifactId, request, actionId, ctx, retainHostOperationApproval, hostApprovalLifetime, retainedPluginPublication, retainedInvocation } = args;
+    if (!deps.approvalsWaitForDecision || !deps.approvalsUpdate) {
+      return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
+    }
+
+    const effectiveServerId = normalizeId(ctx.serverId) || null;
+    ctx.operationOwnerUpdate?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
+      approval: { kind: 'approval_request_created', artifactId, actionId } } });
+    let decision: Awaited<ReturnType<NonNullable<ActionExecutorDeps['approvalsWaitForDecision']>>>;
+    try {
+      decision = await deps.approvalsWaitForDecision({
+        artifactId,
+        request,
+        serverId: effectiveServerId,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      });
+    } catch (error) {
+      // An ordinary transport observer may leave the durable request for
+      // another authenticated surface. A Session-turn Action cannot: once
+      // its admitted source lifetime ends, no originating tool invocation
+      // remains to receive or execute the decision, so settle that request.
+      if (ctx.signal?.aborted && !retainHostOperationApproval) {
+        if (ctx.sessionInputSource === undefined && !retainedInvocation) {
+          return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        }
+        decision = { decision: 'canceled', request };
+      } else {
+        // Only an explicitly retained host intent owns withdrawal when it
+        // ends. The incumbent transition/CAS below refuses cancellation if
+        // a decision or effect claim already won the race.
+        if (!retainHostOperationApproval || !hostApprovalLifetime || !('actionId' in hostApprovalLifetime)
+            || !ctx.signal?.aborted) throw error;
+        if (retainedPluginPublication && hostApprovalLifetime.surface === 'plugin'
+          && hostApprovalLifetime.isRetired?.()) {
+          // Retirement detaches this waiter. The existing retained
+          // obligation may reconstruct and rejoin; it is not a refusal.
+          return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        }
+        decision = { decision: 'canceled', request };
+      }
+    } finally {
+      // Consent, rejection, cancellation and failed observation all leave
+      // this hold. The retained domain owner supplies its next progress.
+      ctx.operationOwnerUpdate?.update({ progress: {} });
+    }
+
+    if (decision.decision === 'reject' || decision.decision === 'canceled') {
+      const nowRejected = Date.now();
+      // Settled approval input custody, the blocking sibling of the
+      // deferred settlement writes: a refused request has no replay left,
+      // so the durable record keeps only the observation projection.
+      const nextRequest: ApprovalRequest = {
+        ...settleApprovalRequestReplayInputs(decision.request),
+        status: decision.decision === 'reject' ? 'rejected' : 'canceled',
+        updatedAtMs: Math.max(nowRejected, decision.request.updatedAtMs),
+        ...(decision.decision === 'reject'
+          ? { decision: { kind: 'reject' as const, decidedAtMs: nowRejected } }
+          : {}),
+      };
+      if (decision.request.status === 'open') {
+        const updated = await deps.approvalsUpdate({ artifactId, request: nextRequest, serverId: effectiveServerId,
+          ...(retainedInvocation ? { expectedStatus: 'open' as const } : {}) });
+        const updateFailure = readActionFailureEnvelope(updated);
+        if (updateFailure) return updateFailure;
+      }
+      const errorCode = decision.decision === 'reject' ? 'approval_rejected' : 'approval_canceled';
+      return { ok: false, errorCode, error: errorCode };
+    }
+
+    const recordedExecutionResult = buildActionExecuteResultFromRecordedApprovalExecution(decision.request);
+    if (recordedExecutionResult) return recordedExecutionResult;
+
+    const approvedRequest = decision.request.status === 'approved'
+      ? decision.request
+      : {
+          ...decision.request,
+          status: 'approved' as const,
+          updatedAtMs: Math.max(Date.now(), decision.request.updatedAtMs),
+          decision: { kind: 'approve' as const, decidedAtMs: Date.now() },
+        };
+    if (decision.request.status === 'open') {
+      const approved = await deps.approvalsUpdate({ artifactId, request: approvedRequest, serverId: effectiveServerId });
+      const approvalFailure = readActionFailureEnvelope(approved);
+      if (approvalFailure) return approvalFailure;
+    }
+
+    // Only the exact live decision continuation carries authenticated
+    // authority. Artifact notifications and durable reads carry none.
+    const continuationContext = decision.decisionAuthority === 'present_user'
+      ? { ...ctx, authority: 'present_user' as const,
+        ...(decision.requesterApprovalDecision ? { requesterApprovalDecision: decision.requesterApprovalDecision } : {}) }
+      : ctx;
+
+    return { kind: 'approved', request: approvedRequest, context: continuationContext,
+      ...(decision.tokenExecution ? { tokenExecution: decision.tokenExecution } : {}) };
+  }
+
   async function executeApprovedActionForRequest(args: Readonly<{
     artifactId: string;
     request: ApprovalRequest;
@@ -2061,6 +2177,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     retainedPublicProfileAction?: ActionExecutorContext['publicProfilePreparedAction'];
     retainedPublicProfilePreview?: ActionExecutorContext['publicProfilePreviewResult'];
     continuesLiveWorkflow?: true;
+    /** Exact host-retained effect: approval resumes it without reopening requester custody. */
+    retainedExecution?: () => Promise<ActionExecuteResult>;
     privateSecretContinuation?: PrivateSecretContinuationV1;
     privateActionInputContinuation?: PrivateActionInputContinuationV1;
   }>): Promise<
@@ -2124,6 +2242,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? { context: args.ctx, lifetime } : null;
     let replayHome: string | undefined;
     const isOriginCurrent = async (request: ApprovalRequest, reportStale: ReportApprovalOriginStale) => {
+      if (args.retainedExecution) {
+        const current = !args.ctx.signal?.aborted;
+        if (!current) reportStale('live_invocation_unavailable');
+        return current;
+      }
       if (retainsHostOperation && args.ctx.actionCaller?.kind === 'workflowRun') {
         const current = args.ctx.signal?.aborted === false;
         if (!current) reportStale('live_invocation_unavailable');
@@ -2259,6 +2382,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
       }
     }
+    // A Workflow Code tool resumes only in its original daemon invocation.
+    // Durable approval replay has neither that broker nor its result recipient.
+    if (!args.retainedExecution && args.request.v === 2
+      && args.request.actionId === SESSION_TOOLS_CALL_ACTION_ID_V1
+      && args.request.approval?.flow === 'blocking'
+      && args.request.executionOriginV1.caller.kind === 'workflowRun') {
+      return await persistExecutionFailure(args.request, {
+        ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false,
+      });
+    }
     if (args.preExecutionFailure) {
       return await persistExecutionFailure(args.request, args.preExecutionFailure);
     }
@@ -2321,7 +2454,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // here. Shared requester consent retains its separate admission lifecycle.
           const isApiCredentialRevoked = approvalOrigin.success && approvalOrigin.data.surface === 'api'
             && reason === 'credential_changed' && !request.requesterConfirmation;
-          staleFailure = (isSessionActionApproval && reason === 'session_changed' || isApiCredentialRevoked)
+          staleFailure = (isSessionActionApproval && reason === 'session_changed' || isApiCredentialRevoked
+            || args.retainedExecution && reason === 'live_invocation_unavailable')
             ? { ...failure, effectAttempted: false } : failure;
         });
       } catch (error) {
@@ -2892,7 +3026,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const authorization = executionContext.externalActionExecutionAuthorization;
     let prepared: Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>> | undefined;
     if (originIsCurrent && actionId && requestSurface && !args.privateSecretContinuation
-      && !retainedTokenExecution && !staleTokenReplay) {
+      && !retainedTokenExecution && !staleTokenReplay && !args.retainedExecution) {
       // Reopen the requester's private ports before taking the execution claim.
       // An unavailable Home can prevent both admission and receipt settlement.
       try {
@@ -2919,6 +3053,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (!actionId) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+      }
+      if (args.retainedExecution) {
+        effectAttempted = true;
+        return await args.retainedExecution();
       }
       if (args.privateSecretContinuation) { effectAttempted = true; return await executeConfidential(); }
       if (!requestSurface) return { ok: false, errorCode: 'approval_execution_surface_invalid', error: 'approval_execution_surface_invalid' };
@@ -5393,89 +5531,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Creation matched the immutable subject before a successor can wait.
         const retainedPluginPublication = readPluginPublicationApprovalSubject(request) !== null;
         if (approvalRouting.flow === 'blocking' || retainHostOperationApproval) {
-          if (!deps.approvalsWaitForDecision || !deps.approvalsUpdate) {
-            return { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported' };
-          }
-
+          const continued = await awaitBlockingApproval({ artifactId, request, actionId, ctx,
+            retainHostOperationApproval, hostApprovalLifetime, retainedPluginPublication });
+          if (!('kind' in continued)) return continued;
+          const { request: approvedRequest, context: continuationContext, tokenExecution } = continued;
           const effectiveServerId = normalizeId(ctx.serverId) || null;
-          ctx.operationOwnerUpdate?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
-            approval: { kind: 'approval_request_created', artifactId, actionId } } });
-          let decision: Awaited<ReturnType<NonNullable<ActionExecutorDeps['approvalsWaitForDecision']>>>;
-          try {
-            decision = await deps.approvalsWaitForDecision({
-              artifactId,
-              request,
-              serverId: effectiveServerId,
-              ...(ctx.signal ? { signal: ctx.signal } : {}),
-            });
-          } catch (error) {
-            // An ordinary transport observer may leave the durable request for
-            // another authenticated surface. A Session-turn Action cannot: once
-            // its admitted source lifetime ends, no originating tool invocation
-            // remains to receive or execute the decision, so settle that request.
-            if (ctx.signal?.aborted && !retainHostOperationApproval) {
-              if (ctx.sessionInputSource === undefined) {
-                return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-              }
-              decision = { decision: 'canceled', request };
-            } else {
-              // Only an explicitly retained host intent owns withdrawal when it
-              // ends. The incumbent transition/CAS below refuses cancellation if
-              // a decision or effect claim already won the race.
-              if (!retainHostOperationApproval || !hostApprovalLifetime || !('actionId' in hostApprovalLifetime)
-                  || !ctx.signal?.aborted) throw error;
-              if (retainedPluginPublication && hostApprovalLifetime.surface === 'plugin'
-                && hostApprovalLifetime.isRetired?.()) {
-                // Retirement detaches this waiter. The existing retained
-                // obligation may reconstruct and rejoin; it is not a refusal.
-                return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-              }
-              decision = { decision: 'canceled', request };
-            }
-          } finally {
-            // Consent, rejection, cancellation and failed observation all leave
-            // this hold. The retained domain owner supplies its next progress.
-            ctx.operationOwnerUpdate?.update({ progress: {} });
-          }
-
-          if (decision.decision === 'reject' || decision.decision === 'canceled') {
-            const nowRejected = Date.now();
-            // Settled approval input custody, the blocking sibling of the
-            // deferred settlement writes: a refused request has no replay left,
-            // so the durable record keeps only the observation projection.
-            const nextRequest: ApprovalRequest = {
-              ...settleApprovalRequestReplayInputs(decision.request),
-              status: decision.decision === 'reject' ? 'rejected' : 'canceled',
-              updatedAtMs: Math.max(nowRejected, decision.request.updatedAtMs),
-              ...(decision.decision === 'reject'
-                ? { decision: { kind: 'reject' as const, decidedAtMs: nowRejected } }
-                : {}),
-            };
-            if (decision.request.status === 'open') {
-              const updated = await deps.approvalsUpdate({ artifactId, request: nextRequest, serverId: effectiveServerId });
-              const updateFailure = readActionFailureEnvelope(updated);
-              if (updateFailure) return updateFailure;
-            }
-            const errorCode = decision.decision === 'reject' ? 'approval_rejected' : 'approval_canceled';
-            return { ok: false, errorCode, error: errorCode };
-          }
-
-          const recordedExecutionResult = buildActionExecuteResultFromRecordedApprovalExecution(decision.request);
-          if (recordedExecutionResult) return recordedExecutionResult;
-
-          const approvedRequest = decision.request.status === 'approved'
-            ? decision.request
-            : {
-                ...decision.request,
-                status: 'approved' as const,
-                updatedAtMs: Math.max(Date.now(), decision.request.updatedAtMs),
-                decision: { kind: 'approve' as const, decidedAtMs: Date.now() },
-              };
-          if (decision.request.status === 'open') {
-            const approved = await deps.approvalsUpdate({ artifactId, request: approvedRequest, serverId: effectiveServerId });
-            const approvalFailure = readActionFailureEnvelope(approved);
-            if (approvalFailure) return approvalFailure;
-          }
 
           // Retain the exact invocation for private input or an explicitly
           // blocking show-once result; detached replay has no result recipient.
@@ -5483,17 +5543,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             || spec.approvalResultCustody === 'live_only'
             ? { liveOnlyActionArgs: admittedInput }
             : {};
-          const tokenExecution = decision.tokenExecution;
           const retainedFieldIntent = spec.approvalPolicy?.retainUiFieldIntent === true && ctx.surface === 'ui'
             && (!ctx.actionCaller || ctx.actionCaller.kind === 'host') && ctx.isPluginSettingsIntentCurrent
             ? { retainedPluginSettingsIntent: ctx.isPluginSettingsIntentCurrent } : {};
-          // Only the exact live decision continuation carries authenticated
-          // authority. Artifact notifications and durable reads carry none.
-          const continuationContext = decision.decisionAuthority === 'present_user'
-            ? { ...ctx, authority: 'present_user' as const,
-              ...(decision.requesterApprovalDecision ? { requesterApprovalDecision: decision.requesterApprovalDecision } : {}) }
-            : ctx;
-
           if (options?.prepareOnly) {
             const approvedInput = resolveApprovalRequestExecutionInput(approvedRequest);
             if (!approvedInput.ok) { await tokenExecution?.dispose(); return approvedInput; }
@@ -10285,6 +10337,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(children.reviewAdmitted ? { reviewAdmitted: true as const } : {}) } : {}) });
   };
 
+  const requestApprovalForAdmittedInvocation: ReturnType<typeof createActionExecutor>['requestApprovalForAdmittedInvocation'] = async args => {
+    const { actionId, input, context } = args;
+    const created = await createActionApprovalRequest({ actionId, input, actionArgs: input, preview: null,
+      context, approval: { flow: 'blocking', result: 'required' }, sharedRequesterRequest: isSharedRequesterActionV1(context),
+      retainedInvocation: true });
+    if (!created.ok) return created;
+    const continued = await awaitBlockingApproval({ artifactId: created.artifactId, request: created.request, actionId, ctx: context, retainedInvocation: true });
+    if (!('kind' in continued)) return continued;
+    const executed = await executeApprovedActionForRequest({ artifactId: created.artifactId,
+      request: continued.request, artifactServerId: normalizeId(context.serverId) || null,
+      ctx: continued.context, retainedExecution: args.execute });
+    return executed.ok ? executed.exec : executed;
+  };
+
   const continueConfidentialApprovalRequest = createConfidentialApprovalContinuation({
     approvalsGet: deps.approvalsGet,
     approvalsUpdate: deps.approvalsUpdate,
@@ -10299,6 +10365,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     prepare,
     execute,
     executeAdmittedClientAction,
+    requestApprovalForAdmittedInvocation,
     async admitContributedSessionReadSet(declaration, input, context) {
       const failure = credentialScopeFailure(ACTION_INVOKE_ACTION_ID_V1, context, input, true);
       return failure ?? admitContributedSessionReadSet(declaration, input, context);

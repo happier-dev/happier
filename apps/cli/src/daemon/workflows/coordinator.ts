@@ -356,7 +356,8 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
 }>) => Promise<WorkflowWorkspaceResolutionV1 & { publishWithAdmission?: true }>;
 
 export type WorkflowActionExecutor = Readonly<{
-  executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>;
+  executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>
+    & Partial<Pick<ReturnType<typeof createActionExecutor>, 'requestApprovalForAdmittedInvocation'>>;
   /** Host-owned role projection, snapshotted before effects; never an authored result policy. */
   prepareResultCapture?: (actionId: string) => Promise<((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined>;
   /** Combined target spec + role-projection lookup for Workflow steps (eliminates action.spec.get round-trip). */
@@ -2923,33 +2924,34 @@ async function executeCodeBlock(
       ? [{ event: reference.event, path: reference.path, value: resolvedInputs[index]! }]
       : []),
   };
-  let codeResult: Awaited<ReturnType<typeof runWorkflowCodeStep>>;
   let cleanupErrorMessage: string | undefined;
-  try {
-    codeResult = await runWorkflowCodeStep({
-      code: block.code,
-      connection,
-      placement: context.deps.codeModePlacement ?? 'machine',
-      ...(context.deps.codeModeWorkspaceSource ? { workspaceSource: context.deps.codeModeWorkspaceSource } : {}),
-      cwd: workspace.directory,
-      input: resolvedInputs.length === 1 ? resolvedInputs[0] : resolvedInputs,
-      steps: stepsContext,
-      trigger,
-      timeoutMs: block.timeoutMs,
-      signal: context.signal,
-    });
-  } finally {
+  const codeResult = await context.holds.track(async () => {
     try {
-      await ownedConnection?.close?.();
-    } catch (error) {
-      cleanupErrorMessage = error instanceof Error ? error.message : String(error);
-      logger.warn('[workflows] Code step broker cleanup failed; preserving step outcome', {
-        runId: context.runId,
-        blockId: block.id,
-        error: cleanupErrorMessage,
+      return await runWorkflowCodeStep({
+        code: block.code,
+        connection,
+        placement: context.deps.codeModePlacement ?? 'machine',
+        ...(context.deps.codeModeWorkspaceSource ? { workspaceSource: context.deps.codeModeWorkspaceSource } : {}),
+        cwd: workspace.directory,
+        input: resolvedInputs.length === 1 ? resolvedInputs[0] : resolvedInputs,
+        steps: stepsContext,
+        trigger,
+        timeoutMs: block.timeoutMs,
+        signal: context.signal,
       });
+    } finally {
+      try {
+        await ownedConnection?.close?.();
+      } catch (error) {
+        cleanupErrorMessage = error instanceof Error ? error.message : String(error);
+        logger.warn('[workflows] Code step broker cleanup failed; preserving step outcome', {
+          runId: context.runId,
+          blockId: block.id,
+          error: cleanupErrorMessage,
+        });
+      }
     }
-  }
+  });
   const cleanupReasonDetails = cleanupErrorMessage !== undefined
     ? { cleanupError: cleanupErrorMessage }
     : undefined;

@@ -63,5 +63,19 @@ export const SESSION_TOOLS_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
     inputHints: { description: 'Run the selected Session tool with its existing permissions and approvals.', fields: [] },
     bindings: { mcpToolName: 'tools_call' },
     inputSchema: SessionToolsCallInputV1Schema, outputSchema: SessionToolsCallOutputV1Schema,
+    projectObservationInput: raw => {
+      const { source, tool } = SessionToolsCallInputV1Schema.parse(raw);
+      return { source, tool };
+    },
+    approvalPresentation: {
+      // Pending private review includes exact executable arguments; settled
+      // history consumes the operand-only observation projection above.
+      projectInput: raw => SessionToolsCallInputV1Schema.parse(raw),
+      inputSchema: SessionToolsCallInputV1Schema,
+      summary: raw => {
+        const { source, tool } = SessionToolsCallInputV1Schema.parse(raw);
+        return `Call MCP tool ${source}/${tool}`;
+      },
+    },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[]);

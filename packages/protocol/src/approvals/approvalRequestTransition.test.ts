@@ -21,7 +21,7 @@ import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretRef
 import { PileApplyResultV1Schema } from '../storage/storageV1.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../actions/externalActionExecutionAuthorization.js';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { SESSION_TOOLS_CALL_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 
 describe('approval result delivery route availability', () => {
   it.each([
@@ -83,6 +83,18 @@ describe('admitted workspace link read-back settlement', () => {
       .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
     expect(decideApprovalRequestTransition(next, { ...next, status: 'outcome_unknown' }))
       .toMatchObject({ ok: false, errorCode: 'invalid_transition' });
+  });
+});
+
+describe('MCP tool review settlement', () => {
+  it('keeps the approved source and tool without retaining tool arguments', () => {
+    const base = openRequest();
+    const request = ApprovalRequestV2Schema.parse({ ...base,
+      actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+      actionArgs: { source: 'fixture', tool: 'echo', args: { text: 'private-tool-input' } },
+      executionOriginV1: { ...base.executionOriginV1, actionId: SESSION_TOOLS_CALL_ACTION_ID_V1 },
+    });
+    expect(settleApprovalRequestReplayInputs(request).actionArgs).toEqual({ source: 'fixture', tool: 'echo' });
   });
 });
 

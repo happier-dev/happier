@@ -1,5 +1,5 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { projectWorkflowRetainedRuntimeSelectionV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
@@ -417,6 +417,93 @@ describe('workflow review pipeline', () => {
     expect([...store.records.values()].some((row) => row.reason?.startsWith('container_fail_stop'))).toBe(false);
   });
 
+  it('keeps a retained Code tool approval in flight while an independent branch waits for review', async () => {
+    const { createActionExecutor, ActionsSettingsV1Schema, ApprovalRequestV2Schema } = await import('@happier-dev/protocol');
+    const { createBlockingApprovalCoordinator } = await import('@happier-dev/protocol/actions/blockingApprovalCoordinator');
+    const { buildWorkflowActionContext } = await import('./workflowActionContext');
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const approvalReady = deferred<void>();
+    const releaseStep = deferred<void>();
+    const approvalCoordinator = createBlockingApprovalCoordinator();
+    const toolAbort = new AbortController();
+    let approval: import('@happier-dev/protocol').ApprovalRequest | null = null;
+    let effects = 0;
+    const executor = createActionExecutor({
+      // Only durable Artifact I/O and the MCP transport are substituted.
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'live-tool' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      approvalsResolveBlockingDecision: args => approvalCoordinator.resolveBlockingDecision(args),
+      approvalsWaitForDecision: async args => {
+        const pending = approvalCoordinator.waitForDecision({ ...args, signal: toolAbort.signal });
+        args.signal?.addEventListener('abort', () => toolAbort.abort(), { once: true });
+        approvalReady.resolve();
+        const decision = await pending;
+        return { ...decision, request: ApprovalRequestV2Schema.parse(decision.request) };
+      },
+    });
+    const coordinator = createWorkflowCoordinator({ store,
+      resolveWorkspace: async () => ({ ok: true, workspace: { ...workspace, directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'review', localInputId: params.step.id });
+        await releaseStep.promise;
+        return { kind: 'completed', result: 'review me' };
+      },
+      action: { executor,
+        buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'home', serverIdentityId: 'home',
+          runtimeAccountId: 'account', expectedAccountId: 'account',
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['agent'] } }),
+        }),
+        openCodeModeMcpBroker: async ({ requestApproval }) => ({ bridge: {
+          list: async () => ({ tools: [], warnings: [] }),
+          describe: async () => undefined,
+          call: async (request, signal) => {
+            if (!requestApproval || !signal) throw new Error('Expected the retained approval port and its cancellation signal');
+            return requestApproval({ source: request.source, toolName: request.toolName, args: request.args, signal,
+              execute: async () => { effects++; return { ok: true, result: { ok: true, result: { delivered: true } } }; } });
+          },
+        } }),
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+    let settled = false;
+    const running = coordinator.run({ runId: 'code-review-live', definition: definition([{ kind: 'parallel', id: 'parallel',
+      failurePolicy: 'fail_stop', branches: [
+        { id: 'code-branch', blocks: [{ kind: 'code', id: 'tool', code: "const result = await mcp.fixture.echo({}); return { outcome: 'continue', data: result };", input: [] }] },
+        { id: 'review-branch', blocks: [leaf('held', true)] },
+      ] }]), inputs: {}, executionTarget, authorization,
+      origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId: 'account' } } },
+    });
+    void running.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await approvalReady.promise;
+      releaseStep.resolve();
+      await vi.waitFor(() => expect([...store.records.values()].find(row => row.blockId === 'held')?.lifecycle).toBe('waiting_for_review'));
+      // Exercise the real parking decision after the independent branch enters review.
+      await coordinator.refreshReviewHolds();
+      expect(settled, 'Code Ask lost its Run hold when a sibling entered review').toBe(false);
+      expect(toolAbort.signal.aborted).toBe(false);
+      expect(approval).toMatchObject({ status: 'open' });
+      const decided = await executor.execute('approval.request.decide', { artifactId: 'live-tool', decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+      });
+      expect(decided.ok, JSON.stringify(decided)).toBe(true);
+      const outcome = await running;
+      expect(outcome, JSON.stringify({ outcome, invocations: [...store.records.values()].map(row => ({
+        blockId: row.blockId, lifecycle: row.lifecycle, result: row.result,
+      })) })).toMatchObject({ state: 'waiting_for_review' });
+      expect(effects).toBe(1);
+      expect([...store.records.values()].find(row => row.blockId === 'tool')).toMatchObject({ lifecycle: 'completed' });
+      expect(approval).toMatchObject({ status: 'executed' });
+    } finally {
+      releaseStep.resolve();
+      toolAbort.abort();
+      approvalCoordinator.dispose();
+      await running.catch(() => undefined);
+    }
+  });
+
   it('resolves one hold while an independent dependency remains active without parking', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const slow = deferred<void>();
@@ -458,4 +545,71 @@ describe('workflow review pipeline', () => {
     expect(effects).toEqual([]);
     expect([...store.records.values()].find((row) => row.blockId === 'person')).toMatchObject({ lifecycle: 'waiting_for_review' });
   });
+});
+
+it('refuses a recovered Workflow tool approval before claiming an effect without its retained invocation', async () => {
+  const { createActionExecutor, ApprovalRequestV2Schema } = await import('@happier-dev/protocol');
+  const { SESSION_TOOLS_CALL_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } = await import('@/daemon/externalActions/daemonExternalActionTargetResolver');
+  const { installAxiosFastifyAdapter } = await import('@/testkit/http/axiosAdapter');
+  const { registerAccountHomeHttp } = await import('@/session/actions/widgetApproval.testkit');
+  const { default: fastify } = await import('fastify');
+  const { onTestFinished } = await import('vitest');
+  const home = 'https://retained-restart.example.test';
+  const app = fastify();
+  registerAccountHomeHttp(app, { accountId: 'requester', serverId: 'home' });
+  const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+  onTestFinished(async () => { restoreHttp(); await app.close(); });
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
+  const currentness = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+    credentials, machineId: 'machine-1', serverId: 'home', serverApiUrl: home,
+    // Installation identity is an OS boundary; all origin and Account checks remain real.
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-1', serverIdentityId: 'home' }),
+  });
+  if (!currentness) throw new Error('fixture_currentness_owner_missing');
+  let stored: import('@happier-dev/protocol').ApprovalRequest | null = null;
+  const writes: import('@happier-dev/protocol').ApprovalRequest['status'][] = [];
+  let effects = 0;
+  const context: import('@happier-dev/protocol').ActionExecutorContext = {
+    surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+    runtimeAccountId: 'requester', expectedAccountId: 'requester', actionRequestId: 'workflow-tool',
+    executionRunTargetMachineId: 'machine-1', executionRunWorkflowRunId: 'workflow-1',
+    actionCaller: { kind: 'workflowRun', runId: 'workflow-1',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+      authenticatedStarterV1: { requestRef: 'workflow-start', requester: { serverId: 'home', accountId: 'requester' } } },
+  };
+  const artifactBoundary = {
+    approvalsCreate: async ({ request }: Parameters<NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsCreate']>>[0]) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { artifactId: 'restart-tool' };
+    },
+    approvalsGet: async () => stored,
+    approvalsUpdate: async ({ request }: Parameters<NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsUpdate']>>[0]) => {
+      writes.push(request.status);
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { ok: true as const };
+    },
+  };
+  const original = createActionExecutor({ ...artifactBoundary,
+    // The transport observer exits with the daemon; the durable Artifact remains open.
+    approvalsWaitForDecision: async () => { throw new Error('daemon_stopped'); },
+  });
+  await expect(original.requestApprovalForAdmittedInvocation({ actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+    input: { source: 'fixture', tool: 'echo', args: {} }, context,
+    execute: async () => { effects++; return { ok: true, result: { ok: true, result: 'effect' } }; },
+  })).rejects.toThrow('daemon_stopped');
+  expect(stored).toMatchObject({ status: 'open', approval: { flow: 'blocking' },
+    executionOriginV1: { caller: { kind: 'workflowRun', runId: 'workflow-1' } } });
+  const recovered = createActionExecutor({ ...artifactBoundary, isApprovalExecutionOriginCurrent: currentness });
+  const decided = await recovered.execute('approval.request.decide', { artifactId: 'restart-tool', decision: 'approve' }, {
+    surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'requester',
+  });
+  expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+    ok: false, errorCode: 'approval_origin_unavailable', details: { reason: 'live_invocation_unavailable' }, effectAttempted: false,
+  } } });
+  expect(stored).toMatchObject({ status: 'failed', execution: {
+    ok: false, errorCode: 'approval_origin_unavailable', details: { reason: 'live_invocation_unavailable' }, effectAttempted: false,
+  } });
+  expect(writes).not.toContain('executing');
+  expect(effects).toBe(0);
 });

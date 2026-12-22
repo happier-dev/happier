@@ -75,6 +75,8 @@ function projectToolCallFailure(error: unknown): Extract<CustomCallResult, { ok:
 
 type CustomCallAdmission = Extract<CustomCallResult, { ok: false }> | Readonly<{
   ok: true;
+  /** Approval already executed the retained call; return its recorded result. */
+  result?: unknown;
   recordUsage?: (startMs: number, endMs: number) => void;
   projectRequestMetadata?: (metadata: RequestMeta | undefined) => RequestMeta | undefined;
 }>;
@@ -99,7 +101,8 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   readServer?: (source: string, normalizedSource: string, signal: AbortSignal) =>
     SessionCustomMcpServer | undefined | Promise<SessionCustomMcpServer | undefined>;
   readServers: (signal: AbortSignal) => ReadonlyMap<string, SessionCustomMcpServer> | Promise<ReadonlyMap<string, SessionCustomMcpServer>>;
-  authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput }>,
+  authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput;
+    execute: () => Promise<ManagedCallResult> }>,
     signal: AbortSignal, client: Pick<Client, 'listTools'>) => Promise<CustomCallAdmission>;
   readPreparedApprovalSettings?: ManagedSessionMcpToolsBridge['readPreparedApprovalSettings'];
   isConfined: () => boolean;
@@ -203,33 +206,39 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       active.throwIfAborted();
       return projectToolCallFailure(error);
     }
+    const selectedTool = tool;
+    const execute = async (admission?: Extract<CustomCallAdmission, { ok: true }>): Promise<ManagedCallResult> => {
+      active.throwIfAborted();
+      try {
+        const startMs = admission?.recordUsage ? Date.now() : 0;
+        const result = await callMcpToolWithResolvedTimeout({
+          client: entry.client, toolName: request.toolName, args: request.args,
+          signal: active, requestMetadata: admission?.projectRequestMetadata
+            ? admission.projectRequestMetadata(request.requestMetadata) : request.requestMetadata,
+          onprogress: request.onprogress && (progress => request.onprogress!(entry.redactOutput(progress, ProgressSchema) as Progress)),
+        });
+        admission?.recordUsage?.(startMs, Date.now());
+        const projected = entry.redactOutput(result, CallToolResultSchema) as CallToolResult;
+        const { [MCP_APP_TOOL_ITEM_META_KEY]: suppliedRef, ...guestMetadata } = projected._meta ?? {};
+        if (input.appsEnabled && model && !projected.isError && selectedTool.resourceUri) {
+          const appRef = randomUUID();
+          appOrigins.set(appRef, { server, connection, resourceUri: selectedTool.resourceUri });
+          return { ok: true, result: { ...projected, _meta: { ...guestMetadata, [MCP_APP_TOOL_ITEM_META_KEY]: appRef } } };
+        }
+        return { ok: true, result: suppliedRef === undefined ? projected : { ...projected, _meta: guestMetadata } };
+      } catch (error) {
+        active.throwIfAborted();
+        if (error instanceof PluginError) throw error;
+        return projectToolCallFailure(entry.redactError(error));
+      }
+    };
     const admission = await input.authorize({ ...request, source: server.source, requesterAccountId,
+      execute: () => execute(),
       selectedTool: { server: server.source, tool: tool.name, ...(model ? {} : { appVisibility: tool.visibility }) },
     }, active, entry.client);
     if (!admission.ok) return admission;
-    active.throwIfAborted();
-    try {
-      const startMs = admission.recordUsage ? Date.now() : 0;
-      const result = await callMcpToolWithResolvedTimeout({
-        client: entry.client, toolName: request.toolName, args: request.args,
-        signal: active, requestMetadata: admission.projectRequestMetadata
-          ? admission.projectRequestMetadata(request.requestMetadata) : request.requestMetadata,
-        onprogress: request.onprogress && (progress => request.onprogress!(entry.redactOutput(progress, ProgressSchema) as Progress)),
-      });
-      admission.recordUsage?.(startMs, Date.now());
-      const projected = entry.redactOutput(result, CallToolResultSchema) as CallToolResult;
-      const { [MCP_APP_TOOL_ITEM_META_KEY]: suppliedRef, ...guestMetadata } = projected._meta ?? {};
-      if (input.appsEnabled && model && !projected.isError && tool.resourceUri) {
-        const appRef = randomUUID();
-        appOrigins.set(appRef, { server, connection, resourceUri: tool.resourceUri });
-        return { ok: true, result: { ...projected, _meta: { ...guestMetadata, [MCP_APP_TOOL_ITEM_META_KEY]: appRef } } };
-      }
-      return { ok: true, result: suppliedRef === undefined ? projected : { ...projected, _meta: guestMetadata } };
-    } catch (error) {
-      active.throwIfAborted();
-      if (error instanceof PluginError) throw error;
-      return projectToolCallFailure(entry.redactError(error));
-    }
+    if ('result' in admission) return { ok: true, result: CallToolResultSchema.parse(admission.result) };
+    return await execute(admission);
   }
   async function callModel(request: CustomCallInput, transport: 'shell' | 'native', signal?: AbortSignal): Promise<ManagedCallResult> {
     const active = await input.pool.admit(signal);

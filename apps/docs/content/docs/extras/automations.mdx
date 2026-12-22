@@ -334,6 +334,12 @@ Open the Code step to see where it runs and to set its time limit. Code runs on
 the selected Machine or uses compute on a managed Sandbox. Use **Test step**
 to inspect its result. When you pin an earlier step's output, it is available
 as a mock for tests on this device.
+
+In 0.3 development builds, when a Code step’s tool call asks for approval, time
+spent waiting for your answer does not count toward the step’s time limit. After
+approval, it continues with the remaining time. Stopping the Run still cancels
+the step.
+
 In 0.3 development builds, agents can use the current UI commands to pin or
 unpin the output shown in the open editor.
 

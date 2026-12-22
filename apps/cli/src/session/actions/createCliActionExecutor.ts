@@ -828,6 +828,11 @@ export function createCliActionHost(params: CliActionExecutorParams):
   };
   const prepareSessionSpawn = harness.deps.prepareSessionSpawnNewInput;
   return { ...harness, executor: {
+    requestApprovalForAdmittedInvocation: async args => {
+      const context = await resolveContext(args.context, { actionId: args.actionId, input: args.input });
+      if (!context) return actionStartTargetUnavailableV1(args.context, 'cli_context', 'requester_projection_unavailable');
+      return await base.requestApprovalForAdmittedInvocation({ ...args, context });
+    },
     admitContributedSessionReadSet: base.admitContributedSessionReadSet,
     observeRecordedApprovalExecution: harness.observeRecordedApprovalExecution,
     prepareSessionSpawnNewInput: prepareSessionSpawn && (async (input, context) => {

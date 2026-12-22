@@ -715,6 +715,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   const { resolveServerFeaturesSnapshotForCredentials, enrichApprovalRoutingContext, resolveInvocationRoutingContext } =
     createApprovalRoutingContext(params, fixedServerId, approvalServerApiUrl);
   const bindExecutorToActionServer = (source: CliActionExecutor): CliActionExecutor => ({
+    requestApprovalForAdmittedInvocation: args => runWithActionServer(() => source.requestApprovalForAdmittedInvocation(args)),
     admitContributedSessionReadSet: (...args) => runWithActionServer(() => source.admitContributedSessionReadSet(...args)),
     observeRecordedApprovalExecution: async args => await runWithActionServer(() => source.observeRecordedApprovalExecution(args)),
     ...(source.quoteBoardDigest ? { quoteBoardDigest: (...args) => runWithActionServer(() => source.quoteBoardDigest!(...args)) } : {}),
@@ -2462,6 +2463,18 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       };
     };
     return bindExecutorToActionServer({
+      requestApprovalForAdmittedInvocation: async args => {
+        const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
+        const credentials = requester?.credentials ?? await readCurrentCredentials();
+        if (!credentials) return actionFailure('not_authenticated');
+        const routing = await resolveInvocationRoutingContext(args.context, credentials, args.actionId);
+        const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
+        const executor = requester
+          ? createExecutor((await import('./createCliActionExecutor')).createCliActionExecutor,
+            credentials, signal, transcriptFollowLeaseRegistry, undefined, routing.serverIdentityId)
+          : await resolveExecutor(credentials, undefined, routing);
+        return await executor.requestApprovalForAdmittedInvocation({ ...args, context: { ...routing.context, signal } });
+      },
       admitContributedSessionReadSet: async (declaration, input, rawContext) => {
         const requester = readRequesterAccountActionContext(rawContext.externalActionExecutionAuthorization);
         const selected = requester?.credentials ?? await readCurrentCredentials();

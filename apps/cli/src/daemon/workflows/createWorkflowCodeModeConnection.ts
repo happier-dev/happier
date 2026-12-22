@@ -21,6 +21,7 @@ import type {
 } from '@/codeMode/runCodeModeBroker';
 
 type WorkflowCodeActionExecutor = Readonly<{
+  requestApprovalForAdmittedInvocation?: ReturnType<typeof import('@happier-dev/protocol')['createActionExecutor']>['requestApprovalForAdmittedInvocation'];
   prepare: (
     actionId: ActionId,
     input: unknown,
@@ -42,11 +43,11 @@ export type WorkflowCodeMcpApprovalRequester = (params: Readonly<{
   source: string;
   toolName: string;
   args: unknown;
-  summary: string;
   signal: AbortSignal;
+  execute: () => Promise<ActionExecuteResult>;
 }>) => Promise<
-  | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; errorCode: string; error: string; failureCause?: ActionFailureCauseV1 }>
+  | Readonly<{ ok: true; result: unknown }>
+  | Extract<ScriptToolResult, { ok: false }>
 >;
 
 export type WorkflowCodeMcpBrokerHandle = Readonly<{
@@ -75,6 +76,7 @@ function toScriptToolFailure(result: ScriptToolFailure): ScriptToolFailure {
     ok: false,
     errorCode: result.errorCode,
     error: result.error,
+    ...(result.details === undefined ? {} : { details: result.details }),
     ...(result.failureCause ? { failureCause: result.failureCause } : {}),
   };
 }
@@ -97,101 +99,61 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
   let callSequence = 0;
   let openedMcpBrokerPromise: Promise<WorkflowCodeMcpBrokerHandle> | null = null;
   let closed = false;
+  let approvalWaitObserver: ((waiting: boolean) => void) | undefined;
 
-  const requestMcpApproval: WorkflowCodeMcpApprovalRequester = async ({
-    source,
-    toolName,
-    args,
-    summary,
-    signal,
-  }) => {
+  const requestMcpApproval: WorkflowCodeMcpApprovalRequester = async ({ source, toolName, args, signal, execute }) => {
     signal.throwIfAborted();
-    if (!params.observeApproval) {
-      return {
-        ok: false,
-        errorCode: 'approval_required',
-        error: 'MCP tool requires approval, but approval observation is unavailable.',
-      };
+    const requestApproval = params.executor.requestApprovalForAdmittedInvocation;
+    if (!requestApproval) {
+      return { ok: false, errorCode: 'approval_required', error: 'MCP approval continuation is unavailable.' };
     }
     const callActionRequestId = typeof params.context.actionRequestId === 'string' && params.context.actionRequestId.length > 0
-      ? `${params.context.actionRequestId}:mcp:${++callSequence}`
-      : undefined;
-    const callContext: ActionExecutorContext = {
-      ...params.context,
-      ...(callActionRequestId ? { actionRequestId: callActionRequestId } : {}),
-      signal,
+      ? `${params.context.actionRequestId}:mcp:${++callSequence}` : undefined;
+    let stateProjection: Promise<void> | undefined;
+    let waiting = false;
+    const projectApprovalState = (state: 'waiting_for_approval' | 'running') => {
+      if (!params.onApprovalStateChange) return;
+      // Queue running after persisted waiting. A failed projection cannot replace
+      // the admitted tool's result; attach its rejection handler immediately.
+      stateProjection = (stateProjection ?? Promise.resolve())
+        .then(() => params.onApprovalStateChange!(state)).catch(() => undefined);
+    };
+    const callContext: ActionExecutorContext = { ...params.context,
+      ...(callActionRequestId ? { actionRequestId: callActionRequestId } : {}), signal,
+      operationOwnerUpdate: {
+        update(update) {
+          params.context.operationOwnerUpdate?.update(update);
+          if (update.progress?.phase === 'waiting_for_approval' && !waiting) {
+            waiting = true;
+            approvalWaitObserver?.(true);
+            projectApprovalState('waiting_for_approval');
+          } else if (update.progress && Object.keys(update.progress).length === 0 && waiting) {
+            waiting = false;
+            approvalWaitObserver?.(false);
+            if (!signal.aborted) projectApprovalState('running');
+          }
+        },
+      },
     };
     const normalizedArgs = args && typeof args === 'object' && !Array.isArray(args)
-      ? args as Record<string, unknown>
-      : {};
+      ? args as Record<string, unknown> : {};
     try {
-      const prepared = await params.executor.prepare(
-        'approval.request.create',
-        {
-          actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
-          actionArgs: { source, tool: toolName, args: normalizedArgs },
-          summary,
-          createdBy: { surface: 'cli' as const },
-        },
-        callContext,
-      );
-      const outcome: ActionExecuteResult = prepared.kind === 'settled'
-        ? prepared.result
-        : await prepared.invocation.run();
-      if (!outcome.ok) {
-        return {
-          ok: false,
-          errorCode: outcome.errorCode,
-          error: outcome.error,
-          ...('failureCause' in outcome && outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
-        };
-      }
-      const approvalCreated = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
-      const artifactId = approvalCreated.success
-        ? approvalCreated.data.artifactId
-        : (outcome.result && typeof outcome.result === 'object' && !Array.isArray(outcome.result)
-            && typeof (outcome.result as { artifactId?: unknown }).artifactId === 'string'
-            && (outcome.result as { artifactId: string }).artifactId.length > 0)
-          ? (outcome.result as { artifactId: string }).artifactId
-          : null;
-      if (!artifactId) {
-        return {
-          ok: false,
-          errorCode: 'approval_required',
-          error: 'MCP tool approval request did not return an artifact id.',
-        };
-      }
-      await params.onApprovalStateChange?.('waiting_for_approval');
-      try {
-        const observed = await params.observeApproval({
-          artifactId,
-          actionRequestId: callActionRequestId ?? artifactId,
-          actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
-          signal,
-        });
-        signal.throwIfAborted();
-        if (!observed.ok) {
-          return {
-            ok: false,
-            errorCode: observed.errorCode,
-            error: observed.error,
-            ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}),
-          };
-        }
-        return { ok: true };
-      } finally {
-        if (!signal.aborted) {
-          await params.onApprovalStateChange?.('running').catch(() => undefined);
-        }
-      }
+      const observed = await requestApproval({ actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
+        input: { source, tool: toolName, args: normalizedArgs }, context: callContext,
+        execute: async () => { await stateProjection; return await execute(); } });
+      if (!observed.ok) return { ok: false, errorCode: observed.errorCode, error: observed.error,
+        ...(observed.details === undefined ? {} : { details: observed.details }),
+        ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}) };
+      const output = SessionToolsCallOutputV1Schema.parse(observed.result);
+      return output.ok ? output : { ok: false, errorCode: output.errorCode, error: output.errorCode,
+        ...(output.refusalCause ? { failureCause: output.refusalCause } : {}) };
     } catch (error) {
       signal.throwIfAborted();
-      return {
-        ok: false,
-        errorCode: 'approval_failed',
-        error: error instanceof Error ? error.message : String(error),
-        failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1),
-      };
+      return { ok: false, errorCode: 'approval_failed', error: error instanceof Error ? error.message : String(error),
+        failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) };
+    } finally {
+      if (waiting) approvalWaitObserver?.(false);
+      await stateProjection;
     }
   };
 
@@ -261,8 +223,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
             error: 'Action requires approval, but approval observation is unavailable.',
           };
         }
-        await params.onApprovalStateChange?.('waiting_for_approval');
+        approvalWaitObserver?.(true);
         try {
+          await params.onApprovalStateChange?.('waiting_for_approval').catch(() => undefined);
           const observed = await params.observeApproval({
             artifactId: approval.data.artifactId,
             actionRequestId: callActionRequestId ?? approval.data.artifactId,
@@ -272,6 +235,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           signal.throwIfAborted();
           return toScriptToolResult(observed);
         } finally {
+          approvalWaitObserver?.(false);
           if (!signal.aborted) {
             await params.onApprovalStateChange?.('running').catch(() => undefined);
           }
@@ -290,6 +254,10 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
   };
 
   return {
+    observeApprovalWait(listener) {
+      approvalWaitObserver = listener;
+      return () => { if (approvalWaitObserver === listener) approvalWaitObserver = undefined; };
+    },
     execute: async (
       operation: ScriptToolOperation,
       input: Record<string, unknown>,

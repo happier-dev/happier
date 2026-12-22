@@ -73,7 +73,7 @@ export function respondToLocalInventoryProbe(request: IncomingMessage, response:
   return true;
 }
 
-export async function startTestMcpHttpServer(onRequest?: (req: IncomingMessage, res: ServerResponse) => boolean, tls?: EphemeralTlsServerFixture, toolResult?: (request: IncomingMessage) => CallToolResult): Promise<{ url: string; stop: () => void }> {
+export async function startTestMcpHttpServer(onRequest?: (req: IncomingMessage, res: ServerResponse) => boolean, tls?: EphemeralTlsServerFixture, toolResult?: (request: IncomingMessage) => CallToolResult, configureServer?: (server: McpServer) => void): Promise<{ url: string; stop: () => void }> {
   const server = tls ? createSecureServer({ key: await readFile(tls.privateKeyPath), cert: await readFile(tls.leafCertificatePath) }) : createServer();
   server.on('request', async (req, res) => {
     if (respondToLocalInventoryProbe(req, res)) return;
@@ -94,6 +94,8 @@ export async function startTestMcpHttpServer(onRequest?: (req: IncomingMessage, 
         isError: false as const,
       }),
     );
+
+    configureServer?.(mcp);
 
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

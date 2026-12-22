@@ -1147,8 +1147,13 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
           source: callInput.source,
           toolName: callInput.toolName,
           args: callInput.args,
-          summary: `Call MCP tool ${callInput.source}/${callInput.toolName}`,
           signal: callSignal,
+          execute: async () => {
+            const { projectSessionMcpToolCallResult } = await import('@/mcp/runtime/sessionToolActions');
+            const result = await callInput.execute();
+            if (!result.ok) return result;
+            return { ok: true, result: await projectSessionMcpToolCallResult(async () => result) };
+          },
         });
       }
       return { ok: true };

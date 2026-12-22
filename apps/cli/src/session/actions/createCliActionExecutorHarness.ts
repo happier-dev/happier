@@ -750,6 +750,9 @@ export function createCliActionExecutorHarness(
       return result;
     },
     executor: {
+      requestApprovalForAdmittedInvocation: args => runOnCapturedHome(() => executor.requestApprovalForAdmittedInvocation({
+        ...args, context: resolveContext(args.context, args.actionId),
+      })),
       admitContributedSessionReadSet: (declaration, input, context) => runOnCapturedHome(() =>
         executor.admitContributedSessionReadSet(declaration, input, resolveContext(context, 'action.invoke'))),
       prepare: (actionId, input, context, options) => runOnCapturedHome(() => {
