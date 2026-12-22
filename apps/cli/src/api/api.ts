@@ -718,8 +718,9 @@ export class ApiClient {
       && opts.localBirthMachineId === localBirthMachineId
       && (requesterEncryption?.type === 'rotatedContent'
         || (requesterEncryption?.type === 'dataKey' && requesterEncryption.contentRoot !== undefined));
+    // Signed Session creation authorization is independent of the installed Machine's custody.
     const usesLocalMachineAccountRoot = this.localMachineId != null && localBirthMachineId === this.localMachineId
-      && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization;
+      && !this.credential.requesterSessionCredentialScope;
     const { format, credentials: resourceCredentials } = await resolveSessionBirthEncryption({
       credentials: this.credential, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
       serverId: birthServerId, homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
