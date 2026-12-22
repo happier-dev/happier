@@ -42,6 +42,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred, createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { log } from '@/log';
@@ -757,6 +758,90 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             expect(removed.hostApi).not.toBe(mounted.hostApi);
             expect(mounted.isCurrent()).toBe(false);
             expect(removed.readAdmittedMachineBinding?.()).toBeNull();
+        } finally { await hook.unmount(); }
+    });
+
+    it('routes a cold Account control to the exact Machine Action after its binding arrives', async () => {
+        const { scope } = CURRENT_ACCOUNT_LIFETIME;
+        const action = { pluginId: FACTS.pluginId, localId: 'inspect' };
+        const machine = createHydratedPlainMachineFixture({ id: FACTS.machineId, accountId: scope.accountId });
+        storage.setState({ machineListByServerId: { [scope.serverId]: [machine] } });
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            schemaVersion: 2, id: action.pluginId, version: '1.0.0', displayName: 'Browser',
+            runtime: { apiVersion: 1 }, contributes: {},
+        });
+        const restoreBundle = installBundledPluginUiDeclarationsForTests([{
+            pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Browser',
+            packageName: '@happier-dev/plugins-browser', normalizedManifest: manifest, entriesById: {},
+        }]);
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+        } });
+        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(action.pluginId);
+        if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
+
+        const declaration = { ...resolveDaemonTargetAction(action), occurrenceId: FACTS.occurrenceId };
+        const effects: unknown[] = [];
+        const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+            invokeContributedAction: async ({ context, input }) => {
+                const target = context.externalActionTarget;
+                if (target?.kind !== 'machine') {
+                    return { ok: false, errorCode: 'plugin_surface_action_projection_unavailable',
+                        error: 'plugin_surface_action_projection_unavailable' };
+                }
+                effects.push({ machineId: target.machineId, occurrenceId: context.expectedContributedActionOccurrenceId, input });
+                return { ok: true, result: { inspected: true } };
+            },
+        }), scope.accountId);
+        const executeHostAction = createFrontDoorActionExecute(executor);
+        const ready = {
+            ...FACTS, occurrenceId: custody.custodyId, daemonOccurrenceId: FACTS.occurrenceId,
+            accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+            resolveContributedAction: () => declaration, isDaemonConnectionPending: () => false,
+        };
+        const connecting = {
+            ...ready, machineId: null, daemonOccurrenceId: undefined, executionOrigin: null,
+            daemonInteractionEnabled: false, resolveContributedAction: () => null, isDaemonConnectionPending: () => true,
+        };
+        const hook = await renderHook(
+            (facts: BoundPluginSurfaceFacts & { actionInputSelectionFactsKey: typeof FACTS.actionInputSelectionFactsKey }) =>
+                useBoundPluginSurfaceController({ facts, binding: { executeHostAction } }),
+            { initialProps: connecting },
+        );
+        const mounted = hook.getCurrent();
+        const events: PluginUiActionControlEventV1[] = [];
+        const operand = { id: 'mounted-item' };
+        const controlRequest = (payload: PluginUiJsonValueV1) => ({
+            ...request('actionControl', payload), surface: mounted.surfaceContext,
+        });
+        try {
+            expect(await mounted.hostApi.handleRequest(controlRequest({
+                kind: 'bind', subscriptionId: 'inspect', action, presentation: { title: 'Inspect' },
+            }), { actionControlSubscription: {
+                retain() {},
+                publish(event) {
+                    events.push(event);
+                    if (event.kind === 'prepare') void mounted.hostApi.handleRequest(controlRequest({
+                        kind: 'prepared', subscriptionId: 'inspect', requestId: event.requestId, preparation: { input: operand },
+                    }));
+                },
+            } })).toBeNull();
+
+            await act(async () => { await mounted.actionControls!.press('inspect'); });
+            expect(events.at(-1)).toMatchObject({
+                kind: 'settled', execution: { ok: false, errorCode: 'plugin_surface_action_projection_unavailable' },
+            });
+            expect(effects).toEqual([]);
+
+            expect((await hook.rerender(ready)).actionControls).toBe(mounted.actionControls);
+            expect(mounted.actionControls!.getSnapshot()).toMatchObject([{ id: 'inspect', busy: false }]);
+            expect(effects).toEqual([]);
+            await act(async () => { await mounted.actionControls!.press('inspect'); });
+            expect(events.at(-1)).toMatchObject({
+                kind: 'settled', execution: { ok: true, result: { inspected: true } },
+            });
+            expect(effects).toEqual([{ machineId: FACTS.machineId, occurrenceId: FACTS.occurrenceId, input: operand }]);
         } finally { await hook.unmount(); }
     });
 
