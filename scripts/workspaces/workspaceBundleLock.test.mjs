@@ -21,6 +21,62 @@ import { withOptionalCliSharedDepsBuildLock } from '../../apps/cli/scripts/optio
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 import { createWorkspaceBuildResourceObservation } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 
+for (const mode of ['async', 'sync']) {
+  test(`${mode} workspace bundle lock retains the producer refusal when its capture disappears`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-workspace-lock-capture-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const capture = join(root, 'captured-tree');
+    const moved = join(root, 'removed-tree');
+    const lockPath = join(capture, '.project', 'tmp', 'publication.lock');
+    const withLock = mode === 'async' ? withWorkspaceBundleLock : withWorkspaceBundleLockSync;
+    const verifyRefusal = (run, check) => mode === 'async' ? assert.rejects(run, check) : assert.throws(run, check);
+    const reported = t.mock.method(console, 'error', () => {});
+    const rendererRefusal = Object.assign(new Error('Action renderer refused its exact input'), { code: 'ERENDERERREFUSAL' });
+
+    await verifyRefusal(() => withLock(() => {
+      renameSync(capture, moved);
+      throw rendererRefusal;
+    }, { lockPath }), error => error === rendererRefusal);
+    assert.match(reported.mock.calls.flatMap(call => call.arguments).join(' '), /ENOENT/u);
+
+    // Without an earlier refusal, an unavailable capture must still fail.
+    const otherCapture = join(root, 'second-capture');
+    const otherLock = join(otherCapture, '.project', 'tmp', 'publication.lock');
+    await verifyRefusal(() => withLock(() => renameSync(otherCapture, join(root, 'second-removed')),
+      { lockPath: otherLock }), { code: 'ENOENT' });
+  });
+}
+
+test('waiting workspace bundle lock retains cancellation when its capture disappears', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-workspace-lock-waiter-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const capture = join(root, 'captured-tree');
+  const lockPath = join(capture, '.project', 'tmp', 'publication.lock');
+  const stop = new AbortController();
+  const cancelled = new Error('Exact workspace publication stopped');
+  const reported = t.mock.method(console, 'error', () => {});
+  let waiterError;
+
+  await assert.rejects(() => withWorkspaceBundleLock(async () => {
+    await withWorkspaceBundleLock(() => assert.fail('The waiting publisher acquired the lock'), {
+      lockPath,
+      signal: stop.signal,
+      onWait() {
+        try {
+          renameSync(capture, join(root, 'removed-tree'));
+        } catch (error) {
+          stop.abort(error);
+          return;
+        }
+        stop.abort(cancelled);
+      },
+    }).catch(error => { waiterError = error; });
+  }, { lockPath }), { code: 'ENOENT' });
+
+  assert.equal(waiterError, cancelled);
+  assert.match(reported.mock.calls.flatMap(call => call.arguments).join(' '), /ENOENT/u);
+});
+
 for (const mode of ['async', 'sync']) for (const ownerKind of ['lock', 'priority-claim']) {
   test(`workspace bundle ${mode} retires ${ownerKind} history without growing quarantine names`, () => {
     const script = `

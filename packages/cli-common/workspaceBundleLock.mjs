@@ -550,6 +550,18 @@ function restoreQuarantinedLockSnapshot(lockPath, reclaimPath) {
   return false;
 }
 
+function releaseRetainedWorkspaceLockClaims(claimPath, options, producerFailed) {
+  try {
+    classifyRetainedLockSnapshots(claimPath, options);
+  } catch (error) {
+    if (!producerFailed || error?.code !== 'ENOENT' || error.syscall !== 'scandir'
+      || error.path !== dirname(claimPath)) throw error;
+    // A vanished capture has no claim history left to clean. This must not
+    // replace the producer's existing refusal or make a lost capture succeed.
+    console.error(`[workspace-bundle-lock] Release cleanup failed: ${error.message}`);
+  }
+}
+
 function classifyRetainedLockSnapshots(
   lockPath,
   {
@@ -1208,13 +1220,15 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
     }
   } catch (error) {
     clearPriorityClaimIfOwned(claimPath, ownClaimRaw);
-    classifyRetainedLockSnapshots(claimPath, { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } });
+    releaseRetainedWorkspaceLockClaims(claimPath,
+      { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } }, true);
     throw error;
   } finally {
     observer.close();
     if (ownPriorityScope && fd === null) priorityScope.dispose();
   }
 
+  let producerFailed = false;
   try {
     if (ownPriorityScope) priorityScope.dispose();
     // The acquired lock now owns exclusion. A reaper may restore this claim during
@@ -1262,6 +1276,9 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
       inherited: false,
       assertOwned,
     });
+  } catch (error) {
+    producerFailed = true;
+    throw error;
   } finally {
     if (heartbeat) clearInterval(heartbeat);
     stopWorkspaceLockHeartbeat(heartbeatWorker);
@@ -1275,7 +1292,8 @@ export async function withWorkspaceBundleLock(fn, options = {}) {
       })) unlinkSync(lockPath);
     } catch {}
     clearPriorityClaimIfOwned(claimPath, ownClaimRaw);
-    classifyRetainedLockSnapshots(claimPath, { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } });
+    releaseRetainedWorkspaceLockClaims(claimPath,
+      { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } }, producerFailed);
   }
 }
 
@@ -1479,12 +1497,14 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
     }
   } catch (error) {
     clearPriorityClaimIfOwned(claimPath, ownClaimRaw);
-    classifyRetainedLockSnapshots(claimPath, { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } });
+    releaseRetainedWorkspaceLockClaims(claimPath,
+      { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } }, true);
     throw error;
   } finally {
     if (ownPriorityScope && fd === null) priorityScope.dispose();
   }
 
+  let producerFailed = false;
   try {
     if (ownPriorityScope) priorityScope.dispose();
     // Keep an inconclusive cleanup for release; admission already holds the lock.
@@ -1510,6 +1530,9 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
       inherited: false,
       assertOwned,
     });
+  } catch (error) {
+    producerFailed = true;
+    throw error;
   } finally {
     stopWorkspaceLockHeartbeat(heartbeatWorker);
     try {
@@ -1522,6 +1545,7 @@ export function withWorkspaceBundleLockSync(fn, options = {}) {
       })) unlinkSync(lockPath);
     } catch {}
     clearPriorityClaimIfOwned(claimPath, ownClaimRaw);
-    classifyRetainedLockSnapshots(claimPath, { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } });
+    releaseRetainedWorkspaceLockClaims(claimPath,
+      { ...claimHistoryOptions, releasedOwner: { ownerToken, processInstanceFingerprint } }, producerFailed);
   }
 }
