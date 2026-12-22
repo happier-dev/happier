@@ -993,6 +993,10 @@ workerTest('a scoped pair runs isolated trees in order and preserves failed phas
     scoped: true,
     inputCommand: ['--', process.execPath, 'vitest.mjs', 'run', 'case.test.mjs'],
     setupSource(root) {
+      // The submitted test tree delegates generic preparation to the real owner.
+      const preparation = 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs';
+      mkdirSync(dirname(join(root, preparation)), { recursive: true });
+      writeFileSync(join(root, preparation), `export * from ${JSON.stringify(new URL(`../../${preparation}`, import.meta.url).href)};`);
       writeFileSync(join(root, 'component/package.json'), '{"name":"fixture"}');
       writeFileSync(join(root, 'component/vitest.config.mjs'), 'export default { test: { globals: true } };');
       writeFileSync(join(root, 'component/case.test.mjs'), `
