@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { Metadata } from '@/api/types';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
@@ -14,14 +16,15 @@ export function projectSessionRuntimeModes(params: Readonly<{
 }>): SessionModesState | null {
   const previous = params.previous?.agentId === params.agentId ? params.previous : null;
   if (params.snapshot.modes === null && !params.snapshot.currentModeId) return previous;
-  const currentModeId = params.snapshot.currentModeId || previous?.currentModeId;
+  const currentModeId = (params.snapshot.currentModeId || previous?.currentModeId) ?? null;
   const modes = params.snapshot.modes ?? previous?.availableModes;
   if (!modes) return null;
+  if (previous?.currentModeId === currentModeId && isDeepStrictEqual(previous.availableModes, modes)) return previous;
   return {
     v: 2,
     agentId: params.agentId,
     updatedAt: params.snapshot.observedAt ?? previous?.updatedAt ?? 0,
-    currentModeId: currentModeId ?? null,
+    currentModeId,
     availableModes: [...modes],
   };
 }

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { projectSessionOwnerCompatibilityViewV1, readSessionModesMetadata, SessionMetadataTuplePatchV1Schema, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol';
 import type { Metadata } from '@/api/types';
+import type { AgentSessionModesSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -55,6 +56,46 @@ function createTupleMetadataSession(sessionId: string, initialMetadata: Metadata
 
 describe('native session modes publication', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('writes mode metadata once for each change, even after re-observing the catalog', async () => {
+    const fixture = createTupleMetadataSession('happi-mode-count', createTestMetadata({ flavor: 'opencode' }));
+    const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: fixture.session,
+      signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
+    const publisher = createSessionRuntimeModesPublisher({ agentId: 'opencode', session: fixture.session, source: publications.modesSource });
+    const initial: AgentSessionModesSnapshot = { modes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }],
+      currentModeId: 'build', observedAt: 1 };
+    let observe: (snapshot: AgentSessionModesSnapshot) => void = () => { throw new Error('Missing native mode subscription'); };
+    const binding = publications.services.modes.bind({
+      read: () => initial,
+      subscribe(listener) {
+        observe = listener;
+        return { dispose() {} };
+      },
+    });
+    try {
+      await publisher.flush();
+      expect(axios.patch).toHaveBeenCalledTimes(1);
+      expect(readSessionModesMetadata(fixture.readMetadata())).toMatchObject({ currentModeId: 'build', updatedAt: 1 });
+      observe({ ...initial, observedAt: 2 });
+      observe({ ...initial, observedAt: 3 });
+      await publisher.flush();
+      expect(axios.patch).toHaveBeenCalledTimes(1);
+      expect(readSessionModesMetadata(fixture.readMetadata())).toMatchObject({ currentModeId: 'build', updatedAt: 1 });
+      observe({ ...initial, currentModeId: 'plan', observedAt: 4 });
+      await publisher.flush();
+      expect(axios.patch).toHaveBeenCalledTimes(2);
+      expect(readSessionModesMetadata(fixture.readMetadata())).toMatchObject({ currentModeId: 'plan', updatedAt: 4 });
+      observe({ ...initial, modes: [], currentModeId: 'plan', observedAt: 5 });
+      await publisher.flush();
+      expect(axios.patch).toHaveBeenCalledTimes(3);
+      expect(readSessionModesMetadata(fixture.readMetadata())).toMatchObject({ availableModes: [], currentModeId: 'plan', updatedAt: 5 });
+    } finally {
+      await publisher.stopAndDrain();
+      await binding.dispose();
+      publications.dispose();
+    }
+  });
+
   it.each(['create', 'resume', 'resume-legacy', 'resume-unknown'] as const)('preserves V1 zero-turn modes using only a fresh native default, not staged intent (%s)', async (kind) => {
     const fixture = createTupleMetadataSession('happi-v1-modes', createTestMetadata({ flavor: 'opencode', path: '/repo', host: 'localhost', homeDir: '/home/test', happyHomeDir: '/tmp/happier', happyLibDir: '/tmp/lib', happyToolsDir: '/tmp/tools',
       ...(kind === 'resume' ? { sessionModesV1: { v: 1 as const, agentId: 'opencode', updatedAt: 1, currentModeId: 'previous-accepted', availableModes: [] } } : {}),
