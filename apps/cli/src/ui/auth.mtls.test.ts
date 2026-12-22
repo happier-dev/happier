@@ -159,7 +159,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 });
 
 it.each([
-  'keyed', 'returning encrypted account', 'wrong challenge Home', 'keyless',
+  'keyed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
   'untrusted gateway', 'redirected gateway', 'without a TTY',
 ] as const)(
   'uses the exact offered certificate action for %s',
@@ -170,8 +170,9 @@ it.each([
       'HAPPIER_AUTH_METHOD', 'HAPPIER_NO_BROWSER_OPEN', 'HAPPIER_TAILSCALE_AUTO_PUBLIC_URL',
     ]);
     const interactive = scenario !== 'without a TTY';
+    const restoreOnly = scenario === 'returning after enrollment closes';
     const restoreTty = setStdioTtyForTest({ stdin: interactive, stdout: interactive });
-    terminal.choice = scenario === 'keyless' ? 'certificate' : 'certificate-enroll';
+    terminal.choice = scenario === 'keyless' || restoreOnly ? 'certificate' : 'certificate-enroll';
     const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
     Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -200,7 +201,8 @@ it.each([
       if (url.pathname === '/v1/auth/entry') return Response.json({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
         actions: [{ kind: 'authenticate', methodId: 'mtls',
-          ...(scenario === 'keyless' ? { action: 'login', mode: 'keyless' } : { action: 'provision', mode: 'keyed' }),
+          action: scenario === 'keyless' || restoreOnly ? 'login' : 'provision',
+          mode: scenario === 'keyless' ? 'keyless' : 'keyed',
           origin: 'home', presentation: { displayName: 'Client certificate' } }],
       });
       if (url.pathname === '/v1/auth/mtls') {
@@ -212,6 +214,10 @@ it.each([
           return new Response(null, { status: 307, headers: { Location: 'https://unrelated.example.test/certificate' } });
         }
         const body = JSON.parse(String(init?.body));
+        if (restoreOnly) {
+          expect(body).toEqual({});
+          return Response.json({ error: 'restore-required' }, { status: 409 });
+        }
         if (scenario === 'keyless') {
           expect(body).toEqual({});
           return Response.json({ success: true, token });
@@ -266,7 +272,10 @@ it.each([
         await expect(readStoredCredentials()).resolves.toBeNull();
         expect(requests).not.toContain('/v1/auth/mtls/claim');
         if (scenario === 'without a TTY') expect(requests).not.toContain('/v1/auth/mtls');
-        else if (scenario === 'returning encrypted account') expect(log).toHaveBeenCalledWith(expect.stringMatching(/needs recovery/u));
+        else if (scenario === 'returning encrypted account' || restoreOnly) {
+          expect(log).toHaveBeenCalledWith(expect.stringMatching(/needs recovery/u));
+          expect(requests).not.toContain('/v1/auth/challenge');
+        }
         else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway') {
           expect(log).toHaveBeenCalledWith(expect.stringMatching(/Choose another way/u));
           expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/request'), expect.anything(), expect.anything());

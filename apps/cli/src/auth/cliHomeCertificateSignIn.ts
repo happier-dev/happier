@@ -47,7 +47,7 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
     if (action.methodId !== 'mtls' || action.origin !== 'home') continue;
     let method: CliHomeCertificateMethod;
     if (action.action === 'provision' && action.mode === 'keyed') method = 'certificate-enroll';
-    else if ((action.action === 'login' || action.action === 'provision') && action.mode === 'keyless') method = 'certificate';
+    else if (action.action === 'login' || (action.action === 'provision' && action.mode === 'keyless')) method = 'certificate';
     else continue;
     methods.add(method);
     if (autoRedirect?.methodId === action.methodId && autoRedirect.action === action.action && autoRedirect.mode === action.mode
