@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerPublicProfileReadRoutes, publicProfileRepresentationEtag } from '@/app/api/routes/account/registerPublicProfileReadRoutes';
@@ -7,7 +8,8 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
-import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema, PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerReadV1Schema, PublicProfilePublishBodyV1Schema,
+    PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema, freezeRegistryWorkflowV1,
@@ -361,18 +363,40 @@ describe('anonymous public-profile delivery', () => {
                 kind: 'wait', id: 'triage', document: { text: 'Triage the report', references: [], attachments: [] },
             }] }, automations: [] });
             expect(payload).not.toBeNull();
+            const coverBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGN4sKABAARkAgEV0Nz7AAAAAElFTkSuQmCC', 'base64');
+            const cover = { key: createHash('sha256').update(coverBytes).digest('hex'), mediaType: 'image/png', contentBase64: coverBytes.toString('base64') };
             const listing = await app.inject({ method: 'POST', url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`, headers, payload: {
                 slug: listingSlug, kind: 'workflow', version: '1', title: 'Triage Bot Workflow', summary: 'Triages open session questions.',
-                publisherByline: '@store_owner', markdownDescription: 'Detailed description', galleryKeys: [], tags: [],
-                cover: null, category: null, license: 'MIT', payload,
+                publisherByline: '@store_owner', markdownDescription: 'Detailed description', galleryKeys: [cover.key], tags: [],
+                cover: cover.key, galleryMedia: [cover], category: null, license: 'MIT', payload,
             } });
             expect(listing.statusCode, listing.body).toBe(201);
+            const fan = await db.account.create({ data: { publicKey: `public-profile-store-fan-${home}` } });
+            const liked = await app.inject({ method: 'PUT', url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/${listingSlug}/like`,
+                headers: { 'x-test-user-id': fan.id } });
+            expect(liked.statusCode, liked.body).toBe(200);
             const pub = await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate });
             expect(pub.json().kind).toBe('updated');
             const page = await app.inject('/@store_owner');
             expect(page.statusCode).toBe(200);
             expect(page.body).toContain('Triage Bot Workflow');
             expect(page.body).toContain('Triages open session questions.');
+            // The Store's card: its selected cover from this Home, its byline and the index's adoption counts.
+            const coverSrc = page.body.match(/<img src="([^"]+)"[^>]*alt=""[^>]*loading="lazy"/)?.[1];
+            const coverPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/${listingSlug}/assets/${cover.key}`;
+            const pageUrl = page.body.match(/<link rel="canonical" href="([^"]+)"/)?.[1];
+            expect(coverSrc).toBe(new URL(coverPath.slice(1), new URL('./', pageUrl!)).toString());
+            const coverRead = await app.inject(coverPath);
+            expect(coverRead.statusCode).toBe(200);
+            expect(coverRead.rawPayload.equals(coverBytes)).toBe(true);
+            expect(page.body).toContain('@store_owner · workflow');
+            expect(page.body).toContain('0 uses');
+            expect(page.body).toContain('1 like');
+            // The owner's preview reads the same cards through the owner read.
+            const owner = PublicProfileOwnerReadV1Schema.parse((await app.inject({ url: '/v1/account/public-profile', headers })).json());
+            expect(owner.storePublished).toEqual([expect.objectContaining({
+                slug: listingSlug, title: 'Triage Bot Workflow', byline: '@store_owner', uses: 0, likes: 1, coverUrl: coverSrc,
+            })]);
             const listingHref = page.body.match(/href="([^"]+)"[^>]*>Triage Bot Workflow<\/a>/)?.[1];
             if (home === 'cloud') {
                 expect(listingHref).toBe('https://happier.dev/store#page-community-triage-bot');

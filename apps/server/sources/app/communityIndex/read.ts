@@ -1,16 +1,13 @@
 import type { Prisma } from '@prisma/client';
 import {
-    HAPPIER_COMMUNITY_SOURCE_ID,
     readRegistryAssetMemberBytesV1,
     STORE_WORKFLOW_PUBLICATION_FORMAT_V1,
     projectStoredRegistryWorkflowPublicationV1,
     type CommunityIndexListingUpdatesV1,
     type HappierCatalogV1,
     type RegistryAssetMemberBytesV1,
-    type RegistryAssetPackListingV1,
     type RegistryAssetPackPayloadV1,
     type RegistryItemPayloadV1,
-    type RegistryItemSummaryV1,
     type RegistryItemV1,
 } from '@happier-dev/protocol/registries';
 
@@ -20,21 +17,13 @@ import { readPublicProfileForAccount } from '@/app/account/profile/publicProfile
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readCommunityIndexCatalogTagInTx, writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
+import {
+    listingFields, publishedVersionWhere, readLiveListingSummaries, summaryForVersion, versionOrder, versionSummaryFields,
+} from './listingSummaries';
 
-const versionSummaryFields = {
-    version: true, assetPackMetadata: true,
-} satisfies Prisma.CommunityIndexVersionSelect;
 const versionFields = {
     ...versionSummaryFields, id: true, changelog: true, createdAt: true,
 } satisfies Prisma.CommunityIndexVersionSelect;
-// Purged versions retain their immutable address, with no payload bytes or metadata.
-export const publishedVersionWhere = { byteSize: { gt: 0 } } satisfies Prisma.CommunityIndexVersionWhereInput;
-export const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
-const listingFields = {
-    slug: true, kind: true, title: true, summary: true, publisherByline: true, publisherAccountId: true, license: true, updatedAt: true,
-    publisher: { select: { _count: { select: { communityIndexFollowers: true } } } },
-    _count: { select: { uses: true, likes: true } },
-} satisfies Prisma.CommunityIndexListingSelect;
 
 const notFound = { status: 'not_found' } as const;
 const liveListing = { status: 'live' } as const;
@@ -46,34 +35,6 @@ function availability(listing: { status: string; restrictionReason: string | nul
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
     if (listing?.status === liveListing.status || allowRetained && listing?.status === 'erased') return null;
     return notFound;
-}
-
-function summaryForVersion(
-    listing: Prisma.CommunityIndexListingGetPayload<{ select: typeof listingFields }>,
-    version: Prisma.CommunityIndexVersionGetPayload<{ select: typeof versionSummaryFields }>,
-): RegistryItemSummaryV1 {
-    return {
-        sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
-        kind: listing.kind as RegistryItemSummaryV1['kind'],
-        itemId: listing.slug,
-        title: listing.title,
-        description: listing.summary,
-        version: version.version,
-        publisher: {
-            name: listing.publisherByline,
-            ...(listing.publisherAccountId ? { accountId: listing.publisherAccountId } : {}),
-        },
-        license: listing.license,
-        updatedAt: listing.updatedAt.getTime(),
-        ...(version.assetPackMetadata === null ? {} : {
-            assetPackMetadata: version.assetPackMetadata as RegistryAssetPackListingV1,
-        }),
-        adoption: {
-            uses: listing._count.uses,
-            likes: listing._count.likes,
-            followers: listing.publisher?._count.communityIndexFollowers ?? 0,
-        },
-    };
 }
 
 function conditional<T>(value: T, ifNoneMatch: IfNoneMatch): Conditional<T> {
@@ -94,15 +55,6 @@ export async function readCommunityIndexCatalog(ifNoneMatch: IfNoneMatch): Promi
         const value = { v: 1, kind: 'happier-catalog', items } satisfies HappierCatalogV1;
         return etag ? { status: 'ready', etag, value } : conditional(value, ifNoneMatch);
     });
-}
-
-async function readLiveListingSummaries(tx: Tx, filter?: Prisma.CommunityIndexListingWhereInput): Promise<RegistryItemSummaryV1[]> {
-    const listings = await tx.communityIndexListing.findMany({
-        where: { ...filter, ...liveListing },
-        orderBy: { slug: 'asc' },
-        select: { ...listingFields, versions: { where: publishedVersionWhere, select: versionSummaryFields, take: 1, orderBy: versionOrder } },
-    });
-    return listings.flatMap(listing => listing.versions.map(version => summaryForVersion(listing, version)));
 }
 
 export async function readFollowedCommunityIndexListings(followerAccountId: string) {

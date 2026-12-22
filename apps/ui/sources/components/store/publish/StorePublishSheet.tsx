@@ -1,23 +1,21 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Checkbox, Collection, type CollectionAnatomy } from '@happier-dev/plugin-ui/components';
+import { Checkbox } from '@happier-dev/plugin-ui/components';
 import {
   HappierField,
   HappierMetadata,
   HappierRadioChoiceList,
+  HappierStoreListingCard,
   HappierTextField,
-  useHappierCollection,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
-import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -91,37 +89,20 @@ type PublicationCard = Readonly<{
   newListing: boolean;
 }>;
 
-const readOnlyCard = { isItemActivatable: () => false } as const;
-const passThroughPage = (children: React.ReactNode) => children;
-const publicationCardKey = () => 'publication';
 /** The preview is the card as the Store shows it; it opens nothing. */
-const ignoreOpen = () => {};
-
 function PublicationCardPreview({ card }: Readonly<{ card: PublicationCard }>) {
-  const rows = React.useMemo(() => [card], [card]);
-  const model = useHappierCollection<PublicationCard>({ items: rows, keyOf: publicationCardKey, openKey: null, onOpenChange: ignoreOpen });
-  const hasCover = Boolean(card.coverUri);
-  const anatomy = React.useMemo<CollectionAnatomy<PublicationCard>>(() => ({
-    ...buildCapabilityCollectionAnatomy<PublicationCard>({
-      title: item => item.title,
-      description: item => item.summary || null,
-      mark: item => item.coverUri ? null : <StoreItemMark facts={{ kind: item.kind, title: item.title, listing: true }} size={40} />,
-      facts: () => ({}),
-      accessibilityLabel: item => item.title,
-      testID: () => 'store.publish.preview.card',
-    }),
-    where: item => [item.byline, storeKindWord(item.kind)].filter(Boolean).join(' · '),
-    ...(hasCover ? { previewAspectRatio: 16 / 10, preview: (item: PublicationCard) => item.coverUri ? (
-      <SafeExpoImage source={{ uri: item.coverUri }} contentFit="cover" style={styles.cover} testID="store.publish.preview.cover" />
-    ) : null } : {}),
-    ...(card.newListing ? { signal: () => t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }) } : {}),
-  }), [hasCover, card.newListing]);
   return (
-    <CoreCollectionScope renderPageScroller={passThroughPage}>
-      <Collection model={model} anatomy={anatomy} accessibilityLabel={t('capabilities.store.community.publish.previewTitle')}
-        presentation="grid" detail="none" scroll="page" minCardWidth={336} minListWidth={280}
-        minDetailWidth={280} preferredListRatio={1} selection={readOnlyCard} testID="store.publish.preview" />
-    </CoreCollectionScope>
+    <HappierStoreListingCard
+      title={card.title}
+      byline={[card.byline, storeKindWord(card.kind)].filter(Boolean).join(' · ')}
+      summary={card.summary || null}
+      cover={card.coverUri ? (
+        <SafeExpoImage source={{ uri: card.coverUri }} contentFit="cover" style={styles.cover} testID="store.publish.preview.cover" />
+      ) : undefined}
+      mark={card.coverUri ? undefined : <StoreItemMark facts={{ kind: card.kind, title: card.title, listing: true }} size={40} />}
+      factsEnd={card.newListing ? t('capabilities.store.community.listing.likes', { count: 0, shown: '0' }) : null}
+      testID="store.publish.preview.card"
+    />
   );
 }
 

@@ -25,7 +25,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { removeCommunityIndexListingsInTx } from './erase';
 import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
-import { publishedVersionWhere, versionOrder } from './read';
+import { publishedVersionWhere, versionOrder } from './listingSummaries';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
 const invalidPayload = { status: 400, body: { error: 'invalid_payload' } } as const;

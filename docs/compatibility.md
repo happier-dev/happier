@@ -1,5 +1,14 @@
 # Compatibility and version skew
 
+## Published in Store cards (unreleased 0.3)
+
+The owner read `account.public_profile.get` carries an optional `storePublished`
+list: the Account's live Store listings from the Community Index's card
+projection, with byline, uses, likes and a cover URL. The visitor page reads the
+same items. Earlier strict development App and Action readers refuse the new
+field, so load a matching Home and App. An older Home omits it and the owner's
+block shows its empty state. No stored data changes.
+
 ## Attached Machine preset revision reads (unreleased 0.3)
 
 The `machines.presets.list` revision projection accepts optional `ids`. Home

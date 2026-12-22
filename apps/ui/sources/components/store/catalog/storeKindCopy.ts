@@ -1,6 +1,6 @@
 import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { t } from '@/text';
-import type { StoreKind } from './storeKinds';
+import { STORE_KIND_ORDER, type StoreKind } from './storeKinds';
 
 const WAVE2_KIND_WORDS: Readonly<Record<Wave2CommunityArtifactKindV1, string>> = {
     botTemplate: 'Bot template',
@@ -43,4 +43,10 @@ export function storeKindWord(kind: StoreKind | Wave2CommunityArtifactKindV1): s
     if (kind === 'theme') return t('settingsAppearance.theme');
     if (kind === 'pet') return t('settingsPets.store.kicker');
     return t(`capabilities.store.kindWord.${kind}`);
+}
+
+/** A listing's kind word from its Registry kind, or the kind itself where the Store names no such kind. */
+export function storeListingKindWord(kind: string): string {
+    const storeKind = STORE_KIND_ORDER.find((candidate) => candidate === kind);
+    return storeKind ? storeKindWord(storeKind) : kind;
 }

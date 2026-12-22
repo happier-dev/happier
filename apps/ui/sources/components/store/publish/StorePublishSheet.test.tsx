@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { createHash } from 'node:crypto';
-import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { freezeRegistryWorkflowV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
@@ -150,11 +149,6 @@ describe('Publish to Store', () => {
     );
     try {
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
-      const layOutCard = async () => {
-        const stage = screen.findByTestId('store.publish.preview:stage');
-        if (stage) await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 360, height: 300 } } }));
-      };
-      await layOutCard();
       expect(screen.findByTestId('store.gallery.add')).not.toBeNull();
       await screen.pressByTestIdAsync('store.gallery.add');
       await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.cover.${key(sand)}`)).not.toBeNull());
@@ -171,7 +165,6 @@ describe('Publish to Store', () => {
           contentBase64: bytes.toString('base64') }))),
       });
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
-      await layOutCard();
       expect(screen.findByTestId('store.publish.preview.cover')?.props.source).toEqual({
         uri: `data:image/png;base64,${png.toString('base64')}`,
       });
@@ -490,8 +483,6 @@ describe('Publish to Store', () => {
     try {
       if (republish) {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Original Byline'));
-        const stage = screen.findByTestId('store.publish.preview:stage');
-        if (stage) await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 360, height: 300 } } }));
         expect(screen.getTextContent()).toContain('The original Store listing');
         expect(screen.findByTestId('store.publish.byline')).toBeNull();
         expect(screen.findByTestId('store.publish.title')).toBeNull();

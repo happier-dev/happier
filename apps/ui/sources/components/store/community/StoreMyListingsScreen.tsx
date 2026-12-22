@@ -50,7 +50,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { ROW_MARK_PX } from '../StoreKindPage';
-import { storeKindWord } from '../catalog/storeKindCopy';
+import { storeListingKindWord } from '../catalog/storeKindCopy';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import {
   readStoreListingTags,
@@ -96,11 +96,6 @@ const LIST_LAYOUT = {
 };
 function asStoreKind(kind: RegistryKindV1): StoreKind | null {
   return STORE_KIND_ORDER.find((candidate) => candidate === kind) ?? null;
-}
-
-function listingKindWord(kind: RegistryKindV1): string {
-  const storeKind = asStoreKind(kind);
-  return storeKind ? storeKindWord(storeKind) : kind;
 }
 
 function ListingMark(props: Readonly<{ listing: MyListing; size: number }>) {
@@ -399,7 +394,7 @@ function ListingRow(
       testID={`store.mine.row.${listing.slug}`}
       title={listing.title}
       description={[props.destinationLabel, t('capabilities.store.community.mine.row', {
-        kind: listingKindWord(listing.kind),
+        kind: storeListingKindWord(listing.kind),
         version,
         licence: listing.license,
       })].filter(Boolean).join(' · ')}
@@ -739,7 +734,7 @@ function ListingDetail(
                     },
                   ]
                 : []),
-              { key: 'kind', text: listingKindWord(listing.kind) },
+              { key: 'kind', text: storeListingKindWord(listing.kind) },
             ]}
           />
           {listing.status === 'restricted' ? (
@@ -829,7 +824,7 @@ function ListingDetail(
               testID="store.mine.details.kind"
               title={t('capabilities.store.community.mine.kindLabel')}
               subtitle={t('capabilities.store.community.mine.kindLocked')}
-              detail={listingKindWord(listing.kind)}
+              detail={storeListingKindWord(listing.kind)}
               mode="info"
               showChevron={false}
               rightElement={

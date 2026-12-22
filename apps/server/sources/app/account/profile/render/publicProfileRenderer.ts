@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { StyleSheet } from 'react-native-web';
 import { HappierUiEnvironmentProvider, HappierUiTypographyProvider } from '@happier-dev/plugin-ui/environment';
 import { HappierPublicProfile } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, usagePlanetMeridianWeight } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierCapabilityCount, HAPPIER_PAGE_METRICS, HAPPIER_PUBLIC_PROFILE_HERO_METRICS, usagePlanetMeridianWeight } from '@happier-dev/plugin-ui/presentation';
 import type {
     HappierPublicProfileHeroGeometry,
     HappierPublicProfileStorePublishedHost,
@@ -34,6 +34,18 @@ export type PublicProfileBodyInput = Readonly<{
     storePublished?: HappierPublicProfileStorePublishedHost;
 }>;
 
+/** A Published in Store card's adoption facts, in the words the Store's own cards use. */
+const PUBLIC_PROFILE_STORE_CARD_LABELS = {
+    usesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'use' : 'uses'}`,
+    likesLabel: (count: number) => `${formatHappierCapabilityCount(count)} ${count === 1 ? 'like' : 'likes'}`,
+} satisfies Pick<HappierPublicProfileStorePublishedHost, 'usesLabel' | 'likesLabel'>;
+
+/** A listing cover as a plain image: the page paints it before any script runs. */
+function renderStoreCover(url: string) {
+    return createElement('img', { src: url, alt: '', loading: 'lazy', decoding: 'async',
+        style: { display: 'block', width: '100%', height: '100%', objectFit: 'cover' } });
+}
+
 /** The same portable page as owner preview, rendered before any client effects or measurement. */
 export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup: string; css: string } {
     const hero = input.hero;
@@ -51,7 +63,7 @@ export function renderPublicProfileBody(input: PublicProfileBodyInput): { markup
             labels: publicProfileUsageLabels(input.result.view),
             renderPlanet: (spec: UsagePlanetSpec) => renderUsagePlanet(spec, input.scheme),
         },
-        ...(input.storePublished ? { storePublished: input.storePublished } : {}),
+        ...(input.storePublished ? { storePublished: { ...PUBLIC_PROFILE_STORE_CARD_LABELS, renderCover: renderStoreCover, ...input.storePublished } } : {}),
         ...(hero ? { renderHero: (geometry: HappierPublicProfileHeroGeometry) => {
             const images = hero.editions[input.scheme][geometry.singleColumn ? 'phone' : 'wide'];
             return createElement('img', { src: images.one.src, srcSet: `${images.one.src} 1x, ${images.two.src} 2x`,

@@ -72,7 +72,9 @@ export function usePublicProfileOwnerRead(
   const acknowledge = React.useCallback((record: PublicProfileOwnerRecordV1 | null) => {
     readFailed.current = false;
     setState(current => current.kind !== 'ready' ? current : { ...current,
-      read: record ? { kind: 'ready', record, context: current.read.context } : { kind: 'absent', context: current.read.context },
+      // A local publish changes the record only; the Home's Store cards stay as last read.
+      read: { ...(record ? { kind: 'ready', record } : { kind: 'absent' }), context: current.read.context,
+        ...(current.read.storePublished ? { storePublished: current.read.storePublished } : {}) },
     });
   }, []);
   React.useEffect(() => {

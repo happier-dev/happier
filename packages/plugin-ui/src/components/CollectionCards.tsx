@@ -18,7 +18,7 @@ import type { HappierTypeRole } from '../environment/types.js';
 import type { HappierCollectionKey, HappierCollectionSection } from '../presentation/collection/collectionModel.js';
 import { resolveHappierCollectionGridRows } from '../presentation/collection/collectionModel.js';
 import { HappierCardActionsCornerContext, HappierCardFillsCellContext, HappierCardSelectionRingContext } from '../presentation/collection/CollectionList.js';
-import { resolveHappierCollectionGridGeometry } from '../presentation/collection/collectionTable.js';
+import { HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX, resolveHappierCollectionGridGeometry } from '../presentation/collection/collectionTable.js';
 import { useHappierCollectionViewport, type HappierCollectionModel, type HappierCollectionViewport } from '../presentation/collection/useCollection.js';
 import { HappierSkeletonBlock, HappierSkeletonTitle } from '../presentation/feedback/Skeleton.js';
 import { HappierListSection } from '../presentation/collection/List.js';
@@ -71,7 +71,7 @@ const CARD = Object.freeze({
   // Compact tracks still leave room for the mark, a readable title and the card insets.
   boardColumnMinWidth: 160,
   /** The default narrowest grid card; one column at a 390 pt phone. */
-  gridMinCardWidth: 280,
+  gridMinCardWidth: HAPPIER_COLLECTION_GRID_MIN_CARD_WIDTH_PX,
   /** The list row's transparent focus-ring edge (1 each side) around the card's own edge. */
   rowLayerEdge: 2 * HAPPIER_PAGE_METRICS.cardFocusEdgePx,
 });

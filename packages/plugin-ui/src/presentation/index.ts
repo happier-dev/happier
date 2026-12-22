@@ -19,6 +19,8 @@ export { createHappierNodeOutlet, HappierNodeOutletView, type HappierNodeOutlet 
 // Host-only: fixed-height host rows grow by the same factor as the collection row's own lines.
 export { resolveHappierRowTextGrowth, useHappierHostFontScale } from './text/hostFontScale.js';
 export * from './index.public.js';
+// Host-only: the one Store listing card the Publish preview and a creator's "Published in Store" draw.
+export { HappierStoreListingCard, type HappierStoreListingCardProps } from './capabilities/StoreListingCard.js';
 export {
   WorkflowWaitCard, WorkflowWaitSummary, projectWorkflowWaitV1, type WorkflowWaitCardProps,
   type WorkflowWaitSummaryProps, type WorkflowWaitPresentation,

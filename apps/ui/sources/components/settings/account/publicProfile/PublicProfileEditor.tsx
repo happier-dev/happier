@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPublicProfile } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_PAGE_METRICS, type HappierPublicProfileHeroGeometry, type HappierPublicProfileLabels, type HappierPublicProfileUsageHost } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, type HappierPublicProfileHeroGeometry, type HappierPublicProfileLabels, type HappierPublicProfileStorePublishedHost,
+  type HappierPublicProfileUsageHost } from '@happier-dev/plugin-ui/presentation';
 import type { PublicProfileLocalPreviewViewV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -35,6 +36,8 @@ export type PublicProfileEditorProps = Readonly<{
   hiddenBlockIds: ReadonlySet<string>;
   pageLabels: HappierPublicProfileLabels;
   usage?: HappierPublicProfileUsageHost;
+  /** The Home's Published in Store cards, as the visitor's page draws them. */
+  storePublished?: HappierPublicProfileStorePublishedHost;
   renderBand?: (geometry: HappierPublicProfileHeroGeometry) => React.ReactNode;
   singleColumn?: boolean;
   /** Why the page has no preview of its Usage yet, with the one way to try again. */
@@ -174,6 +177,7 @@ export function PublicProfileEditor(
             view={view}
             labels={props.pageLabels}
             usage={props.usage}
+            {...(props.storePublished ? { storePublished: props.storePublished } : {})}
             singleColumn={props.singleColumn}
             renderHero={props.renderBand}
             {...(props.mode === 'edit'

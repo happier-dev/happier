@@ -81,9 +81,20 @@ export const PublicProfileOwnerRecordV1Schema = lazyZodSchema(() => z.strictObje
   restriction: z.nullable(z.strictObject({ removedAtMs: count, reason: z.string() })),
 }));
 export type PublicProfileOwnerRecordV1 = z.infer<typeof PublicProfileOwnerRecordV1Schema>;
+/**
+ * The creator's live Store listings as their Published in Store cards show them: the listing projection's byline and
+ * adoption counts, and the selected cover at a URL the profile's own page base resolves. The visitor page and the
+ * owner's preview read the same items.
+ */
+export const PublicProfileStorePublishedItemV1Schema = lazyZodSchema(() => z.strictObject({
+  slug: z.string(), title: z.string(), kind: z.string(), summary: z.optional(z.string()), href: z.optional(z.string()),
+  byline: z.string(), uses: count, likes: count, coverUrl: z.optional(z.string()),
+}));
+export type PublicProfileStorePublishedItemV1 = z.infer<typeof PublicProfileStorePublishedItemV1Schema>;
+const storePublished = lazyZodSchema(() => z.optional(z.array(PublicProfileStorePublishedItemV1Schema)));
 export const PublicProfileOwnerReadV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('absent'), context: PublicProfileContextV1Schema }),
-  z.strictObject({ kind: z.literal('ready'), record: PublicProfileOwnerRecordV1Schema, context: PublicProfileContextV1Schema }),
+  z.strictObject({ kind: z.literal('absent'), context: PublicProfileContextV1Schema, storePublished }),
+  z.strictObject({ kind: z.literal('ready'), record: PublicProfileOwnerRecordV1Schema, context: PublicProfileContextV1Schema, storePublished }),
 ]));
 export type PublicProfileOwnerReadV1 = z.infer<typeof PublicProfileOwnerReadV1Schema>;
 /** Prepared HTTP disclosure declares its population; ordinary Action intents remain broader. */
