@@ -298,10 +298,12 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.duration.hour'
     | 'machineServices.healthSetup.duration.minute'
     | 'machineServices.healthSetup.duration.none'
+    | 'machineServices.healthSetup.endpoint'
     | 'machineServices.healthSetup.endpointGroup'
     | 'machineServices.healthSetup.endpointName'
     | 'machineServices.healthSetup.every'
     | 'machineServices.healthSetup.every.heartbeat'
+    | 'machineServices.healthSetup.expectStatus'
     | 'machineServices.healthSetup.failures.consecutive'
     | 'machineServices.healthSetup.failures.first'
     | 'machineServices.healthSetup.failures.five'
@@ -327,6 +329,8 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.kind.httpAndCertificate'
     | 'machineServices.healthSetup.kind.uptime-kuma'
     | 'machineServices.healthSetup.kind.uptime-kuma.subtitle'
+    | 'machineServices.healthSetup.loopback.hint'
+    | 'machineServices.healthSetup.loopback.sameMachine'
     | 'machineServices.healthSetup.monitor.about'
     | 'machineServices.healthSetup.monitor.gatusTemplate'
     | 'machineServices.healthSetup.monitorId'
@@ -6299,10 +6303,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.duration.hour",
   "machineServices.healthSetup.duration.minute",
   "machineServices.healthSetup.duration.none",
+  "machineServices.healthSetup.endpoint",
   "machineServices.healthSetup.endpointGroup",
   "machineServices.healthSetup.endpointName",
   "machineServices.healthSetup.every",
   "machineServices.healthSetup.every.heartbeat",
+  "machineServices.healthSetup.expectStatus",
   "machineServices.healthSetup.failures.consecutive",
   "machineServices.healthSetup.failures.first",
   "machineServices.healthSetup.failures.five",
@@ -6328,6 +6334,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.kind.httpAndCertificate",
   "machineServices.healthSetup.kind.uptime-kuma",
   "machineServices.healthSetup.kind.uptime-kuma.subtitle",
+  "machineServices.healthSetup.loopback.hint",
+  "machineServices.healthSetup.loopback.sameMachine",
   "machineServices.healthSetup.monitor.about",
   "machineServices.healthSetup.monitor.gatusTemplate",
   "machineServices.healthSetup.monitorId",

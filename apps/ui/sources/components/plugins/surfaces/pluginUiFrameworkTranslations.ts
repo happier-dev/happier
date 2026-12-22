@@ -47,6 +47,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.database-values.remove': t('common.remove'),
         'happier.plugin-ui.form.submit': t('common.submit'),
         'happier.plugin-ui.form.cancel': t('common.cancel'),
+        'happier.plugin-ui.common.cancel': t('common.cancel'),
         // A mixed form marks its optional fields; required ones carry no mark.
         'happier.plugin-ui.form.optional': t('common.optional'),
         'happier.plugin-ui.form.required': t('projects.scripts.environment.required'),
