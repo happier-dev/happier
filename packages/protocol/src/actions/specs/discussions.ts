@@ -202,6 +202,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.attachment.read', returnsContent: 'files', executionPlacement: 'account', approval: { result: 'required' },
+    requesterAccountContentDemandForInput: () => true,
     title: 'Read a Discussion attachment',
     description: 'Open one file from its committed Discussion message under current access. The executing client verifies the bytes with the Discussion key. Reading never advances a private read cursor.',
     safety: 'safe',

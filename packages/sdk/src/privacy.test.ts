@@ -487,6 +487,20 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
   });
   it.each([
     {
+      caseName: 'a protected Discussion attachment read',
+      actionId: 'discussion.attachment.read',
+      input: { discussionId: 'discussion-1', messageId: 'message-1', blobId: '33333333-3333-4333-8333-333333333333' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
+      caseName: 'a Discussion attachment removal',
+      actionId: 'discussion.attachment.remove',
+      input: { discussionId: 'discussion-1', messageId: 'message-1', blobId: '33333333-3333-4333-8333-333333333333' },
+      options: undefined,
+      expectsContentAccess: false,
+    },
+    {
       caseName: 'workflow.run.start',
       actionId: 'workflow.run.start',
       input: { runId: '11111111-1111-4111-8111-111111111111',
