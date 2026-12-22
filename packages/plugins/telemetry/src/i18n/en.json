@@ -88,6 +88,7 @@
   "plugins.telemetry.exceptions.trackerLink.open": "Open linked tracker issue",
   "plugins.telemetry.exceptions.trackerLink.unavailable": "Could not open the tracker link",
   "plugins.telemetry.exceptions.retentionWindow": "Collector retention window",
+  "plugins.telemetry.exceptions.trendPartial": "So far",
   "plugins.telemetry.exceptions.trendLabel": "Events every {hours} hours",
   "plugins.telemetry.exceptions.trendWindow": "Last 7 days",
   "plugins.telemetry.exceptions.verification.historyUnavailable": "Traffic history for {version} is unavailable.",

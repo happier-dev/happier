@@ -259,7 +259,7 @@ const collectorRead = (input: Record<string, unknown>, localId: string): Promise
 };
 
 describe('the Happier exception detail', () => {
-  it('keeps the Spread chart mounted while its first collector read is pending', async () => {
+  it('holds the Spread count and chart while its first collector read is pending', async () => {
     const collector = Promise.withResolvers<void>();
     const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, async (input) => {
       if (input.window !== undefined) await collector.promise;
@@ -268,11 +268,12 @@ describe('the Happier exception detail', () => {
     try {
       await expect(page.getByRole('group', { name: 'Events every 2 hours', state: { busy: true } })).resolves.toBeDefined();
       await expect(page.getByText('Last 7 days')).resolves.toBeDefined();
-      await expect(page.queryByText('Requests affected')).resolves.toBeUndefined();
+      await expect(page.getByRole('group', { name: 'Requests affected', state: { busy: true } })).resolves.toBeDefined();
     } finally {
       await act(async () => collector.resolve());
     }
     await expect(page.queryByRole('group', { name: 'Events every 2 hours', state: { busy: true } })).resolves.toBeUndefined();
+    await expect(page.queryByRole('group', { name: 'Requests affected', state: { busy: true } })).resolves.toBeUndefined();
     await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
   });
 
@@ -323,13 +324,19 @@ describe('the Happier exception detail', () => {
     expect(window.bucketMs % HOUR).toBe(0);
   });
 
-  it('dates the unfinished Spread bucket at the collector read', async () => {
+  it('labels the unfinished Spread bucket separately from its collector read time', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
     try {
       const { page } = await mount((await detailInput(false, 'overview')) as unknown as JsonValue, okRead);
       await vi.waitFor(async () => {
         await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
       });
+      const spread = document.querySelector<HTMLElement>('[role="group"][aria-label^="Events every 2 hours"]');
+      expect(spread).not.toBeNull();
+      // jsdom does not dispatch the React Native Web layout callback. The mark is painted chart ink.
+      const measure = Reflect.get(spread!, '__reactLayoutHandler') as (event: unknown) => void;
+      await act(async () => measure({ nativeEvent: { layout: { x: 0, y: 0, width: 316, height: 194 } } }));
+      expect(spread!.textContent).toContain('So far');
       await act(async () => {
         await page.press(await page.getByRole('button', { name: 'Details' }));
       });

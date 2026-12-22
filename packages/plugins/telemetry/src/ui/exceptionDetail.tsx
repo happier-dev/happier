@@ -256,7 +256,7 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
 
 function spreadTiles(
   data: ExceptionDetailDataV1,
-  requestsAffected: number | null,
+  requestsAffected: number | 'pending' | null,
   trendWindowLabel: string,
   text: Translate,
   locale: string,
@@ -281,7 +281,7 @@ function spreadTiles(
               'plugins.telemetry.exceptions.requestsAffected',
               'Requests affected',
             ),
-            value: formatCount(locale, requestsAffected, 'compact'),
+            ...(requestsAffected === 'pending' ? { pending: true as const } : { value: formatCount(locale, requestsAffected, 'compact') }),
             windowLabel: trendWindowLabel,
           },
         ]),
@@ -306,9 +306,7 @@ function trendOf(
   controller: ExceptionOccurrencesControllerV1 | null,
   text: Translate,
   windowLabel: string,
-  locale: string,
-  nowMs: number,
-): Readonly<{ trend: TriageDetailTrendV1 | null; requestsAffected: number | null }> {
+): Readonly<{ trend: TriageDetailTrendV1 | null; requestsAffected: number | 'pending' | null }> {
   const state = controller?.state;
   if (state === undefined || state.kind === 'disabled' || state.kind === 'unavailable')
     return { trend: null, requestsAffected: null };
@@ -319,7 +317,7 @@ function trendOf(
     ).replace('{hours}', String(EXCEPTION_TREND_BUCKET_MS / 3_600_000)),
     windowLabel,
   };
-  if (state.kind !== 'ready') return { trend: { ...labels, pending: true }, requestsAffected: null };
+  if (state.kind !== 'ready') return { trend: { ...labels, pending: true }, requestsAffected: 'pending' };
   const snapshot = state.trend;
   if (snapshot === null) return { trend: null, requestsAffected: state.requestsAffected };
   const last = snapshot.buckets.at(-1);
@@ -328,7 +326,7 @@ function trendOf(
     requestsAffected: state.requestsAffected,
     trend: {
       ...labels,
-      ...(partial === undefined ? {} : { partialLabel: formatTimestamp(locale, snapshot.readAtMs, 'relative', nowMs) }),
+      ...(partial === undefined ? {} : { partialLabel: text('plugins.telemetry.exceptions.trendPartial', 'So far') }),
       points: snapshot.buckets.map(bucket => bucket === partial
         ? { atMs: snapshot.readAtMs, count: bucket.count, partial: true }
         : { atMs: bucket.since, count: bucket.count }),
@@ -402,7 +400,7 @@ function OverviewPanel({
   }, [active, demand]);
   useDemandedIssueCounts(data, active ? refresh : null);
   const trendWindowLabel = text('plugins.telemetry.exceptions.trendWindow', 'Last 7 days');
-  const { trend, requestsAffected } = trendOf(controller, text, trendWindowLabel, locale, nowMs);
+  const { trend, requestsAffected } = trendOf(controller, text, trendWindowLabel);
   // The Resolved-in tile states a named fix; the sentence speaks only when there is no version to name.
   const sentence =
     data.resolution?.version === undefined

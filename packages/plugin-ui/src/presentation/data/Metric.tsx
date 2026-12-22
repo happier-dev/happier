@@ -184,6 +184,13 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
       </View>
     )
   ) : null;
+  const caption = props.caption ? (
+    // Keep the caption's measured width and line breaks while only its skeleton is visible.
+    <HappierText {...metricInk} style={{ ...(size === 'default' ? text.caption : { ...text.body, color: props.theme.colors.mutedText }),
+      ...HAPPIER_BALANCED_TEXT_WRAP, ...(props.pending ? { opacity: 0 } : {}) }} numberOfLines={2}>
+      {props.caption}
+    </HappierText>
+  ) : null;
   const visual = (
     <View
       testID={props.testID}
@@ -265,17 +272,14 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
         </View>
       ) : null}
       {props.pending && props.caption !== undefined ? (
-        <HappierSkeletonTitle theme={props.theme} line="meta"
-          lineHeight={(size === 'default' ? text.caption.lineHeight : text.body.lineHeight) ?? props.theme.typography.body.lineHeight} />
-      ) : props.caption ? (
-        // Under a glance figure the line is its context ("was 188 ms before the last deploy"): it reads at the
-        // meta size, a step above the default node's micro caption.
-        // A caption that needs its second line splits evenly, never leaving one word ("bill") alone under it (review 77B D5).
-        <HappierText {...metricInk} style={{ ...(size === 'default' ? text.caption : { ...text.body, color: props.theme.colors.mutedText }),
-          ...HAPPIER_BALANCED_TEXT_WRAP }} numberOfLines={2}>
-          {props.caption}
-        </HappierText>
-      ) : null}
+        <View>
+          {caption}
+          <View style={caption === null ? undefined : { position: 'absolute', top: 0, left: 0, right: 0 }}>
+            <HappierSkeletonTitle theme={props.theme} line="meta"
+              lineHeight={(size === 'default' ? text.caption.lineHeight : text.body.lineHeight) ?? props.theme.typography.body.lineHeight} />
+          </View>
+        </View>
+      ) : caption}
     </View>
   );
   const figure = hasExactTooltip

@@ -407,9 +407,9 @@ export function TriageDetailChecks({ title, titleKey, rollup, failing, latestCom
 const SPREAD_TILE_STYLE = Object.freeze({ flexShrink: 0, maxWidth: '100%' as const });
 
 /** One stated fact of an error group's reach, already formatted by the source that read it. */
-export type TriageDetailSpreadTileV1 = Readonly<{ id: string; label: string; value: string } & (
-  | { kind: 'count'; windowLabel: string }
-  | { kind: 'text' }
+export type TriageDetailSpreadTileV1 = Readonly<{ id: string; label: string } & (
+  | ({ kind: 'count'; windowLabel: string } & ({ value: string; pending?: false } | { pending: true; value?: never }))
+  | { kind: 'text'; value: string; pending?: never }
 )>;
 
 /** The source's own occurrence series: counts per period, oldest first. */
@@ -447,7 +447,7 @@ export function TriageDetailSpread({ tiles, trend, locale, nowMs }: Readonly<{
   if (tiles.length === 0 && chart === null) return null;
   const tileRow = tiles.length === 0 ? null : <Row gap="large" wrap align="flex-start">
     {tiles.map((tile) => <Stack key={tile.id} style={SPREAD_TILE_STYLE}>
-      <HappierDataMetric theme={theme} size="stat" label={tile.label} value={tile.value}
+      <HappierDataMetric theme={theme} size="stat" label={tile.label} value={tile.value ?? null} pending={tile.pending === true}
         caption={tile.kind === 'count' ? `${tile.label} · ${tile.windowLabel}` : tile.label}>
         {tile.kind === 'text' ? <Text variant="heading" value={tile.value} /> : undefined}
       </HappierDataMetric>
