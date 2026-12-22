@@ -58,7 +58,7 @@ import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui'
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { listDesignArtifacts } from '../designArtifactReads.js';
 import { duplicateDesignArtifact } from '../designArtifactWrites.js';
-import { designProjectLabel, listDesignProjects } from '../designProjects.js';
+import { listDesignProjects } from '../designProjects.js';
 import {
   DESIGN_STUDIO_IMPORT_PATH,
   designStudioSystemsPath,
@@ -215,7 +215,7 @@ function useProjectLabels(
             new Map(
               projects.map((project) => [
                 project.projectKey,
-                designProjectLabel(project.label),
+                project.label,
               ]),
             ),
           );

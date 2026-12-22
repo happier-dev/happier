@@ -10,7 +10,10 @@ type ExecuteAction = (
 export type DesignProjectChoice = Readonly<{
   projectKey: string;
   sourceId?: string;
+  /** What Design calls the Project (`designProjectLabel`): the person's label, else its checkout folder. */
   label: string;
+  /** The person added this Project (the host's Project list shows it); a folder only a Session brought is not. */
+  listed: boolean;
 }>;
 
 /** Read the Project owner's list. Consumers choose between Projects or exact checkouts. */
@@ -38,7 +41,8 @@ export async function listDesignProjects(
     complete: page.coverage === 'complete' && !page.truncated,
     projects: [...projects.values()].map((item): DesignProjectChoice => ({
       projectKey: item.project.projectKey,
-      label: item.label ?? item.rootPath,
+      label: designProjectLabel(item.label ?? item.rootPath),
+      listed: item.listed,
       ...(item.sourceId ? { sourceId: item.sourceId } : {}),
     })),
   };

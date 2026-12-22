@@ -2303,6 +2303,31 @@ it('opens a Project-linked Work through its Project Source and renames it from t
 });
 
 
+it('names the title menu Projects by their folder and lists only the Projects the person added', async () => {
+  const row = (rootPath: string, projectKey: string, listed: boolean, label?: string) => ({
+    serverId: 'home', rootPath, ...(label ? { label } : {}), machineId: 'machine',
+    workspaceAddress: { serverId: 'home', workspaceId: projectKey, machineId: 'machine', rootPath },
+    projectKey: { serverId: 'home', id: projectKey }, project: { serverId: 'home', projectKey },
+    hidden: false, pinned: false, listed, reachable: true, worktrees: [],
+  });
+  const { root } = await mountStudio({
+    subPath: 'work/scratch',
+    projects: [
+      row('/home/qa/work/landing', 'landing', true),
+      row('C:\\Users\\qa\\pricing', 'pricing', true),
+      row('/home/qa/work/web', 'web', true, 'Website'),
+      // A folder only a Session brought: the host lists it under "From your sessions", never as a Project to link.
+      row('/home/qa/.happier/sessions/abc123', 'session-folder', false),
+    ],
+  });
+  const band = root.querySelector<HTMLElement>('#work .dce-band')!;
+  await act(async () => button(band, 'Scratch: rename or link to a Project').click());
+  const menu = root.querySelector<HTMLElement>('[role="dialog"][aria-label="Name and Project"] [role="menu"][aria-label="Project"]')!;
+  await vi.waitFor(() => expect(menu.querySelectorAll('[role="menuitemradio"]').length).toBeGreaterThan(1));
+  expect([...menu.querySelectorAll('[role="menuitemradio"] .t')].map(item => item.textContent))
+    .toEqual(['Not linked to a Project', 'landing', 'pricing', 'Website']);
+});
+
 it('imports Iconify collection author and license links into the saved Work', async () => {
   let bytes: Uint8Array | undefined;
   const { root } = await mountStudio({ subPath: 'import', launchInput: { starter: 'assets' },

@@ -2135,6 +2135,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               } } : {}),
             } } : {})}
             chrome={appearance?.phone ? 'touch' : input.chrome}
+            {...(appearance?.headerEndInsetPx ? { headerEndInsetPx: appearance.headerEndInsetPx } : {})}
             {...(appearance?.machine && input.hostApi?.openPageMachinePicker ? { pageMachine: { ...appearance.machine,
               open: (anchor?: DesignChipAnchor) => { void input.hostApi?.openPageMachinePicker?.(anchor ? { anchor } : {})
                 .catch(error => presentActionFailure(error, 'The Machine picker could not open.')); },

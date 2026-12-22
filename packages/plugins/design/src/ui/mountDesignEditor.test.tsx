@@ -2092,7 +2092,7 @@ describe('hosted Studio parity', () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         const lifetime = new AbortController();
-        const appearance = { phone: true, mode: 'light' as const, sideChatDocked: false, back: true, machine: { label: 'Studio Mac' } };
+        const appearance = { phone: true, mode: 'light' as const, sideChatDocked: false, back: true, machine: { label: 'Studio Mac' }, headerEndInsetPx: 52 };
         const listeners = new Set<() => void>();
         const pageBack = vi.fn(async () => undefined);
         const goHome = vi.fn();
@@ -2112,6 +2112,8 @@ describe('hosted Studio parity', () => {
               watchCurrentUiAction: async () => ({ dispose: async () => undefined }), pageBack, openPageMachinePicker } as never,
             editorOptions: { onBack: goHome },
         }); });
+        // The pill header keeps its trailing end clear of the host's phone Side Chat launcher by the room the host asks.
+        expect(host.querySelector<HTMLElement>('.dce-touch')!.style.getPropertyValue('--dce-ttop-end')).toBe('52px');
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Back"]')!.click());
         expect(pageBack).toHaveBeenCalledOnce();
         expect(goHome).not.toHaveBeenCalled();

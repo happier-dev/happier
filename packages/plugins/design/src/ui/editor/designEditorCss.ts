@@ -93,7 +93,7 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-repo-notice input{display:block;width:100%;margin-top:4px;padding:5px 8px;color:inherit;background:var(--dce-field);border:1px solid var(--dce-border);border-radius:var(--dce-control-r);font:inherit}
 .dce-repo-notice-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dce-touch .dce-repo-notice{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 72px) 12px auto;z-index:3;max-height:45%;overflow:auto;border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
-.dce-touch[data-main-page] .dce-ttop{position:relative;inset:auto;flex:none;padding:12px;border-bottom:1px solid var(--dce-divider)}
+.dce-touch[data-main-page] .dce-ttop{position:relative;inset:auto;flex:none;padding:12px calc(12px + var(--dce-ttop-end,0px)) 12px 12px;border-bottom:1px solid var(--dce-divider)}
 .dce-store-compare-page{flex:1;min-height:0;overflow:auto;padding:24px 16px}
 .dce-store-compare{max-width:1136px;margin-inline:auto;min-width:0;container-type:inline-size}
 .dce-store-compare h2{margin:0 0 20px;font-size:var(--dce-body-size);font-weight:var(--dce-semi)}
@@ -126,7 +126,11 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-band .dce-btn{flex:none}
 .dce-band .dce-band-more{display:none}
 /* the Machine this plugin runs on, drawn by Studio for the host (a canvas page has no host header) */
-.dce-band .dce-btn.dce-machine{flex:0 1 auto;min-width:0;max-width:240px;color:var(--dce-text2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* It keeps its width (the title gives way first) up to 240px; a longer name ends in an ellipsis after the glyph, and the
+   button's title and accessible name carry it whole. A button is a flex box, so the words sit in their own clipping span. */
+.dce-band .dce-btn.dce-machine{flex:none;max-width:240px;color:var(--dce-text2)}
+.dce-machine svg{flex:none}
+.dce-machine-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dce-machine-note{color:var(--dce-text3)}
 .dce-machine-note::before{content:'·';margin:0 4px}
 .dce-title{display:inline-flex;align-items:center;gap:4px;min-width:0;padding:0 4px;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi);white-space:nowrap}

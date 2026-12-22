@@ -18,6 +18,8 @@ export type DesignAppearance = Readonly<{
   machine?: DesignPageMachine;
   /** The host has a way back for this page (`context().page.back`); Studio's Back then takes it (`pageBack`). */
   back?: boolean;
+  /** Room the host keeps at the page header's trailing end for its own control (`context().page.headerEndInsetPx`). */
+  headerEndInsetPx?: number;
 }>;
 
 export type DesignPageMachine = Readonly<{ label: string; note?: string }>;
@@ -53,6 +55,7 @@ export function watchDesignAppearance(
     sideChatDocked: context.surface.page?.sideChatDocked === true,
     machine: machineOf(context.surface),
     back: context.surface.page?.back === true,
+    headerEndInsetPx: context.surface.page?.headerEndInsetPx,
   };
   function update(next: Partial<DesignAppearance>) {
     const phone = next.phone ?? current.phone;
@@ -61,14 +64,15 @@ export function watchDesignAppearance(
     const sideChatDocked = next.sideChatDocked ?? current.sideChatDocked;
     const machine = 'machine' in next ? next.machine : current.machine;
     const back = next.back ?? current.back;
+    const headerEndInsetPx = 'headerEndInsetPx' in next ? next.headerEndInsetPx : current.headerEndInsetPx;
     if (
       signal.aborted
-      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked && back === current.back &&
+      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked && back === current.back && headerEndInsetPx === current.headerEndInsetPx &&
         (theme === current.theme || pluginJsonValuesEqual(theme, current.theme)) &&
         (machine === current.machine || pluginJsonValuesEqual(machine ?? null, current.machine ?? null)))
     )
       return;
-    current = { phone, mode, theme, sideChatDocked, machine, back };
+    current = { phone, mode, theme, sideChatDocked, machine, back, headerEndInsetPx };
     for (const listener of listeners) listener();
   }
   view.addEventListener(
@@ -91,6 +95,7 @@ export function watchDesignAppearance(
             sideChatDocked: surface.page?.sideChatDocked === true,
             machine: machineOf(surface),
             back: surface.page?.back === true,
+            headerEndInsetPx: surface.page?.headerEndInsetPx,
           });
         },
         { signal },

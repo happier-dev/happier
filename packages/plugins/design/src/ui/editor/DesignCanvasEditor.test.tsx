@@ -422,6 +422,21 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
+  it('Phone: keeps the pill header\u2019s trailing end clear of the host\u2019s own control by the room it asks', async () => {
+    const asked = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, headerEndInsetPx: 52 });
+    try {
+      expect(asked.container.querySelector<HTMLElement>('.dce-touch')!.style.getPropertyValue('--dce-ttop-end')).toBe('52px');
+    } finally {
+      await asked.unmount();
+    }
+    const none = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null });
+    try {
+      expect(none.container.querySelector<HTMLElement>('.dce-touch')!.style.getPropertyValue('--dce-ttop-end')).toBe('');
+    } finally {
+      await none.unmount();
+    }
+  });
+
   it('Phone: draws the pill Back only when there is a way back', async () => {
     const onBack = vi.fn();
     const withBack = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, onBack });

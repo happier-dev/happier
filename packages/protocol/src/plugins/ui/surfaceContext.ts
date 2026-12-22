@@ -339,6 +339,11 @@ export const PluginUiHostApiSurfaceContextV1Schema = lazyZodSchema(() => z.stric
      * pushed on a phone). The page draws its own Back and calls `pageBack`; absent, it draws none.
      */
     back: z.optional(z.literal(true)),
+    /**
+     * A `canvas` page's header keeps this much room at its trailing end for a control the host places over it (the
+     * phone Side Chat launcher). Absent when the host places nothing there. Presentation only.
+     */
+    headerEndInsetPx: z.optional(PluginUiHostApiSurfaceMetricV1Schema),
   })),
   /**
    * A companion opened from a page's own navigation item: that page's launch input and current location, as the
