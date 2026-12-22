@@ -39,6 +39,9 @@ separately from your signed-in sessions.
    that original key, which can decrypt content saved with it. Limited API tokens
    cannot read content encrypted with the current Account key. Open that content
    in the signed-in Happier app.
+   A token without Encryption access that asks for an Action needing encrypted
+   content, such as attaching a Setup document to a Source, fails with
+   `client_required` before any approval reaches your Inbox.
    Either way, the token's grant still controls what it can request from
    Happier. Revoking the token stops its access but cannot take back content it
    already opened (see [Revoke access](#revoke-access)).

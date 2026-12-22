@@ -20,6 +20,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
@@ -114,7 +115,7 @@ async function createEncryptedAccount(seed: number) {
 // factory and key opening. The installed sign-in holds this computer's keys, as the
 // running daemon's does, and no test code writes an answer of the Home or daemon.
 async function withRemoteAssistantHome(run: (home: Readonly<{
-  accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
+  serverId: string; accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
   connect: (token: string) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
   own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
   requireApproval: (actionId: string, surfaces?: readonly ('mcp' | 'api')[]) => Promise<void>;
@@ -307,7 +308,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId }, input } });
       return response.body;
     };
-    await run({ accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, executed, callHome,
+    await run({ serverId: serverIdentityId, accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, executed, callHome,
       openApp: answers => {
         const reached: string[] = [];
         vi.spyOn(machineClient, 'hasConnectedClientRpcHandler').mockReturnValue(true);
@@ -596,6 +597,56 @@ it('refuses Saved Secret content mutations before asking a person without reques
     const deletion = await hold(accountId, (id, input) => callHome(pat.token, id, input), 'secrets.delete', selected);
     await own('approval.request.decide', { artifactId: deletion.ask, decision: 'reject' });
     expect(await deletion.result).not.toContain('api_token_encryption_access');
+  });
+}, 90_000);
+
+it('refuses a keyless Source Setup attach before filing an approval, for the token and on approval replay', async () => {
+  await withRemoteAssistantHome(async ({ serverId, accountId, machineId, own, callHome, requireApproval, pluginRuns, executed }) => {
+    // The refusal comes before any Source or Setup read, so these ids name nothing stored.
+    const artifactId = randomUUID();
+    const update = { serverId, sourceId: randomUUID(), expectedRevision: 1, patch: {
+      attachment: { kind: 'attach', attachment: { purpose: 'setup', ref: { kind: 'doc', artifactId, serverId },
+        contentRevision: { headerVersion: 1, bodyVersion: 1 } } },
+    } };
+    await requireApproval(PROJECT_SOURCE_UPDATE_ACTION_ID_V1, ['api']);
+    const mintToken = async (id: string) => {
+      const tokenId = randomUUID();
+      return await auth.createApiToken({ accountId: id, tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+        label: await prepareCurrentE2eeAccountApiTokenLabel(id, tokenId, 'Source attachment fixture') });
+    };
+    // An ordinary token: no wrapping secret, so its requests carry no Encryption access.
+    const requester = await mintToken(accountId);
+    const before = await readApprovals(accountId);
+    const result = await callHome(requester.token, PROJECT_SOURCE_UPDATE_ACTION_ID_V1, update);
+    const asks = (await readApprovals(accountId)).filter(id => !before.includes(id));
+    expect.soft(asks, 'no approval card for a call that cannot open the Setup document').toEqual([]);
+    expect.soft(JSON.parse(result), result).toMatchObject({ execution: { ok: false, errorCode: 'client_required',
+      details: { requiredFact: 'api_token_encryption_access' } } });
+    // A card filed before this refusal existed replays to the same typed cause, never Project authority.
+    for (const ask of asks) {
+      const replay = await own('approval.request.decide', { artifactId: ask, decision: 'approve' });
+      expect.soft(JSON.stringify(replay)).not.toContain('project_requester_authority_unavailable');
+      expect.soft(JSON.stringify(replay)).toContain('client_required');
+    }
+
+    // Plugin Actions keep today's keyless answer from the same owner: refused before they run or ask.
+    const beforeInvoke = await readApprovals(accountId);
+    const invoked = await callHome(requester.token, 'action.invoke', { action: { pluginId: 'acme.external', localId: 'inspect' }, input: {} });
+    expect.soft(JSON.parse(invoked), invoked).toMatchObject({ execution: { ok: false, errorCode: 'client_required' } });
+    expect.soft(pluginRuns()).toBe(0);
+    expect.soft(await readApprovals(accountId)).toEqual(beforeInvoke);
+
+    // Another person with access to this Machine is refused before any reader runs with the owner's sign-in.
+    const guest = await createEncryptedAccount(31);
+    await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: guest.id,
+      accessLevel: 'admin', createdByAccountId: accountId } });
+    const guestToken = await mintToken(guest.id);
+    const beforeGuest = { owner: await readApprovals(accountId), guest: await readApprovals(guest.id), executed: executed.length };
+    const guestBody = await callHome(guestToken.token, PROJECT_SOURCE_UPDATE_ACTION_ID_V1, update);
+    expect.soft(guestBody).toMatch(/target_not_local|requester_account_context_unavailable/);
+    expect.soft(executed).toHaveLength(beforeGuest.executed);
+    expect.soft(await readApprovals(accountId)).toEqual(beforeGuest.owner);
+    expect.soft(await readApprovals(guest.id)).toEqual(beforeGuest.guest);
   });
 }, 90_000);
 

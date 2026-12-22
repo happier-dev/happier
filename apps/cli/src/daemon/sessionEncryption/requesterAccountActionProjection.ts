@@ -22,6 +22,7 @@ import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol
 import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
+import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -276,6 +277,9 @@ export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: 
   if (personalSavedSecretMutationRequiresAccountContentV1(actionId) || EXTERNAL_LINK_ACTION_IDS.some(id => id === actionId)) {
     return encryptionUnavailable;
   }
+  // The spec's input-derived content demand, without the target: it is known
+  // before an approval card. Target-derived demand only delegates custody.
+  if (doesExternalActionConsumeRequesterAccountContentV1({ actionId, input })) return encryptionUnavailable;
   // Plugin code can read Account content itself. Finding an Action stays available.
   const options: { actionId?: unknown; consumer?: unknown } = actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && input ? input : {};
   return actionId === ACTION_INVOKE_ACTION_ID_V1 || options.consumer !== undefined

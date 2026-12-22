@@ -5346,6 +5346,11 @@ Account keys unless the call's admission proved same-token content custody
 (`projectInstalledCredentialsForCall`). That fact is recorded once at admission, so
 work the call admitted keeps it after the call returns. Readers and writers then
 return `client_required`, and calls that open no encrypted content still answer.
+When the Action spec's input alone already declares content demand, the executor
+refuses with that `client_required` before it files an approval card, at the same
+owner that refuses keyless Saved Secret and external link effects
+(`readRequesterActionCredentialRefusal`). Demand derived only from a Machine target
+delegates custody, so it does not refuse there.
 Home still accepts a plain v1 envelope from a token on an encrypted Account, so
 its metadata calls keep working. Session- and Workflow-origin token roots, and the
 steps of an accepted Workflow Run (`acceptedWorkflowRunAuthorization.ts`, registered
