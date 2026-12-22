@@ -2463,7 +2463,7 @@ export const ca: TranslationStructure = {
         singleKeyTitle: 'Dreceres d\'una sola tecla',
         singleKeySubtitle: 'Tecles com ? funcionen quan no estàs escrivint.',
         conflictsTitle: ({ count }: { count: number }) => `${count} shortcut conflict${count === 1 ? '' : 's'} detected`,
-        conflictsSubtitle: ({ count }: { count: number }) => `${count} command${count === 1 ? '' : 's'} need review before all shortcuts can be active.`,
+        conflictsSubtitle: ({ count }: { count: number }) => `${count} command${count === 1 ? ' needs' : 's need'} review before all shortcuts can be active.`,
         conflictsGroupTitle: 'Conflictes',
         conflictBrowserReserved: 'El navegador es reserva aquestes tecles. Tria\'n unes altres.',
         conflictDuplicate: 'Aquestes ordres comparteixen les mateixes tecles. Canvia\'n una.',

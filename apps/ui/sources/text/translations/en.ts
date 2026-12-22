@@ -1518,7 +1518,7 @@ const enSettingsKeyboard = {
   conflictsTitle: ({ count }: { count: number }) =>
     `${count} shortcut conflict${count === 1 ? '' : 's'} detected`,
   conflictsSubtitle: ({ count }: { count: number }) =>
-    `${count} command${count === 1 ? '' : 's'} need review before all shortcuts can be active.`,
+    `${count} command${count === 1 ? ' needs' : 's need'} review before all shortcuts can be active.`,
   conflictsGroupTitle: 'Conflicts',
   conflictBrowserReserved:
     'Your browser keeps these keys for itself. Choose other keys.',
