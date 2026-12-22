@@ -104,6 +104,9 @@ export type RpcHandlerContext = Readonly<{
     /** Exact present-person decision admitted by the installed Session transport owner. */
     requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
     signal: AbortSignal;
+    /** The issuing App's live Handoff request: it commits the captured endpoint pair and returns the settled selection. */
+    settleHandoffWorkspaceEndpoints?: (handback: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsHandbackV1)
+        => Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsSettledV1>;
     /** Host receipt time, so a domain budget includes request admission/decryption. */
     requestStartedAtMs?: number;
     /** Full receipt-anchored work deadline; operation owners govern terminal reply waiting. */

@@ -500,6 +500,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.machineAdmission ? { machineAdmission: context.machineAdmission } : {}),
                     ...(context?.verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent } : {}),
                     ...(context?.requesterSessionBootstrap ? { requesterSessionBootstrap: context.requesterSessionBootstrap } : {}),
+                    ...(context?.settleHandoffWorkspaceEndpoints ? { settleHandoffWorkspaceEndpoints: context.settleHandoffWorkspaceEndpoints } : {}),
                     ...(context?.admittedStopSessionId ? { admittedStopSessionId: context.admittedStopSessionId } : {}),
                     ...(context?.callerInputAuthorization ? { callerInputAuthorization: context.callerInputAuthorization } : {}),
                     ...(context?.originalActionEnvelope ? { originalActionEnvelope: context.originalActionEnvelope } : {}),

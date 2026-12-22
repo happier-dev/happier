@@ -1,7 +1,7 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionHandoffStartResponseSchema, SessionHandoffActionResultV1Schema, SessionHandoffStatusSchema, type SessionHandoffStartResponse, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { HandoffTargetReplacementPreflightResultV1Schema, type HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { HandoffTargetReplacementPreflightResultV1Schema, SessionHandoffWorkspaceEndpointsHandbackV1Schema, type HandoffWorkspaceActionV1, type SessionHandoffWorkspaceEndpointsSettledV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import type { SessionHandoffStorageMode } from '@happier-dev/protocol/sessions/control/handoff/handoffTypes';
 import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
@@ -121,12 +121,24 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                 foreignTargetOnly: true, ...(options.signal ? { signal: options.signal } : {}),
             });
             if (requesterResult) return requesterResult;
+            return await machineRpcWithServerScope<unknown, unknown>({
+                machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload, requestId,
+                serverId: normalizeId(options.serverId) || null,
+                ...(options.signal ? { signal: options.signal } : {}),
+                // A kept-synced copy into another person's Machine returns here once after its target
+                // capture; this App writes the pair to its own Account and the same operation continues.
+                onContinuation: async value => {
+                    const handback = SessionHandoffWorkspaceEndpointsHandbackV1Schema.parse(value);
+                    const { createUiProjectAccountRowsClient } = await import('@/sync/api/projects/projectAccountRowsClient');
+                    const { source, target } = await createUiProjectAccountRowsClient(account).commitHandoffWorkspaceEndpoints({
+                        serverId: handback.serverId, sourceMachineId: handback.sourceMachineId, sourceRootPath: handback.sourceRootPath,
+                        sourceWorkspaceRefId: handback.sourceWorkspaceRefId, targetMachineId: handback.targetMachineId,
+                        targetRootPath: handback.targetRootPath, targetWorkspaceRefId: handback.targetWorkspaceRefId,
+                    }, options.signal);
+                    return { sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id } satisfies SessionHandoffWorkspaceEndpointsSettledV1;
+                },
+            });
         } finally { account.dispose(); }
-        return await machineRpcWithServerScope<unknown, unknown>({
-            machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload, requestId,
-            serverId: normalizeId(options.serverId) || null,
-            ...(options.signal ? { signal: options.signal } : {}),
-        });
     } catch (error) {
         if (options.stateTransfer === 'existing'
             && (isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error))) {

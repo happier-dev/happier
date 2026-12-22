@@ -28,7 +28,8 @@ type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAd
     | 'requesterApprovalDecision'
     | 'requesterSessionBootstrap' | 'admittedStopSessionId' | 'sessionActionOrigin' | 'callerInputAuthorization' | 'callerInputConstraints'
     | 'workspaceSyncSourceRouting' | 'workspaceSyncTargetRouting' | 'workspaceSyncSourceWriterTargetRouting' | 'workspaceSyncSeedRouting'
-    | 'originalActionEnvelope' | 'workspaceSyncSourceExecution' | 'deadlineAtMs' | 'requestStartedAtMs' | 'reviewedChildActionContext'>;
+    | 'originalActionEnvelope' | 'workspaceSyncSourceExecution' | 'deadlineAtMs' | 'requestStartedAtMs' | 'reviewedChildActionContext'
+    | 'settleHandoffWorkspaceEndpoints'>;
 
 export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterContext & Readonly<{
     /** In-process only. Session admission has already opened the requester's owner metadata. */
@@ -241,6 +242,9 @@ export function buildActionExecutorContextForRpc(
             : {}),
         ...(localActionContext?.operationReview
             ? { operationReview: localActionContext.operationReview }
+            : {}),
+        ...(params.settleHandoffWorkspaceEndpoints
+            ? { settleHandoffWorkspaceEndpoints: params.settleHandoffWorkspaceEndpoints }
             : {}),
         ...(localActionContext?.requesterWorkAttributionV1
             ? { requesterWorkAttributionV1: localActionContext.requesterWorkAttributionV1 }

@@ -60,7 +60,7 @@ import { isSocketRpcMachineReadServerOriginAuthorizationContext, SOCKET_RPC_SERV
 import { MACHINE_REPAIR_BROKER_RELAY_RPC_METHODS_V1, MachineRepairBrokerRelayRpcOriginV1Schema } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     WorkspaceSyncSeedRoutingV1Schema, isWorkspaceSyncSourceWriterTargetMethodV1, isWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
-import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { SessionHandoffWorkspaceEndpointsSettledV1Schema, WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -1450,6 +1450,16 @@ export class RpcHandlerManager {
                     handler => { onRequest = handler; }, () => controller.abort(new Error('RPC operation Stop requested')));
                 localActionContext = { ...localActionContext, ...remoteOperation };
             }
+            if (request.continuation === true && privateMethod === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3) {
+                // The issuing App's own request carries the captured pair back; no other caller answers it.
+                const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
+                if (returnTo.success && this.socket && requestId) {
+                    const handback = createSocketRpcContinuation({ socket: this.socket, requestId, method: request.method,
+                        content: rpcContent, returnTo: returnTo.data, signal: controller.signal,
+                        onRequest: async () => { throw new Error('Handoff handback only sends requests'); } });
+                    operationContinuation = handback;
+                }
+            }
             if (privateMethod === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW) {
                 const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
                 if (request.continuation !== true || !returnTo.success || !this.socket || !requestId) return await deny('machine_admission');
@@ -1510,6 +1520,10 @@ export class RpcHandlerManager {
                     ? { sendModelInventoryUpdate: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1 && operationContinuation
                     ? { sendPoolSelectionResult: operationContinuation.call } : {}),
+                ...(privateMethod === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3 && operationContinuation ? {
+                    settleHandoffWorkspaceEndpoints: async (value: unknown) =>
+                        SessionHandoffWorkspaceEndpointsSettledV1Schema.parse(await operationContinuation!.call(value)),
+                } : {}),
                 reportSessionEffect: (effect: NonNullable<RpcHandlerActiveExecution['sessionEffect']>) => this.reportSessionEffect(handlerExecutionId, effect),
                 reportOperationDiagnostics: (operation: RpcOperationDiagnostics) => this.reportOperationDiagnostics(diagnostic, operation),
                 requestStartedAtMs,

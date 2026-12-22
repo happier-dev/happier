@@ -133,6 +133,9 @@ export function createUiProjectAccountRowsClient(account: Account) {
         return { ok: true as const, workspaceId: input.workspaceId };
       } catch (error) { return mutationFailure(error, input.signal); }
     },
+    /** The issuing App's half of a kept-synced Handoff: both captured endpoints in one Account mutation. */
+    commitHandoffWorkspaceEndpoints: async (selection: Parameters<Awaited<ReturnType<typeof getOwner>>['commitHandoffWorkspaceEndpoints']>[0], signal?: AbortSignal) =>
+      (await getOwner()).commitHandoffWorkspaceEndpoints(selection, signal),
     mutateOrganization: async (input: Readonly<{
       serverId: string; projectKey: string; expectedRevision?: number | 'absent'; signal?: AbortSignal;
       mutate(value: ProjectAccountOrganizationV1): ProjectAccountOrganizationV1 | Promise<ProjectAccountOrganizationV1>;

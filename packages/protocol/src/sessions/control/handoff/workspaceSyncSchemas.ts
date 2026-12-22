@@ -1586,6 +1586,33 @@ export const SessionHandoffWorkspaceCaptureResultV3Schema = lazyZodSchema(() => 
 ]));
 export type SessionHandoffWorkspaceCaptureResultV3 = z.infer<typeof SessionHandoffWorkspaceCaptureResultV3Schema>;
 
+/**
+ * Source → issuing App on the original tracked Handoff request, after a
+ * successful TARGET member capture of a kept-synced copy and before the Sync
+ * owner reads its endpoint rows or the source stops. The App commits the exact
+ * pair to its own Account rows and replies with the settled selection.
+ */
+export const SessionHandoffWorkspaceEndpointsHandbackV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('session_handoff_workspace_endpoints_v1'),
+  serverId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
+  sourceMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
+  /** Settled source Git root; the Session keeps its working directory relative to it. */
+  sourceRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+  sessionRelativeCwd: z.string().check(z.maxLength(MAX_PATH_LENGTH)),
+  sourceWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
+  targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
+  targetRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
+  targetWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
+}));
+export type SessionHandoffWorkspaceEndpointsHandbackV1 = z.infer<typeof SessionHandoffWorkspaceEndpointsHandbackV1Schema>;
+
+/** The App's reply: only the selection its Account rows now hold. */
+export const SessionHandoffWorkspaceEndpointsSettledV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
+  targetWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
+}));
+export type SessionHandoffWorkspaceEndpointsSettledV1 = z.infer<typeof SessionHandoffWorkspaceEndpointsSettledV1Schema>;
+
 export const WorkspaceSyncPrepareBetweenRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sourceWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
   targetWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),

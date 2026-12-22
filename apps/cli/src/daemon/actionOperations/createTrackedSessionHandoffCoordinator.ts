@@ -606,6 +606,24 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     };
 
     try {
+    // A kept-synced copy into the requester's member folder pauses here once: the issuing App
+    // commits the exact captured pair to its own Account rows before the Sync owner reads them
+    // and before the source stops. A copy never pauses; without an issuing App nothing changes.
+    if (memberCapture && workspaceAction?.kind === 'create_relationship' && sourceWorkspaceRootPath
+      && hostInput.context?.settleHandoffWorkspaceEndpoints) {
+      try {
+        const settled = await hostInput.context.settleHandoffWorkspaceEndpoints({ kind: 'session_handoff_workspace_endpoints_v1',
+          serverId: workspaceAccountServerId, sourceMachineId: source.sourceMachineId, sourceRootPath: sourceWorkspaceRootPath,
+          sessionRelativeCwd, sourceWorkspaceRefId: memberCapture.sourceWorkspaceRefId, targetMachineId,
+          targetRootPath: memberCapture.targetRootPath, targetWorkspaceRefId: memberCapture.targetWorkspaceRefId });
+        if (settled.sourceWorkspaceRefId !== memberCapture.sourceWorkspaceRefId
+          || settled.targetWorkspaceRefId !== memberCapture.targetWorkspaceRefId) {
+          return { ok: false, errorCode: 'workspace_ref_not_ready', error: 'The App settled a different workspace pair' };
+        }
+      } catch (error) {
+        return { ok: false, ...normalizeActionExecutorThrownError(error, 'session.handoff.workspace_endpoints'), effectAttempted: false };
+      }
+    }
     return await coordinateTrackedSessionHandoff({
       input: {
         operationId,
