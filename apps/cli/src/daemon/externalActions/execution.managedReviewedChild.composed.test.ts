@@ -423,3 +423,159 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   expect(nativeEffects).toEqual([adminInput]);
   expect(asks).toEqual([]);
 }, 120_000);
+
+it('restores reviewed child admission for controllerless requester-owned managed creation and fails closed otherwise', async () => {
+  const { invokeAdmittedReviewedChild } = await import('./managedReviewedChild');
+  const { sealExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+  const homeId = 'srv_home';
+  const target = { kind: 'machine' as const, machineId: 'guest' };
+  const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const adminInput = {
+    serverId: homeId, machineId: 'guest', expectedMetadataVersion: 0,
+    expectedAdminAccess: { version: 1 as const, mode: 'none' as const },
+    adminAccess: { version: 1 as const, mode: 'preauthorized' as const },
+    comparison: 'field' as const,
+  };
+  const baseAcquire = {
+    selection: {
+      kind: 'one-off' as const,
+      homeId,
+      launch: { provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' }, schemaVersion: 1, name: 'Guest', choices: {} },
+      retention: { kind: 'until-delete' as const },
+      wakeOnAcceptedMessage: false,
+    },
+    enrollmentIdentity: { kind: 'dedicatedDaemonUser' as const, role: 'server' as const, username: 'happier', serviceMode: 'user' as const, adminAccessAtCreation: 'preauthorized' as const },
+    reviewedFacts: {
+      launch: { provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' }, schemaVersion: 1, name: 'Guest', choices: {} },
+      optionStatus: 'current' as const,
+      billing: { location: 'unknown' as const, stoppedBilling: 'unknown' as const },
+      prerequisites: [],
+      retentionCapabilities: { supportedIntents: ['start', 'delete'] as const },
+      retention: { kind: 'until-delete' as const },
+      wakeOnAcceptedMessage: false,
+    },
+  };
+  const rawAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1,
+    token: 'guest-creation-proof',
+    binding: {
+      actionId: 'machines.setup.adminAccess.set',
+      requestId: 'creation-1',
+      serverIdentityId: homeId,
+      accountId: 'requester',
+      custodianAccountId: 'requester',
+      machineId: 'guest',
+      installationId: 'guest-install',
+      accountEncryptionMode: 'plain',
+      authentication: { kind: 'account', tokenEpoch: 0 },
+      target,
+      requestEnvelopeDigest: 'a'.repeat(43),
+      managedContinuation: {
+        managedId: 'managed-1',
+        creationRequestId: 'creation-1',
+        expectedIntentRevision: 0,
+        acquireRequestEnvelopeDigest: 'b'.repeat(43),
+      },
+    },
+  });
+  const sealedAuthorization = sealExternalActionRequesterAccountContextV1({
+    authorization: rawAuthorization,
+    credentials: { token: 'requester-token', encryption: null },
+    purpose: { kind: 'external_action' },
+    installationPublicKey: guestKeys.publicKey,
+    randomBytes: nacl.randomBytes,
+    invocation: {
+      caller: { kind: 'host' },
+      surface: 'ui',
+      authority: 'present_user',
+      reviewedParent: { actionId: 'machines.managed.acquire', input: baseAcquire },
+    },
+  });
+  const { openExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+  const { createAdmittedRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+  const opened = openExternalActionRequesterAccountContextV1({
+    authorization: sealedAuthorization,
+    purpose: { kind: 'external_action' },
+    machineId: 'guest',
+    installationId: 'guest-install',
+    serverIdentityId: homeId,
+    installationPrivateKey: guestKeys.secretKey,
+    includeInvocation: true,
+  });
+  expect(opened?.invocation?.reviewedParent).toEqual({ actionId: 'machines.managed.acquire', input: baseAcquire });
+  const admittedAuthorization = Object.assign({}, sealedAuthorization, {
+    requesterAccountProjection: { isCurrent: async () => true },
+  }) as unknown as typeof sealedAuthorization;
+  const requesterCtx = createAdmittedRequesterAccountActionContext({
+    input: {
+      credentials: { token: 'requester-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      serverIdentityId: homeId,
+      serverHttpBaseUrl: 'https://home.example',
+      isCurrent: async () => true,
+      invocation: opened!.invocation,
+    },
+    authorization: admittedAuthorization,
+    currentness: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 },
+    accountSettingsContext: null,
+    settingsPublication: { ensureCurrent: async () => ({ ok: true }), dispose: () => {} } as never,
+    savedSecretOperationContext: {} as never,
+    observation: { isCurrent: async () => true, dispose: async () => {} } as never,
+    onRetire: async () => {},
+  });
+  const context = {
+    surface: 'ui' as const,
+    authority: 'present_user' as const,
+    actionCaller: { kind: 'host' as const },
+    runtimeAccountId: 'requester',
+    serverId: homeId,
+    serverIdentityId: homeId,
+    actionRequestId: 'creation-1',
+    externalActionExecutionAuthorization: requesterCtx.authorization,
+    externalActionTarget: target,
+  };
+  const execute = vi.fn(async (_value: unknown, _ctx: unknown) => ({ ok: true as const, result: { status: 'applied' } }));
+
+  const { ManagedAcquireInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+  const parsedAcquire = ManagedAcquireInputV1Schema.parse(baseAcquire);
+  expect(readRequesterAccountActionContext(requesterCtx.authorization)).not.toBeNull();
+  // Positive: controllerless browser-acquired creation with requesterOwnedReview=true
+  const admitted = await invokeAdmittedReviewedChild({
+    parent: { actionId: 'machines.managed.acquire', input: parsedAcquire },
+    requesterOwnedReview: true,
+    actionId: 'machines.setup.adminAccess.set',
+    actionInput: adminInput,
+    context,
+    execute,
+  });
+  expect(admitted).toEqual({ ok: true, result: { status: 'applied' } });
+  expect(execute).toHaveBeenCalledTimes(1);
+
+  // Negative 1: non-requester-owned review without continuation.controller must fail closed (null)
+  const nonRequester = await invokeAdmittedReviewedChild({
+    parent: opened!.invocation!.reviewedParent,
+    requesterOwnedReview: false,
+    actionId: 'machines.setup.adminAccess.set',
+    actionInput: adminInput,
+    context,
+    execute,
+  });
+  expect(nonRequester).toBeNull();
+
+  // Negative 2: controller-bound acquire input without continuation.controller must fail closed (null)
+  const controllerDowngrade = await invokeAdmittedReviewedChild({
+    parent: {
+      actionId: 'machines.managed.acquire',
+      input: {
+        ...baseAcquire,
+        selection: { ...baseAcquire.selection, controller: { machineId: 'ctrl', installationId: 'ctrl-install' } },
+        reviewedFacts: { ...baseAcquire.reviewedFacts, controller: { machineId: 'ctrl', installationId: 'ctrl-install' } },
+      },
+    },
+    requesterOwnedReview: true,
+    actionId: 'machines.setup.adminAccess.set',
+    actionInput: adminInput,
+    context,
+    execute,
+  });
+  expect(controllerDowngrade).toBeNull();
+});
