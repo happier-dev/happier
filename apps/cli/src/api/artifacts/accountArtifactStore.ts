@@ -1748,9 +1748,17 @@ export function createAccountArtifactStore(params: Readonly<{
     // The create response contains the committed incumbent on same-id retries.
     // Decode those acknowledged bytes instead of issuing a second content read.
     const acknowledgedStored = input.includeAcknowledgedContent ? parseStoredArtifact(response.data) : null;
-    // Same-id incumbents may have a different content key; reuse admission, not the newly-created key.
-    const acknowledgedCodec = acknowledgedStored ? await openStored(acknowledgedStored, undefined,
-      { signal: input.signal }, Promise.resolve(mode)) : undefined;
+    let acknowledgedCodec: Codec | undefined;
+    if (acknowledgedStored) {
+      // The exact create envelope uses the key this invocation already holds. A
+      // same-id incumbent can carry a different envelope and needs normal custody.
+      const acknowledgedOwnEnvelope = acknowledgedStored.access === 'owner'
+        && acknowledgedStored.ownerAccountId === contentAccountId
+        && acknowledgedStored.encryptionMode === codec.mode
+        && acknowledgedStored.dataEncryptionKey === codec.dataEncryptionKey;
+      acknowledgedCodec = acknowledgedOwnEnvelope ? codec : await openStored(acknowledgedStored, undefined,
+        { signal: input.signal }, Promise.resolve(mode));
+    }
     const acknowledged = acknowledgedStored ? await projectStoredArtifact(acknowledgedStored, {
       signal: input.signal, authorizationHeaders: input.authorizationHeaders,
       prepareRecipients: false,

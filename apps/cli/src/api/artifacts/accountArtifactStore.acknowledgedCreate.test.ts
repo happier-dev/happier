@@ -4,6 +4,8 @@ import { artifactIdScopeMatchesAccountV1 } from '@happier-dev/protocol/artifacts
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { decodeStoredCredentials, encodeRequesterCredentials } from '@/persistence';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from './accountArtifactStore';
 import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from './accountArtifactStore.testkit';
 
@@ -140,6 +142,36 @@ describe('acknowledged Account Artifact creation', () => {
     const other = await storeFor(actorAccountId).create(input);
     expect(other.artifactId).not.toBe(first.artifactId);
     expect(committed.size).toBe(2);
+  });
+
+  it('returns a projected requester\'s e2ee creation from the key it sealed, without the Account content root', async () => {
+    const homeId = 'srv_acknowledged_artifact';
+    const accountId = 'requester';
+    const accountSecret = new Uint8Array(32).fill(5);
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret });
+    // A foreign custodian Machine receives the requester's content key and X-Wing public key, never its content root.
+    const projected = decodeStoredCredentials(await encodeRequesterCredentials({ token: 'requester-token',
+      encryption: { type: 'legacy', secret: accountSecret } }));
+    if (!projected?.encryption) throw new Error('Missing projected requester credentials');
+    const store = createAccountArtifactStore({ accountContent: { accountId, encryption: projected.encryption },
+      serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+    mockGet.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      expect(`${target.pathname}${target.search}`).toBe(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1);
+      return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }), ...recipient } };
+    });
+    let committed: Readonly<Record<string, unknown>> | undefined;
+    mockPost.mockImplementation(async (_url: string, wire: unknown) => {
+      committed ??= { ...readCarrierMutation(wire), ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+        publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      return { status: 200, data: committed };
+    });
+    const input = { artifactId: '22222222-2222-4222-8222-222222222222', includeAcknowledgedContent: true,
+      header: { title: 'Ask' }, body: 'asked bytes', authorizationHeaders: async () => ({ Authorization: 'Bearer test' }) };
+
+    await expect(store.create(input)).resolves.toMatchObject({ acknowledged: { body: 'asked bytes' } });
+    // A same-id incumbent sealed under another key still opens only through Account custody.
+    await expect(store.create({ ...input, body: 'retried bytes' })).rejects.toBeInstanceOf(PairingContentRelinkRequiredError);
   });
 
   it('honors explicit absent attribution instead of falling back to the account actor', async () => {
