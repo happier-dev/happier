@@ -85,9 +85,7 @@ function makeListItem(sessionId: string): Extract<SessionListIndexItem, { type: 
 
 const NOOP = () => {};
 const EMPTY_SET = new Set<string>();
-const EMPTY_TAGS: Record<string, string[]> = {};
 const EMPTY_ARRAY: string[] = [];
-const EMPTY_POLICY = { overridesBySessionKey: {} } as unknown as React.ComponentProps<typeof SessionListRowViewModelBoundary>['attentionStandingPolicy'];
 const STATIC_VIEWPORT: SessionListRowViewport = {
     subscribe: () => NOOP,
     isSubscribed: () => true,
@@ -142,7 +140,8 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
                             agentSwitchingEnabled={false}
                             allKnownTags={EMPTY_ARRAY}
                             attentionStandingEnabled={false}
-                            attentionStandingPolicy={EMPTY_POLICY}
+                            defaultStanding={false}
+                            standingOverride={undefined}
                             compact={false}
                             compactMinimal={false}
                             currentUserId={null}
@@ -165,7 +164,7 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
                             rowViewport={STATIC_VIEWPORT}
                             rowHeight={64}
                             selectedSessionId={null}
-                            sessionTags={EMPTY_TAGS}
+                            rowTags={EMPTY_ARRAY}
                             showPinnedServerBadge={false}
                             showServerBadge={false}
                             tagsEnabled={false}

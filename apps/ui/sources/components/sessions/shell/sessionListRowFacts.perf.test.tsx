@@ -53,6 +53,8 @@ describe('sessionListRowFacts render isolation', () => {
         groupProjectByGroupKey: new Map(),
       } as any,
       agentSwitchingByServerId: {},
+      sessionTags: {},
+      attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
       selection: { sessionId: null, serverId: null, unscopedSelectionIsUnique: true },
     });
 
@@ -115,6 +117,8 @@ describe('sessionListRowFacts render isolation', () => {
         groupProjectByGroupKey: new Map(),
       } as any,
       agentSwitchingByServerId: {},
+      sessionTags: {},
+      attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
       selection: { sessionId: 'other', serverId: 's1', unscopedSelectionIsUnique: true },
     };
 

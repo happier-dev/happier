@@ -71,8 +71,6 @@ const { createModelBackedSessionItemTestComponent } = await import('./sessionIte
 const SERVER_ID = 'srv_sidebar_storm';
 const EMPTY_ARRAY: string[] = [];
 const EMPTY_SET = new Set<string>();
-const EMPTY_TAGS: Record<string, string[]> = {};
-const EMPTY_POLICY = { overridesBySessionKey: {} } as unknown as React.ComponentProps<typeof SessionListRowViewModelBoundary>['attentionStandingPolicy'];
 const NOOP = () => {};
 const RESOLVE_DROP = () => ({ kind: 'none' } as unknown as ReturnType<React.ComponentProps<typeof SessionListRowViewModelBoundary>['resolveDropResult']>);
 const STATIC_VIEWPORT = {
@@ -164,7 +162,8 @@ describe('Session sidebar selector isolation cost contract', () => {
                         agentSwitchingEnabled={false}
                         allKnownTags={EMPTY_ARRAY}
                         attentionStandingEnabled={false}
-                        attentionStandingPolicy={EMPTY_POLICY}
+                        defaultStanding={false}
+                        standingOverride={undefined}
                         compact={false}
                         compactMinimal={false}
                         currentUserId={null}
@@ -187,7 +186,7 @@ describe('Session sidebar selector isolation cost contract', () => {
                         rowHeight={64}
                         rowViewport={STATIC_VIEWPORT}
                         selectedSessionId={null}
-                        sessionTags={EMPTY_TAGS}
+                        rowTags={EMPTY_ARRAY}
                         showPinnedServerBadge={false}
                         showServerBadge={false}
                         tagsEnabled={false}

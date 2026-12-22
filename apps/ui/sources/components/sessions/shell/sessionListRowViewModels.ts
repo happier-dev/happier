@@ -20,8 +20,9 @@ import {
     type SessionAudiencePresentation,
 } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import {
-    resolveSessionAttentionStanding,
+    resolveSessionAttentionStandingSourceFromOverride,
     resolveSessionReminderPresentation,
+    type SessionAttentionIntentRecord,
     type SessionAttentionStandingPolicy,
     type SessionReminderPresentation,
 } from '@/sync/domains/session/organization/attentionStanding';
@@ -291,11 +292,31 @@ const SESSION_LIST_ROW_VIEW_MODEL_CACHE = new LruMap<string, RowViewModelCacheEn
     maxEntries: readSessionListShellCacheMaxEntriesFromEnv(),
 });
 
-export type BuildSessionListRowViewModelInput = Readonly<{
+export type SessionListRowTagStandingFacts = Readonly<{
+    rowTags: string[];
+    defaultStanding: boolean;
+    standingOverride: boolean | SessionAttentionIntentRecord | undefined;
+}>;
+
+type SessionListTagStandingSource = Readonly<{
+    sessionTags: Readonly<Record<string, string[]>>;
+    attentionStandingPolicy?: SessionAttentionStandingPolicy;
+}>;
+
+export function selectSessionListRowTagStandingFacts(
+    source: SessionListTagStandingSource,
+    sessionKey: string | null,
+): SessionListRowTagStandingFacts {
+    return {
+        rowTags: getTagsForSession(source.sessionTags, sessionKey ?? ''),
+        defaultStanding: source.attentionStandingPolicy?.defaultStanding === true,
+        standingOverride: sessionKey === null ? undefined : source.attentionStandingPolicy?.overridesBySessionKey[sessionKey],
+    };
+}
+
+type SharedBuildSessionListRowViewModelInput = Readonly<{
     appearanceColor?: SessionAppearanceColor | null;
     appearanceColorsBySessionKey?: ReadonlyMap<string, SessionAppearanceColor>;
-    item: Extract<SessionListIndexItem, { type: 'session' }>;
-    unscopedSelectionIsUnique: boolean;
     reachableSessionDisplay?: SessionReachableDisplay;
     reachableSessionDisplayById?: ReadonlyMap<string, SessionReachableDisplay>;
     reachableSessionDisplayByKey?: ReadonlyMap<string, SessionReachableDisplay>;
@@ -309,18 +330,25 @@ export type BuildSessionListRowViewModelInput = Readonly<{
     activeColorMode?: 'activityAndAttention' | 'attentionOnly' | 'allActive';
     hideInactiveSessions?: boolean;
     pinnedSessionKeys: ReadonlySet<string>;
-    sessionTags: Record<string, string[]>;
     selectedSessionId: string | null;
     selectedSessionServerId?: string | null;
     showServerBadge: boolean;
     showPinnedServerBadge: boolean;
     attentionStandingEnabled?: boolean;
-    attentionStandingPolicy?: SessionAttentionStandingPolicy;
     existingDraft?: SessionListRowDraft | null;
-    rowContext?: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'>;
     scm?: ReturnType<typeof readSessionListScmFacts>;
     pluginContext?: string | null;
     pluginMark?: string | null;
+}>;
+
+type SessionListRowTagStandingInput = SessionListTagStandingSource | Readonly<{
+    rowTagStandingFacts: SessionListRowTagStandingFacts;
+}>;
+
+export type BuildSessionListRowViewModelInput = SharedBuildSessionListRowViewModelInput & SessionListRowTagStandingInput & Readonly<{
+    item: Extract<SessionListIndexItem, { type: 'session' }>;
+    unscopedSelectionIsUnique: boolean;
+    rowContext?: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'>;
 }>;
 
 /** Select only the values the row can show, so unrelated snapshot changes leave it alone. */
@@ -446,13 +474,8 @@ export function readSessionListRowRefreshAtMs(input: Readonly<{
     );
 }
 
-type SharedBuildSessionListRowViewModelInput = Omit<
-    BuildSessionListRowViewModelInput,
-    'item' | 'unscopedSelectionIsUnique' | 'rowContext'
->;
-
 function buildSessionListRowViewModelCore(
-    input: SharedBuildSessionListRowViewModelInput,
+    input: SharedBuildSessionListRowViewModelInput & SessionListRowTagStandingInput,
     item: Extract<SessionListIndexItem, { type: 'session' }>,
     unscopedSelectionIsUnique: boolean,
     rowContext: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'> | undefined,
@@ -512,9 +535,9 @@ function buildSessionListRowViewModelCore(
             nowMs: relativeNowMs,
         })).contextLine ?? ''
         : workspaceLabel;
-    const reminder = input.attentionStandingPolicy && sessionKey
-        ? resolveSessionReminderPresentation(input.attentionStandingPolicy.overridesBySessionKey[sessionKey], runtimeNowMs)
-        : null;
+    const { rowTags, defaultStanding, standingOverride } = 'rowTagStandingFacts' in input
+        ? input.rowTagStandingFacts : selectSessionListRowTagStandingFacts(input, sessionKey);
+    const reminder = resolveSessionReminderPresentation(standingOverride, runtimeNowMs);
     const reminderWakeAtMs = reminder?.state === 'scheduled' ? reminder.remindAt : null;
 
     const rowViewModel: SessionListRowViewModel = {
@@ -559,13 +582,12 @@ function buildSessionListRowViewModelCore(
                     ? selectedSessionServerId === serverId
                     : unscopedSelectionIsUnique
             ),
-        tags: getTagsForSession(input.sessionTags, sessionKey ?? ''),
+        tags: rowTags,
         secondaryLineMode: resolveSessionListSecondaryLineMode({ groupKind: item.groupKind }),
         workingPlacementRetained: item.workingPlacementReason === 'working-retained',
         attentionStanding: item.attentionPlacementReason === 'standing',
-        isAttentionStanding: input.attentionStandingPolicy != null && sessionKey != null
-            ? resolveSessionAttentionStanding(input.attentionStandingPolicy, sessionKey, runtimeNowMs)
-            : false,
+        isAttentionStanding: sessionKey != null
+            && resolveSessionAttentionStandingSourceFromOverride(defaultStanding, standingOverride, runtimeNowMs) !== 'none',
         reminder,
         attentionStandingEnabled: input.attentionStandingEnabled === true && sessionKey != null,
         draft: input.existingDraft ?? null,

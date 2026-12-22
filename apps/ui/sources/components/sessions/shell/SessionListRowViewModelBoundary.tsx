@@ -13,10 +13,7 @@ import {
     useSessionListRowRenderablesForItems,
 } from '@/sync/domains/state/storage';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
-import { sessionTagKey } from './sessionTagUtils';
 import type { TreeDropOverlaySharedValues } from '@/components/ui/treeDragDrop';
-
-import type { SessionAttentionStandingPolicy } from '@/sync/domains/session/organization/attentionStanding';
 
 import { SessionListSessionItem } from './sessionListSessionItem';
 import { useSessionListSurfaceDataActiveSignal } from './surface/sessionListSurfaceDataActive';
@@ -26,6 +23,7 @@ import {
     readSessionListScmFacts,
     type SessionReachableDisplay,
     type SessionListRowViewModel,
+    type SessionListRowTagStandingFacts,
     type SessionListSelectedRowContextInput,
 } from './sessionListRowViewModels';
 import {
@@ -60,7 +58,6 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     agentSwitchingEnabled: boolean;
     allKnownTags: string[];
     attentionStandingEnabled: boolean;
-    attentionStandingPolicy: SessionAttentionStandingPolicy;
     compact: boolean;
     compactMinimal: boolean;
     rowLayout?: SessionItemProps['rowLayout'];
@@ -102,12 +99,11 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     rowHeight: number;
     selectedSessionId: string | null;
     selectedSessionServerId?: string | null;
-    sessionTags: Record<string, string[]>;
     showPinnedServerBadge: boolean;
     showServerBadge: boolean;
     tagsEnabled: boolean;
     treeRowId: string;
-}> & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
+}> & SessionListRowTagStandingFacts & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
 
 export const SessionListRowViewModelBoundary = React.memo(function SessionListRowViewModelBoundary(
     props: SessionListRowViewModelBoundaryProps,
@@ -145,9 +141,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         selectScmFacts,
         surfaceDataActive,
     );
-    const standing = props.item.serverId
-        ? props.attentionStandingPolicy.overridesBySessionKey[sessionTagKey(props.item.serverId, props.item.sessionId)]
-        : undefined;
+    const standing = props.standingOverride;
     const reminderAtMs = typeof standing === 'object' ? standing.remindAt ?? null : null;
     const readNextRefreshAtMs = React.useCallback((nowMs: number) => (
         readSessionListRowRefreshAtMs({ session, reminderAtMs, homeObservation: props.homeObservation }, nowMs)
@@ -232,13 +226,16 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         activeColorMode: normalizeSessionListActiveColorMode(props.activeColorMode),
         hideInactiveSessions: props.hideInactiveSessions === true,
         pinnedSessionKeys: props.pinnedSessionKeys,
-        sessionTags: props.sessionTags,
+        rowTagStandingFacts: {
+            rowTags: props.rowTags,
+            defaultStanding: props.defaultStanding,
+            standingOverride: standing,
+        },
         selectedSessionId: props.selectedSessionId,
         selectedSessionServerId: props.selectedSessionServerId,
         showServerBadge: props.showServerBadge,
         showPinnedServerBadge: props.showPinnedServerBadge,
         attentionStandingEnabled: props.attentionStandingEnabled,
-        attentionStandingPolicy: props.attentionStandingPolicy,
         existingDraft: draft,
         scm,
         pluginContext,
@@ -251,7 +248,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         rowContext,
         props.activeColorMode,
         props.attentionStandingEnabled,
-        props.attentionStandingPolicy,
+        props.defaultStanding,
         props.hideInactiveSessions,
         props.identityDisplay,
         draft,
@@ -260,7 +257,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         props.reachableSessionDisplay,
         props.selectedSessionId,
         props.selectedSessionServerId,
-        props.sessionTags,
+        props.rowTags,
         props.showPinnedServerBadge,
         props.showServerBadge,
         relativeNowMs,
@@ -271,6 +268,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         pluginContext,
         pluginMark,
         props.unscopedSelectionIsUnique,
+        standing,
     ]);
 
     const previewAddress = React.useMemo(() => props.rowDetailLatestMessage

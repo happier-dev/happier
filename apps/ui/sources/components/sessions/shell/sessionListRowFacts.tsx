@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useActiveGatedExternalStore } from '@/utils/react/activeGatedExternalStore';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import type { SessionAttentionStandingPolicy } from '@/sync/domains/session/organization/attentionStanding';
 
 import { CollectionRowOrder } from '@/components/ui/lists/collection/CollectionList';
 import { useCollectionListExtensions, type CollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
@@ -16,10 +17,13 @@ import {
 } from './SessionListRowViewModelBoundary';
 import {
     selectSessionListRowContextInput,
+    selectSessionListRowTagStandingFacts,
+    type SessionListRowTagStandingFacts,
     type SessionListRowContextInput,
     type SessionListSelectedRowContextInput,
     type SessionReachableDisplay,
 } from './sessionListRowViewModels';
+import { sessionTagKey } from './sessionTagUtils';
 
 /**
  * List-wide lookups that mounted rows read their own entry from: where each Session runs and the
@@ -39,6 +43,8 @@ export type SessionListRowFacts = Readonly<{
      */
     selection: SessionListRowSelection;
     agentSwitchingByServerId: Readonly<Record<string, boolean | null>>;
+    sessionTags: Readonly<Record<string, string[]>>;
+    attentionStandingPolicy: SessionAttentionStandingPolicy;
 }>;
 
 export type SessionListRowSelection = Readonly<{
@@ -127,13 +133,16 @@ export type SessionListRowContextChoices = Omit<SessionListRowContextInput, 'pro
 /** A Session row that reads its own reachable display and Project context from the row facts. */
 export const SessionListSessionRowWithFacts = React.memo(function SessionListSessionRowWithFacts(props: Readonly<
     Omit<SessionListRowViewModelBoundaryProps, 'agentSwitchingEnabled' | 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
-        | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput> & {
+        | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput | keyof SessionListRowTagStandingFacts> & {
         item: SessionRowItem;
         rowContextChoices: SessionListRowContextChoices;
     }
 >): React.ReactElement {
     const { rowContextChoices, ...boundaryProps } = props;
     const { item } = props;
+    const serverId = item.serverId?.trim();
+    const sessionId = item.sessionId.trim();
+    const sessionKey = serverId && sessionId ? sessionTagKey(serverId, sessionId, item.keyParts) : null;
     // This row's own entries: a facts change for other rows (or an equal rebuild) does not render it.
     const selected = useSessionListRowFactsSelection(React.useCallback((facts: SessionListRowFactsWithExtensions) => {
         const { projectDisplayByKey, groupProjectByGroupKey } = facts.projectHeaderViewModelState;
@@ -145,12 +154,13 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
             selectedSessionId: own ? facts.selection.sessionId : null,
             selectedSessionServerId: own ? facts.selection.serverId : null,
             unscopedSelectionIsUnique: own && facts.selection.unscopedSelectionIsUnique,
+            ...selectSessionListRowTagStandingFacts(facts, sessionKey),
             ...selectSessionListRowContextInput(item, { ...rowContextChoices, projectDisplayByKey, groupProjectByGroupKey }),
             reachableSessionDisplay: (item.serverId ? facts.reachableSessionDisplayByKey.get(
                 sessionAddressKey({ serverId: item.serverId, sessionId: item.sessionId }),
             ) : undefined) ?? facts.reachableSessionDisplayById.get(item.sessionId),
         };
-    }, [item, rowContextChoices]), areShallowEqual);
+    }, [item, rowContextChoices, sessionKey]), areShallowEqual);
     return <SessionListRowViewModelBoundary {...boundaryProps} {...selected} />;
 });
 
