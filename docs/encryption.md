@@ -1680,6 +1680,11 @@ their existing Task recipient envelope, then use the Task key to unwrap the
 Discussion key. New Team members receive the Task envelope through the existing
 owed-key delivery. The thread adds no startup owed-key read.
 
+After recovery-key replacement, ordinary Task and Discussion reads return the
+stored recipient envelope for the Account that still has access. The client
+uses its authenticated Account recovery history to open retained content.
+Edits, grants and recipient repair still require current recipient custody.
+
 Account-mode conversion inventories a Task-linked Discussion against its owning
 Task, including unshared Plain Tasks with comments. The client uses the Task
 conversion's keys to open the source Discussion key or wrap a new one under the

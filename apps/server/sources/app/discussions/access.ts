@@ -16,7 +16,7 @@ import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionData
 import { backgroundDeliveryAuthentication, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
     resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
-    type ResourceGrantStorageAdapter } from "@/app/teams/resourceGrantAccess";
+    type ResourceGrantStorageAdapter, type ResourceRecipientEnvelopeUse } from "@/app/teams/resourceGrantAccess";
 import type { Tx } from "@/storage/inTx";
 import { inReadSnapshot, TransactionReplayRequiredError } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
@@ -325,6 +325,7 @@ export async function resolveDiscussionContextInTx(tx: Tx, params: Readonly<{
     includeDiscussionRow?: boolean;
     refusals?: Map<string, DiscussionFailureCode>;
     taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
+    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>): Promise<DiscussionContext | null> {
     const contexts = await resolveDiscussionContextsInTx(tx, { ...params, discussionIds: [params.discussionId] });
     return contexts.get(params.discussionId) ?? null;
@@ -341,6 +342,7 @@ type DiscussionContextSelection = DiscussionViewer & Readonly<{
     qualifiedTeamIds?: ReadonlySet<string>;
     refusals?: Map<string, DiscussionFailureCode>;
     taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
+    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>;
 
 export async function resolveDiscussionContextsInTx(tx: Tx, params: DiscussionContextSelection): Promise<ReadonlyMap<string, DiscussionContext>> {
@@ -408,7 +410,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     const unresolvedTaskRefs = [...taskRefs].filter(([id]) => !params.taskAdmissions?.has(id)).map(([, ref]) => ref);
     const taskAdmissions = unresolvedTaskRefs.length ? await resolveTaskAnchorsInTx(tx, {
         refs: unresolvedTaskRefs, actorAccountId: params.accountId, authentication: params.authentication,
-        includeAudience: params.includeActorAudience, includeKey: true,
+        includeAudience: params.includeActorAudience, includeKey: true, recipientEnvelopeUse: params.recipientEnvelopeUse,
     }) : undefined;
     // Resolve a signed Account binding only when a granted encrypted Discussion has an OTHER envelope.
     let otherRecipient: Awaited<ReturnType<typeof readOtherRecipient>> | undefined;
@@ -460,7 +462,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             : readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : undefined;
         const envelope = isOwner ? ownerFingerprint && { encryptedDataKey: row.dataEncryptionKey,
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
-        const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined) : null;
+        const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined, params.recipientEnvelopeUse) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
             keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...actorAudience,
             ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });

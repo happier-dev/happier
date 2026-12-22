@@ -160,7 +160,7 @@ export async function bindDiscussionAttachmentsInTx(tx: Tx, messageId: string, p
 
 type Reader = DiscussionAttachmentReadInputV1 & Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>;
 async function captureAttachmentInTx(tx: Tx, input: Reader) {
-    const read = await readDiscussionMessageWithContextInTx(tx, input);
+    const read = await readDiscussionMessageWithContextInTx(tx, { ...input, recipientEnvelopeUse: 'ordinary_read' });
     if (!read.ok) return read;
     const { message, context } = read.value;
     if (!message || input.throughSeq !== undefined && message.seq > input.throughSeq) return discussionFailure('discussion_not_found');
