@@ -14,6 +14,7 @@ import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layou
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -272,7 +273,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
                         addressedScope={addressedScope} bodyActions={bodyActions} />
                 <View style={styles.paneRule} />
                 {unreachable}
-                {content}
+                <BareSectionContent>{content}</BareSectionContent>
             </ItemGroup>
         </ItemList>
     );
