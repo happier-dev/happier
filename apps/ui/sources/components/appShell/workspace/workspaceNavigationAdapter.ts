@@ -259,6 +259,13 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
         get history() { return history; },
         get canGoBack() { return input.transport.canTraverse?.(-1) ?? history.index > 0; },
         get canGoForward() { return input.transport.canTraverse?.(1) ?? history.index < history.entries.length - 1; },
+        readBackTargetInTab(tabId: string, target: DestinationRef): DestinationRef | undefined {
+            const current = history.entries[history.index];
+            const preceding = history.entries[history.index - 1];
+            if (current?.tabId !== tabId || preceding?.tabId !== tabId || !sameDestinationRef(current.target, target)) return undefined;
+            const focused = focusedEntry();
+            return focused.tabId === tabId && sameDestinationRef(focused.target, target) ? preceding.target : undefined;
+        },
         canReturnToRetained(tabId: string): boolean {
             const current = history.entries[history.index];
             const preceding = history.entries[history.index - 1];

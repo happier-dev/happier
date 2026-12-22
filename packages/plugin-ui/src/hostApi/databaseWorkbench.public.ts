@@ -18,6 +18,8 @@ export type WorktreeServiceDatabaseTarget = Extract<DatabaseTargetV1, { kind: 'w
 type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'environment' }>;
 
 export type HostDatabaseWorkbench = Readonly<{
+  /** The addressed Window's same-page Back location, whether or not its chrome draws a Back control. */
+  readBackLocation?: () => string | undefined;
   /** The SQLite file selected in this same-realm Workspace Files mount. */
   openableSqliteTarget?: DatabaseWorktreeTargetV1;
   /**

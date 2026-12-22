@@ -731,7 +731,8 @@ export function WorkspaceProvider(props: Readonly<{
         });
         return true;
     }, [entry, isCurrentUiOwner, phoneTransport, requestAppWindowOpen, runUiNavigation, runtime, scopeKey]);
-    const tabNavigations = React.useMemo(() => new Map<string, DestinationNavigation>(), [runtime]);
+    const nativeAppWindow = Boolean(props.appWindow && !props.appWindow.browser);
+    const tabNavigations = React.useMemo(() => new Map<string, DestinationNavigation>(), [runtime, nativeAppWindow]);
     const navigationForTab = React.useCallback((tabId: string): DestinationNavigation => {
         const existing = tabNavigations.get(tabId);
         if (existing) return existing;
@@ -787,6 +788,9 @@ export function WorkspaceProvider(props: Readonly<{
             redirect: (href) => navigate(href, true, true),
             back,
             canReturnToRetained,
+            ...(nativeAppWindow ? {
+                readBackTarget: (target: DestinationRef) => isCurrentUiOwner() ? runtime.adapter.readBackTargetInTab(tabId, target) : undefined,
+            } : {}),
             returnToRetained: () => {
                 if (!canReturnToRetained()) return false;
                 back();
@@ -797,7 +801,7 @@ export function WorkspaceProvider(props: Readonly<{
         };
         tabNavigations.set(tabId, navigation);
         return navigation;
-    }, [guardTraversal, isCurrentUiOwner, openHref, requestAppWindowOpen, runUiNavigation, runtime, tabNavigations]);
+    }, [guardTraversal, isCurrentUiOwner, nativeAppWindow, openHref, requestAppWindowOpen, runUiNavigation, runtime, tabNavigations]);
     const phoneOnTab = phoneTabHref !== null;
     const phoneControls = React.useMemo<WorkspacePhoneControls | null>(() => {
         if (!phone || !owner.isReady) return null;

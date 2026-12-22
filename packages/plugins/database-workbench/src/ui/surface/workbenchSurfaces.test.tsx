@@ -197,6 +197,18 @@ const scope =
 const invoices = { schema: 'public', name: 'invoices' };
 const savedDatabasePath = `target/${encodeBase64(new TextEncoder().encode(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(descriptor.target))), 'base64url')}`;
 
+function renderWindowWorkbench(context: RenderContext, readBackLocation: () => string | undefined) {
+  return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+    renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+    pageChrome: { showsTitle: false, showsBack: false, renderBack: null },
+    databaseWorkbench: {
+      readBackLocation,
+      activityResource() { throw new Error('The table did not open Activity'); },
+      lastLook() { throw new Error('The table did not open a statistics comparison'); },
+    },
+  }}>{renderPage(context)}</PluginUiHostPresentationScope>;
+}
+
 /** The mounted Resource transport supplies the selected connection's admitted snapshot. */
 function connectionResourceHandlers(connected = descriptor) {
   const text = JSON.stringify({ descriptor: connected, ownWriteRevision: 0, relationRevisions: [] });
@@ -3270,6 +3282,28 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('keeps the addressed table when the compact Window already goes back to its database', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'compact-window-table', mountNonce: 'compact-window-table' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderWindowWorkbench(context, () => savedDatabasePath),
+      subPath: `${savedDatabasePath}/data/public/invoices`,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation },
+    });
+    try {
+      await fixture.findByRole('button', { name: '48212' });
+      expect(replacePageLocation).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+      width.mockRestore();
+    }
+  });
+
   it('opens a table picked at the root, and writes nothing but that place', async () => {
     const written: string[] = [];
     let deliver: (subPath: string) => Promise<void> = async () => undefined;
@@ -3399,7 +3433,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
-  it('opens a cold place from the root it has reached, then follows the host back to it', async () => {
+  it.each(['no predecessor', 'another database'] as const)('opens a cold place with %s from its own root, then follows Back', async (predecessor) => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     let deliver: (subPath: string) => Promise<void> = async () => undefined;
     let delivering = false;
@@ -3408,9 +3442,13 @@ describe('Database workbench surfaces', () => {
       if (delivering) queueMicrotask(() => { void deliver(subPath); });
       return subPath;
     });
+    const previous = predecessor === 'another database' ? encodeWorkbenchRootSubPath({
+      ...scope, source: { kind: 'service', serviceId: 'web', variable: 'ARCHIVE_DATABASE_URL' },
+    }) : undefined;
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'cold-back', mountNonce: 'cold-back' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => renderWindowWorkbench(context, () => previous),
       subPath: `${savedDatabasePath}/data/public/invoices`,
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),

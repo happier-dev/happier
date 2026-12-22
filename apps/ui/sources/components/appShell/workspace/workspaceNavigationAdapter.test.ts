@@ -124,14 +124,22 @@ it('opens an addressed Window on its detail with one Back and Forward step in th
   if (!backTarget) throw new Error('Expected the plugin root destination');
   h.adapter.initialize(`${root}/details/42`, { backTarget });
   const tabId = h.active().id;
+  const detail = h.active().target;
   expect(h.active().target.params.subPath).toBe('details/42');
   expect(h.adapter.canGoBack).toBe(true);
+  expect(h.adapter.readBackTargetInTab(tabId, detail)).toEqual(backTarget);
   h.adapter.step(-1);
   expect(h.commits.at(-1)?.href).toBe(root);
   expect(h.active().id).toBe(tabId);
   expect(h.adapter.canGoBack).toBe(false);
+  expect(h.adapter.readBackTargetInTab(tabId, detail)).toBeUndefined();
   h.adapter.step(1);
   expect(h.active().target.params.subPath).toBe('details/42');
+  expect(h.adapter.readBackTargetInTab(tabId, detail)).toEqual(backTarget);
+  expect(h.adapter.openHref('/session/B1?serverId=home-b', { mode: 'newTab' })).toBe(true);
+  expect(h.active().id).not.toBe(tabId);
+  expect(h.adapter.canGoBack).toBe(true);
+  expect(h.adapter.readBackTargetInTab(h.active().id, h.active().target)).toBeUndefined();
 });
 
 /** The rail column of the current section; only a built-in destination stands beside a column. */

@@ -130,6 +130,7 @@ export function PluginPageContent(props: Readonly<{
     views?: readonly PluginPage[];
     projection: AppShellPluginUiPageProjection;
     routePathFor: (subPath: string, view: string | null) => string;
+    readBackLocation?: () => string | undefined;
     /** The declared view the route names (`?view=`): the chrome titles it from the first frame of a cold load. */
     initialView?: string | null;
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
@@ -602,7 +603,7 @@ export function PluginPageContent(props: Readonly<{
                 ) : null}
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges>
-                    <PluginPageBackStepProvider owner={locationOwner}>
+                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
                         largeTitle={largeTitle} entryDetail={props.entryDetail === true}

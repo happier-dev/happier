@@ -330,6 +330,7 @@ export type PluginUiPrivatePresentationHostOptions = Readonly<{
     /** Canonical mounted plugin identity, supplied by the physical host. */
     pluginId?: string;
     openableSqliteTarget?: HostDatabaseWorkbench['openableSqliteTarget'];
+    readWorkbenchBackLocation?: HostDatabaseWorkbench['readBackLocation'];
     /** Workspace image bytes stay bound to the physical mount's already admitted target. */
     markdownWorkspace?: PluginMarkdownWorkspace;
     renderDragSource?: (input: DragSourceProps) => React.ReactNode;
@@ -981,6 +982,7 @@ export function createPluginUiPrivatePresentationHost(
         ? projectAudienceLifetime.scope : null;
     const markdownWorkspace = options?.markdownWorkspace;
     const openableSqliteTarget = options?.openableSqliteTarget;
+    const readWorkbenchBackLocation = options?.readWorkbenchBackLocation;
     return Object.freeze({
         ...presentationRenderers,
         supporterRingsEnabled: options?.supporterRingsEnabled === true,
@@ -1020,6 +1022,7 @@ export function createPluginUiPrivatePresentationHost(
             </React.Suspense>,
             databaseWorkbench: {
                 ...DATABASE_WORKBENCH_HOST,
+                ...(readWorkbenchBackLocation ? { readBackLocation: readWorkbenchBackLocation } : {}),
                 ...(openableSqliteTarget ? { openableSqliteTarget } : {}),
                 ...(pluginId ? {
                     useActivityRefreshIntervalMs: function useActivityRefreshIntervalMs(presented: boolean) {

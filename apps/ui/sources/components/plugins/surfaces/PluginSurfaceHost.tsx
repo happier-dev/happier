@@ -26,6 +26,7 @@ import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrig
 import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { useExpressionMediaSourceContext } from '@/components/expressions/useExpressionMediaSources';
 import { createHostedExpressionHandlers } from './hostedExpressionHandlers';
 import { createHostedEntityDragDropHandlers } from '@/components/plugins/hostApi/hostedEntityDragDrop';
@@ -245,7 +246,7 @@ import { resolvePluginSidebarResourceContext } from './pluginSurfaceMountBinding
 import { readPluginUiHostTypography, usePluginUiHostPalette } from './pluginUiThemeProjection';
 import { useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { NavigationLargeTitleProvider, useNavigationChromeShowsBack, useNavigationLeavesLargeTitle } from '@/components/ui/layout/navigationTitleChrome';
-import { usePluginPageBackStepArmed } from '@/components/plugins/shared/PluginPageBackStep';
+import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBackStep';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
 import { useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
 import { DefaultBackButton } from '@/components/navigation/Header';
@@ -1309,8 +1310,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     // Only the mount that is the page may name its tab: a plugin's own app page in a workspace tab, or its details tab.
     // An Environment, Machine, rail, widget or file viewer stands in a page that has its own name.
     const destinationContainer = canonicalIdentity.mount.kind === 'destination' ? canonicalIdentity.mount.container : null;
-    const setPageTitle = destinationContainer === 'appPage' && canonicalIdentity.target.kind === 'app'
-        ? chromePublisher?.setPageTitle : undefined;
+    const isAppPage = destinationContainer === 'appPage' && canonicalIdentity.target.kind === 'app';
+    const setPageTitle = isAppPage ? chromePublisher?.setPageTitle : undefined;
     const namesDetailsTab = destinationContainer === 'detailsTab';
     const titlePublishers = React.useMemo(() => {
         if (setDetailTitle === undefined) return { publishPageTitle: undefined, publishPageName: setPageTitle };
@@ -1332,8 +1333,10 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     const columnMaxWidthPx = useLayoutMaxWidth();
     // The header's own Back answers a page-internal step before it leaves the page, so a pushed detail draws none of its own.
     const navigationShowsBack = useNavigationChromeShowsBack();
-    const pageBackStepArmed = usePluginPageBackStepArmed();
-    const navigationBackSpendsStep = navigationShowsBack && pageBackStepArmed;
+    const pageBackStep = usePluginPageBackStep();
+    const navigationBackSpendsStep = navigationShowsBack && pageBackStep.armed;
+    const readWorkbenchBackLocation = isAppPage && canonicalIdentity.pluginId === DATABASE_PLUGIN_ID_V1
+        ? pageBackStep.readBackLocation : undefined;
     const hostPageChrome = React.useMemo(() => ({
         showsTitle: chromeShowsTitle,
         showsBack: navigationShowsBack,
@@ -1381,6 +1384,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 pluginId: canonicalRenderIdentity.pluginId,
                 supporterRingsEnabled,
                 openableSqliteTarget: props.openableSqliteTarget,
+                readWorkbenchBackLocation,
                 automations: {
                     accountLifetime: canonicalAccountLifetime,
                     target: canonicalRenderIdentity.target,
@@ -1478,6 +1482,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             canonicalRenderIdentity.brand,
             canonicalRenderIdentity.pluginId,
             props.openableSqliteTarget,
+            readWorkbenchBackLocation,
             canonicalRenderIdentity.target,
             supporterRingsEnabled,
             brandTargetPresentation?.fallbackBrandDisplayName,

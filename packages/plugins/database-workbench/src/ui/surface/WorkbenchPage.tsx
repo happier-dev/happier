@@ -452,16 +452,21 @@ function FileWorkbenchBack() {
 }
 
 /** A cold link in the stacked layout needs a rail entry for Back. The split already shows the rail. */
-function WorkbenchPageHistory({ root, place }: Readonly<{ root: boolean; place: WorkbenchPlace }>) {
+function WorkbenchPageHistory({ root, place, targetKey }: Readonly<{ root: boolean; place: WorkbenchPlace; targetKey: string }>) {
   const instance = useWorkbenchInstance();
   const layout = useHappierCollectionLayout();
   const chrome = useHappierPageChrome();
+  const readBackLocation = useHostDatabaseWorkbench()?.readBackLocation;
   const hasWayBack = chrome?.showsBack === true || chrome?.renderBack != null;
   const coldPlace = React.useRef<WorkbenchPlace | null>(root || hasWayBack ? null : place);
   const leavingForRoot = React.useRef(false);
 
   React.useEffect(() => {
     if (!leavingForRoot.current && layout?.mode === 'split') coldPlace.current = null;
+    if (coldPlace.current && !leavingForRoot.current && layout?.mode === 'stacked' && readBackLocation) {
+      const previous = decodeWorkbenchSubPath(readBackLocation());
+      if (previous.root && previous.target && workbenchTargetKey(previous.target) === targetKey) coldPlace.current = null;
+    }
     const pending = coldPlace.current;
     if (!pending) {
       instance.adopt(place);
@@ -472,7 +477,7 @@ function WorkbenchPageHistory({ root, place }: Readonly<{ root: boolean; place: 
       leavingForRoot.current = true;
       void instance.openRoot().catch(() => { coldPlace.current = null; });
     }
-  }, [instance, layout?.mode, place, root]);
+  }, [instance, layout?.mode, place, readBackLocation, root, targetKey]);
   return null;
 }
 
@@ -505,7 +510,7 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
             <WorkbenchMain targetKey={props.targetKey} root={props.root} />
           </Stack>
         : <>
-            {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} /> : null}
+            {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} targetKey={props.targetKey} /> : null}
             <WorkbenchMain targetKey={props.targetKey} root={props.root} onForgot={forget} />
           </>}
     />
