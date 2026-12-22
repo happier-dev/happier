@@ -299,4 +299,120 @@ describe('openRepositoryFilesPullRequest W23-5 bounded parallel file writes cost
     expect([...result.writtenPaths].sort()).toEqual(['file-0.txt', 'file-1.txt', 'file-3.txt']);
     expect(startedPaths).toEqual(['file-0.txt', 'file-1.txt', 'file-2.txt', 'file-3.txt']);
   });
+
+  it('falls back to serial execution for ancestor/descendant file-directory replacements', async () => {
+    const files: RepositoryFilesPullRequestReview['files'] = [
+      {
+        path: 'config',
+        before: 'legacy-file\n',
+        content: null,
+        expectedHash: createHash('sha256').update('legacy-file\n', 'utf8').digest('hex'),
+      },
+      {
+        path: 'config.json',
+        before: null,
+        content: '{}\n',
+        expectedHash: null,
+      },
+      {
+        path: 'config/app.conf',
+        before: null,
+        content: 'enabled=true\n',
+        expectedHash: null,
+      },
+    ];
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const events: string[] = [];
+
+    const host: RepositoryFilesPullRequestHost = {
+      executeScm: createBaseExecuteScm(),
+      writeFile: async (input) => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        events.push(`start:write:${input.path}`);
+        try {
+          await new Promise<void>((resolve) => setTimeout(resolve, 10));
+          events.push(`end:write:${input.path}`);
+          return {
+            success: true,
+            hash: createHash('sha256').update(Buffer.from(input.content, 'base64')).digest('hex'),
+          };
+        } finally {
+          inFlight -= 1;
+        }
+      },
+      deleteFile: async (input) => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        events.push(`start:delete:${input.path}`);
+        try {
+          await new Promise<void>((resolve) => setTimeout(resolve, 10));
+          events.push(`end:delete:${input.path}`);
+          return { success: true };
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    };
+
+    const result = await openRepositoryFilesPullRequest(createReview(files), host);
+
+    expect(result.kind).toBe('pullRequest');
+    expect(peakInFlight).toBe(1);
+    expect(events.indexOf('end:delete:config')).toBeLessThan(events.indexOf('start:write:config/app.conf'));
+    expect(events).toEqual([
+      'start:delete:config',
+      'end:delete:config',
+      'start:write:config.json',
+      'end:write:config.json',
+      'start:write:config/app.conf',
+      'end:write:config/app.conf',
+    ]);
+  });
+
+  it('falls back to serial execution for non-normalized alias paths and parent traversal segments', async () => {
+    const aliasCases: ReadonlyArray<readonly [string, string]> = [
+      ['a.txt', './a.txt'],
+      ['dir\\a.txt', 'dir//a.txt'],
+      ['dir/sub/../a.txt', 'dir/b.txt'],
+    ];
+
+    for (const [firstPath, secondPath] of aliasCases) {
+      const files: RepositoryFilesPullRequestReview['files'] = [
+        { path: firstPath, before: null, content: 'first\n', expectedHash: null },
+        { path: secondPath, before: null, content: 'second\n', expectedHash: null },
+      ];
+
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const callOrder: string[] = [];
+
+      const host: RepositoryFilesPullRequestHost = {
+        executeScm: createBaseExecuteScm(),
+        writeFile: async (input) => {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          callOrder.push(input.path);
+          try {
+            await new Promise<void>((resolve) => setTimeout(resolve, 5));
+            return {
+              success: true,
+              hash: createHash('sha256').update(Buffer.from(input.content, 'base64')).digest('hex'),
+            };
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        deleteFile: async () => ({ success: true }),
+      };
+
+      const result = await openRepositoryFilesPullRequest(createReview(files), host);
+
+      expect(result.kind).toBe('pullRequest');
+      expect(peakInFlight).toBe(1);
+      expect(callOrder).toEqual([firstPath, secondPath]);
+    }
+  });
 });

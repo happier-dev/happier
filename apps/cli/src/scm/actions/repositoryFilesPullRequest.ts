@@ -30,6 +30,31 @@ export type RepositoryFilesPullRequestResult = ScmRepositoryFilesPullRequestResu
 const PREPARE_BASE_FILE_READ_CONCURRENCY = 4;
 const OPEN_WORKTREE_FILE_WRITE_CONCURRENCY = 4;
 
+function hasConcurrentSafePaths(files: readonly Readonly<{ path: string }>[]): boolean {
+  const normalizedPaths = new Set<string>();
+  for (const file of files) {
+    const rawSegments = file.path.replace(/\\/g, '/').split('/');
+    const segments: string[] = [];
+    for (const segment of rawSegments) {
+      if (!segment || segment === '.') continue;
+      if (segment === '..') return false;
+      segments.push(segment);
+    }
+    if (segments.length === 0) return false;
+    const normalized = segments.join('/').toLowerCase();
+    if (normalizedPaths.has(normalized)) return false;
+    normalizedPaths.add(normalized);
+  }
+  for (const normalized of normalizedPaths) {
+    let slashIndex = normalized.lastIndexOf('/');
+    while (slashIndex > 0) {
+      if (normalizedPaths.has(normalized.slice(0, slashIndex))) return false;
+      slashIndex = normalized.lastIndexOf('/', slashIndex - 1);
+    }
+  }
+  return true;
+}
+
 /** Captures immutable before/after bytes for the caller's ordinary exact-input review. */
 export async function prepareRepositoryFilesPullRequest<TContent extends string | null>(input: RepositoryFilesPullRequestInput<TContent>,
   host: RepositoryFilesPullRequestHost): Promise<RepositoryFilesPullRequestReview<TContent>> {
@@ -109,8 +134,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
       stage = 'write';
       if (review.files.length > 0) {
         const worktreePath = worktree.path;
-        const hasDistinctPaths = new Set(review.files.map(file => file.path)).size === review.files.length;
-        const workerCount = hasDistinctPaths
+        const workerCount = hasConcurrentSafePaths(review.files)
           ? Math.min(OPEN_WORKTREE_FILE_WRITE_CONCURRENCY, review.files.length)
           : 1;
         let nextIndex = 0;
