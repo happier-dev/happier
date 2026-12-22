@@ -73,8 +73,10 @@ describe('reviewManagedResourceRemoval', () => {
   it('tells two resources of the same provider apart by their tag, native identity, controller and console (G-C01)', async () => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { createMachineFixture } = await import('@/dev/testkit');
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const home = await upsertAndActivateServer({ serverUrl: 'https://home.example.test' });
     const controllerMachine = createMachineFixture({ id: 'nldw3' });
-    storage.setState({ machineListByServerId: { srv: [{ ...controllerMachine, metadata: { ...controllerMachine.metadata!, displayName: 'NLDW3' } }] } });
+    storage.setState({ machineListByServerId: { [home.id]: [{ ...controllerMachine, metadata: { ...controllerMachine.metadata!, displayName: 'NLDW3' } }] } });
     const bound = (managedId: string, server: string): ManagedResourceDependencyV1 => ({ managedId, homeId: 'srv_home', custodianAccountId: 'acct_c',
       intentRevision: 2, controller: { machineId: 'nldw3', installationId: 'inst' }, provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' },
       allocation: 'bound', resource: { contributionRef: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' }, schemaVersion: 1, value: { serverId: server } },
