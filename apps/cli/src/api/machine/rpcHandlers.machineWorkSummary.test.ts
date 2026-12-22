@@ -33,11 +33,15 @@ describe('current Machine work summary ingress', () => {
         // The Home HTTP response is the network boundary; use the same real
         // access adapter as ApiMachineClient rather than a ready-access stub.
         let readiness: 'ready' | 'key_pending' = 'ready';
+        const reads: string[] = [];
         app.get('/v1/machines/machine/access', async request => {
             expect(request.headers.authorization).toBe('Bearer custodian-token');
+            reads.push(request.url);
+            // This older Home ignores scope and still includes an unrelated recipient.
             return { machineId: target.machineId, custodian,
                 access: { custodian, role: 'manage', resourceMode: 'plain', accessState: readiness },
-                canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [], currentRequesterDisplayIdentities: [] };
+                canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+                currentRequesterDisplayIdentities: [{ accountId: 'unrelated', displayName: 'Unrelated' }] };
         });
         await app.ready();
         onTestFinished(installAxiosFastifyAdapter({ app, origin: 'http://work-summary.test' }));
@@ -56,8 +60,8 @@ describe('current Machine work summary ingress', () => {
             }, source) });
         registerMachineWorkSummaryRpcHandlers({ rpcHandlerManager: rpc,
             target, custodianAccountId: custodian.accountId, activity,
-            readAccess: signal => access.machineAccessAction!({ actionId: 'machines.access.grants.list',
-                input: { serverId: target.serverId, machineId: target.machineId },
+            readAccess: (signal, requesterAccountIds) => access.machineAccessAction!({ actionId: 'machines.access.grants.list',
+                input: { serverId: target.serverId, machineId: target.machineId, requesterAccountIds },
                 context: { surface: 'cli', serverId: target.serverId }, signal }),
         });
         const machineAdmission = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: target.machineId,
@@ -78,6 +82,7 @@ describe('current Machine work summary ingress', () => {
             }, undefined, 'authenticated_home_socket')).toEqual({ kind: 'refused', code: 'access_denied' });
             expect(await rpc.handleRequest({ ...request, params: { ...request.params, machineId: 'another-machine' } },
                 undefined, 'authenticated_home_socket')).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(reads).toEqual(Array(3).fill('/v1/machines/machine/access?requesterAccountIds='));
         } finally {
             activity.dispose();
         }

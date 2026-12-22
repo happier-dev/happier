@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 import { omit } from 'zod/mini';
-import { MachineAccessGrantSetBodyV1Schema, MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema, MachineRecipientKeyEnvelopeCommitInputV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema, MachineRecipientKeyEnvelopePageQueryV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantSetBodyV1Schema, MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema, MachineAccessRequesterAccountIdsQueryV1Schema, MachineRecipientKeyEnvelopeCommitInputV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema, MachineRecipientKeyEnvelopePageQueryV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
     commitMachineRecipientKeyEnvelopesInTx,
     listMachineAccessGrantsInTx,
@@ -33,12 +33,14 @@ export function registerMachineAccessRoutes(app: Fastify) {
         onSend: httpEntityTagOnSend,
         preHandler: app.authenticate,
         schema: { params, querystring: z.object({ includeAccessClass: z.optional(z.literal('1')),
-            includeGrantAccessClass: z.optional(z.literal('1')) }),
+            includeGrantAccessClass: z.optional(z.literal('1')),
+            requesterAccountIds: z.optional(MachineAccessRequesterAccountIdsQueryV1Schema) }),
             response: { 200: MachineAccessGrantsListResultV1Schema, 304: z.undefined() } },
     }, async (request) => inReadSnapshot((tx) => listMachineAccessGrantsInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id,
         includeAccessClass: request.query.includeAccessClass === '1',
         includeGrantAccessClass: request.query.includeGrantAccessClass === '1',
+        requesterAccountIds: request.query.requesterAccountIds,
     })));
 
     app.put('/v1/machines/:id/access', {

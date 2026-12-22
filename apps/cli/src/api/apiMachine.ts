@@ -2705,11 +2705,12 @@ export class ApiMachineClient {
         this.executionRunAccountSnapshots = resolveExecutionRunAccountSettingsSnapshot;
         void previousAccountSnapshots?.dispose();
         const workSummaryInstallation = readInstallationIdentityIfExistsSync();
-        const readMachineAccess = (signal: AbortSignal) => createAccountServerActionDeps({ token: this.token,
+        const readMachineAccess = (signal: AbortSignal, requesterAccountIds?: readonly string[]) => createAccountServerActionDeps({ token: this.token,
             serverId: executionRunServerId, serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
             isCredentialCurrent: async () => (await readStoredCredentialsForServerId(executionRunServerId).catch(() => null))?.token === this.token,
         }).machineAccessAction!({ actionId: 'machines.access.grants.list',
-            input: { serverId: executionRunServerId, machineId: this.machine.id }, context: { surface: 'cli', serverId: executionRunServerId }, signal });
+            input: { serverId: executionRunServerId, machineId: this.machine.id, requesterAccountIds },
+            context: { surface: 'cli', serverId: executionRunServerId }, signal });
         const executionRunApprovalDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => {
             const credentials = await readStoredCredentialsForServerId(executionRunServerId).catch(() => null);
             return credentials?.token === this.token ? credentials : null;

@@ -19969,6 +19969,20 @@ user's original message keeps its existing field and exact contents. Use
 matching 0.3 development Action readers and executors because previous Action
 schemas reject unknown fields.
 
+## Machine requester display labels (unreleased 0.3)
+
+`machines.access.grants.list` can request `requesterAccountIds` on the existing
+`GET /v1/machines/:machineId/access` route. Each Account ID is sent as a repeated
+query parameter. An explicit empty parameter checks access with no label demand.
+Home uses the existing effective Machine roles and readiness. Ready Manage
+receives labels for the requested Accounts with effective access, with an empty
+`grants` array. Requests without the parameter keep the full grant-list contract.
+
+The daemon uses this projection for Process ownership labels, Work Summary, and
+Storage allocations retained after access withdrawal. A prior 0.3 Home may ignore
+the query and return the full roster. The daemon uses only the requested Accounts
+from that response.
+
 ## Session Resources scoped Processes watch (unreleased 0.3)
 
 `daemon.processes.watchScoped.v1` is a separate strict Machine RPC method beside

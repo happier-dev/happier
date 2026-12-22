@@ -32,7 +32,7 @@ export type ProcessesProjectionInput = Readonly<{
     machineId: string; scope: 'happier' | 'all'; view: 'tree' | 'owners'; detailToken?: string; sessionId?: string; query?: string;
 }>;
 export type ProcessRequesterDisplayIdentities = ReadonlyMap<string, Readonly<{ accountId: string; displayName: string }>>;
-export type ReadProcessRequesterIdentities = () => Promise<ProcessRequesterDisplayIdentities>;
+export type ReadProcessRequesterIdentities = (accountIds: readonly string[]) => Promise<ProcessRequesterDisplayIdentities>;
 export type ProcessesProjectionOptions = Readonly<{
     platform: 'linux' | 'darwin' | 'win32'; selfPid?: number; bootTimeMs?: number; allProcessesVisible: boolean;
     requesterForOwner(owner: ProcessOwnerRef, roots: ProcessOwnerRootSource): ProcessRequesterIdentity | null;
@@ -308,7 +308,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
             if (samples) history[ref] = [...samples];
         }
     };
-    let pending: Parameters<typeof append>[] | undefined;
+    let pending: { rows: Parameters<typeof append>[]; accountIds: Set<string> } | undefined;
     const candidates = options.candidates
         ? [...options.candidates].flatMap(pid => { const row = index.byPid.get(pid); return row ? [row] : []; })
         : index.byPid.values();
@@ -342,11 +342,12 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
         if (request.sessionId && !belongsToSession(resolved.owner, request.sessionId)) continue;
         if (readRequesterIdentities && custodian && identity && identity.accountId !== requester.custodianAccountId
             && !identity.displayName && !displayIdentities?.has(identity.accountId)) {
-            pending ??= [];
+            pending ??= { rows: [], accountIds: new Set() };
+            pending.accountIds.add(identity.accountId);
         }
         // Keep group and member order across the asynchronous disclosure. The
         // ordinary path appends directly and never allocates the deferred queue.
-        if (pending) pending.push([row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, resolved.owner]);
+        if (pending) pending.rows.push([row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, resolved.owner]);
         else append(row, resolved, ref, level, facts, ownerKey, environmentOwner, identity, resolved.owner);
     }
     const finish = (): MachineProcessesAnswerV1 => {
@@ -395,9 +396,9 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     };
     if (!readRequesterIdentities || !pending) return finish();
     const deferred = pending;
-    return readRequesterIdentities().catch(() => undefined).then(identities => {
+    return readRequesterIdentities([...deferred.accountIds]).catch(() => undefined).then(identities => {
         if (identities) displayIdentities = identities;
-        for (const row of deferred) append(...row);
+        for (const row of deferred.rows) append(...row);
         return finish();
     });
 }

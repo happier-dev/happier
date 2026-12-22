@@ -368,7 +368,7 @@ it.each(['session', 'happier', 'all'] as const)('handles a macOS foreign UID ref
     } finally { controller.abort(); view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 
-it('reads Machine grants once per discovery across 20 member Sessions and a viewport replacement', async () => {
+it('batches missing owner labels across 20 member Sessions and reuses them in an overlapping viewport', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);
     const authority = { serverId: 'home', machineId: 'm', installationId: 'installation' };
@@ -392,8 +392,8 @@ it('reads Machine grants once per discovery across 20 member Sessions and a view
         monitoring: { mode: 'off', intervalMs: 2000 },
     }), historyStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } } });
     let displayName = 'Initial member';
-    // The existing Home boundary returns the complete grant list on every read.
-    const readRequesterIdentities = vi.fn(async () => new Map(members.map(({ requesterWorkAttributionV1: { accountId } }) =>
+    const accountIds = members.map(({ requesterWorkAttributionV1: { accountId } }) => accountId);
+    const readRequesterIdentities = vi.fn(async (requestedAccountIds: readonly string[] = accountIds) => new Map(requestedAccountIds.map(accountId =>
         [accountId, { accountId, displayName }])));
     const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
@@ -410,13 +410,15 @@ it('reads Machine grants once per discovery across 20 member Sessions and a view
     try {
         await sampler.start();
         await viewport(0);
-        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(1);
+        expect.soft(readRequesterIdentities.mock.calls).toEqual([[accountIds.slice(0, 20)]]);
         await viewport(10);
-        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(1);
+        expect.soft(readRequesterIdentities.mock.calls).toEqual([[accountIds.slice(0, 20)], [accountIds.slice(20)]]);
         displayName = 'Updated member';
         await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
         await viewport(10);
-        expect.soft(readRequesterIdentities).toHaveBeenCalledTimes(2);
+        expect.soft(readRequesterIdentities.mock.calls).toEqual([
+            [accountIds.slice(0, 20)], [accountIds.slice(20)], [accountIds.slice(10)],
+        ]);
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 it('reads Machine grants once per discovery for a custodian broad watch across changed ticks', async () => {

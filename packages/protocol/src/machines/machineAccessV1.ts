@@ -99,10 +99,17 @@ export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({
 export const MachineAccessGrantStoredReadV1Schema = createStoredReadSchema(MachineAccessGrantV1Schema);
 export type MachineAccessGrantV1 = z.infer<typeof MachineAccessGrantV1Schema>;
 
+const MachineAccessRequesterAccountIdV1Schema = z.string().check(z.minLength(1));
+export const MachineAccessRequesterAccountIdsQueryV1Schema = lazyZodSchema(() => z.pipe(z.union([
+  z.literal(''), MachineAccessRequesterAccountIdV1Schema, z.array(MachineAccessRequesterAccountIdV1Schema),
+]), z.transform(value => value === '' ? [] : typeof value === 'string' ? [value] : value)));
+
 export const MachineAccessGrantsListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineTargetV1Schema.shape,
   includeAccessClass: z.optional(z.literal(true)),
   includeGrantAccessClass: z.optional(z.literal(true)),
+  /** Resolve only these Accounts and omit the grant roster. Empty demand checks access alone. */
+  requesterAccountIds: z.optional(z.array(MachineAccessRequesterAccountIdV1Schema)),
 }));
 
 const grantSetShape = {

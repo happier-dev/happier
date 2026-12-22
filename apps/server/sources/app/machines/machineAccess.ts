@@ -1448,13 +1448,15 @@ export function isMachineAdmissionDenialAfterAccess(denial: Extract<MachineAdmis
 export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & Readonly<{
     includeAccessClass?: boolean;
     includeGrantAccessClass?: boolean;
+    requesterAccountIds?: readonly string[];
 }>): Promise<MachineAccessGrantsListResultV1> {
     const row = await readFactsInTx(tx, input.machineId);
     if (!row) return refusal('access_denied');
     const graph = await readMachineRoleGraphInTx(tx, [row], []);
     const graphSources = new Map([...graph].map(([id, machine]) => [id, contributions(machine)]));
-    const candidates = [...new Set([input.actorAccountId, ...[...graph.values()].flatMap(machine =>
-        [machine.accountId, ...(graphSources.get(machine.id) ?? []).flatMap(source => source.accountIds)])])];
+    const scoped = input.requesterAccountIds !== undefined;
+    const candidates = [...new Set([input.actorAccountId, ...(input.requesterAccountIds ?? [...graph.values()].flatMap(machine =>
+        [machine.accountId, ...(graphSources.get(machine.id) ?? []).flatMap(source => source.accountIds)]))])];
     const roles = projectMachineRoles(graph, candidates, graphSources);
     const classes = input.includeAccessClass || input.includeGrantAccessClass
         ? projectEffectiveMachineAccessClasses(graph, roles, graphSources).get(row.id) : undefined;
@@ -1474,9 +1476,10 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     // safe display projection for the custodian/Manage roster, never Session
     // content or another grant/summary audience decision.
     const currentRequesterAccountIds = canManage
-        ? candidates.filter(accountId => roles.get(row.id)?.get(accountId) !== null)
+        ? (input.requesterAccountIds ? [...new Set(input.requesterAccountIds)] : candidates)
+            .filter(accountId => roles.get(row.id)?.get(accountId) != null)
         : [];
-    const rosterRecipients = canManage
+    const rosterRecipients = canManage && !scoped
         ? [...new Set(sources.flatMap(source => source.accountIds))].filter(accountId =>
             accountId !== row.accountId && accountId !== input.actorAccountId)
         : [];
@@ -1564,7 +1567,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
             roles.get(row.id)?.get(accountId) ?? null, storedContentMatches));
     }
     rosterStates.set(input.actorAccountId, access);
-    if (canManage) for (const source of sources) {
+    if (canManage && !scoped) for (const source of sources) {
         const accountIds = source.accountIds.filter(accountId => accountId !== row.accountId);
         const states = accountIds.map(accountId => rosterStates.get(accountId) ?? null);
         const afterRemoval = projectMachineRoles(graph, source.accountIds, new Map([[row.id, sources.filter(candidate => candidate !== source)]]));
@@ -1585,8 +1588,8 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
         ...(sessionStart === 'scoped' ? { sessionStart } : {}),
         ...(access.accessState !== 'ready' && access.reason ? { reason: access.reason } : {}) },
         canManage, grants, ownDirectGrant: row.accountGrants.some(grant => grant.accountId === input.actorAccountId),
-        ...(currentRequesterDisplayIdentities ? { currentRequesterDisplayIdentities } : {}),
-        ownAccessSources: sources.filter(source => source.accountIds.includes(input.actorAccountId)).map(source => {
+        ...(currentRequesterDisplayIdentities && (!scoped || access.accessState === 'ready') ? { currentRequesterDisplayIdentities } : {}),
+        ownAccessSources: scoped ? [] : sources.filter(source => source.accountIds.includes(input.actorAccountId)).map(source => {
             const groupName = projectGroupName(source);
             return { principal: source.principal, displayName: source.displayName, ...(groupName ? { groupName } : {}),
                 ...(includeSourceClass(source) ? { accessClass: source.accessClass,

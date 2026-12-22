@@ -37,6 +37,33 @@ export type MachineProcessesViewOptions = Readonly<{
     readCeiling?: ProcessesProjectionOptions['readCeiling'];
 }>;
 
+/** All scopes projected together on this discovery contribute to the same Home read. */
+function batchDiscoveryRequesterIdentities(read: ReadProcessRequesterIdentities): ReadProcessRequesterIdentities {
+    type Identity = NonNullable<ReturnType<ProcessRequesterDisplayIdentities['get']>>;
+    const requested = new Map<string, Promise<Identity | undefined>>();
+    let pending: { accountIds: Set<string>; result: Promise<ProcessRequesterDisplayIdentities> } | undefined;
+    return async accountIds => {
+        const reads = accountIds.map(accountId => {
+            const existing = requested.get(accountId);
+            if (existing) return existing;
+            if (!pending) {
+                const batch = new Set<string>();
+                pending = { accountIds: batch, result: Promise.resolve().then(() => {
+                    pending = undefined;
+                    return read([...batch]);
+                }) };
+            }
+            pending.accountIds.add(accountId);
+            const result = pending.result.then(identities => identities.get(accountId));
+            requested.set(accountId, result);
+            return result;
+        });
+        const identities = new Map<string, Identity>();
+        for (const identity of await Promise.all(reads)) if (identity) identities.set(identity.accountId, identity);
+        return identities;
+    };
+}
+
 /** The view consumes ownership and the Left-behind pass; it never owns another census or ownership rule. */
 export function createMachineProcessesView(options: MachineProcessesViewOptions) {
     const metrics = createProcessMetrics();
@@ -59,11 +86,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     type Discovery = ReturnType<typeof indexProcessDiscovery>;
     let discovery: Discovery | undefined;
     const currentMetrics = new Map<number, ProcessMetrics>();
-    let discoveryIdentities: Promise<ProcessRequesterDisplayIdentities> | undefined;
-    // One grant-list read per retained discovery serves the broad and scoped watches alike.
-    const readDiscoveryIdentities: ReadProcessRequesterIdentities | undefined = options.readRequesterIdentities
-        ? () => (discoveryIdentities ??= options.readRequesterIdentities!())
-        : undefined;
+    let readDiscoveryIdentities: ReadProcessRequesterIdentities | undefined;
     type Scope = Readonly<{
         discovery: NonNullable<typeof discovery>;
         candidates: readonly number[];
@@ -111,7 +134,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 }
             }
             discovery = next;
-            discoveryIdentities = undefined;
+            readDiscoveryIdentities = options.readRequesterIdentities && batchDiscoveryRequesterIdentities(options.readRequesterIdentities);
             scopes.clear();
         }
         latestRead = read;
@@ -428,7 +451,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 if (disposed) clearMetrics();
                 else {
                     metricExpiry = setTimeout(() => {
-                        metricExpiry = undefined; clearMetrics(); latestRead = undefined; latestDiscoveryAtMs = undefined; discovery = undefined; discoveryIdentities = undefined; scopes.clear(); latestMetricAtMs = undefined; retainPorts(undefined);
+                        metricExpiry = undefined; clearMetrics(); latestRead = undefined; latestDiscoveryAtMs = undefined; discovery = undefined; readDiscoveryIdentities = undefined; scopes.clear(); latestMetricAtMs = undefined; retainPorts(undefined);
                     }, MACHINE_WATCH_WINDOW_MS);
                     metricExpiry.unref?.();
                 }
@@ -448,11 +471,11 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         const retained = retain ? scopes.get(key) : undefined;
         if (retained) return retained;
         let identities: ProcessRequesterDisplayIdentities | undefined;
-        // Retained discovery shares one grant list until it retires; an unretained read asks Home itself.
+        // Retained discovery shares labels by Account; an unretained read asks Home itself.
         const readIdentities = retain ? readDiscoveryIdentities : options.readRequesterIdentities;
         const resolveIdentities: ReadProcessRequesterIdentities | undefined = readIdentities
-            ? async () => {
-                identities = await readIdentities();
+            ? async accountIds => {
+                identities = await readIdentities(accountIds);
                 return identities;
             }
             : undefined;
@@ -731,7 +754,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         dispose() { disposed = true; for (const controller of watches) controller.abort();
             unsubscribeLaunches();
             unsubscribeVitals?.(); unsubscribeSampling?.(); releaseLive?.(false); activeController?.abort(); portsController?.abort();
-            scopes.clear(); discovery = undefined; discoveryIdentities = undefined;
+            scopes.clear(); discovery = undefined; readDiscoveryIdentities = undefined;
             clearTimeout(metricExpiry); metricExpiry = undefined; clearMetrics();
             retainPorts(undefined); latestRead = undefined; latestDiscoveryAtMs = undefined; latestMetricAtMs = undefined; },
     };

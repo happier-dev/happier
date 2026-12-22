@@ -111,6 +111,39 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         });
     });
 
+    it('returns only requested eligible requester labels without assembling the Machine grants roster', async () => {
+        const { owner, recipient, other, machine } = await fixture();
+        await db.account.update({ where: { id: recipient.id }, data: { name: 'Current recipient' } });
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: recipient.id }, level: 'view',
+        }));
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const path = `/v1/machines/${machine.id}/access`;
+            const read = async (accountId: string, url: string) => {
+                const response = await app.inject({ method: 'GET', url, headers: headers(accountId) });
+                expect(response.statusCode).toBe(200);
+                return MachineAccessGrantsListResponseV1Schema.parse(response.json());
+            };
+            const full = await read(owner.id, path);
+            expect(full.grants).toHaveLength(1);
+            expect(full.currentRequesterDisplayIdentities).toEqual(expect.arrayContaining([
+                { accountId: owner.id, displayName: 'Alice' }, { accountId: recipient.id, displayName: 'Current recipient' },
+            ]));
+            const query = new URLSearchParams([['requesterAccountIds', recipient.id], ['requesterAccountIds', other.id]]);
+            const scoped = await read(owner.id, `${path}?${query}`);
+            expect(scoped).toMatchObject({ machineId: full.machineId, custodian: full.custodian, canManage: full.canManage, access: full.access });
+            expect(scoped.grants).toEqual([]);
+            expect(scoped.currentRequesterDisplayIdentities).toEqual([{ accountId: recipient.id, displayName: 'Current recipient' }]);
+            const empty = await read(owner.id, `${path}?requesterAccountIds=`);
+            expect(empty.grants).toEqual([]);
+            expect(empty.currentRequesterDisplayIdentities).toEqual([]);
+            const viewer = await read(recipient.id, `${path}?${query}`);
+            expect(viewer.canManage).toBe(false);
+            expect(viewer.currentRequesterDisplayIdentities).toBeUndefined();
+        });
+    });
+
     async function sharedManagedRuntimeFixture() {
         const { owner, recipient, machine } = await fixture();
         const managed = await db.managedMachine.create({ data: {

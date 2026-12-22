@@ -125,7 +125,6 @@ import { resolveProcessOwnerRequester } from './processes/ownership/resolveProce
 import { createProcessActionExecutor } from './processes/actions/processActionExecutor';
 import { createMachineProcessesView, type MachineProcessesView } from './processes/view/createMachineProcessesView';
 import { readProcessRoleCatalog } from '@/processes/classification/processRoleCatalog';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { reconstructEndedSessionProcessRoot, type HappierProcessRootSource } from './processes/roots/listHappierProcessRoots';
 import type { createLeftBehindPass } from './processes/leftBehind/leftBehindPass';
 import { resolveLiveRunnerSnapshotFingerprints } from './sessionRunnerRuntime/resolveLiveRunnerSnapshotFingerprints';
@@ -348,6 +347,7 @@ import {
 import { createRequesterTeamCredentialDirectMaterialClient } from './connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { createTeamCredentialNativeHomeCredentialReconciler } from './connectedServices/stateSharing/reconcileTeamCredentialNativeHomeCredentials';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { projectMachineRequesterDisplayIdentities } from '@/api/machine/machineRequesterDisplayIdentities';
 import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -3268,22 +3268,18 @@ export async function startDaemon(
       allProcessesVisible, requesterForOwner: requesterForProcessOwner, roleCatalog: readProcessRoleCatalog(),
       readCeiling: root => sessionCeiling?.readObservation(root),
       ...(localServiceInventoryRoutes ? { localServiceRoutes: localServiceInventoryRoutes } : {}),
-      readRequesterIdentities: async () => {
+      readRequesterIdentities: async requesterAccountIds => {
         const target = machineResourceTarget();
         const readAccess = externalActionAccountId ? createDaemonAccountServerActions().machineAccessAction : undefined;
         if (!target || !readAccess || homeTransportCancellation.signal.aborted) return new Map();
         const raw = await readAccess({ actionId: 'machines.access.grants.list',
-          input: { serverId: target.serverId, machineId: target.machineId },
+          input: { serverId: target.serverId, machineId: target.machineId, requesterAccountIds },
           context: { surface: 'cli', serverId: target.serverId }, signal: homeTransportCancellation.signal });
-        const access = MachineAccessGrantsListResponseV1Schema.safeParse(raw);
         const current = machineResourceTarget();
-        if (!access.success || homeTransportCancellation.signal.aborted || !current
+        if (homeTransportCancellation.signal.aborted || !current
           || current.machineId !== target.machineId || current.installationId !== target.installationId
-          || current.custodianAccountId !== target.custodianAccountId || current.serverId !== target.serverId
-          || access.data.machineId !== target.machineId || access.data.custodian.accountId !== target.custodianAccountId
-          || !access.data.canManage || access.data.access.accessState !== 'ready') return new Map();
-        return new Map((access.data.currentRequesterDisplayIdentities ?? [])
-          .map(identity => [identity.accountId, identity]));
+          || current.custodianAccountId !== target.custodianAccountId || current.serverId !== target.serverId) return new Map();
+        return projectMachineRequesterDisplayIdentities(raw, target, requesterAccountIds)?.identities ?? new Map();
       },
     });
     const processActions = createProcessActionExecutor({
@@ -3765,12 +3761,12 @@ export async function startDaemon(
               return bindings.map(binding => ({ accountId: binding.accountId, agentUid: binding.uid,
                 workspaceRoot: projectAgentIsolationMemberBinding(binding).workspaceRoot }));
             },
-            async readMachineAccess(requestSignal) {
+            async readMachineAccess(requestSignal, requesterAccountIds) {
               if (externalActionAccountId !== target.custodianAccountId || credentials !== capturedCredentials
                 || homeTransportCancellation.signal.aborted) return undefined;
               const signal = requestSignal ? AbortSignal.any([requestSignal, homeTransportCancellation.signal]) : homeTransportCancellation.signal;
               return createDaemonAccountServerActions().machineAccessAction?.({ actionId: 'machines.access.grants.list',
-                input: { serverId: target.serverId, machineId: target.machineId },
+                input: { serverId: target.serverId, machineId: target.machineId, requesterAccountIds },
                 context: { surface: 'cli', serverId: target.serverId }, signal });
             },
           },

@@ -62,8 +62,13 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   console.info(JSON.stringify({ journey: 'L12.J20.J53', testDir }));
   postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   console.info(JSON.stringify({ journey: 'L12.J20.J53', postgresContainerId: postgres.containerId }));
-  fixture = await startProjectDaemonFixture({ testDir, serverEnv: { ...process.env, DATABASE_URL: postgres.homeDatabaseUrl,
+  fixture = await startProjectDaemonFixture({ testDir, advertiseRequestObservationEndpoint: true,
+    requestObservation: { captureResponseBody: ({ method, path }) => method === 'GET'
+      && /^\/v1\/machines\/[^/]+\/access(?:\?|$)/.test(path) },
+    serverEnv: { ...process.env, DATABASE_URL: postgres.homeDatabaseUrl,
     HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1' } });
+  const { actionServerApiUrl, requestProxy } = fixture;
+  if (!requestProxy) throw new Error('The Machine grant observation proxy is missing');
   const owner = await fixture.createAccount('custodian');
   const member = await fixture.createAccount('member');
   const observer = await fixture.createAccount('observer');
@@ -135,6 +140,7 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
     return output.includes('L12_MEMBER_PTY_READY');
   }, { context: 'real member PTY output' });
   const workerPid = Number(await readFile(pidFile, 'utf8'));
+  requestProxy.clear();
   async function processes(account: typeof owner) {
     const result = await account.executeAsPerson('machines.processes.list', { ...machine.target, scope: 'happier', view: 'tree' });
     if (!result.ok) throw new Error(`Process view refused (${result.errorCode})`);
@@ -150,7 +156,7 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
     expect(row.command).toContain('[REDACTED]');
     for (const secret of secrets) expect(row.command).not.toContain(secret);
     if (account === owner) expect(view!.owners.find(row => row.members.some(process => process.pid === workerPid))?.requester)
-      .toMatchObject({ accountId: memberId });
+      .toEqual({ accountId: memberId, displayName: 'privacy_member' });
   }
   const hidden = await processes(observer);
   expect(hidden.state).toBe('live');
@@ -159,7 +165,7 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   const observerRead = await observer.executeAsPerson('machines.terminal.read', { ...terminalTarget, byteOffset: 0 });
   expect(observerRead).toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
   async function watch(account: typeof owner, method: string, request: Readonly<Record<string, unknown>>) {
-    return callExactMachineRpc({ credentials: account.credentials, serverUrl: fixture!.actionServerApiUrl,
+    return callExactMachineRpc({ credentials: account.credentials, serverUrl: actionServerApiUrl,
       machineId: machine.target.machineId, method, request: { ...machine.target, ...request } });
   }
   const broadInput = { scope: 'happier', view: 'tree' };
@@ -172,6 +178,22 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
     error => readRpcErrorCode(error),
   );
   expect(refusalCode).toEqual(expect.any(String));
+  const grantRosterPath = `/v1/machines/${machine.target.machineId}/access`;
+  function expectScopedRequesterLabelRead() {
+    const reads = requestProxy.entries().filter(({ method, path, statusCode }) =>
+      method === 'GET' && new URL(path, actionServerApiUrl).pathname === grantRosterPath && statusCode === 200);
+    expect(reads.filter(read => read.path === grantRosterPath), 'Showing the member’s label must not fetch the full Machine grant roster').toHaveLength(0);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
+      expect(new URL(read.path, actionServerApiUrl).searchParams.getAll('requesterAccountIds')).toEqual([memberId]);
+      expect(read.responseBody).toMatchObject({ complete: true, truncated: false });
+      const access = MachineAccessGrantsListResponseV1Schema.parse(JSON.parse(read.responseBody!.text));
+      expect(access.grants).toEqual([]);
+      expect(access.currentRequesterDisplayIdentities).toEqual([{ accountId: memberId, displayName: 'privacy_member' }]);
+    }
+    requestProxy.clear();
+  }
+  expectScopedRequesterLabelRead();
   // Session Resources on these post-quantum Accounts (SR7 encrypted leg): the custodian's own Session, read through the
   // scoped watch and the finite summary. A granted non-custodian and an outsider get no processes or totals from it.
   const { sessionId: ownSessionId } = await fixture.assertKnownGoodSessionControl(owner, machine, { surface: 'person' });
@@ -219,10 +241,12 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
     view: 'session-summary' });
   expect(outsiderSummary.ok).toBe(false);
   await writeFile(releaseTurn, '');
+  requestProxy.clear();
   const summary = await workSummary();
   expect(summary).toMatchObject({ kind: 'current', requesters: expect.arrayContaining([
-    expect.objectContaining({ accountId: memberId, terminals: 1 }),
+    expect.objectContaining({ accountId: memberId, displayName: 'privacy_member', terminals: 1 }),
   ]) });
+  expectScopedRequesterLabelRead();
   expect(JSON.stringify(summary)).not.toContain('L12_MEMBER_PTY_READY');
   expect(await member.executeAsPerson('machines.terminal.close', terminalTarget)).toMatchObject({ ok: true });
   await waitFor(async () => !(await processes(owner)).owners.some(row => row.members.some(process => process.pid === workerPid)),

@@ -8,7 +8,7 @@ import { listActionSpecsForCatalogSurface } from './actionCatalog.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
-import { MachineAccessGrantsListResponseV1Schema } from '../machines/machineAccessV1.js';
+import { MachineAccessGrantsListInputV1Schema, MachineAccessGrantsListResponseV1Schema } from '../machines/machineAccessV1.js';
 import { bindMachineAccessActionHttpRequestV1 } from './machineAccessActionFamily.js';
 
 const target = { serverId: 'home', machineId: 'machine' };
@@ -127,6 +127,16 @@ describe('Machine access Action front door', () => {
       { ...narrow, principal, accessClass: 'full' }]) {
       expect(spec.inputSchema.safeParse({ ...target, ...invalid }).success).toBe(false);
     }
+  });
+
+  it('distinguishes a focused requester lookup, including empty demand, from the grant roster', () => {
+    const read = (input: unknown) => bindMachineAccessActionHttpRequestV1('machines.access.grants.list', input).path;
+    expect(read(target)).toBe('/v1/machines/machine/access');
+    const emptyDemand = { ...target, requesterAccountIds: [] };
+    expect(MachineAccessGrantsListInputV1Schema.safeParse(emptyDemand).success).toBe(true);
+    expect(read(emptyDemand)).toBe('/v1/machines/machine/access?requesterAccountIds=');
+    const lookup = new URL(read({ ...target, requesterAccountIds: ['one&two', 'three'] }), 'https://home.test');
+    expect(lookup.searchParams.getAll('requesterAccountIds')).toEqual(['one&two', 'three']);
   });
 
   it('refuses raw proof/envelope authority and unknown machine roles at the public boundary', () => {
