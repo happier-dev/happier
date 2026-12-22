@@ -1853,14 +1853,22 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 machineNoticeLent = true;
                 input.facts.onMachineUnavailable?.(() => describeMachineNotice(error.diagnostics, request));
             }
-            const failure = !isConnectionPending(error.diagnostics, request) && isMachineUnavailable(error.diagnostics, request)
-                ? input.facts.daemonConnectionFailure : undefined;
+            const settledMachineRefusal = !isConnectionPending(error.diagnostics, request)
+                && isMachineUnavailable(error.diagnostics, request);
+            const failure = settledMachineRefusal ? input.facts.daemonConnectionFailure : undefined;
             if (failure) return { code: failure.reasonCode,
                 diagnostics: [...error.diagnostics, failure.reasonCode],
                 ...(failure.layer === undefined ? {} : { layer: failure.layer }),
                 ...(failure.phase === undefined ? {} : { phase: failure.phase }),
                 ...(failure.retryable === undefined ? {} : { retryable: failure.retryable }),
                 ...(sentence ? { message: sentence } : {}) };
+            if (settledMachineRefusal && request.method === 'executeAction' && error.code === 'unavailable') {
+                const { machineId, daemonReachable, homeMachineOutage } = readActionInputFacts();
+                if (machineId && daemonReachable !== true && homeMachineOutage) {
+                    return { ...error, code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable',
+                        message: error.message ?? sentence ?? homeMachineOutage.sentence };
+                }
+            }
             if (request.method === 'executeAction' && notice?.addMachine && error.remediation === undefined) {
                 return { ...error, message: error.message ?? notice.sentence, remediation: { kind: 'openSettings', path: MACHINES_ADD_ROUTE } };
             }

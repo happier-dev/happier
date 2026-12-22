@@ -1425,6 +1425,30 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         } finally { controller.dispose(); }
     });
 
+    it.each([
+        ['offline', 'machine_offline'],
+        ['unreachable', 'machine_unreachable'],
+    ] as const)('carries a selected Machine’s %s cause to the mounted Action guest', async (kind, code) => {
+        const machine = createMachineFixture({ id: FACTS.machineId, active: false, isShared: false,
+            access: { role: 'manage', resourceMode: 'plain', accessState: 'ready',
+                custodian: { accountId: CURRENT_ACCOUNT_LIFETIME.scope.accountId, displayName: 'Owner' } } });
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [machine] } });
+        const outage = { kind, sentence: 'Studio Mac cannot answer.' };
+        const controller = createBoundPluginSurfaceController({ facts: {
+            ...FACTS, machineDisplayName: 'Studio Mac', daemonInteractionEnabled: false, daemonReachable: false,
+            homeMachineAvailability: { kind: 'present' }, homeMachineOutage: outage,
+        } });
+        try {
+            const resource = request('readResource', { resource: 'status' });
+            await expect(settlePluginSurfaceHostApiRequest(resource, () => controller.hostApi.handleRequest(resource)))
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable' } });
+
+            const action = request('executeAction', { action: 'refresh-index', input: {} });
+            await expect(settlePluginSurfaceHostApiRequest(action, () => controller.hostApi.handleRequest(action)))
+                .resolves.toMatchObject({ kind: 'error', payload: { code, message: outage.sentence } });
+        } finally { controller.dispose(); }
+    });
+
     it('names the plugin and Machine behind a refused Collection write, and leads to the plugin to update it', async () => {
         const lend = vi.fn();
         const executeContributedAction = vi.fn(async () => ({ supported: true as const,
