@@ -2,7 +2,7 @@
 export const NATIVE_HOST_NAME: string;
 export const KEEPALIVE_ALARM_NAME: string;
 export function isAllowedNavigationUrl(rawUrl: unknown): boolean;
-export function isAllowedCdpCommand(method: unknown, params: unknown): { allowed: boolean; errorCode?: string; error?: string };
+export function isAllowedCdpCommand(method: unknown, params: unknown): import('../../packages/protocol/src/browser/policy/extensionCdpPolicy.js').ExtensionCdpPolicyDecision;
 export function createExtensionController(chromeApi: unknown): {
     init(): Promise<void>;
     handleNativeMessage(message: unknown): Promise<void>;

@@ -15,7 +15,7 @@ Choosing an element closes the menu once the page picker is ready. After the cli
 - **Instant revocation:** Clicking Chrome's native **Cancel** debugging bar or dragging a tab out of `happier · <session>` immediately revokes debugger access and settles in-flight daemon commands with typed `user_revoked`. Dragging a tab out clears the pointer. After Chrome’s **Cancel**, the pointer may remain until navigation or reload.
 - **Zero idle cost:** `chrome.alarms` keepalive is registered only while at least one tab has an active debugger attachment and cleared immediately when the last tab detaches.
 
-The daemon, active-tab capture and native WebView presence check use the field rules in `packages/protocol/src/browser/context/sensitiveFieldRule.ts`. The daemon and active-tab capture also share the text masker in `packages/protocol/src/browser/context/textMasking.ts`. After editing either file, run `node apps/browser-extension/generateSensitiveFieldRule.mjs` to update the serialized page functions. Add `--check` to verify the generated copies.
+The daemon, active-tab capture and native WebView presence check use the field rules in `packages/protocol/src/browser/context/sensitiveFieldRule.ts`. The daemon and active-tab capture also share the text masker in `packages/protocol/src/browser/context/textMasking.ts`. The daemon and Chromium extension also share the CDP rule in `packages/protocol/src/browser/policy/extensionCdpPolicy.ts`. Both apply it at their own boundary. After editing a rule, run `node apps/browser-extension/generateBrowserRules.mjs` to update the standalone extension and the native capture probe. Add `--check` to verify the generated copies.
 
 ## Loading Unpacked
 

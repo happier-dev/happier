@@ -13,56 +13,84 @@ const MAX_CONSOLE_ERRORS_PER_TAB = 50;
 const CDP_COMMAND_INTERRUPTED_BY_DETACH = 'Detached while handling command.';
 
 const BLOCKED_NAVIGATION_URL_MESSAGE = 'Only http:, https:, and about:blank URLs are allowed.';
-const BLOCKED_CDP_PREFIXES = ['Browser.', 'Target.', 'SystemInfo.'];
-const BLOCKED_CDP_EXACT = new Set([
+// BEGIN GENERATED browser CDP policy
+const BLOCKED_CDP_DOMAIN_PREFIXES                    = [
+  'Browser.',
+  'Target.',
+  'SystemInfo.',
+];
+
+const BLOCKED_CDP_EXACT_METHODS = new Set        ([
   'Network.getCookies',
   'Network.getAllCookies',
   'Storage.getCookies',
 ]);
 
-export function isAllowedNavigationUrl(rawUrl) {
+const ALLOWED_NAVIGATION_SCHEMES = new Set        (['http:', 'https:']);
+
+function isAllowedExtensionNavigationUrl(rawUrl         )          {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   if (trimmed.toLowerCase() === 'about:blank') return true;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    return ALLOWED_NAVIGATION_SCHEMES.has(parsed.protocol.toLowerCase());
   } catch {
     return false;
   }
 }
 
-function isValidCdpMethodShape(method) {
+function isValidCdpMethodShape(method         )                   {
   if (typeof method !== 'string') return false;
-  const trimmed = method.trim();
-  if (!trimmed || trimmed !== method || /\s/.test(method)) return false;
-  const dotIndex = trimmed.indexOf('.');
-  if (dotIndex <= 0 || dotIndex === trimmed.length - 1) return false;
+  if (/\s/.test(method)) return false;
+  const dotIndex = method.indexOf('.');
+  if (dotIndex <= 0 || dotIndex === method.length - 1) return false;
   return true;
 }
 
-export function isAllowedCdpCommand(method, params) {
+function evaluateExtensionCdpPolicy(input
+
+
+  )                             {
+  const { method, params } = input;
+
   if (!isValidCdpMethodShape(method)) {
-    return { allowed: false, code: 'cdp_method_blocked', reason: 'Malformed CDP method.' };
+    return {
+      allowed: false,
+      code: 'cdp_method_blocked',
+      reason: 'CDP method name is empty or malformed.',
+    };
   }
-  for (const prefix of BLOCKED_CDP_PREFIXES) {
-    if (method.startsWith(prefix)) {
-      return { allowed: false, code: 'cdp_method_blocked', reason: `CDP method ${method} is blocked.` };
-    }
+
+  if (BLOCKED_CDP_EXACT_METHODS.has(method) || BLOCKED_CDP_DOMAIN_PREFIXES.some(prefix => method.startsWith(prefix))) {
+    return {
+      allowed: false,
+      code: 'cdp_method_blocked',
+      reason: `CDP method "${method}" is unconditionally blocked on the user-browser extension bridge.`,
+    };
   }
-  if (BLOCKED_CDP_EXACT.has(method)) {
-    return { allowed: false, code: 'cdp_method_blocked', reason: `CDP method ${method} is blocked.` };
-  }
+
   if (method === 'Page.navigate') {
-    const url = params && typeof params === 'object' ? params.url : undefined;
-    if (!isAllowedNavigationUrl(url)) {
-      return { allowed: false, code: 'url_scheme_blocked', reason: BLOCKED_NAVIGATION_URL_MESSAGE };
+    const rawUrl = params && typeof params === 'object' && 'url' in params ? params.url : undefined;
+    if (!isAllowedExtensionNavigationUrl(rawUrl)) {
+      return {
+        allowed: false,
+        code: 'url_scheme_blocked',
+        reason: 'Page.navigate URL must use http:, https:, or about:blank.',
+      };
     }
   }
+
   return { allowed: true };
 }
+// END GENERATED browser CDP policy
 
+export const isAllowedNavigationUrl = isAllowedExtensionNavigationUrl;
+
+export function isAllowedCdpCommand(method, params) {
+  return evaluateExtensionCdpPolicy({ method, params });
+}
 
 function utf8ToBase64(text) {
   if (typeof Buffer !== 'undefined') {

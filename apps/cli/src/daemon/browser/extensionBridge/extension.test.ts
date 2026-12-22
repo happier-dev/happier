@@ -14,8 +14,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = join(__dirname, '../../../../../browser-extension');
 
 describe('apps/browser-extension manifests & zero-host-permission contract', () => {
-  it('ships the daemon’s shared field and text masking in the serialized capture', () => {
-    execFileSync(process.execPath, [join(EXTENSION_DIR, 'generateSensitiveFieldRule.mjs'), '--check']);
+  it('ships the daemon’s shared capture and CDP rules', () => {
+    execFileSync(process.execPath, [join(EXTENSION_DIR, 'generateBrowserRules.mjs'), '--check']);
   });
 
   it('Chromium manifest.json has exact required permissions and strictly zero host_permissions', () => {

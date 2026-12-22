@@ -2,25 +2,30 @@
 export function runActiveTabCapture(mode, requestId) {
   const MAX_TEXT_LENGTH = 24_000;
   // BEGIN GENERATED browser capture masking
-  const browserSensitiveFieldMarkers = [
-      'data-sensitive',
-      'data-happier-sensitive',
-      'data-secret',
-      'data-private'
+  const browserSensitiveFieldMarkers                    = [
+      'data-sensitive', 'data-happier-sensitive', 'data-secret', 'data-private',
   ];
+
   const SENSITIVE_FIELD_TOKEN = /^(?:(?:current|new|old|confirm|repeat|user|login)?pass(?:word|wd|code|phrase)?|(?:totp|otp)(?:code)?|onetime(?:code)?|(?:payment|security|transaction)?pin(?:code)?|(?:creditcard)?(?:cvv|cvc)|(?:client)?secret(?:key)?|(?:auth|access|refresh|session)?token|apikey)\d*$/;
-  function isBrowserSensitiveField({ tag, type, autocomplete, name, id, label, editable, marked }) {
+
+  /** Use the same field policy for a projected CDP node and a real page element. */
+  function isBrowserSensitiveField({ tag, type, autocomplete, name, id, label, editable, marked }              )          {
       if (marked || type?.toLowerCase() === 'password') return true;
       if (autocomplete && /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z][a-z0-9-]*)(?=\s|$)/i.test(autocomplete)) return true;
       if (!(editable || tag === 'input' || tag === 'textarea' || tag === 'select') || !(name || id || label)) return false;
+      // Split camelCase while keeping common compact field names such as otpcode.
       const identity = `${name ?? ''} ${id ?? ''} ${label ?? ''}`.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
-      const tokens = identity.toLowerCase().replace(/one[ _-]?time/g, 'onetime').replace(/api[ _-]?key/g, 'apikey').split(/[^a-z0-9]+/);
-      return tokens.some((token)=>SENSITIVE_FIELD_TOKEN.test(token));
+      const tokens = identity.toLowerCase().replace(/one[ _-]?time/g, 'onetime')
+          .replace(/api[ _-]?key/g, 'apikey').split(/[^a-z0-9]+/);
+      return tokens.some(token => SENSITIVE_FIELD_TOKEN.test(token));
   }
-  function isBrowserSensitiveTextStyle(style) {
+
+  function isBrowserSensitiveTextStyle(style        )          {
       return style !== '' && style !== 'none';
   }
-  function isSensitiveElement(element) {
+
+  /** Page adapter shared by serialized active-tab capture and the native presence probe. */
+  function isSensitiveElement(element         )          {
       if (!(element instanceof Element)) return false;
       if (isBrowserSensitiveField({
           tag: element.tagName.toLowerCase(),
@@ -29,29 +34,29 @@ export function runActiveTabCapture(mode, requestId) {
           name: element.getAttribute('name') ?? undefined,
           id: element.getAttribute('id') ?? undefined,
           label: element.getAttribute('aria-label') ?? undefined,
-          editable: element instanceof HTMLElement && element.isContentEditable || element.getAttribute('role') === 'textbox',
-          marked: browserSensitiveFieldMarkers.some((marker)=>element.hasAttribute(marker))
+          editable: (element instanceof HTMLElement && element.isContentEditable) || element.getAttribute('role') === 'textbox',
+          marked: browserSensitiveFieldMarkers.some(marker => element.hasAttribute(marker)),
       })) return true;
+
       try {
           const style = window.getComputedStyle(element);
-          return isBrowserSensitiveTextStyle(style.getPropertyValue('-webkit-text-security')) || isBrowserSensitiveTextStyle(style.getPropertyValue('text-security'));
-      } catch  {
+          return isBrowserSensitiveTextStyle(style.getPropertyValue('-webkit-text-security'))
+              || isBrowserSensitiveTextStyle(style.getPropertyValue('text-security'));
+      } catch {
+          // A detached element may no longer have computed style.
           return false;
       }
   }
-  function* browserCaptureElements(document) {
-      const roots = [
-          document
-      ];
-      while(roots.length > 0){
-          const root = roots.pop();
-          for (const element of root.querySelectorAll('*')){
+
+  /** Parents are visited before their descendants, including the children of open shadow roots. */
+  function* browserCaptureElements(document          )                                                {
+      const roots                               = [document];
+      while (roots.length > 0) {
+          const root = roots.pop() ;
+          for (const element of root.querySelectorAll('*')) {
               if (element.shadowRoot) roots.push(element.shadowRoot);
               const parent = element.parentElement ?? ('host' in root ? root.host : null);
-              yield [
-                  element,
-                  parent
-              ];
+              yield [element, parent];
           }
       }
   }
@@ -59,42 +64,52 @@ export function runActiveTabCapture(mode, requestId) {
   const SOFT_CHARS_RE = /[\u200b\u00ad]/gu;
   const WHITESPACE_RE = /\s+/gu;
   const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/gu;
+  // Keep each compiled RegExp alternation well under V8 Irregexp bytecode limits.
   const MAX_REGEX_BATCH_CHARS = 16_384;
-  function addBrowserSensitiveTextForms(values, text) {
+
+  function addBrowserSensitiveTextForms(values             , text                           )       {
       if (typeof text !== 'string') return;
       const trimmed = text.trim();
       if (trimmed.length === 0) return;
       values.add(text);
       values.add(trimmed);
+      // Browser text projections can strip soft characters and collapse whitespace.
       const normalized = trimmed.replace(SOFT_CHARS_RE, '').replace(WHITESPACE_RE, ' ').trim();
       if (normalized.length > 0) values.add(normalized);
   }
-  function escapeRegExp(text) {
+
+  function escapeRegExp(text        )         {
       return text.replace(REGEX_ESCAPE_RE, '\\$&');
   }
-  function createBrowserTextMasker(values, replacement = '[MASKED]') {
-      if (values.length === 0) return (text)=>text;
-      const sorted = [
-          ...values
-      ].filter((value)=>value.length > 0).sort((a, b)=>b.length - a.length);
-      if (sorted.length === 0) return (text)=>text;
+
+  /** Redact before whitespace normalization or any downstream truncation. */
+  function createBrowserTextMasker(values                   , replacement = '[MASKED]')                           {
+      if (values.length === 0) return text => text;
+      const sorted = [...values]
+          .filter(value => value.length > 0)
+          .sort((a, b) => b.length - a.length);
+      if (sorted.length === 0) return text => text;
+
       if (sorted.length === 1) {
-          const single = sorted[0];
-          return (text)=>text.length < single.length ? text : text.replaceAll(single, replacement);
+          const single = sorted[0] ;
+          return text => (text.length < single.length ? text : text.replaceAll(single, replacement));
       }
-      const minLength = sorted[sorted.length - 1].length;
-      const regexBatches = [];
-      const literalPatterns = [];
-      let currentBatch = [];
+
+      const minLength = sorted[sorted.length - 1] .length;
+      const regexBatches           = [];
+      const literalPatterns           = [];
+      let currentBatch           = [];
       let currentBatchChars = 0;
-      const flushBatch = ()=>{
+
+      const flushBatch = () => {
           if (currentBatch.length === 0) return;
           regexBatches.push(new RegExp(currentBatch.join('|'), 'gu'));
           currentBatch = [];
           currentBatchChars = 0;
       };
-      for(let i = 0; i < sorted.length; i += 1){
-          const value = sorted[i];
+
+      for (let i = 0; i < sorted.length; i += 1) {
+          const value = sorted[i] ;
           const escaped = escapeRegExp(value);
           if (escaped.length > MAX_REGEX_BATCH_CHARS) {
               literalPatterns.push(value);
@@ -108,19 +123,22 @@ export function runActiveTabCapture(mode, requestId) {
           currentBatchChars += currentBatch.length === 1 ? escaped.length : escaped.length + 1;
       }
       flushBatch();
+
       if (regexBatches.length === 1 && literalPatterns.length === 0) {
-          const singleRegex = regexBatches[0];
-          return (text)=>text.length < minLength ? text : text.replace(singleRegex, replacement);
+          const singleRegex = regexBatches[0] ;
+          return text => (text.length < minLength ? text : text.replace(singleRegex, replacement));
       }
-      return (text)=>{
+
+      return text => {
           if (text.length < minLength) return text;
-          const starts = [];
-          const ends = [];
-          for(let i = 0; i < literalPatterns.length; i += 1){
-              const literal = literalPatterns[i];
+          const starts           = [];
+          const ends           = [];
+
+          for (let i = 0; i < literalPatterns.length; i += 1) {
+              const literal = literalPatterns[i] ;
               if (text.length < literal.length) continue;
               let from = 0;
-              while(from <= text.length - literal.length){
+              while (from <= text.length - literal.length) {
                   const idx = text.indexOf(literal, from);
                   if (idx < 0) break;
                   starts.push(idx);
@@ -128,11 +146,12 @@ export function runActiveTabCapture(mode, requestId) {
                   from = idx + literal.length;
               }
           }
-          for(let i = 0; i < regexBatches.length; i += 1){
-              const regex = regexBatches[i];
+
+          for (let i = 0; i < regexBatches.length; i += 1) {
+              const regex = regexBatches[i] ;
               regex.lastIndex = 0;
-              let match;
-              while((match = regex.exec(text)) !== null){
+              let match                        ;
+              while ((match = regex.exec(text)) !== null) {
                   const matchLen = match[0].length;
                   if (matchLen === 0) {
                       regex.lastIndex += 1;
@@ -142,25 +161,29 @@ export function runActiveTabCapture(mode, requestId) {
                   ends.push(match.index + matchLen);
               }
           }
+
           if (starts.length === 0) return text;
           if (starts.length === 1) {
-              return text.slice(0, starts[0]) + replacement + text.slice(ends[0]);
+              return text.slice(0, starts[0] ) + replacement + text.slice(ends[0] );
           }
-          const order = new Array(starts.length);
-          for(let i = 0; i < starts.length; i += 1)order[i] = i;
-          order.sort((a, b)=>starts[a] - starts[b] || ends[b] - ends[a]);
+
+          const order = new Array        (starts.length);
+          for (let i = 0; i < starts.length; i += 1) order[i] = i;
+          order.sort((a, b) => (starts[a]  - starts[b] ) || (ends[b]  - ends[a] ));
+
           let result = '';
           let cursor = 0;
           let activeStart = -1;
           let activeEnd = -1;
-          for(let i = 0; i < order.length; i += 1){
-              const idx = order[i];
-              const start = starts[idx];
-              const end = ends[idx];
+          for (let i = 0; i < order.length; i += 1) {
+              const idx = order[i] ;
+              const start = starts[idx] ;
+              const end = ends[idx] ;
               if (activeStart === -1) {
                   activeStart = start;
                   activeEnd = end;
               } else if (start < activeEnd) {
+                  // Merge overlapping spans so no tail of an overlapping secret leaks.
                   if (end > activeEnd) activeEnd = end;
               } else {
                   result += text.slice(cursor, activeStart) + replacement;
