@@ -57,6 +57,14 @@ export const BrowserBridgeStatusResultV1Schema = lazyZodSchema(() => z.strictObj
   attachedTabCount: z.number().check(z.int(), z.nonnegative()),
   groups: z.optional(z.array(BrowserBridgeTabGroupSummaryV1Schema)),
 }));
+export type BrowserBridgeStatusResultV1 = z.infer<typeof BrowserBridgeStatusResultV1Schema>;
+
+/** Park a Machine-scoped status read until the bridge reports different facts. */
+export const BrowserBridgeStatusWatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: Id,
+  browserSessionId: BrowserBridgeStatusInputV1Schema.shape.browserSessionId,
+  known: BrowserBridgeStatusResultV1Schema,
+}));
 
 export const BrowserBridgeInstallHostInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(Id),

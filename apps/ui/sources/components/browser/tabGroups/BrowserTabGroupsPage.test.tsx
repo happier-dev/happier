@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
@@ -20,6 +20,11 @@ const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => unde
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
 // The daemon's live stream is the network boundary: the page only reads its picture and its events.
 const stream = vi.hoisted(() => ({ byGroup: new Map<string, { enabled?: boolean; interactionEnabled?: boolean; onBrowserEvent?: (event: unknown) => void }>() }));
+const machineRequest = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>()),
+    machineRpcWithServerScope: machineRequest,
+}));
 vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => ({
     useBrowserStreamedSurfaceRuntime: (input: { browserSessionId: string }) => {
         stream.byGroup.set(input.browserSessionId, input);
@@ -27,6 +32,11 @@ vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => 
     },
 }));
 afterEach(() => { stream.byGroup.clear(); navigation.navigateToSession.mockClear(); modal.alert.mockClear(); });
+beforeEach(() => {
+    machineRequest.mockReset().mockImplementation(({ signal }: { signal: AbortSignal }) => new Promise(resolve => {
+        signal.addEventListener('abort', () => resolve(null), { once: true });
+    }));
+});
 
 const { BrowserTabGroupsPage } = await import('./BrowserTabGroupsPage');
 
@@ -49,13 +59,14 @@ describe('BrowserTabGroupsPage', () => {
         { browserName: 'Firefox', supportsCdpAutomation: false },
         { browserName: 'Chromium', supportsCdpAutomation: false },
         { browserName: 'Firefox', supportsCdpAutomation: true },
-    ])('BR1 watcher admission follows capture-only availability for $browserName ($supportsCdpAutomation)', async ({ browserName, supportsCdpAutomation }) => {
+    ])('BR1 status reflects capture-only availability for $browserName ($supportsCdpAutomation)', async ({ browserName, supportsCdpAutomation }) => {
         const { screen } = await renderPage([{ ...connected([]), browserName, supportsCdpAutomation }]);
         try {
             expect(screen.getTextContent()).toContain(browserName);
             expect(screen.findByTestId('browser-tab-groups-capture-only') !== null).toBe(!supportsCdpAutomation);
             expect(screen.findByTestId('browser-tab-groups-empty') !== null).toBe(supportsCdpAutomation);
-            expect(stream.byGroup.has('session_auth')).toBe(supportsCdpAutomation);
+            expect(stream.byGroup.size).toBe(0);
+            expect(machineRequest).toHaveBeenCalledTimes(1);
             expect(screen.findByTestId('browser-tab-groups-connect')).toBeNull();
             expect(screen.findByTestId('browser-tab-groups-unavailable')).toBeNull();
         } finally { await screen.unmount(); }
@@ -77,6 +88,71 @@ describe('BrowserTabGroupsPage', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('does not open a Machine read after the status owner refuses access for the Session', async () => {
+        const { screen } = await renderPage([{ status: 'policy_disabled', attachedTabCount: 0 }]);
+        try {
+            expect(machineRequest).not.toHaveBeenCalled();
+            expect(stream.byGroup.size).toBe(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('updates while open before any view exists, follows group rename and retires the Machine read when closed', async () => {
+        type Request = { machineId: string; serverId: string; method: string; signal: AbortSignal; payload: { known: unknown } };
+        const watches: Array<{ request: Request; resolve: (status: unknown) => void }> = [];
+        machineRequest.mockImplementation((request: Request) => new Promise(resolve => {
+            watches.push({ request, resolve });
+            request.signal.addEventListener('abort', () => resolve(null), { once: true });
+        }));
+        const disconnected = { status: 'disconnected', supportsCdpAutomation: false, attachedTabCount: 0 };
+        const renamed = connected([{ ...auth, title: 'After rename' }]);
+        const { screen, reads } = await renderPage([disconnected]);
+        try {
+            expect(watches).toHaveLength(1);
+            expect(watches[0]?.request).toMatchObject({ machineId: 'machine_1', serverId: 'home_1',
+                method: 'daemon.browser.bridge.status.watch', payload: { browserSessionId: 'session_auth', known: disconnected } });
+            expect(stream.byGroup.size).toBe(0);
+            await act(async () => { watches[0]!.resolve(connected([])); });
+            expect(screen.findByTestId('browser-tab-groups-empty')).not.toBeNull();
+            expect(stream.byGroup.size).toBe(0);
+            await act(async () => { watches[1]!.resolve(connected([auth])); });
+            expect(screen.getTextContent()).toContain('Auth refactor');
+            await act(async () => { watches[2]!.resolve(renamed); });
+            expect(screen.getTextContent()).toContain('After rename');
+            await act(async () => { watches[3]!.resolve(disconnected); });
+            expect(screen.findByTestId('browser-tab-groups-offline')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('After rename');
+            await act(async () => { watches[4]!.resolve(connected([billing])); });
+            expect(screen.getTextContent()).toContain('Billing QA');
+            const streamInput = stream.byGroup.get(billing.browserSessionId);
+            expect(streamInput?.onBrowserEvent).toBeTypeOf('function');
+            await act(async () => { streamInput!.onBrowserEvent!({
+                kind: 'viewOpened', eventId: 'e', occurredAt: 1,
+                browserSessionId: billing.browserSessionId, viewId: 'tab', platform: 'web',
+                target: { kind: 'externalUrl', targetId: 't', url: 'https://app.test/' },
+                adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+                    adapterKind: 'userBrowserExtension', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+                }),
+            }); });
+            expect(reads()).toBe(1);
+            expect(watches).toHaveLength(6);
+        } finally { await screen.unmount(); }
+        expect(watches.at(-1)?.request.signal.aborted).toBe(true);
+    });
+
+    it('retires the Machine read when the Session status is refused during a native change', async () => {
+        let settleWatch: ((status: unknown) => void) | undefined;
+        machineRequest.mockImplementation(() => new Promise(resolve => { settleWatch = resolve; }));
+        const { screen } = await renderPage([connected([auth])]);
+        try {
+            expect(screen.getTextContent()).toContain('Auth refactor');
+            expect(settleWatch).toBeTypeOf('function');
+            await act(async () => { settleWatch!({ status: 'policy_disabled', supportsCdpAutomation: false, attachedTabCount: 0 }); });
+            expect(screen.getTextContent()).not.toContain('Billing QA');
+            expect(screen.getTextContent()).not.toContain('Auth refactor');
+            expect(machineRequest).toHaveBeenCalledTimes(1);
+        } finally { await screen.unmount(); }
+    });
+
     it('shows every tab group of the Machine with its live page and opens the one pressed', async () => {
         const { screen } = await renderPage([connected([{ ...auth, lastStep: { kind: 'click', target: 'Sign in', at: Date.now() } }, billing])]);
         expect(screen.getTextContent()).toContain('Auth refactor 3 tabs · Clicking “Sign in”');
@@ -88,25 +164,10 @@ describe('BrowserTabGroupsPage', () => {
         await screen.unmount();
     });
 
-    it('re-reads the groups when a page event says they moved, and keeps the last ones when Chrome goes away', async () => {
-        const { screen, reads } = await renderPage([connected([auth]), { status: 'disconnected', attachedTabCount: 0 }]);
-        expect(reads()).toBe(1);
-        await act(async () => { stream.byGroup.get('session_auth')?.onBrowserEvent?.({ kind: 'viewOpened', eventId: 'e', occurredAt: 1,
-            browserSessionId: 'session_auth', viewId: 'tab', platform: 'web', target: { kind: 'externalUrl', targetId: 't', url: 'https://app.test/' },
-            adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
-                adapterKind: 'userBrowserExtension', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }) }); });
-        await flushHookEffects({ cycles: 3, turns: 3 });
-        expect(reads()).toBe(2);
-        expect(screen.findByTestId('browser-tab-groups-offline')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('Auth refactor 3 tabs · last seen');
-        expect(screen.findByTestId('browser-tab-group-picture:session_auth')).not.toBeNull();
-        await screen.unmount();
-    });
-
     it('does not carry the previous Machine’s groups across a Session handoff', async () => {
         let resolveSecondMachine!: (value: unknown) => void;
         const secondMachine = { promise: new Promise<unknown>(resolve => { resolveSecondMachine = resolve; }), resolve: (value: unknown) => resolveSecondMachine(value) };
-        const disconnected = { status: 'disconnected', attachedTabCount: 0 };
+        const disconnected = { status: 'disconnected', supportsCdpAutomation: false, attachedTabCount: 0 };
         const executeAction = vi.fn(async (_actionId: string, input: unknown) => ({
             ok: true,
             result: typeof input === 'object' && input !== null && 'machineId' in input && input.machineId === 'machine_1'
@@ -131,13 +192,6 @@ describe('BrowserTabGroupsPage', () => {
             await screen.unmount();
             secondMachine.resolve(disconnected);
         }
-    });
-
-    it('watches this Session\'s browser while Chrome has no group, so the first one appears on its own', async () => {
-        const { screen } = await renderPage([connected([])]);
-        expect(screen.findByTestId('browser-tab-groups-empty')).not.toBeNull();
-        expect(stream.byGroup.has('session_auth')).toBe(true);
-        await screen.unmount();
     });
 
     it('says the one thing that needs the person: a tab the agent had to skip, or Chrome to connect', async () => {

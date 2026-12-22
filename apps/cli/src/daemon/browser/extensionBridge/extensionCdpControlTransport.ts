@@ -402,7 +402,10 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     if (kind === 'tab_groups') {
-      if (activeConnection?.supportsCdpAutomation === true) activeConnection.tabGroups = parseTabGroups(message.groups);
+      if (activeConnection?.supportsCdpAutomation === true) {
+        activeConnection.tabGroups = parseTabGroups(message.groups);
+        emitConnection({ connected: true });
+      }
       return;
     }
 
@@ -475,6 +478,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           // Never break bridge processing on listener throw.
         }
       }
+      if (activeConnection) emitConnection({ connected: true });
       return;
     }
 

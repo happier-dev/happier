@@ -20,7 +20,7 @@ import type { BrowserCommandScope, BrowserDaemonControlAdapter, BrowserDaemonCon
 import { createExtensionBridgeControlAdapter } from "@/daemon/browser/extensionBridge/extensionBridgeBrokerAdapter";
 import type { BrowserSidecarInteractions } from '@/daemon/browser/sidecar/interactions';
 import { createExtensionTabHandoff } from '@/daemon/browser/extensionBridge/extensionTabHandoff';
-import { createExtensionBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
+import { createExtensionBridgeActionHandler, type BrowserBridgeActionHandler, type CreateExtensionBridgeActionHandlerInput } from "@/daemon/browser/extensionBridge/extensionBridgeActionHandler";
 import { fetchAdmittedSessionBrowserPolicy } from "@/session/transport/http/sessionsHttp";
 import { evaluateUserBrowserExtensionPolicyV1 } from "@happier-dev/protocol/browser/policy/v1";
 import { captureBrowserContext } from "@/daemon/browser/extensionBridge/captureBrowserContext";
@@ -104,7 +104,7 @@ onBrowserDiagnosticsRoutesReady?: (
 onBrowserRecordingRoutesReady?: (routes: BrowserRecordingRoutes) => void;
 onBrowserRecordingRuntimeReady?: (runtime: BrowserRecordingDaemonRuntime | null) => void;
 onBrowserControlRoutesReady?: (routes: BrowserDaemonControlRoutes) => void;
-onBrowserViewDiscoveryReady?: (discovery: BrowserDaemonViewDiscovery) => void;
+onBrowserViewDiscoveryReady?: (discovery: BrowserDaemonViewDiscovery, bridgeStatus?: Pick<BrowserBridgeActionHandler, 'watchStatus'>) => void;
 onBrowserContextRoutesReady?: (routes: BrowserContextRoutes) => void;
 onBrowserAutomationRoutesReady?: (routes: BrowserAutomationRoutes) => void;
 liveStreamCaptureRegistry?: MachineLiveStreamCaptureRegistry;
@@ -690,7 +690,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   const publishBrowserRouteOwners = (): void => {
     if (!browserViewDiscoveryPublished) {
       browserViewDiscoveryPublished = true;
-      params.onBrowserViewDiscoveryReady?.(browserViewDiscovery);
+      params.onBrowserViewDiscoveryReady?.(browserViewDiscovery, extensionBridgeActionHandler ?? undefined);
     }
     if (browserControlRoutes && !browserControlRoutesPublished) {
       browserControlRoutesPublished = true;

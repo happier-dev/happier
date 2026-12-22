@@ -4301,6 +4301,12 @@ is introduced.
 
 ## Browser companion connection and capture routing (unreleased 0.3)
 
+Current Apps watch personal-browser status on the selected Machine while the
+Browser switcher or tab-groups page is visible. The watch uses the same
+custodian and effective Session policy as `browser.bridge.status`. Use matching
+0.3 App and daemon versions. The released 0.2 line has no Browser bridge.
+Session-only access continues to expose its own view list.
+
 Run matching daemon, Native Messaging host, and companion extension builds. The
 daemon returns `x-happier-bridge-connection` on the event stream, and the native
 host echoes it on every reply POST. The daemon accepts incoming messages only

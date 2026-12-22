@@ -11,6 +11,8 @@ import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actio
 import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
 import { registerDaemonBrowserControlHandler, registerDaemonBrowserViewWatchHandler } from './daemonBrowserControl';
 import { createBrowserDaemonViewDiscovery } from '@/daemon/browser/control/viewDiscovery';
+import { createExtensionBridgeActionHandler } from '@/daemon/browser/extensionBridge/extensionBridgeActionHandler';
+import { createExtensionCdpControlTransport } from '@/daemon/browser/extensionBridge/extensionCdpControlTransport';
 
 // Static CLI imports also load Socket.IO; install the canonical external boundary first.
 vi.mock('../../../../ui/sources/dev/reactNativeStub.ts', async () => {
@@ -164,6 +166,64 @@ afterEach(() => {
 });
 
 describe('daemon Browser control UI seam', () => {
+    it('parks personal bridge status without a view, follows native changes and preserves requester custody', async () => {
+        const owner = 'browser-custodian';
+        const bridge = createExtensionCdpControlTransport({ custodianAccountId: owner });
+        let policy: 'capture_only' | 'deny' = 'capture_only';
+        const browserBridgeStatus = createExtensionBridgeActionHandler({
+            bridge, custodianAccountId: owner,
+            readSessionBrowserPolicy: async sessionId => ({ sessionId, userBrowserExtension: policy }),
+        });
+        const rpc = new RpcHandlerManager({ scopePrefix: MACHINE_ID, encryptionMode: 'plain', logger: () => {} });
+        const options = { browserBridgeStatus, getNativeClient: () => null };
+        registerDaemonBrowserControlHandler(rpc, options);
+        const custody = (accountId: string) => ({ accountId, machineId: MACHINE_ID, installationId: 'i', serverIdentityId: 'h' });
+        const watch = (known: unknown, accountId = owner, signal?: AbortSignal, browserSessionId?: string) => rpc.invokeLocal(
+            'daemon.browser.bridge.status.watch', { machineId: MACHINE_ID, known, ...(browserSessionId ? { browserSessionId } : {}) },
+            { signal, localActionContext: { authenticatedLocalRootCustody: custody(accountId) } },
+        );
+        try {
+            const initial = await browserBridgeStatus.execute('browser.bridge.status', { machineId: MACHINE_ID },
+                { authenticatedLocalRootCustody: custody(owner) });
+            const connecting = watch(initial).catch((error: unknown) => error);
+            const disconnect = bridge.attachBridgeWriter(() => {});
+            bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } });
+            const connected = await connecting;
+            expect(connected).toMatchObject({ status: 'connected', browserName: 'Chromium', attachedTabCount: 0 });
+
+            const group = { groupId: 7, browserSessionId: BROWSER_SESSION_ID, title: 'Before rename', tabCount: 1 };
+            bridge.handleIncomingBridgeMessage({ kind: 'tab_groups', groups: [group] });
+            const populated = await watch(connected);
+            expect(populated).toMatchObject({ groups: [group] });
+            const renamed = watch(populated);
+            bridge.handleIncomingBridgeMessage({ kind: 'tab_groups', groups: [{ ...group, title: 'After rename' }] });
+            const updated = await renamed;
+            expect(updated).toMatchObject({ groups: [{ ...group, title: 'After rename' }] });
+            await expect(watch(updated, 'different-account')).resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+
+            const controller = new AbortController();
+            const canceled = expect(watch(updated, owner, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+            controller.abort();
+            await canceled;
+            const unplugged = watch(updated);
+            disconnect();
+            await expect(unplugged).resolves.toEqual(initial);
+
+            const reconnecting = watch(initial, owner, undefined, BROWSER_SESSION_ID);
+            bridge.attachBridgeWriter(() => {});
+            bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } });
+            const connectedForSession = await reconnecting;
+            expect(connectedForSession).toMatchObject({ status: 'connected', supportsCdpAutomation: false });
+            policy = 'deny';
+            await expect(watch(connectedForSession, owner, undefined, BROWSER_SESSION_ID)).resolves.toMatchObject({
+                status: 'policy_disabled', supportsCdpAutomation: false, attachedTabCount: 0,
+            });
+        } finally {
+            browserBridgeStatus.dispose();
+            bridge.dispose();
+        }
+    });
+
     it('cancels human Browser focus before the physical CDP effect', async () => {
         const runtime = createRuntime();
         const view = { browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID };

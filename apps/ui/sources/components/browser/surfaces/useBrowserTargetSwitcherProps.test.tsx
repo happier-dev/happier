@@ -15,6 +15,14 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
   }),
 );
 
+// The Machine watch stays pending until the switcher unmounts.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>()),
+  machineRpcWithServerScope: ({ signal }: { signal: AbortSignal }) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve(null), { once: true });
+  }),
+}));
+
 const { BrowserTargetSwitcher } = await import('./BrowserTargetSwitcher');
 import { useBrowserTargetSwitcherProps } from './useBrowserTargetSwitcherProps';
 

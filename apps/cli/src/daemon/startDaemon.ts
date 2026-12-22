@@ -3139,7 +3139,9 @@ export async function startDaemon(
         resolveLocalServicePreviewApplication = routes.resolveApplication;
       },
       onBrowserControlRoutesReady: browserControl => machineRpcRouteAttachments.attachDevicesRoleRoutes({ browserControl }),
-      onBrowserViewDiscoveryReady: browserViewDiscovery => machineRpcRouteAttachments.attachDevicesRoleRoutes({ browserViewDiscovery }),
+      onBrowserViewDiscoveryReady: (browserViewDiscovery, browserBridgeStatus) => machineRpcRouteAttachments.attachDevicesRoleRoutes({
+        browserViewDiscovery, ...(browserBridgeStatus ? { browserBridgeStatus } : {}),
+      }),
       onBrowserContextRoutesReady: browserContext => machineRpcRouteAttachments.attachDevicesRoleRoutes({ browserContext }),
       onBrowserDiagnosticsRoutesReady: browserDiagnostics => machineRpcRouteAttachments.attachDevicesRoleRoutes({ browserDiagnostics }),
       onBrowserRecordingRoutesReady: browserRecording => machineRpcRouteAttachments.attachDevicesRoleRoutes({ browserRecording }),

@@ -455,7 +455,7 @@ import type { BrowserRecordingRoutes } from '../browser/recording/routes';
 
 
 export type { DaemonBrowserStoragePurgeOwner } from '@/daemon/browser/control/routePublication';
-import type { DaemonBrowserStoragePurgeOwner } from '@/daemon/browser/control/routePublication';
+import type { createBrowserRoutePublication, DaemonBrowserStoragePurgeOwner } from '@/daemon/browser/control/routePublication';
 
 import type { BrowserSidecarControlAdapterFactory } from '../browser/sidecar/controlAdapter';
 
@@ -1391,7 +1391,7 @@ export async function startDaemonSessionControlRuntime(
     onBrowserContextRoutesReady?: (routes: BrowserContextRoutes) => void;
     onBrowserAutomationRoutesReady?: (routes: BrowserAutomationRoutes) => void;
     onSimulatorPreviewRoutesReady?: (routes: SimulatorPreviewRoutes) => void;
-    onBrowserViewDiscoveryReady?: (discovery: import('../browser/control/viewDiscovery').BrowserDaemonViewDiscovery) => void;
+    onBrowserViewDiscoveryReady?: Parameters<typeof createBrowserRoutePublication>[0]['params']['onBrowserViewDiscoveryReady'];
     /** The `devices` role stopped: every route it published through the callbacks above is withdrawn. */
     onDevicesRoleStopped?: () => void;
     /** The Machine's role set (P03-ROLES-POLICY); the `devices` role follows it. Missing = every core role. */

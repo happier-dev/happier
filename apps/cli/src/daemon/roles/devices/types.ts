@@ -1,6 +1,7 @@
 import type { BrowserContextRoutes } from '@/daemon/browser/context/routes';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import type { BrowserDaemonViewDiscovery } from '@/daemon/browser/control/viewDiscovery';
+import type { BrowserBridgeActionHandler } from '@/daemon/browser/extensionBridge/extensionBridgeActionHandler';
 import type { BrowserDiagnosticsRoutes } from '@/daemon/browser/diagnostics/routes';
 import type { BrowserRecordingRoutes } from '@/daemon/browser/recording/routes';
 import type { ComputerRoutes } from '@/daemon/computer/routes';
@@ -15,6 +16,7 @@ export type DevicesRoleMachineRoutes = Readonly<{
   resolveComputer?: () => ComputerRoutes | null;
   browserControl?: BrowserDaemonControlRoutes;
   browserViewDiscovery?: BrowserDaemonViewDiscovery;
+  browserBridgeStatus?: Pick<BrowserBridgeActionHandler, 'watchStatus'>;
   browserContext?: BrowserContextRoutes;
   browserDiagnostics?: BrowserDiagnosticsRoutes;
   browserRecording?: BrowserRecordingRoutes;

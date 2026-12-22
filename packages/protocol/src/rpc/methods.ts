@@ -271,6 +271,7 @@ export const RPC_METHODS = {
   DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE: 'daemon.computer.personal.actions.execute',
   DAEMON_BROWSER_VIEW_LIST: 'daemon.browser.view.list',
   DAEMON_BROWSER_VIEW_WATCH: 'daemon.browser.view.watch',
+  DAEMON_BROWSER_BRIDGE_STATUS_WATCH: 'daemon.browser.bridge.status.watch',
   DAEMON_BROWSER_CONTEXT_DISPATCH: 'daemon.browser.context.dispatch',
   DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT: 'daemon.browser.diagnostics.snapshot',
   DAEMON_BROWSER_RECORDING_START: 'daemon.browser.recording.start',

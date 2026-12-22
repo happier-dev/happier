@@ -2,10 +2,14 @@ import { DaemonBrowserControlDispatchRequestV1Schema, DaemonBrowserControlDispat
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 import { isRpcMethodNotFoundResult, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { BrowserBridgeStatusResultV1Schema, BrowserBridgeStatusWatchRequestV1Schema,
+    type BrowserBridgeStatusResultV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { createMachineRpcReadAdmission, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { projectMachineActionRpcFailure, type MachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { projectMachineActionRpcFailure, readMachineDaemonRpcFailureEnvelope,
+    type MachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { sessionRpcWithServerScope, sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 
 /**
@@ -60,6 +64,23 @@ async function browserRpc<R, A>(input: Readonly<{
     }
     if (!input.machineId) throw new Error('browser_control_route_unavailable');
     return machineRpcWithServerScope<R, A>({ ...input, machineId: input.machineId });
+}
+
+/** Personal Chrome status stays on the Machine route, even when opened from a Session. */
+export async function watchBrowserBridgeStatusViaMachineRpc(input: Readonly<{
+    machineId: string; serverId: string; browserSessionId?: string; known: BrowserBridgeStatusResultV1; signal: AbortSignal;
+}>): Promise<Readonly<{ kind: 'status'; status: BrowserBridgeStatusResultV1 }>
+    | Readonly<{ kind: 'failure'; failure: ActionExecuteFailure | null }>> {
+    try {
+        const { machineId, serverId, browserSessionId, known, signal } = input;
+        const payload = BrowserBridgeStatusWatchRequestV1Schema.parse({ machineId, browserSessionId, known });
+        const raw = await browserRpc<unknown, typeof payload>({ machineId, serverId, signal, payload,
+            method: RPC_METHODS.DAEMON_BROWSER_BRIDGE_STATUS_WATCH, operationTimeoutMs: null });
+        const parsed = BrowserBridgeStatusResultV1Schema.safeParse(raw);
+        return parsed.success ? { kind: 'status', status: parsed.data } : { kind: 'failure', failure: readMachineDaemonRpcFailureEnvelope(raw) };
+    } catch (error) {
+        return { kind: 'failure', failure: readMachineDaemonRpcFailureEnvelope(error) };
+    }
 }
 
 /** Session-filtered discovery from the same daemon owner as navigation and automation. */

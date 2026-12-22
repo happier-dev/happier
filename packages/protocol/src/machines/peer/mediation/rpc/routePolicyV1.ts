@@ -418,6 +418,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START, 'Start the existing capture relay only for the exact source and acting viewer in the signed Home admission. Older receivers lack this scoped method.', 'use', undefined, true),
   directEphemeral(RPC_METHODS.DAEMON_BROWSER_VIEW_LIST, 'Session-filtered browser view discovery projects the daemon control owner and live capture readiness without server persistence or mutation.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_BROWSER_VIEW_WATCH, 'Session-filtered browser discovery parks on native view membership changes at the same daemon control owner, with cancellation and no periodic reads.', 'use'),
+  directEphemeral(RPC_METHODS.DAEMON_BROWSER_BRIDGE_STATUS_WATCH, 'Daemon-local bridge status from the existing personal-browser custodian owner, without server persistence or Session delegation.', 'use'),
   ...([RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES, RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ,
     RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY, RPC_METHODS.DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY] as const).map(method => (directEphemeral(method,
       'Private native browser login exchange. Manage grants access to the Machine OS user and its browser stores.', 'manage') satisfies MachineRpcRoutePolicyV1)),
