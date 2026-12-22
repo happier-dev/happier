@@ -2601,45 +2601,6 @@ describe('Studio tools on a brand-new Work', () => {
         })]]);
     });
 
-    it('Viewports adds, resizes and deletes custom sizes, one viewports/update each', async () => {
-        const studio = await mountBlank();
-        await act(async () => studio.button('Untitled design: rename or link to a Project').click());
-        await act(async () => studio.button('Viewports…').click());
-        const add = async (name: string, width: string, height: string) => {
-            const form = studio.host.querySelector('form[aria-label="Add a size"]')!;
-            form.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true, once: true });
-            await act(async () => {
-                type(form.querySelector('[aria-label="Viewport name"]'), name);
-                type(form.querySelector('[aria-label=Width]'), width);
-                type(form.querySelector('[aria-label=Height]'), height);
-            });
-            await act(async () => form.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
-            await studio.settle();
-        };
-        await add('Launch banner', '1500', '500');
-        await add('Poster', '1000', '1500');
-        await act(async () => studio.button('Edit Launch banner').click());
-        const edit = studio.host.querySelector('form[aria-label="Edit Launch banner"]')!;
-        edit.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
-        await act(async () => type(edit.querySelector('[aria-label=Width]'), '1600'));
-        await act(async () => edit.querySelector<HTMLInputElement>('[aria-label=Width]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
-        await studio.settle();
-        await act(async () => studio.button('Delete Poster').click());
-        await studio.settle();
-        const banner = { id: 'vp-1500x500', name: 'Launch banner', width: 1500, height: 500 };
-        const poster = { id: 'vp-1000x1500', name: 'Poster', width: 1000, height: 1500 };
-        const writes = studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.viewports);
-        expect(writes.map(([, input]) => [input.expectedRevision, input.viewports])).toEqual([
-            [{ headerVersion: 1, bodyVersion: 1 }, [banner]],
-            [{ headerVersion: 1, bodyVersion: 2 }, [banner, poster]],
-            [{ headerVersion: 1, bodyVersion: 3 }, [{ ...banner, width: 1600 }, poster]],
-            [{ headerVersion: 1, bodyVersion: 4 }, [{ ...banner, width: 1600 }]],
-        ]);
-        expect(studio.button('Edit Launch banner')).toBeDefined();
-        expect(studio.button('Edit Poster')).toBeUndefined();
-        expect(studio.reopen, 'confirmed edits must not fetch the Work package again').not.toHaveBeenCalled();
-    });
-
     it.each([undefined, 'session-1'])('Start a Design panel uses the pinned frame and selected models with Session %s', async sessionId => {
         const pricing = createPricingWork();
         const project = { machineId: 'runner', directory: '/project', workspaceRefId: 'workspace' };
@@ -2876,14 +2837,17 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, locked = false, browseMedia }: { image?: ReturnType<typeof createDesignPackageAssetV1>; locked?: boolean;
+    async function studio({ image, locked = false, browseMedia, viewportId }: { image?: ReturnType<typeof createDesignPackageAssetV1>;
+        locked?: boolean; viewportId?: string;
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
         const frameId = 'pricing-page';
         const work = createPricingWork();
-        const tree = work.frames[frameId]!.layerTree;
+        const frame = work.frames[frameId]!;
+        if (viewportId) frame.viewportId = viewportId;
+        const tree = frame.layerTree;
         const layerId = image ? 'hero-image' : layerIdByName(work, frameId, 'Start a Team');
         if (image) {
             tree.nodes[layerId] = {
@@ -2932,6 +2896,7 @@ describe('Studio editing commands', () => {
             } } } } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw new Error('The Design work changed.');
             expect(value).toMatchObject({ expectedRevision: head.revision, expectedFrameRevision: head.work.frames[frameId]!.frameRevision });
@@ -2947,9 +2912,10 @@ describe('Studio editing commands', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
+        const reopen = vi.fn(async () => head);
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
-            opened, reopen: async () => head, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            opened, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
         }); });
@@ -2967,10 +2933,52 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, frameId, layerId, key, clipboard, status, confirm, persist, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+        return { host, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
             conflict: () => { rejectEdit = true; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
+
+    it('uses the saved viewport revision for the next layer edit without reopening the Work', async () => {
+        const f = await studio({ viewportId: 'mobile' });
+        const button = (label: string) => [...f.host.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        await act(async () => button('Pricing: rename or link to a Project').click());
+        await act(async () => button('Viewports…').click());
+        const type = (input: HTMLInputElement, value: string) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const add = f.host.querySelector<HTMLFormElement>('form[aria-label="Add a size"]')!;
+        await act(async () => {
+            type(add.querySelector<HTMLInputElement>('[aria-label="Viewport name"]')!, 'Poster');
+            type(add.querySelector<HTMLInputElement>('[aria-label=Width]')!, '1000');
+            type(add.querySelector<HTMLInputElement>('[aria-label=Height]')!, '1500');
+        });
+        await act(async () => add.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+        for (const width of ['420', '440']) {
+            await act(async () => button('Edit Mobile').click());
+            const edit = f.host.querySelector<HTMLFormElement>('form[aria-label="Edit Mobile"]')!;
+            const input = edit.querySelector<HTMLInputElement>('[aria-label=Width]')!;
+            await act(async () => type(input, width));
+            await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        }
+        await act(async () => button('Delete Poster').click());
+        expect(f.persist).toHaveBeenCalledTimes(4);
+        expect(f.scene().viewports).toEqual([
+            { id: 'desktop', name: 'Desktop', width: 1440, height: 900 },
+            { id: 'mobile', name: 'Mobile', width: 440, height: 844 },
+        ]);
+        expect(f.scene().frames[f.frameId]!.frameRevision).toBe(4);
+        expect(f.scene().frames.welcome!.frameRevision).toBe(1);
+        expect(button('Edit Poster')).toBeUndefined();
+        await act(async () => button('Pricing: rename or link to a Project').click());
+        await act(async () => { expect(f.key('d', { metaKey: true })).toBe(true); });
+        expect(f.writes()).toHaveLength(1);
+        expect(f.writes()[0]![1]).toMatchObject({ expectedRevision: { headerVersion: 1, bodyVersion: 5 }, expectedFrameRevision: 4 });
+        expect(f.persist).toHaveBeenCalledTimes(5);
+        expect(f.scene().frames[f.frameId]!.frameRevision).toBe(6);
+        expect(f.reopen, 'confirmed edits must not fetch the Work package again').not.toHaveBeenCalled();
+    });
 
     it('duplicates a subtree with stable IDs, deletes that selection, and replays acknowledged undo and redo', async () => {
         const f = await studio();
