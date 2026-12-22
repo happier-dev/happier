@@ -275,7 +275,7 @@ describe('apiSocket reachability supervision', () => {
         await vi.waitFor(() => expect(reconnectedSpy).toHaveBeenCalledTimes(1));
     });
 
-    it('keeps an ordinary cold open as the baseline with no reconnect wake', async () => {
+    it('keeps an ordinary cold open as the baseline, waking only readers whose read is not current', async () => {
         const reachability = { listener: (_state: any): void => {} };
         vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
             const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
@@ -297,6 +297,16 @@ describe('apiSocket reachability supervision', () => {
         apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
         const reconnectedSpy = vi.fn();
         apiSocket.onReconnected(reconnectedSpy);
+        // A Retry re-initializes the socket, so even a recovery from a cold-open outage connects as a
+        // baseline. A reader whose read failed before it (the Discussions list) must still hear it;
+        // a reader whose read is current, or a refresh-class reader, must not re-read.
+        const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const heard = { refresh: 0, failedRead: 0, currentRead: 0 };
+        const releases = [
+            subscribeHomeAccountChange(() => { heard.refresh += 1; }, { reconnect: 'refresh' }),
+            subscribeHomeAccountChange(() => { heard.failedRead += 1; }, { reconnect: { readNotCurrent: () => true } }),
+            subscribeHomeAccountChange(() => { heard.currentRead += 1; }, { reconnect: { readNotCurrent: () => false } }),
+        ];
 
         reachability.listener({ phase: 'connecting', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
             lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
@@ -305,6 +315,8 @@ describe('apiSocket reachability supervision', () => {
 
         await vi.waitFor(() => expect(fakeSocket.connected).toBe(true));
         expect(reconnectedSpy).not.toHaveBeenCalled();
+        expect(heard).toEqual({ refresh: 0, failedRead: 1, currentRead: 0 });
+        for (const release of releases) release();
     });
 
     it('delays socket.connect() until reachability is online', async () => {

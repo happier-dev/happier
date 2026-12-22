@@ -116,7 +116,7 @@ import {
     withdrawMachinePresenceForScope,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
-import { isHomeCredentialCurrent, publishRecoveredHomeCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isHomeCredentialCurrent, publishHomeAccountChange, publishRecoveredHomeCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { withTimeout } from '@/utils/timing/time';
@@ -2193,6 +2193,10 @@ class ApiSocket {
                 if (accountScoped) reconnectUiActionAutomationsV1({ serverId: consumptionServerId,
                     accountId: parseToken(transportConfig.token) });
                 this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));
+            } else if (accountScoped) {
+                // A baseline connect (cold open, or a Retry that re-initialized the socket) has nothing to
+                // catch up, but a read that failed before it has no other retry.
+                publishHomeAccountChange(consumptionServerId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
             }
             this.hasConnectedOnce = true;
             this.pendingReconnectNotification = false;

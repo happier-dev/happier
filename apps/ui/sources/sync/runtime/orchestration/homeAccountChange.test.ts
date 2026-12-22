@@ -136,13 +136,16 @@ describe('Home Account change subscriptions', () => {
             recoverReadCurrent = false;
             publishHomeAccountChange('primary-home', undefined, { source: 'connected', changesCatchUp: true });
             expect(reads).toEqual({ covered: 0, refresh: 2, recover: 1 });
+            // A first connect has no away period: only the reader whose read failed re-reads.
+            publishHomeAccountChange('primary-home', undefined, { source: 'connected', changesCatchUp: true, firstConnect: true });
+            expect(reads).toEqual({ covered: 0, refresh: 2, recover: 2 });
             // The catch-up's own page still wakes covered readers.
             publishHomeAccountChange('primary-home', ['self'], { changeKinds: ['account'], feedPageConsumed: true });
             expect(reads.covered).toBe(1);
             // A secondary Home has no changes catch-up: every reader re-reads.
             recoverReadCurrent = true;
             publishHomeAccountChange('secondary-home', undefined, { source: 'connected' });
-            expect(reads).toEqual({ covered: 2, refresh: 4, recover: 3 });
+            expect(reads).toEqual({ covered: 2, refresh: 4, recover: 4 });
         } finally { for (const release of releases) release(); }
     });
     it('reports an observer failure without suppressing its siblings', () => {

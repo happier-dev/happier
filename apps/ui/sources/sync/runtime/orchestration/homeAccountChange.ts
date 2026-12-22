@@ -110,6 +110,11 @@ export type HomeAccountChangeEvent = Readonly<{
      * Absent (a secondary transport with no changes cursor): readers re-read.
      */
     changesCatchUp?: true;
+    /**
+     * That `connected` wake is the transport's first connect: there was no earlier connection to
+     * catch up from, so only readers whose read is not current (failed before it) re-read.
+     */
+    firstConnect?: true;
     /** Advisory committed ids are routing facts, not proof that a feed page was consumed. */
     entityIds?: readonly string[];
     /** Exact Teams and saved-check Environments addressed by this publication. */
@@ -236,6 +241,7 @@ type HomeAccountChangeDetails = Readonly<{
     savedSecretResourcesRefreshStarted?: true;
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     changesCatchUp?: true;
+    firstConnect?: true;
     feedPageConsumed?: true;
     sourceChanges?: HomeProjectSourceChanges;
     changeKinds?: readonly ChangeEntry['kind'][];
@@ -354,7 +360,8 @@ type HomeAccountChangeObserver = (event: HomeAccountChangeEvent) => void;
  * changes catch-up delivers what changed while away through its own exact publications, so a reconnect
  * is not "everything changed":
  * - omitted: the observer's data is in the changes feed; it does not hear the reconnect wake.
- * - `'refresh'`: its data can change while away outside the feed (live/runtime state); it re-reads.
+ * - `'refresh'`: its data can change while away outside the feed (live/runtime state); it re-reads,
+ *   except on a first connect (`firstConnect`), which has no away period behind it.
  * - `readNotCurrent`: its data is in the feed, but the reconnect is its only retry after a read that
  *   failed during the outage; it hears the wake only while its own existing read state is not current.
  * A `connected` wake without a catch-up (a secondary Home transport) and every other wake reach all.
@@ -364,7 +371,7 @@ export type HomeAccountReconnectClass = 'refresh' | Readonly<{ readNotCurrent: (
 function hearsHomeAccountChange(event: HomeAccountChangeEvent, reconnect: HomeAccountReconnectClass | undefined): boolean {
     if (event.source !== 'connected' || event.changesCatchUp !== true) return true;
     if (reconnect === undefined) return false;
-    return reconnect === 'refresh' || reconnect.readNotCurrent(event);
+    return reconnect === 'refresh' ? event.firstConnect !== true : reconnect.readNotCurrent(event);
 }
 
 const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
@@ -920,7 +927,8 @@ export function publishHomeAccountChangeForRouting(
 ): HomeAccountChangeEvent {
     // Advance before any consumer can synchronously start its refresh. An adapter
     // listener would depend on insertion order and could join a pre-wake read.
-    invalidateHomeAccountReadJoins(serverId);
+    // A first connect changes nothing a read in flight could have missed.
+    if (!details?.firstConnect) invalidateHomeAccountReadJoins(serverId);
     // Admit routing once for every observer. Legacy, unknown and unqualified Account wakes
     // cannot narrow relevance before the detailed feed supplies its decisions.
     const rawKinds = details?.changeKinds;
@@ -1059,6 +1067,8 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.source ? { source: details.source } : {}),
         ...((details?.source === 'connected' || details?.source === 'socket') && details.changesCatchUp
             ? { changesCatchUp: true as const } : {}),
+        ...(details?.source === 'connected' && details.changesCatchUp && details.firstConnect
+            ? { firstConnect: true as const } : {}),
         ...(admittedIds ? { entityIds: Object.freeze([...new Set(admittedIds)]) } : {}),
         teamIds: admittedIds !== undefined ? details?.teamIds : undefined,
         deploymentSavedCheckEnvironmentIds: admittedIds !== undefined ? details?.deploymentSavedCheckEnvironmentIds : undefined,
