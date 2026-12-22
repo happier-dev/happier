@@ -427,7 +427,9 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         // Inside the prompt card the first fact (the deciding value) always reads, at every width, so a person sees
         // what they approve before Approve is in reach, with the permission it asks for and that permission's limit;
         // the remaining facts wait behind one quiet "Details" line.
-        const isLead = (row: typeof foldedRows[number], index: number) => index === 0 || permissionKeys.has(row.key) || noticeKeys.has(row.key);
+        // A card that cannot be approved leads with only the reason why, so Deny stays in a phone tray's reach (VC p347).
+        const isLead = (row: typeof foldedRows[number], index: number) => noticeKeys.size > 0
+            ? noticeKeys.has(row.key) : index === 0 || permissionKeys.has(row.key);
         const leadRows = foldedRows.filter(isLead);
         const remainingRows = foldedRows.filter((row, index) => !isLead(row, index));
         return (

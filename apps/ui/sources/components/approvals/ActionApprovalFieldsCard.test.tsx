@@ -1048,8 +1048,10 @@ it('says an open Run request that stored no permission does not specify one, and
         await screen.unmount();
         return text;
     };
-    const run = { backendTargetKeys: ['agent:codex'], reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Look at it' };
+    const base = { backendTargetKeys: ['agent:codex'], reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Look at it' };
     for (const actionId of ['subagents.plan.start', 'subagents.delegate.start', 'review.start'] as const) {
+        // A complete request: a field that can't be shown would fold every other fact behind its notice (VC p347).
+        const run = actionId === 'review.start' ? { ...base, changeType: 'uncommitted', base: { kind: 'none' } } : base;
         const missing = await read({ actionId, actionArgs: run, status: 'open' });
         expect(missing).toContain(t('approvals.permissionNotSpecified'));
         expect(missing).not.toContain(t('agentInput.permissionMode.readOnly'));
@@ -1326,6 +1328,7 @@ it.each([
         actionArgs: { sessionId: 'session-1', serverId: 'home-a', expectedMetadataRevision: 3, approvalProfileId: null } },
     { name: 'a new Session on this Home', actionId: 'session.spawn_new' as const, reads: () => t('teams.settings.memberDefaults.approvalProfile'),
         actionArgs: { executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             title: 'Child session', approvalProfileId: 'profile-1' } },
 ])('reads the approval profile a request runs under before Details, as its permission: $name', async ({ actionId, actionArgs, reads }) => {
     const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a"
@@ -1340,7 +1343,7 @@ it.each([
     await screen.unmount();
 });
 
-it('keeps the reason Approve is off in view while the card is folded (VC p342)', async () => {
+it('leads a folded card that cannot be approved with only the reason why (VC p342, p347)', async () => {
     // A new Session request without the Agent it runs: the field cannot be shown, so Approve stays off.
     const presentation = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
         executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
@@ -1350,5 +1353,12 @@ it('keeps the reason Approve is off in view while the card is folded (VC p342)',
     const shut = screen.getTextContent();
     expect(shut.indexOf(t('approvals.unsafeDetailsTitle'))).toBeGreaterThanOrEqual(0);
     expect(shut.indexOf(t('approvals.unsafeDetailsTitle'))).toBeLessThan(shut.indexOf(t('approvals.details')));
+    // Nothing here can be approved, so only the notice leads: the Machine and the profile wait behind Details,
+    // keeping Deny in a phone tray's reach (VC p347).
+    const lead = shut.slice(0, shut.indexOf(t('approvals.details')));
+    expect(lead).not.toContain(t('teams.settings.memberDefaults.approvalProfile'));
+    const machineTitle = presentation.rows.find(row => row.path.startsWith('executionTarget'))?.title;
+    expect(machineTitle).toBeTruthy();
+    expect(lead).not.toContain(machineTitle!);
     await screen.unmount();
 });
