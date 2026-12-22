@@ -87,6 +87,52 @@ it('attaches before history, coalesces drains, and reconciles revisions at uncha
   await tick();
   expect(follower.lastSeq()).toBe(3);
 });
+it('keeps nearby revisions grouped and reads a new page for a distant revision', async () => {
+  const stop = new AbortController();
+  const events: FollowedSessionEvent[] = [];
+  const reads: { afterSeq: number; limit: number | undefined }[] = [];
+  const rows = [row(3, 2), row(4, 2), row(7, 2), row(8, 2)];
+  const follower = followSession({ connection: connection(), sessionId: 's', afterSeq: 10, signal: stop.signal,
+    content: { mode: 'plain' },
+    fetchPage: async (afterSeq: number, _signal: AbortSignal, limit?: number) => {
+      reads.push({ afterSeq, limit });
+      return { messages: rows.filter((message) => message.seq > afterSeq).slice(0, limit ?? 2) };
+    },
+    onEvent: (event) => events.push(event), onError: (error) => { throw error; },
+  });
+  await tick();
+
+  await follower.repair([{ messageId: 'm3', seq: 3 }, { messageId: 'm4', seq: 4 }, { messageId: 'm7', seq: 7 }]);
+
+  expect(reads).toEqual([{ afterSeq: 10, limit: undefined }, { afterSeq: 2, limit: undefined }, { afterSeq: 6, limit: undefined }]);
+  expect(events.flatMap((event) => event.kind === 'message-updated' ? [event.message.id] : [])).toEqual(['m3', 'm4', 'm7']);
+  expect(follower.lastSeq()).toBe(10);
+  stop.abort();
+});
+
+it('discards a singleton repair response after cancellation', async () => {
+  const stop = new AbortController();
+  const events: FollowedSessionEvent[] = [];
+  const errors: unknown[] = [];
+  let releaseRepair: ((messages: SessionMessageV1[]) => void) | undefined;
+  const follower = followSession({ connection: connection(), sessionId: 's', afterSeq: 10, signal: stop.signal,
+    content: { mode: 'plain' },
+    fetchPage: async (afterSeq: number) => ({ messages: afterSeq === 2
+      ? await new Promise<SessionMessageV1[]>((resolve) => { releaseRepair = resolve; }) : [] }),
+    onEvent: (event) => events.push(event), onError: (error) => errors.push(error),
+  });
+  await tick();
+
+  const repair = follower.repair([{ messageId: 'm3', seq: 3 }]);
+  expect(releaseRepair).toBeDefined();
+  stop.abort();
+  releaseRepair?.([row(3, 2)]);
+  await expect(repair).rejects.toMatchObject({ name: 'AbortError' });
+  expect(events.filter((event) => event.kind === 'message-updated')).toEqual([]);
+  expect(errors).toEqual([]);
+  expect(follower.lastSeq()).toBe(10);
+});
+
 it('opens locked rows as data and repairs a live gap through durable pages', async () => {
   const wire = connection();
   const stop = new AbortController();

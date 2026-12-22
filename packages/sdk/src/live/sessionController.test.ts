@@ -53,10 +53,10 @@ function durableIds(controller: HappierSessionController) {
 }
 
 async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCredential = false,
-  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string }>, pq: 'reissued' | 'predecessor' | null = null,
+  initial?: Readonly<{ metadata?: unknown; agentState?: AgentState; mountPath?: string; messageTexts?: readonly string[] }>, pq: 'reissued' | 'predecessor' | null = null,
   protectedSuite: 'self' | 'other' = 'self') {
   const mountPath = initial?.mountPath ?? '';
-  let rows = [row(1, 'first')];
+  let rows = initial?.messageTexts?.map((message, index) => row(index + 1, message)) ?? [row(1, 'first')];
   let state: AgentState = initial?.agentState ?? { requests: { permission: { tool: 'Bash', arguments: { command: 'echo hi' }, createdAt: 1 } } };
   let stateVersion = 1;
   let revision = 0;
@@ -87,6 +87,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   const followReads: { cursor: number; leaseId: string | null; ids: string[]; nextCursor: string; at: number }[] = [];
   const sessions: Socket[] = [];
   const requests: string[] = [];
+  const messageReads: { afterSeq: number | null; scope: string | null; rows: string[] }[] = [];
   const actionRevisions = new Map<string, number>();
   const waitingActions = new Set<() => void>();
   const accountSeed = new Uint8Array(32).fill(9);
@@ -196,8 +197,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
       const selected = await Promise.all(matching.slice(0, limit).map(wireRow));
       const hasMore = matching.length > limit;
       const nextSeq = hasMore ? selected.at(-1)?.seq ?? null : null;
-      const send = () => response.end(JSON.stringify({ messages: selected, hasMore,
-        nextBeforeSeq: forward ? null : nextSeq, nextAfterSeq: forward ? nextSeq : null }));
+      const send = () => {
+        messageReads.push({ afterSeq: forward ? after : null, scope: url.searchParams.get('scope'),
+          rows: selected.map((entry) => entry.id) });
+        response.end(JSON.stringify({ messages: selected, hasMore,
+          nextBeforeSeq: forward ? null : nextSeq, nextAfterSeq: forward ? nextSeq : null }));
+      };
       if (holdHistory) heldHistory.push(send); else send();
     } else if (url.pathname.startsWith('/v1/actions/')) {
       let text = '';
@@ -291,7 +296,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     for (const wake of waitingActions) wake();
     io.emit('update', { id: 'update', seq: 1, createdAt: 1, body });
   };
-  return { client, sessions, rpc, openedRpc, actions, requests, followReads, update,
+  return { client, sessions, rpc, openedRpc, actions, requests, messageReads, followReads, update,
     connectWithTransport(transport: HappierConnectOptions['transport'], socketPorts: Set<number>, explicitPolling: boolean) {
       requireScopedTransport = true;
       requireScopedPolling = explicitPolling;
@@ -349,6 +354,10 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     revise(text: string) { rows[0] = row(1, text, 100); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseLive(text: string, updatedAt: number) { rows[0] = row(1, text, updatedAt); revision++; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1, updatedMessageUpdatedAt: updatedAt }; update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: rows[0] }); },
     reviseAfterUnrelatedAccountPage(text: string) { rows[0] = row(1, text, 100); unrelatedChangePage = true; revision = 201; changeHint = { updatedMessageId: 'row-1', updatedMessageSeq: 1 }; },
+    hideFirstAndReviseNeighbor(text: string) {
+      rows.shift();
+      rows[0] = row(rows[0]!.seq, text, 200);
+    },
     removeFirst() { rows = rows.slice(1); cursorGone = true; },
     rejectPermission() { rejectRpc = true; },
     clearPending() {
@@ -1010,6 +1019,55 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await expect.poll(() => controller.getSnapshot().connection, { timeout: 10_000 }).toBe('online');
     const repairReads = () => server.requests.slice(start).filter((path) => path.startsWith('/v1/sessions/session-1/messages') && path.includes('afterSeq=0'));
     expect(repairReads(), JSON.stringify(server.requests.slice(start))).toEqual([]);
+  }, 20_000);
+
+  it.each(['plain', 'e2ee'] as const)('reads just the missed %s revision and catches up the new tail', async (mode) => {
+    const retainedCount = 160;
+    const texts = [
+      'Check why the worktree cleanup skipped the generated config. The workspace path maps to the linked checkout but the cleanup reporter still prints the original checkout name. Keep the existing source changes and compare both paths when the report runs.',
+      'The test should exercise a workspace with a package and a sibling package. Apply the same input from the terminal and after reconnecting, then inspect whether the public result still uses the expected working directory. Preserve the existing failure when the checkout was removed.',
+      'Please add the observed command output to the issue after stripping the temporary prefix. First rerun the focused test from the reopened workspace and verify that the branch and file names match. Then check whether the other package changes during the action.',
+    ];
+    const server = await fixture(mode, mode === 'e2ee', {
+      messageTexts: Array.from({ length: retainedCount }, (_, index) => `Run ${index + 1}: ${texts[index % texts.length]}`),
+    });
+    const controller = await server.client.sessions.get('session-1').live();
+    expect(controller.transport).toBe('socket');
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller).length).toBe(retainedCount);
+    const reconnectReadStart = server.messageReads.length;
+
+    server.sessions.at(-1)!.conn.close();
+    server.revise('revised old row');
+    server.append('while disconnected');
+    await expect.poll(() => durableRows(controller)[0], { timeout: 10_000 }).toMatchObject({ realID: 'row-1', text: 'revised old row' });
+    await expect.poll(() => durableRows(controller).at(-1)).toMatchObject({ realID: `row-${retainedCount + 1}`, text: 'while disconnected' });
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    expect(durableIds(controller)).toEqual(Array.from({ length: retainedCount + 1 }, (_, index) => `row-${index + 1}`));
+
+    const reads = server.messageReads.slice(reconnectReadStart);
+    expect(reads.filter((read) => read.afterSeq === 0)).toEqual([{ afterSeq: 0, scope: 'all', rows: ['row-1'] }]);
+    // Socket readiness may schedule an empty tail read after catch-up.
+    expect(reads.filter((read) => read.afterSeq !== 0 && read.rows.length > 0)).toEqual([
+      { afterSeq: retainedCount, scope: 'all', rows: [`row-${retainedCount + 1}`] },
+    ]);
+  }, 20_000);
+
+  it('retains the transcript when a missed revision is no longer visible', async () => {
+    const server = await fixture();
+    server.append('visible neighbor');
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1', 'row-2']);
+    const readStart = server.messageReads.length;
+
+    server.sessions.at(-1)!.conn.close();
+    server.revise('revision hidden before read');
+    server.hideFirstAndReviseNeighbor('unrelated revision outside the hint');
+    await expect.poll(() => server.messageReads.slice(readStart).filter((read) => read.afterSeq === 0), { timeout: 10_000 })
+      .toEqual([{ afterSeq: 0, scope: 'all', rows: ['row-2'] }]);
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    expect(durableRows(controller)).toMatchObject([{ realID: 'row-1', text: 'first' }, { realID: 'row-2', text: 'visible neighbor' }]);
   }, 20_000);
 
   it('repairs a disconnected revision beyond an empty Session-filtered Account changes page', async () => {

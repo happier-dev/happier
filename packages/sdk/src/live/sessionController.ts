@@ -387,8 +387,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     }
     await refreshQuestionTurns(captured, forceRefreshTurns || archivedChanged || cancelledTurnChanged);
   };
-  const fetchPage = (afterSeq: number, captured: AbortSignal) => fetchSessionMessagesPage({
-    sessionId: params.sessionId, scope: 'all', afterSeq, signal: captured,
+  const fetchPage = (afterSeq: number, captured: AbortSignal, limit?: number) => fetchSessionMessagesPage({
+    sessionId: params.sessionId, scope: 'all', afterSeq, limit, signal: captured,
     requestJson: (path, requestSignal) => params.read(path, requestSignal ?? captured),
   });
   const openRows = async (rows: readonly (SessionMessageV1 & { openFailure?: TranscriptOpenedFollowOutputV1['items'][number]['openFailure'] })[], captured: AbortSignal) => {

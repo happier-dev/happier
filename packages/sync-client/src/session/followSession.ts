@@ -61,7 +61,7 @@ export type FollowSessionParams = Readonly<{
     onConnected(listener: () => void): () => void;
   }>;
   sessionId: string; afterSeq: number;
-  fetchPage: (afterSeq: number, signal: AbortSignal) => Promise<SessionMessagesPageV1>;
+  fetchPage: (afterSeq: number, signal: AbortSignal, limit?: number) => Promise<SessionMessagesPageV1>;
   content: SessionStoredContentContext;
   onEvent: (event: FollowedSessionEvent) => void;
   onError: (error: unknown) => void;
@@ -349,8 +349,10 @@ export function followSession(params: FollowSessionParams): Readonly<{ lastSeq()
     async repair(targets) {
       throwIfAborted(controller.signal);
       try {
+        const limit = targets.length === 1 ? 1 : undefined;
         await repairSessionMessagesTargets({
-          targets, fetchPage: params.fetchPage, signal: controller.signal,
+          targets, signal: controller.signal,
+          fetchPage: (afterSeq, signal) => params.fetchPage(afterSeq, signal, limit),
           onPage: async (page, targetIds) => {
             const batch = await Promise.all(page.filter((message) => targetIds.has(message.id)).map(opened));
             throwIfAborted(controller.signal);
