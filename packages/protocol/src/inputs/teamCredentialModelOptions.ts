@@ -31,7 +31,7 @@ const INVALID_MODEL_PROJECTION: ActionExecuteFailure = Object.freeze({
  * run on the Machine that runs it. Same pipeline as the Session authoring
  * picker: the Machine's broker applications for that Agent
  * (`resolveMachineAgentTeamCredentialDemandV1`), the Home's entitled catalog
- * per Team × application, the shared merge, then the Machine's own model
+ * across those applications, the shared merge, then the Machine's own model
  * projection, which alone decides each row's availability.
  */
 export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
@@ -79,26 +79,57 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
   } while (cursor);
   if (teamIds.length === 0) return firstFailure ?? { ok: true, result: [] };
 
-  const pages: TeamCredentialResourceCatalogEntryV1[][] = [];
-  for (const application of demand.applications) {
+  const pages = demand.applications.map((): TeamCredentialResourceCatalogEntryV1[] => []);
+  type Application = (typeof demand.applications)[number];
+  const readSelection = async (
+    selection: Readonly<{ application: Application }> | Readonly<{ applications: readonly Application[] }>,
+    firstApplicationIndex: number,
+  ): Promise<ActionExecuteFailure | 'use_legacy_discovery' | undefined> => {
     let pageCursor: string | null = null;
     do {
       const result = await home('teams.credentials.entitled.list', {
-        teamIds, application, executionMachineId: machineId, ...(pageCursor ? { cursor: pageCursor } : {}),
+        teamIds, ...selection, executionMachineId: machineId, ...(pageCursor ? { cursor: pageCursor } : {}),
       });
       ctx.signal?.throwIfAborted();
       const page = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(result);
       if (!page.success) {
         const refusal = params.readFailure(result) ?? INVALID_HOME_PAGE;
         if (refusal.errorCode === 'cancelled') return refusal;
+        if ('applications' in selection && pageCursor === null
+          && (refusal.errorCode === 'invalid_resource_input' || refusal.errorCode === 'unsupported_action')) {
+          return 'use_legacy_discovery';
+        }
         firstFailure ??= refusal;
         break;
       }
-      pages.push(page.data.resources);
+      const { applicationPages, nextCursor } = page.data;
+      if ('applications' in selection) {
+        if (applicationPages?.length !== selection.applications.length
+          || applicationPages.some(applicationPage => applicationPage.nextCursor !== nextCursor)) {
+          firstFailure ??= INVALID_HOME_PAGE;
+          break;
+        }
+        for (const [index, applicationPage] of applicationPages.entries()) {
+          pages[index]!.push(...applicationPage.resources);
+        }
+      } else {
+        pages[firstApplicationIndex]!.push(...page.data.resources);
+      }
       const failureCode = page.data.failures[0]?.error;
       if (failureCode) firstFailure ??= { ok: false, errorCode: failureCode, error: failureCode };
-      pageCursor = page.data.nextCursor;
+      pageCursor = nextCursor;
     } while (pageCursor);
+  };
+  const batch = demand.applications.length > 1
+    ? await readSelection({ applications: demand.applications }, 0)
+    : 'use_legacy_discovery';
+  if (batch === 'use_legacy_discovery') {
+    for (const [index, application] of demand.applications.entries()) {
+      const refusal = await readSelection({ application }, index);
+      if (refusal && refusal !== 'use_legacy_discovery') return refusal;
+    }
+  } else if (batch) {
+    return batch;
   }
   const resources = [...mergeTeamCredentialCatalogResourcesV1(pages, demand.connectedServiceKeys,
     { requireProviderModels: true, providerApplications: demand.applications }).values()]

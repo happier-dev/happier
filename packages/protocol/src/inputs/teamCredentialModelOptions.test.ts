@@ -8,6 +8,7 @@ import { resolveMachineAgentTeamCredentialDemandV1 } from '../teams/credentials/
 import { openPrivateLabelV1 } from '../crypto/privateLabelV1.js';
 import { NO_TEAM_CAPABILITIES_V1 } from '../teams/capabilities.js';
 import { createProviderErrorV1 } from '../providers/errors.js';
+import { TeamCredentialResourceDiscoverInputV1Schema } from '../teams/credentials/resourceV1.js';
 
 const TEAM = { id: 'team-1', name: 'Team', description: null, logo: null,
   archivedAt: null, recovery: null, viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1,
@@ -261,6 +262,59 @@ describe('teams.credential_models.available', () => {
     optionsSourceId: 'teams.credential_models.available',
     draftInput: { machineId: 'm1', backendTargetKey: CODEX },
   }, { surface: 'ui', authority: 'present_user', serverId: 'home' });
+
+  it.each([
+    { home: 'current', supportsBatch: true },
+    { home: 'legacy', supportsBatch: false },
+  ])('reads one Team discovery request per candidate page across the selected applications on a $home Home', async ({ supportsBatch }) => {
+    const agent = projection.agentsById.codex;
+    const machine = { ...projection, agentsById: { codex: { ...agent,
+      providerRequirements: { acceptsProtocols: ['openai-responses', 'openai-chat'] },
+    } } };
+    const chat = { ...APPLICATION, endpointTemplateId: 'chat', protocol: 'openai-chat' };
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const discovery: unknown[] = [];
+    const executor = createActionExecutor({
+      machinePluginProjectionRead: async () => machine,
+      homeDomainAction: async ({ actionId, input }) => {
+        if (actionId === 'teams.list') return { items: [TEAM], nextCursor: null };
+        const { application, applications, cursor, ...selection } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+        expect(selection).toMatchObject({ teamIds: [TEAM.id], executionMachineId: 'm1' });
+        discovery.push({ application, applications, cursor });
+        if (applications && !supportsBatch) {
+          return { ok: false, errorCode: 'invalid_resource_input', error: 'invalid_resource_input' };
+        }
+        const nextCursor = cursor ? null : 'next-candidate-page';
+        const pageFor = (selected: typeof APPLICATION) => {
+          const entry = resource(selected.endpointTemplateId, service);
+          return { nextCursor, resources: cursor ? [] : [{ ...entry, providerModels: entry.providerModels
+            .map(model => ({ ...model, application: selected })) }] };
+        };
+        const failures = cursor ? [{ teamId: TEAM.id, error: 'not_found_or_not_visible' }] : [];
+        return applications
+          ? { nextCursor, failures, resources: [], applicationPages: applications.map(pageFor) }
+          : { ...pageFor(application!), failures };
+      },
+      providerActionExecute: async ({ input }) => ({ ok: true, result: { status: 'success', agentTargetKey: CODEX, groups: [],
+        teamCredentialResources: input && 'teamCredentialResources' in input ? input.teamCredentialResources : [],
+      } }),
+    });
+
+    await expect(readExplicitOptions(executor)).resolves.toMatchObject({ ok: true, result: {
+      options: [{ label: 'responses model' }, { label: 'chat model' }],
+      teamCatalogFailureCause: { errorCode: 'not_found_or_not_visible' },
+    } });
+    expect(discovery).toMatchObject(supportsBatch ? [
+      { applications: [APPLICATION, chat], cursor: undefined },
+      { applications: [APPLICATION, chat], cursor: 'next-candidate-page' },
+    ] : [
+      { applications: [APPLICATION, chat], cursor: undefined },
+      { application: APPLICATION, cursor: undefined },
+      { application: APPLICATION, cursor: 'next-candidate-page' },
+      { application: chat, cursor: undefined },
+      { application: chat, cursor: 'next-candidate-page' },
+    ]);
+  });
 
   it.each([
     { stage: 'directory', errorCode: 'team_authentication_required', expected: 'qualified' },
