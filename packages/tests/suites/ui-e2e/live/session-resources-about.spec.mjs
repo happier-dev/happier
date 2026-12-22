@@ -18,7 +18,7 @@ const { values } = parseArgs({ options: {
     'selected-stop-resume': { type: 'boolean' }, 'workflow-stop-resume': { type: 'boolean' },
     'passive-ask': { type: 'boolean' }, 'scoped-about-command': { type: 'boolean' },
     'cover-and-warming': { type: 'boolean' }, 'read-failed-retry': { type: 'boolean' },
-    'cold-encrypted-reopen': { type: 'boolean' },
+    'cold-encrypted-reopen': { type: 'boolean' }, 'ship-journey': { type: 'boolean' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -306,12 +306,48 @@ async function checkSelectedStopResume({ page, cli, sessionId, machineId, server
 
 const testDir = await mkdtemp(join(tmpdir(), 'happier-resources-about-'));
 console.info('Fixture directory', testDir);
-const cliHomeDir = join(testDir, 'home');
-const releaseFile = join(testDir, 'release');
-await mkdir(cliHomeDir, { mode: 0o700 });
-await writeFile(join(testDir, 'AGENTS.md'), '# Disposable Session Resources fixture\n');
-const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'provider'),
-    scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile, captureEnvironmentKeys: [] });
+async function prepareMachine(directory) {
+    const cliHomeDir = join(directory, 'home');
+    const releaseFile = join(directory, 'release');
+    await mkdir(cliHomeDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(directory, 'AGENTS.md'), '# Disposable Session Resources fixture\n');
+    const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(directory, 'provider'),
+        scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile, captureEnvironmentKeys: [] });
+    const cli = (label, args, stdin) => runCliJson({
+        testDir: directory, cliHomeDir, serverUrl: home.origin, webappUrl: app.origin, label, args: [...args, '--json'], stdin, env: process.env,
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+    });
+    return { directory, cliHomeDir, releaseFile, shim, cli };
+}
+/** Pair a real daemon, then create a Session on it that holds a live runner. */
+async function admitMachine({ directory, cliHomeDir, shim, cli }, { auth, terminal, env = {} }) {
+    const login = await cli('pair', ['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
+        JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
+    assert.ok(login.ok && typeof login.data?.machineId === 'string', 'Recovery pairing returned a Machine');
+    const { machineId } = login.data;
+    const daemon = await startTestDaemon({ testDir: directory, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env: {
+        ...process.env, ...env, CI: '1', HOME: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: home.origin,
+        HAPPIER_WEBAPP_URL: app.origin, HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+        HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: directory, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+        HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_CLAUDE_PATH: shim.executablePath,
+        HAPPIER_CLAUDE_CONFIG_DIR: shim.configDir,
+    } });
+    daemons.push(daemon);
+    const created = await cli('create-session', ['session', 'create', '--path', directory, '--machine-id', machineId,
+        '--agent', 'claude', '--permission-mode', 'read-only', '--terminal-json', JSON.stringify(terminal)]);
+    assert.ok(created.ok && typeof created.data?.session?.id === 'string', 'Signed CLI created a Session');
+    const sessionId = created.data.session.id;
+    const message = 'DAEMON_RUNTIME_CONTINUITY_HOLD_session_resources';
+    const sent = await cli('hold-session', ['session', 'actions', 'execute', sessionId, 'session.message.send', '--input-json',
+        JSON.stringify({ sessionId, message, localId: randomUUID(), reply: 'none' })]);
+    assert.ok(sent.ok && sent.data?.result?.status !== 'rejected', 'Signed CLI sent the hold message');
+    await expect.poll(async () => (await readFakeClaudeLogEvents(shim.logPath).catch(() => []))
+        .some(event => event.type === 'runtime_continuity_provider_effect_entered' && event.userTextPreview?.startsWith(message)),
+    { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toBe(true);
+    return { directory, cli, daemon, machineId, sessionId, message };
+}
+const machine = await prepareMachine(testDir);
+const { cli, shim } = machine;
 const partial = values['partial-observation'];
 const workflowStop = values['workflow-stop-resume'];
 assert(!(workflowStop && values['selected-stop-resume']), 'Choose a single selected Stop carrier');
@@ -322,7 +358,8 @@ const coverAndWarming = values['cover-and-warming'];
 const readFailedRetry = values['read-failed-retry'];
 const coldReopen = values['cold-encrypted-reopen']
     ? await import('./fixtures/session-encrypted-cold-open.mjs') : null;
-assert([scopedAbout, selectedStop, partial, passiveAsk, coverAndWarming, readFailedRetry, coldReopen, values['background-cdp-url']]
+const journey = values['ship-journey'] ? await import('./fixtures/session-resources-journey.mjs') : null;
+assert([scopedAbout, selectedStop, partial, passiveAsk, coverAndWarming, readFailedRetry, coldReopen, journey, values['background-cdp-url']]
     .filter(Boolean).length <= 1, 'Choose one Resources replay mode');
 const warmingSelection = coverAndWarming ? join(testDir, 'warming-procfs') : null;
 const readFailure = readFailedRetry ? join(testDir, 'fail-procfs') : null;
@@ -338,11 +375,8 @@ if (partial) {
     assert.equal(process.platform, 'linux', 'The partial observation fixture controls Linux procfs');
     assert(!values['background-cdp-url'], 'Use a fresh Chromium context for the partial observation');
 }
-const cli = (label, args, stdin) => runCliJson({
-    testDir, cliHomeDir, serverUrl: home.origin, webappUrl: app.origin, label, args: [...args, '--json'], stdin, env: process.env,
-    launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
-});
-let daemon;
+const secondMachine = journey ? await prepareMachine(join(testDir, 'second')) : null;
+const daemons = [];
 let browser;
 let auth;
 // An Account whose erasure fails can still be retired after this process ends.
@@ -356,34 +390,16 @@ try {
     assert.match(accountId, /^[0-9a-f-]{36}$/u);
     console.info('Disposable Account provisioned', { accountId, serverId });
     if (coldReopen) await coldReopen.seedPredecessorSessions({ home: home.origin, auth, path: testDir });
+    const withoutMachine = journey ? await journey.seedSessionsWithoutMachine({ home: home.origin, auth, path: testDir }) : null;
     ({ auth } = await createPqEnrolledTestAccount(home.origin, serverId, auth));
-    const login = await cli('pair', ['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
-        JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
-    assert.ok(login.ok && typeof login.data?.machineId === 'string', 'Recovery pairing returned a Machine');
-    const { machineId } = login.data;
     const partialFixture = partial ? await preparePartialResourcesFixture(testDir, shim.executablePath) : null;
-    daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env: {
-        ...process.env, ...partialFixture?.env, ...nativeReadingFixture, CI: '1', HOME: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: home.origin,
-        HAPPIER_WEBAPP_URL: app.origin, HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: testDir, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_CLAUDE_PATH: shim.executablePath,
-        HAPPIER_CLAUDE_CONFIG_DIR: shim.configDir,
-    } });
     const terminal = selectedStop
         ? { mode: 'tmux', tmux: { sessionName: `sr-${randomUUID().slice(0, 8)}`, isolated: true, tmpDir: join(testDir, 'tmux') } }
         : { mode: 'plain' };
     if (selectedStop) await mkdir(terminal.tmux.tmpDir, { mode: 0o700 });
-    const created = await cli('create-session', ['session', 'create', '--path', testDir, '--machine-id', machineId,
-        '--agent', 'claude', '--permission-mode', 'read-only', '--terminal-json', JSON.stringify(terminal)]);
-    assert.ok(created.ok && typeof created.data?.session?.id === 'string', 'Signed CLI created a Session');
-    const sessionId = created.data.session.id;
-    const message = 'DAEMON_RUNTIME_CONTINUITY_HOLD_session_resources';
-    const sent = await cli('hold-session', ['session', 'actions', 'execute', sessionId, 'session.message.send', '--input-json',
-        JSON.stringify({ sessionId, message, localId: randomUUID(), reply: 'none' })]);
-    assert.ok(sent.ok && sent.data?.result?.status !== 'rejected', 'Signed CLI sent the hold message');
-    await expect.poll(async () => (await readFakeClaudeLogEvents(shim.logPath).catch(() => []))
-        .some(event => event.type === 'runtime_continuity_provider_effect_entered' && event.userTextPreview?.startsWith(message)),
-    { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toBe(true);
+    const first = await admitMachine(machine, { auth, terminal, env: { ...partialFixture?.env, ...nativeReadingFixture } });
+    const { machineId, sessionId, message } = first;
+    const second = secondMachine ? await admitMachine(secondMachine, { auth, terminal }) : null;
     if (readFailure) await writeFile(readFailure, '');
     console.info('Signed CLI fixture ready');
 
@@ -396,7 +412,7 @@ try {
     } else {
         browser = await chromium.launch();
     }
-    for (const phone of backgroundCdpUrl || partial || selectedStop || passiveAsk || scopedAbout || nativeReadingFixture || coldReopen
+    for (const phone of backgroundCdpUrl || partial || selectedStop || passiveAsk || scopedAbout || nativeReadingFixture || coldReopen || journey
         ? [false] : [false, true]) {
         const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
         const context = backgroundCdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
@@ -409,6 +425,11 @@ try {
         const authSnapshot = buildAuthBootstrapStorageSnapshot({ serverUrl: home.origin,
             serverIdentityId: serverId, mode: 'dataKey', auth, storageScope: '' });
         await installAuthBootstrapStorageSnapshot(page, authSnapshot);
+        if (journey) {
+            await context.close();
+            await journey.checkResourcesJourney({ browser, app, serverId, authSnapshot, first, second, withoutMachine, expect });
+            continue;
+        }
         if (coldReopen) {
             await coldReopen.reopenEncryptedSessionFromLibrary({ page, app, serverId, sessionId, message, expect });
             await context.close();
@@ -476,7 +497,8 @@ try {
     failure = error;
 } finally {
     for (const cleanup of [
-        () => writeFile(releaseFile, ''), () => daemon?.stop(), async () => {
+        ...[machine, secondMachine].filter(Boolean).map(({ releaseFile }) => () => writeFile(releaseFile, '')),
+        ...daemons.map(daemon => () => daemon.stop()), async () => {
             if (!auth) return;
             const authorization = token => ({ authorization: `Bearer ${token}` });
             const erase = token => fetch(new URL('/v1/auth/account/delete', home), { method: 'POST',
