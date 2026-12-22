@@ -1,12 +1,14 @@
 import fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 
+import type { WorkflowPaidWorkSourceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { abortAutomationRunForAuthoritativeCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -20,7 +22,7 @@ import { createDatabaseActions } from '../../../../../packages/plugins/database-
 import { createDatabaseRuntime } from '../../../../../packages/plugins/database-workbench/src/runtime';
 import { createCliActionExecutor } from './createCliActionExecutor';
 
-it.each(['Statement', 'View'] as const)('returns the provider receipt for a committed Workflow %s after Stop cancels its first results read', async (entry) => {
+it.each(['Statement', 'View', 'Board'] as const)('returns the provider receipt for a committed Workflow %s after Stop cancels its first results read', async (entry) => {
   const ownerAccountId = 'sql-requester';
   const machineId = 'sql-machine';
   const installationId = 'sql-installation';
@@ -45,6 +47,22 @@ it.each(['Statement', 'View'] as const)('returns the provider receipt for a comm
   if (!action) throw new Error('The Statement Action must have a registration');
   const plugin = definePlugin({ id: 'happier.database', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: { [localId]: action } });
   const settings = normalizeActionsSettingsV1(undefined);
+  const savedQuery = { ownerAccountId, rowId: 'approved-query', revision: 1 };
+  const statementInput = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [] };
+  const viewRead = { action: { pluginId: analyticsViewsPlugin.manifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.read }, input: {
+    definition: { title: 'Saved View', source: { kind: 'database-query', savedQuery }, presentation: { kind: 'table' } },
+  } satisfies JsonValue };
+  // A Board digest reads its Widgets through their Resources, which read the View.
+  const widget = definePlugin({ id: 'acme.board-widget', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, resources: {
+    view: { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', runtime: {
+      async read({ readAction, signal }) {
+        const outcome = await readAction(viewRead.action, viewRead.input, { signal });
+        if (!outcome.ok) throw new PluginError({ code: outcome.errorCode });
+        return JSON.stringify(outcome.result);
+      },
+      observe: () => ({ dispose() {} }),
+    } },
+  } });
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: ownerAccountId })).toString('base64url')}.fixture`;
   const home = fastify();
   home.all('/*', async (_request, reply) => reply.code(503).send({ error: 'unsupported_fixture_transport' }));
@@ -52,7 +70,9 @@ it.each(['Statement', 'View'] as const)('returns the provider receipt for a comm
   const restoreTransport = installAxiosFastifyAdapter({ app: home, origin });
   const fixture = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest,
     files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) },
-    ...(entry === 'View' ? [{ manifest: analyticsViewsPlugin.manifest,
+    ...(entry === 'Board' ? [{ manifest: widget.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+      instantiateCommittedModule: () => ({ activate: widget.activate }) }] : []),
+    ...(entry !== 'Statement' ? [{ manifest: analyticsViewsPlugin.manifest,
       files: { [requireDaemonEntrypoint(analyticsViewsPlugin.manifest)]: 'export function activate() {}' },
       instantiateCommittedModule: () => ({ activate: analyticsViewsPlugin.activate }) }] : [])],
     runtimeOptions: { resolveCurrentMachineId: () => machineId,
@@ -109,13 +129,7 @@ it.each(['Statement', 'View'] as const)('returns the provider receipt for a comm
       runId: 'sql-run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
       source: { kind: 'automation', automationId: 'sql-automation' }, automationCause: cause, signal: stop.signal,
     }), serverId, serverIdentityId: serverId, runtimeAccountId: ownerAccountId };
-    const savedQuery = { ownerAccountId, rowId: 'approved-query', revision: 1 };
-    const statementInput = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [] };
-    const input = entry === 'View'
-      ? { action: { pluginId: analyticsViewsPlugin.manifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.read }, input: {
-        definition: { title: 'Saved View', source: { kind: 'database-query', savedQuery }, presentation: { kind: 'table' } },
-      } }
-      : { action: { pluginId: plugin.manifest.id, localId }, input: statementInput };
+    const input = entry === 'Statement' ? { action: { pluginId: plugin.manifest.id, localId }, input: statementInput } : viewRead;
     const stoppedBeforeAdmission = new AbortController();
     abortAutomationRunForAuthoritativeCancellation(stoppedBeforeAdmission);
     const refused = await runWithServerHttpBaseUrl(origin, () => executor.prepare(ACTION_INVOKE_ACTION_ID_V1, input,
@@ -124,19 +138,38 @@ it.each(['Statement', 'View'] as const)('returns the provider receipt for a comm
     expect(submissions).toBe(0);
     expect(cancelledJobs).toEqual([]);
 
-    const prepared = await runWithServerHttpBaseUrl(origin, () => executor.prepare(ACTION_INVOKE_ACTION_ID_V1, input, context));
-    expect(prepared.kind).toBe('ready');
-    if (prepared.kind !== 'ready') throw new Error('The Workflow Action must be prepared');
-    const pending = runWithServerHttpBaseUrl(origin, () => prepared.invocation.run());
+    const receipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
+    const start = async () => {
+      if (entry === 'Board') {
+        const digest = { ...context, retainBoardDigestSourceUsage: (usage: typeof receipts[number]) => { receipts.push(usage); } };
+        const read = await fixture.registry.readUiResource!({ requesterAccountId: ownerAccountId,
+          requesterContext: projectPluginResourceRequesterContext(digest, digest),
+          callerPluginId: widget.manifest.id, resourceId: 'view',
+          expectedCallerOccurrenceId: fixture.registry.readPluginOccurrenceId!(widget.manifest.id)!,
+          context: { kind: 'surface', mountInstanceKey: 'reports.board.digest:fixture', launchInput: {} }, signal: stop.signal });
+        return { ok: true as const, result: read };
+      }
+      const prepared = await executor.prepare(ACTION_INVOKE_ACTION_ID_V1, input, context);
+      expect(prepared.kind).toBe('ready');
+      if (prepared.kind !== 'ready') throw new Error('The Workflow Action must be prepared');
+      return await prepared.invocation.run();
+    };
+    const pending = runWithServerHttpBaseUrl(origin, start);
     const acceptedJob = await Promise.race([reachedFirstResults.promise,
-      pending.then(result => { throw new Error(`Action settled before first results: ${result.ok ? 'ok' : result.errorCode}`); })]);
+      pending.then(result => { throw new Error(`Action settled before first results: ${JSON.stringify(result)}`); })]);
     abortAutomationRunForAuthoritativeCancellation(stop);
     await providerCancelArrived.promise;
     finishProviderCancel.resolve();
-    const settled = await pending;
-    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { ok: false, status: 'cancelled', code: 'database_cancelled',
-      cost: { billingPending: { id: `bigquery:${acceptedJob}`, cursor: expect.any(String) } },
-      ...(entry === 'View' ? { sourceBillingOperand: statementInput } : {}) } });
+    if (entry === 'Board') {
+      await expect(pending).rejects.toMatchObject({ code: 'plugin_resource_aborted' });
+      expect(await Promise.all(receipts)).toEqual([expect.objectContaining({ id: `bigquery:${acceptedJob}`,
+        cursor: expect.any(String), statementInput })]);
+    } else {
+      const settled = await pending;
+      expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { ok: false, status: 'cancelled', code: 'database_cancelled',
+        cost: { billingPending: { id: `bigquery:${acceptedJob}`, cursor: expect.any(String) } },
+        ...(entry === 'View' ? { sourceBillingOperand: statementInput } : {}) } });
+    }
     expect(submissions).toBe(1);
     expect(cancelledJobs).toEqual([acceptedJob]);
   } finally {

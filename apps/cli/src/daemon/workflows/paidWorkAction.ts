@@ -50,7 +50,9 @@ export function retainAutomaticPaidActionResultAfterStop(
   const root = readInitiatingActionCallerV1(context?.actionCaller);
   const cause = context?.workflowAutomationCause ?? (root?.kind === 'workflowRun' && 'automation' in root ? root.automation?.cause
     : root?.kind === 'automationRun' ? root.cause : caller?.kind === 'automationRun' ? caller.cause : undefined);
-  if (!cause || cause.kind === 'manual') return false;
+  // Workflow binds the Board receipt observer only for automatic paid work. A Widget's Resource
+  // caller names no Run, so the observer identifies its nested source reads.
+  if (!context?.retainBoardDigestSourceUsage && (!cause || cause.kind === 'manual')) return false;
   const effect = readWorkflowPaidWorkAction(actionId, input);
   if (effect?.kind !== 'statement' && effect?.kind !== 'view' && effect?.kind !== 'view_series') return false;
   const pricing = isWorkflowJsonObject(effect.input) ? effect.input.pricing : undefined;

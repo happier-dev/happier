@@ -961,6 +961,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.admittedReadOnlyContributedAction ? { admittedReadOnlyContributedAction: true as const } : {}),
             ...(source?.rpcSessionAuthorization ? { rpcSessionAuthorization: source.rpcSessionAuthorization } : {}),
             ...(source?.externalActionTarget ? { externalActionTarget: source.externalActionTarget } : {}),
+            ...(contributionRef && source?.retainBoardDigestSourceUsage
+                ? { retainBoardDigestSourceUsage: source.retainBoardDigestSourceUsage } : {}),
             ...(source?.signExternalActionApprovalInput
                 ? { signExternalActionApprovalInput: source.signExternalActionApprovalInput } : {}),
             ...(source?.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
