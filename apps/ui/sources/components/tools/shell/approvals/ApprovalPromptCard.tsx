@@ -28,7 +28,8 @@ import { ApprovalOpenButton } from './ApprovalOpenButton';
 import { BrowserOpenApprovalProgress } from '@/components/approvals/BrowserOpenOperationStatus';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { alertApprovalFailure, isApprovalReplayRouteUnavailable, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
-import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
+import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { ApprovalPreviewSummary, ApprovalPreviewSummaryRenderScope } from '@/components/approvals/ApprovalPreviewCard';
 import { WorkflowApprovalReason, type WorkflowApprovalReasonHref } from '@/components/approvals/WorkflowApprovalReason';
 import { ServiceOutputDisclosure } from '@/components/sessions/localServices/ServiceOutputDisclosure';
@@ -140,8 +141,9 @@ function SessionSecretPromptCard(props: ApprovalPromptCardProps<ApprovalRequest>
     const access = resolveArtifactDecisionAccess(props, source.actions !== null, interaction);
     const [dismissedReason, setDismissedReason] = React.useState<string | null>(null);
     const notPermitted = !access.canApprove || access.disabledReason !== undefined;
-    // The request names the secret it asks for; like every request waiting on the person, its lock is the tray's one amber.
-    const title = props.approval.summary?.trim() || t('approvals.confidential.title');
+    usePreferredLanguage();
+    const { title } = resolveApprovalRequestTitle(readApprovalArtifactTitleInput({ header: props.artifact.header, title: null },
+        { family: 'built_in', request: props.approval }, [props.sessionId]));
     const render = (body: React.ReactNode, footer: React.ReactNode, subtitle?: string) => (
         <ApprovalPromptChrome testID="approval-prompt" title={title} subtitle={subtitle} subtitleNumberOfLines={2} icon="lock"
             tone={notPermitted ? 'neutral' : 'attention'} chrome="inline" footer={footer}>{body}</ApprovalPromptChrome>

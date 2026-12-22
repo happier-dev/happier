@@ -33,6 +33,9 @@ import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures
 import { buildSettledSignedSessionApprovalOrigin } from '@/dev/testkit/fixtures/signedSessionApprovalOrigin';
 import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessions/board';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { t } from '@/text';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -84,7 +87,11 @@ vi.mock('expo-router', async () => {
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const actualText = await vi.importActual<typeof import('@/text')>('@/text');
     return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'actionPresentation.title' && params?.actionId === SECRET_REQUEST_ACTION_ID_V1) {
+            return actualText.t(key, params as Parameters<typeof actualText.t<'actionPresentation.title'>>[1]);
+        }
         if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
         if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
         if (key === 'approvals.failureNotRun' && params && 'action' in params) return `approvals.failureNotRun:${String(params.action)}`;
@@ -335,6 +342,26 @@ describe('ApprovalPromptCard', () => {
             toolOutput={options.toolOutput} settledPresentation={options.settledPresentation}
         />, createApprovalTestSource());
     }
+
+    it('uses the Action title in the Session private-entry tray', async () => {
+        const action = getActionSpec(SECRET_REQUEST_ACTION_ID_V1);
+        const actionArgs = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'TEST_VALUE' } };
+        const summary = buildApprovalPreviewSummary(action, actionArgs);
+        const request = ApprovalRequestSchema.parse({
+            ...approvalRequest(),
+            actionId: action.id,
+            actionArgs,
+            summary,
+            preview: { summary },
+        });
+        await seedApproval(request);
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)}
+            approval={request} sessionId="session-1" canApprove confidentialTray={{ serverId: homeId }}
+        />, createApprovalTestSource());
+        expect(screen.getTextContent()).toContain(action.title);
+        expect(screen.getTextContent()).not.toContain(summary);
+    });
 
     it('shows the admitted approval profile on an ordinary held send', async () => {
         const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');
