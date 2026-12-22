@@ -15,17 +15,21 @@ const targetFor = (scope: ServerAccountScope, catalogKey: ConnectedAccountCatalo
 const publicationGuards = new Map<string, () => void>();
 /** Targets whose last completed read left source or history cleanup pending. */
 const sourceCleanupPending = new Set<string>();
-/** Source-bearing pre-admission reads in flight: target key to the Machine whose authority they carry. */
-const pendingSourceReads = new Map<string, string>();
+type PendingSourceRead = { readonly machineId: string; attempted: boolean };
+/** Source-bearing observations waiting for the current read to decide the row. */
+const pendingSourceReads = new Map<string, PendingSourceRead>();
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     load: async ({ key, scope, catalogKey, sourceMachineId }, context) => {
         const guard = publicationGuards.get(key);
         try { guard?.(); } catch { return; }
+        // A genuine wake may already have scheduled the read that can carry the selection.
+        const source = pendingSourceReads.get(key);
+        if (source) source.attempted = true;
         beginConnectedAccountCatalogLoad(scope, catalogKey);
         return context.readWithMaintenance<Awaited<ReturnType<typeof readConnectedAccountCatalog>>>({
             read: publication => readConnectedAccountCatalog(scope, catalogKey, undefined, guard,
-                { ...publication, sourceCleanupPending: sourceCleanupPending.has(key) }, { sourceMachineId }),
+                { ...publication, sourceCleanupPending: sourceCleanupPending.has(key) }, { sourceMachineId: source?.machineId ?? sourceMachineId }),
             publish: (catalog, current) => {
                 if (catalog.status === 'ready' && catalog.cleanup) {
                     if (catalog.cleanup.status === 'cleanup-pending') sourceCleanupPending.add(key);
@@ -60,17 +64,33 @@ export function observeConnectedAccountCatalog(scope: ServerAccountScope, key: C
     sourceAdmission?: ConnectedAccountCatalogSourceAdmission): () => void {
     const target = targetFor(scope, key, sourceAdmission);
     const incumbent = getConnectedAccountCatalogSnapshot(scope, key);
-    // A selected Machine supplies source-only Agent authority. Reuse the same
-    // flight, but do not let a generic pre-admission read consume that update.
-    // A second surface observing for the same Machine joins that read instead of queueing a reread after it.
-    if (target.sourceMachineId && incumbent?.status !== 'ready' && pendingSourceReads.get(target.key) !== target.sourceMachineId) {
-        const { key, sourceMachineId } = target;
-        pendingSourceReads.set(key, sourceMachineId);
-        void loader.invalidate(target).catch(() => {}).finally(() => {
-            if (pendingSourceReads.get(key) === sourceMachineId) pendingSourceReads.delete(key);
+    const pendingSource = pendingSourceReads.get(target.key);
+    if (target.sourceMachineId && incumbent?.status !== 'ready' && pendingSource?.machineId !== target.sourceMachineId) {
+        const source: PendingSourceRead = { machineId: target.sourceMachineId, attempted: false };
+        pendingSourceReads.set(target.key, source);
+        const read = incumbent?.status === 'loading' && !pendingSource
+            ? finishPurposesReadWithSource(target, source)
+            : loader.invalidate(target);
+        void read.catch(() => {}).finally(() => {
+            if (pendingSourceReads.get(target.key) === source) pendingSourceReads.delete(target.key);
         });
     }
     return loader.observe(target);
+}
+
+async function finishPurposesReadWithSource(target: Target, source: PendingSourceRead): Promise<void> {
+    const retained = loader.retain(target);
+    try {
+        // A selected Machine supplies Agent authority for source activation.
+        // Let the generic read settle first because a ready row already supplies authority.
+        await loader.refresh(target);
+        if (!source.attempted && retained.isRetained() && pendingSourceReads.get(target.key) === source
+            && getConnectedAccountCatalogSnapshot(target.scope, target.catalogKey)?.status !== 'ready') {
+            await loader.invalidate(target);
+        }
+    } finally {
+        retained.release();
+    }
 }
 export function retainAcknowledgedConnectedAccountCatalog(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1): void {
     // The successful write supplies the row. Keep its change subscription without creating a reader.
