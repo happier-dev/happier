@@ -6,20 +6,27 @@ import { DatabaseSync } from 'node:sqlite';
 import { FeaturesResponseSchema, ServerAddEnvelopeSchema } from '@happier-dev/protocol';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { AccountMtlsIdentityConnectChallengeV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import {
+  NATIVE_AUTH_EMAIL_LOGIN_PATH_V1,
+  NATIVE_AUTH_EMAIL_PROVISION_PATH_V1,
+  NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
+  NativeEmailPasswordLoginResponseV1Schema,
+  NativeEmailPasswordProvisionResponseV1Schema,
+} from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance/settings';
 import {
-  errors, expect, test, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page, type Request, type WebSocket,
+  errors, expect, test, type Browser, type BrowserContext, type Locator, type Page, type Request, type WebSocket,
 } from '@playwright/test';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { createTestAccountRecoveryAuth, createTestAuth, type TestAuth, type TestSigningAuth } from '../../src/testkit/auth';
-import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
+import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../../src/testkit/auth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { claimTestHomeOwner } from '../../src/testkit/homeOwner';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { startLoopbackAuthEmailSmtp } from '../../src/testkit/network/loopbackAuthEmailSmtp';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -28,7 +35,7 @@ import { createSession, createSessionWithCiphertexts, fetchMessagesSince } from 
 import { createStrictHomeGatewayFixture } from '../../src/testkit/tls/strictHomeGateway';
 import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGatewayClient';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
-import { buildAuthBootstrapStorageSnapshot, buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
+import { buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createSessionFromNewSessionComposer } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import { gotoCommittedWithRetries, gotoDomContentLoadedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
@@ -56,6 +63,7 @@ const claimPath = '/v1/auth/mtls/claim';
 const setupId = 'home-certificate-setup';
 const certificateId = 'home-sign-in-platform:certificate';
 const accountSettingsPath = '/settings/account';
+const certificateDisconnectPath = '/v1/connect/external/mtls';
 const disposablePlainAccountPolicy = {
   HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
   HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -145,7 +153,6 @@ async function expectSignedIn(page: Page) {
 async function gatewayBrowser(
   browser: Browser,
   identity: 'A' | 'B' | 'rejected' = 'A',
-  storageState?: BrowserContextOptions['storageState'],
 ) {
   if (!gateway) throw new Error('The certificate browser gateway is unavailable');
   const { chainPath, keyPath } = gateway.identities[identity];
@@ -153,7 +160,6 @@ async function gatewayBrowser(
     // The test CA is disposable. The TLS gateway still verifies the client chain.
     ignoreHTTPSErrors: true,
     clientCertificates: [{ origin, certPath: chainPath, keyPath }],
-    storageState,
     viewport: { width: 1440, height: 900 },
   });
 }
@@ -173,21 +179,68 @@ async function startHome(name: string, config: Record<string, string> = {}, reus
   });
 }
 
+async function startPasswordAccountFixture() {
+  if (!gateway) throw new Error('The certificate browser gateway is unavailable');
+  const protectedGateway = gateway;
+  const mailbox = await startLoopbackAuthEmailSmtp();
+  return {
+    config: {
+      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED: '1',
+      HAPPIER_AUTH_EMAIL_SMTP_HOST: '127.0.0.1',
+      HAPPIER_AUTH_EMAIL_SMTP_PORT: String(mailbox.port),
+      HAPPIER_AUTH_EMAIL_FROM_ADDRESS: 'home@example.test',
+    },
+    stop: () => mailbox.stop(),
+    async createAccount(email: string) {
+      const password = `Test Account password ${randomBytes(12).toString('hex')}`;
+      const route = await connectToStrictHomeGateway(protectedGateway, 'protected', 'B');
+      const post = (path: string, data: object) => route.requestJson<unknown>(`${endpoint}${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+      });
+      expect((await post(NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, { v: 1, email })).status).toBe(200);
+      await expect.poll(() => mailbox.findVerificationToken(email) !== undefined).toBe(true);
+      const verification = mailbox.findVerificationToken(email);
+      if (!verification) throw new Error('The password Account verification mail omitted its token');
+      const provisioned = await post(NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, {
+        v: 1, email,
+        admission: { kind: 'native_email_verification', token: verification },
+        account: { mode: 'plain', password },
+      });
+      expect(provisioned.status).toBe(200);
+      const { accountId } = NativeEmailPasswordProvisionResponseV1Schema.parse(provisioned.data);
+      return {
+        accountId,
+        async signIn(page: Page, navigationTimeout?: number) {
+          const certificateRequests = certificateSignInRequests(page);
+          await open(page);
+          const method = page.getByTestId('welcome-email-password-login');
+          await expect(method).toBeVisible({ timeout: navigationTimeout });
+          await method.click();
+          await page.getByTestId('email-password-email').fill(email);
+          await page.getByTestId('email-password-password').fill(password);
+          const [login] = await Promise.all([
+            page.waitForResponse(response => isHomeRequest(response.request(), NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, 'POST')),
+            page.getByTestId('email-password-submit').click(),
+          ]);
+          expect(login.status()).toBe(200);
+          const { token } = NativeEmailPasswordLoginResponseV1Schema.parse(await login.json());
+          expect(readAccountIdFromToken(token)).toBe(accountId);
+          await expectSignedIn(page);
+          expect(certificateRequests).toHaveLength(0);
+          return token;
+        },
+      };
+    },
+  };
+}
+
 async function readSettings(home: StartedServer, token: string) {
   const response = await fetchJson<unknown>(`${home.baseUrl}${settingsGet}`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}',
   });
   expect(response.status).toBe(200);
   return HomeSettingsProjectionV1Schema.parse(response.data);
-}
-
-async function useIndependentAccount(page: Page, auth: TestSigningAuth | TestAuth, serverIdentityId: string) {
-  const credentials = 'accountMachineKey' in auth
-    ? buildTestAccountCliAuthCredentials({ auth, mode: 'legacy' })
-    : buildTestAccountCliAuthCredentials({ auth, mode: 'tokenOnly' });
-  await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
-    serverUrl: endpoint, credentials, storageScope, serverIdentityId,
-  }));
 }
 
 function certificateAccountState(home: StartedServer) {
@@ -245,12 +298,16 @@ async function requireCertificateEntry(control: Locator, reason: string, timeout
   }
 }
 
-async function previewCertificateConnection(page: Page, intent: 'connect' | 'replace', identity: 'A' | 'B') {
-  if (intent === 'replace') await page.getByTestId('settings-account-identity-mtls-options').click();
+async function openCertificateOptions(page: Page, timeout?: number) {
+  await page.getByTestId('settings-account-identity-mtls-options').click({ timeout });
+}
+
+async function previewCertificateConnection(page: Page, intent: 'connect' | 'replace', identity: 'A' | 'B', timeout?: number) {
+  if (intent === 'replace') await openCertificateOptions(page, timeout);
   const action = page.getByTestId(intent === 'connect' ? 'settings-account-identity-mtls-connect' : 'replace');
   const [proof] = await Promise.all([
-    page.waitForResponse(response => isHomeRequest(response.request(), directPath, 'POST')),
-    action.click(),
+    page.waitForResponse(response => isHomeRequest(response.request(), directPath, 'POST'), { timeout }),
+    action.click({ timeout }),
   ]);
   expect(proof.status()).toBe(200);
   const { intent: verifiedIntent, identity: verifiedIdentity } = AccountMtlsIdentityConnectChallengeV1Schema.parse(await proof.json());
@@ -258,7 +315,7 @@ async function previewCertificateConnection(page: Page, intent: 'connect' | 'rep
   expect(verifiedIntent).toBe(intent);
   expect(verifiedIdentity.displayName).toBe(subject);
   const confirmation = page.getByRole('dialog');
-  await expect(confirmation.getByText(subject, { exact: true })).toBeVisible();
+  await expect(confirmation.getByText(subject, { exact: true })).toBeVisible({ timeout });
   return confirmation;
 }
 
@@ -676,26 +733,30 @@ test('Plan 2 F3 | certificate-only Home automatically opens the certificate Acco
   }
 });
 
-test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the same Account', async ({ browser }) => {
+test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the same Account', async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
+  const navigationTimeout = testInfo.project.use.navigationTimeout;
+  const passwordFixture = await startPasswordAccountFixture();
   const home = await startHome('account-security', {
     ...configuredCertificateHome,
+    ...passwordFixture.config,
     HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '0',
     HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+  }).catch(async error => {
+    await passwordFixture.stop();
+    throw error;
   });
   const firstBrowser = await gatewayBrowser(browser, 'A');
   const replacementBrowser = await gatewayBrowser(browser, 'B');
+  const diagnostics: Array<() => string> = [];
   try {
-    const account = await createTestAuth(home.baseUrl, { allowPlain: true });
-    if ('accountMachineKey' in account) throw new Error('The plain Account fixture unexpectedly requires a content key');
-    const accountId = readAccountIdFromToken(account.token);
-    if (!accountId) throw new Error('The independent credential has no Account identity');
-    const serverId = await resolveCanonicalServerIdForUi(home.baseUrl);
-    const securityPath = '/settings/account/security';
+    const account = await passwordFixture.createAccount('certificate-account@example.test');
+    const { accountId } = account;
     const page = await firstBrowser.newPage();
-    await useIndependentAccount(page, account, serverId);
-    await open(page, securityPath);
-    await expect(page.getByTestId('settings-account-recovery-key-not-applicable')).toBeVisible({ timeout: 120_000 });
+    const signInIndependently = async (target: Page) => {
+      diagnostics.push(collectBrowserDiagnostics({ page: target, metadataOnly: true }));
+      await account.signIn(target, navigationTimeout);
+    };
     const original = certificateAccountState(home);
     const expectUnlinkedCertificateRefusal = async (browserContext: BrowserContext) => {
       const refused = await browserContext.request.post(`${endpoint}${directPath}`, { data: {} });
@@ -703,42 +764,60 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
       expect(await refused.json()).toMatchObject({ error: 'not-eligible' });
     };
     await expectUnlinkedCertificateRefusal(firstBrowser);
+    await signInIndependently(page);
     expect(certificateAccountState(home)).toEqual(original);
-    if (!gateway) throw new Error('The certificate browser gateway is unavailable');
-    const independentRoute = await connectToStrictHomeGateway(gateway, 'protected', 'B');
-    const recoverIndependently = async () => {
-      const recovered = await createTestAccountRecoveryAuth(endpoint, account, 'ed25519', independentRoute.requestJson);
-      const profile = await independentRoute.requestJson(`${endpoint}${profilePath}`, {
-        headers: { authorization: `Bearer ${recovered.token}` },
-      });
-      expect(profile.status).toBe(200);
-      expect(profile.data).toMatchObject({ id: accountId });
+    console.info('[mtls-qa F4] Unlinked A was refused and password sign-in opened the original Account');
+    await open(page, accountSettingsPath);
+    await expect(page.getByTestId('settings-account-email-password')).toBeVisible({ timeout: navigationTimeout });
+    const connect = page.getByTestId('settings-account-identity-mtls-connect');
+    await expect(connect).toBeEnabled({ timeout: navigationTimeout });
+    const confirm = async (target: Page, intent: 'connect' | 'replace') => {
+      const [claim] = await Promise.all([
+        target.waitForResponse(response => isHomeRequest(response.request(), claimPath, 'POST')),
+        confirmCertificateConnection(target, intent),
+      ]);
+      expect(claim.status()).toBe(200);
+      expect(await claim.json()).toMatchObject({ success: true, connected: true });
     };
-    await recoverIndependently();
-    console.info('[mtls-qa F4] Unlinked A was refused and independent recovery returned to the Plain Account');
-    await requireCertificateEntry(page.getByTestId('settings-account-identity-mtls-connect'),
-      'MTLS-ACCOUNT U3 and MTLS-UI have no signed-in Connect certificate entry on this Home');
-    const preview = await previewCertificateConnection(page, 'connect', 'A');
-    await preview.getByRole('button', { name: 'Cancel', exact: true }).click();
-    expect(certificateAccountState(home)).toEqual(original);
 
-    await previewCertificateConnection(page, 'connect', 'A');
-    expect(certificateAccountState(home)).toEqual(original);
-    await confirmCertificateConnection(page, 'connect');
-    await expect.poll(() => certificateAccountState(home)).toEqual({
-      accounts: original.accounts, identities: [{ accountId, providerUserId: 'A' }],
+    const requests = certificateSignInRequests(page);
+    await test.step('cancel the verified Connect preview without claiming or changing the link', async () => {
+      const dialog = await previewCertificateConnection(page, 'connect', 'A', navigationTimeout);
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(connect).toBeEnabled();
+      expect(requests.map(request => request.url())).toEqual([`${endpoint}${directPath}`]);
+      expect(certificateAccountState(home)).toEqual(original);
+    });
+
+    await test.step('connect A to the existing Account', async () => {
+      await previewCertificateConnection(page, 'connect', 'A', navigationTimeout);
+      expect(certificateAccountState(home)).toEqual(original);
+      await confirm(page, 'connect');
+      await expect.poll(() => certificateAccountState(home)).toEqual({
+        accounts: original.accounts, identities: [{ accountId, providerUserId: 'A' }],
+      });
+      await expect(page.getByTestId('settings-account-identity-mtls-status')).toBeVisible();
+      expect(requests.map(request => request.url())).toEqual([
+        `${endpoint}${directPath}`, `${endpoint}${directPath}`, `${endpoint}${claimPath}`,
+      ]);
     });
 
     const replacement = await replacementBrowser.newPage();
-    await useIndependentAccount(replacement, account, serverId);
-    await open(replacement, securityPath);
-    await previewCertificateConnection(replacement, 'replace', 'B');
-    expect(certificateAccountState(home).identities).toEqual([{ accountId, providerUserId: 'A' }]);
-    await confirmCertificateConnection(replacement, 'replace');
-    await expect.poll(() => certificateAccountState(home)).toEqual({
-      accounts: original.accounts, identities: [{ accountId, providerUserId: 'B' }],
+    await test.step('replace A with B from the linked Account options', async () => {
+      await signInIndependently(replacement);
+      await open(replacement, accountSettingsPath);
+      const replacementRequests = certificateSignInRequests(replacement);
+      await previewCertificateConnection(replacement, 'replace', 'B', navigationTimeout);
+      expect(certificateAccountState(home).identities).toEqual([{ accountId, providerUserId: 'A' }]);
+      await confirm(replacement, 'replace');
+      await expect.poll(() => certificateAccountState(home)).toEqual({
+        accounts: original.accounts, identities: [{ accountId, providerUserId: 'B' }],
+      });
+      expect(replacementRequests.map(request => request.url())).toEqual([
+        `${endpoint}${directPath}`, `${endpoint}${claimPath}`,
+      ]);
+      await expectUnlinkedCertificateRefusal(firstBrowser);
     });
-    await expectUnlinkedCertificateRefusal(firstBrowser);
 
     const freshCertificateBrowser = await gatewayBrowser(browser, 'B');
     try {
@@ -750,15 +829,16 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
     }
 
     await test.step('refuse connecting B to a separate Account without changing either Account', async () => {
-      const separate = await createTestAuth(home.baseUrl, { allowPlain: true });
-      expect(readAccountIdFromToken(separate.token)).not.toBe(accountId);
+      const separate = await passwordFixture.createAccount('separate-certificate-account@example.test');
+      expect(separate.accountId).not.toBe(accountId);
       const separateBrowser = await gatewayBrowser(browser, 'B');
       try {
         const separatePage = await separateBrowser.newPage();
-        await useIndependentAccount(separatePage, separate, serverId);
-        await open(separatePage, securityPath);
+        diagnostics.push(collectBrowserDiagnostics({ page: separatePage, metadataOnly: true }));
+        await separate.signIn(separatePage, navigationTimeout);
+        await open(separatePage, accountSettingsPath);
         const beforeConflict = certificateAccountState(home);
-        await previewCertificateConnection(separatePage, 'connect', 'B');
+        await previewCertificateConnection(separatePage, 'connect', 'B', navigationTimeout);
         const refused = separatePage.waitForResponse(response => isHomeRequest(response.request(), claimPath, 'POST'));
         await confirmCertificateConnection(separatePage, 'connect');
         const response = await refused;
@@ -770,14 +850,87 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
       }
     });
 
-    const accountsBeforeDisconnect = certificateAccountState(home).accounts;
-    await replacement.getByTestId('settings-account-identity-mtls-disconnect').click();
-    await replacement.getByRole('button', { name: 'Disconnect', exact: true }).click();
-    await expect.poll(() => certificateAccountState(home)).toEqual({ accounts: accountsBeforeDisconnect, identities: [] });
-    await expectUnlinkedCertificateRefusal(replacementBrowser);
-    await recoverIndependently();
+    await test.step('disconnect B and recover the same Account in a fresh browser', async () => {
+      const protectedGateway = gateway;
+      if (!protectedGateway) throw new Error('The certificate browser gateway is unavailable');
+      const accountsBeforeDisconnect = certificateAccountState(home).accounts;
+      await openCertificateOptions(replacement, navigationTimeout);
+      await replacement.getByTestId('disconnect').click();
+      const [disconnected] = await Promise.all([
+        replacement.waitForResponse(response => isHomeRequest(response.request(), certificateDisconnectPath, 'DELETE')),
+        replacement.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click(),
+      ]);
+      expect(disconnected.status()).toBe(200);
+      await expect.poll(() => certificateAccountState(home)).toEqual({ accounts: accountsBeforeDisconnect, identities: [] });
+      await expect(replacement.getByTestId('settings-account-identity-mtls-connect')).toBeEnabled();
+      const recoveryBrowser = await gatewayBrowser(browser, 'B');
+      try {
+        const previousRequests = (await protectedGateway.observations()).length;
+        await expectUnlinkedCertificateRefusal(recoveryBrowser);
+        await signInIndependently(await recoveryBrowser.newPage());
+        await expect.poll(async () => (await protectedGateway.observations()).slice(previousRequests))
+          .toEqual(expect.arrayContaining([403, 200].map(status => expect.objectContaining({
+            peer: 'B', verified: 'SUCCESS', method: 'POST', route: 'prefixed_auth', status,
+          }))));
+        expect(certificateAccountState(home)).toEqual({ accounts: accountsBeforeDisconnect, identities: [] });
+      } finally {
+        await recoveryBrowser.close();
+      }
+    });
+  } catch (error) {
+    throw appendBrowserDiagnostics(error, diagnostics.map(read => read()).join('\n'));
   } finally {
-    await Promise.all([firstBrowser.close(), replacementBrowser.close(), home.stop()]);
+    await Promise.all([firstBrowser.close(), replacementBrowser.close(), home.stop(), passwordFixture.stop()]);
+  }
+});
+
+test('Plan 2 F4 | keep the certificate when it is the last usable sign-in method', async ({ browser }, testInfo) => {
+  test.setTimeout(300_000);
+  const navigationTimeout = testInfo.project.use.navigationTimeout;
+  const home = await startHome('account-security-last-route', {
+    ...configuredCertificateHome,
+    HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
+    HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+  });
+  const client = await gatewayBrowser(browser, 'A');
+  const page = await client.newPage();
+  const diagnostics = collectBrowserDiagnostics({ page, metadataOnly: true });
+  try {
+    if (!gateway) throw new Error('The certificate browser gateway is unavailable');
+    const route = await connectToStrictHomeGateway(gateway, 'protected', 'A');
+    const signIn = await route.requestJson<{ token?: string }>(`${endpoint}${directPath}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(signIn.status, 'the strict gateway must provision a certificate-only Account').toBe(200);
+    const { token } = signIn.data;
+    if (!token) throw new Error('Certificate sign-in did not issue an Account credential');
+    const accountId = readAccountIdFromToken(token);
+    if (!accountId) throw new Error('The certificate Account credential has no Account identity');
+    const original = certificateAccountState(home);
+    expect(original.identities).toEqual([{ accountId, providerUserId: 'A' }]);
+    await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
+      serverUrl: endpoint, storageScope, credentials: { token },
+      serverIdentityId: await resolveCanonicalServerIdForUi(home.baseUrl),
+    }));
+    await open(page, accountSettingsPath);
+    await expect(page.getByTestId('settings-account-identity-mtls-status')).toContainText(
+      'Add another usable sign-in method before disconnecting this certificate.', { timeout: navigationTimeout },
+    );
+    await openCertificateOptions(page, navigationTimeout);
+    const disconnect = page.getByTestId('disconnect');
+    await expect(disconnect).toBeVisible();
+    await expect(disconnect).toBeDisabled();
+
+    const refused = await client.request.delete(`${endpoint}${certificateDisconnectPath}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(refused.status()).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: 'identity-management-denied', reason: 'last_login_method' });
+    expect(certificateAccountState(home)).toEqual(original);
+  } catch (error) {
+    throw appendBrowserDiagnostics(error, diagnostics());
+  } finally {
+    await Promise.all([client.close(), home.stop()]);
   }
 });
 
