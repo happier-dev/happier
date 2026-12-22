@@ -128,10 +128,12 @@ export async function serveSavedSecretEditorHomes(params: Readonly<{
     }
     try {
         const { storage } = await import('@/sync/domains/state/storage');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
         const focused = params.homes.at(-1)!;
+        const admittedActionsSettings = settingsParse(settings.get(focused.key)!).actionsSettingsV1;
         await waitForHomeGovernance(() => {
             expect(storage.getState().settingsScope).toEqual({ serverId: home.homes[focused.key]!.id, accountId: focused.accountId });
-            expect(storage.getState().settings.actionsSettingsV1).toEqual(settings.get(focused.key)!.actionsSettingsV1);
+            expect(storage.getState().settings.actionsSettingsV1).toEqual(admittedActionsSettings);
         });
     } catch (error) {
         try { await home.dispose(); }
