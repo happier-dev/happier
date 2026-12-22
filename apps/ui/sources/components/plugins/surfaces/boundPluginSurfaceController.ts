@@ -85,9 +85,9 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import {
     useEndpointOnlineVerdict,
-    useMachineCliDetectionTarget,
     useServerScopedMachine,
 } from '@/sync/domains/state/storage';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { storage } from '@/sync/domains/state/storageStore';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -96,7 +96,7 @@ import { describePluginCollectionWriterRefusal, describePluginExecutionOriginRef
 import type { HomeMachineAvailability, HomeMachineOutage } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { EMPTY_PLUGIN_UI_PROJECTION, isPluginProjectedActionExecutable, readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -176,41 +176,29 @@ import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNotice, type WidgetFr
  * surface.
  */
 
-/**
- * "Can this mount reach its addressed daemon?" — one rule, so two placements
- * cannot answer it differently. `endpointOnline` and `hasAddressedMachine` let
- * the mount distinguish a local-only facade from an offline exact target;
- * `daemonReachable` is their endpoint-plus-addressed-machine transport fact.
- * `enabled` additionally requires projection admission for daemon-owned
- * Action/Resource semantics. `daemonStateVersion` is runtime metadata;
- * declaration currentness belongs to the supplying occurrence and source.
- */
+const sameDaemonReachability = (left: MachinePresenceSummary, right: MachinePresenceSummary): boolean =>
+    (left.reachability === 'reachable') === (right.reachability === 'reachable');
+
+/** Transport readiness for the exact daemon, independent of declaration admission. */
 export function usePluginSurfaceDaemonInteraction(input: Readonly<{
     machineId?: string | null;
     serverId?: string | null;
-    projectionInteractionEnabled?: boolean;
+    accountLifetime?: ServerAccountScopeLifetime | null;
 }>): Readonly<{
     endpointOnline: boolean;
     hasAddressedMachine: boolean;
     daemonReachable: boolean;
-    enabled: boolean;
-    daemonStateVersion: number;
 }> {
     const endpointOnline = useEndpointOnlineVerdict();
     const machineId = typeof input.machineId === 'string' && input.machineId.trim().length > 0
         ? input.machineId
         : null;
-    const machineTarget = useMachineCliDetectionTarget(machineId, input.serverId);
+    const presence = useMachinePresenceSummary(input.serverId, machineId, input.accountLifetime, sameDaemonReachability);
     const hasAddressedMachine = machineId !== null;
-    const daemonReachable = hasAddressedMachine
-            && endpointOnline
-            && machineTarget.isOnline;
     return {
         endpointOnline,
         hasAddressedMachine,
-        daemonReachable,
-        enabled: daemonReachable && input.projectionInteractionEnabled !== false,
-        daemonStateVersion: machineTarget.daemonStateVersion,
+        daemonReachable: endpointOnline && presence.reachability === 'reachable',
     };
 }
 

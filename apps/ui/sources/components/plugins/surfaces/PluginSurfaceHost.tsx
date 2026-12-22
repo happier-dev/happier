@@ -2316,21 +2316,21 @@ function PluginSurfaceHostMount(props: Readonly<(
             // Machine-free Account reads need no execution-origin selection.
             // A machine-backed mount with no admitted origin still fails closed.
             : accountUnionMount && needsMachineExecution ? false : props.projectionInteractionEnabled;
-    const daemonInteraction = usePluginSurfaceDaemonInteraction({
-        machineId,
-        serverId,
-        projectionInteractionEnabled,
-    });
-    const daemonSettingsInteraction = usePluginSurfaceDaemonInteraction({
-        machineId: props.daemonSettingsTarget?.machineId ?? machineId,
-    });
-    // Follow the Account owner for this mount so the next demand uses the
-    // replacement lifetime, including when the same active Account returns.
+    // The target declaration and Machine presence use the same mounted Account
+    // lifetime so the first request sees the same readiness as its declaration.
     const routedAccountBindings = useServerCredentialAccountScopeBindings(!addressed && serverId ? [serverId] : []);
     const activeAccountLifetime = useActiveServerAccountScopeLifetime(!addressed && !serverId);
     const accountLifetime: ActiveServerAccountScopeLifetime | null = addressed ? addressed.accountLifetime : serverId
         ? routedAccountBindings.values().next().value ?? null
         : activeAccountLifetime;
+    const daemonInteraction = usePluginSurfaceDaemonInteraction({
+        machineId,
+        serverId,
+        accountLifetime,
+    });
+    const daemonSettingsInteraction = usePluginSurfaceDaemonInteraction({
+        machineId: props.daemonSettingsTarget?.machineId ?? machineId,
+    });
     const reactNativeFeatureEnabled = useFeatureEnabled('plugins.ui.reactNativeBundles', {
         scopeKind: 'spawn', serverId: serverId ?? accountLifetime?.scope.serverId ?? '',
     });

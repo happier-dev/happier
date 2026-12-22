@@ -40,7 +40,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { createDeferred, createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
+import { createAnsweredMachineFixture, createDeferred, createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -1791,51 +1791,53 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(executeContributedAction).not.toHaveBeenCalled();
     });
 
-    it('keeps raw daemon reachability factual when projection admission disables actions', async () => {
+    it('reads daemon reachability for an admitted Home with a cold vault', async () => {
         const { restoreServerAccountForTest, installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { createHomeHubArtifactHttpBoundary } = await import('@/dev/testkit/harness/homeHubArtifactHttpBoundary');
         installDisconnectedServerSocketBoundary();
         const http = createHomeHubArtifactHttpBoundary('account-a');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://bound-controller-home',
             accountId: 'account-a', request: http.request });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { recordMachineRequestFailed, resolveMachineReachability } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const previousState = storage.getState();
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const machineId = 'machine_1';
+        const getCredentials = TokenStorage.getCredentialsForServerUrl;
+        const vault = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+            if (url === connection.home.serverUrl && options?.storageReadFailure === 'surface') return null;
+            return getCredentials(url, options);
+        });
         try {
+            if (!accountLifetime?.isCurrent()) throw new Error('Expected the signed Home Account to be current');
+            const { scope } = accountLifetime;
+            const machine = createAnsweredMachineFixture({ id: machineId, active: true, activeAt: Date.now() });
             await act(async () => {
                 storage.setState((state) => ({
                     ...state,
                     endpointStatus: 'online',
-                    machines: {
-                        ...state.machines,
-                        'machine_1': createMachineFixture({
-                            id: 'machine_1',
-                            active: true,
-                            activeAt: Date.now(),
-                            daemonStateVersion: 13,
-                        }),
-                    },
-                    machineListByServerId: { ...state.machineListByServerId,
-                        [connection.home.id]: [createMachineFixture({ id: 'machine_1', active: true,
-                            activeAt: Date.now(), daemonStateVersion: 13 })] },
-                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [connection.home.id]: 'idle' },
+                    machines: { ...state.machines, [machineId]: machine },
+                    machineListByServerId: { ...state.machineListByServerId, [scope.serverId]: [machine] },
+                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [scope.serverId]: 'idle' },
                 }));
             });
-            const hook = await renderHook(() => usePluginSurfaceDaemonInteraction({
-                machineId: 'machine_1',
-                projectionInteractionEnabled: false,
-            }));
-
-            // A projection can withhold Action/Resource admission while the
-            // exact daemon remains reachable for its separately-owned Settings
-            // target. Collapsing these facts would suppress that read.
-            expect(hook.getCurrent()).toEqual({
-                endpointOnline: true,
-                hasAddressedMachine: true,
-                daemonReachable: true,
-                enabled: false,
-                daemonStateVersion: 13,
-            });
-            await hook.unmount();
+            expect(resolveMachineReachability(scope, machine)).toBe('reachable');
+            const input = { machineId, serverId: scope.serverId, accountLifetime };
+            recordMachineRequestFailed({ ...scope, accountId: 'other-account', machineId });
+            const hook = await renderHook(() => usePluginSurfaceDaemonInteraction(input));
+            try {
+                const state = hook.getCurrent();
+                expect(state.endpointOnline).toBe(true);
+                expect(state.hasAddressedMachine).toBe(true);
+                expect(state.daemonReachable).toBe(true);
+                await act(async () => { recordMachineRequestFailed({ ...scope, machineId }); });
+                expect(hook.getCurrent().daemonReachable).toBe(false);
+            } finally {
+                await hook.unmount();
+            }
         } finally {
+            vault.mockRestore();
             await act(async () => {
                 storage.setState(previousState);
             });
