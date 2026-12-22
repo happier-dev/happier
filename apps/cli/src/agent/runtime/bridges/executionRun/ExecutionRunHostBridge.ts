@@ -1,4 +1,4 @@
-import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -357,7 +357,10 @@ async function prepareExecutionRunManagerStartParams(
   { preparedReviewScmScope, ...params }: ExecutionRunManagerStartParams,
   cwd: string,
   profileCatalog: ExecutionRunProfileContributionCatalog,
-  engineRegistry?: ExecutionRunProfileCatalogResolution['engineRegistry'],
+  { engineRegistry, hasExplicitReviewRunnerBinding }: Readonly<{
+    engineRegistry?: ExecutionRunProfileCatalogResolution['engineRegistry'];
+    hasExplicitReviewRunnerBinding: boolean;
+  }>,
 ): Promise<ExecutionRunManagerStartParams> {
   const runtimeTarget = resolveExecutionRunRuntimeBackendTarget(params.backendTarget, engineRegistry?.contributions);
   if (runtimeTarget) params = { ...params, backendTarget: runtimeTarget };
@@ -390,6 +393,7 @@ async function prepareExecutionRunManagerStartParams(
   }, () => profile.prepareStartParams?.({
     sessionId: params.sessionId,
     request: omitExecutionRunRoleCompositionContext(params) as unknown as ExecutionRunStartRequest,
+    hasExplicitReviewRunnerBinding,
     ...(preparedReviewScmScope ? { preparedReviewScmScope } : {}),
     ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
     cwd,
@@ -3091,7 +3095,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         params,
         params.cwd ?? this.cwd,
         resolution.profileCatalog,
-        resolution.engineRegistry,
+        {
+          engineRegistry: resolution.engineRegistry,
+          hasExplicitReviewRunnerBinding: Boolean(request.runnerAgentTarget || request.teamCredentialModel
+            || (request.modelSelection && isSessionModelRefSourceBound(request.modelSelection))),
+        },
       ).catch((error: unknown) => {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
       });

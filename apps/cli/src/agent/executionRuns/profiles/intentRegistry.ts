@@ -8,6 +8,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readReviewEngineOptionsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -259,6 +260,14 @@ function withDescriptorBehavior(
               : 'execution_run_profile_unavailable',
             `Execution-run profile '${ownedDescriptor.qualifiedId}' is unavailable (${availability.code})`,
           );
+        }
+      }
+      if (baseProfile.intent === 'review' && params.hasExplicitReviewRunnerBinding) {
+        const { option, allowValue, code, message } = readRecord(descriptor.metadata?.explicitReviewRunnerRefusal);
+        const value = typeof option === 'string' ? readRecord(engineOptions)[option] : undefined;
+        if (typeof value === 'string' && typeof allowValue === 'string' && value !== allowValue
+          && typeof code === 'string' && typeof message === 'string') {
+          return failProfileSelection(code, message);
         }
       }
       const promptAsset = qualifyReference(ownedDescriptor.pluginId, descriptor.promptAsset);

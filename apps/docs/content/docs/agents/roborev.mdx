@@ -23,8 +23,9 @@ from the Review Run takes precedence over the native profile's preset. For
 independently selected accounts, add separate reviewers to the Review roster.
 Each receives its own prepared runner credentials and native data directory.
 
-Repository panel mode consumes the repository's native panel configuration and
-shares one login environment. To select a synthesis model, set `synthesis_model`
+A named repository panel uses the Machine's shared login environment. Review
+Start asks you to use separate roster entries if you select an explicit runner
+or Provider for the panel. To select a synthesis model, set `synthesis_model`
 under `[review.panels.<name>]` in `.roborev.toml`, then choose that panel in the
 Review. RoboRev resolves synthesis separately from panel member models. See
 [RoboRev panel configuration](https://www.roborev.io/docs/advanced/subagent-review-panels/#panels).

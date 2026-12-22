@@ -1,4 +1,4 @@
-import { ROBOREV_PANEL_OPTION_HINT } from './access.js';
+import { ROBOREV_EXPLICIT_RUNNER_REFUSAL, ROBOREV_PANEL_OPTION_HINT } from './access.js';
 
 const ROBOREV_REVIEW_TYPES = ['exhaustive', 'security', 'design', 'lookahead', 'test-value'] as const;
 
@@ -22,7 +22,7 @@ export function createRoborevReviewExecutionProfile() {
       { path: 'reviewType', title: 'Review type', widget: 'select' as const,
         options: ROBOREV_REVIEW_TYPES.map(value => ({ value, label: value })) },
     ] },
-    metadata: { reviewScopes: ['worktree'], savedReviewImport: true },
+    metadata: { reviewScopes: ['worktree'], savedReviewImport: true, explicitReviewRunnerRefusal: ROBOREV_EXPLICIT_RUNNER_REFUSAL },
   };
 }
 

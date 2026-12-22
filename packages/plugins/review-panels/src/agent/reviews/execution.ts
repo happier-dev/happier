@@ -4,7 +4,7 @@ import { readReviewEngineOptionsV1 } from '@happier-dev/plugin-sdk/reviews';
 import { normalizeRoborevReview, RoborevReviewError, type RoborevReviewResult } from './document.js';
 import { runRoborevReview } from './run.js';
 import type { RoborevReviewOptions } from './profile.js';
-import { roborevRunnerAccess } from './access.js';
+import { ROBOREV_EXPLICIT_RUNNER_REFUSAL, roborevRunnerAccess } from './access.js';
 import { buildAgentTargetKeyV2, type PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
 import { readProviderReasoningEffortSelection } from '@happier-dev/plugin-sdk/providers';
 
@@ -100,7 +100,8 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           if (runnerKey !== null && !agent) return { status: 'failed', diagnostic: {
             code: 'roborev_runner_unsupported', severity: 'error', message: 'The selected runner is not supported by roborev.',
           } };
-          const access = roborevRunnerAccess(request, agent ?? 'codex', options?.panel ?? 'none');
+          const panel = options?.panel ?? ROBOREV_EXPLICIT_RUNNER_REFUSAL.allowValue;
+          const access = roborevRunnerAccess(request, agent ?? 'codex', panel);
           if (access.status === 'unsupported') return { status: 'failed', diagnostic: { code: access.code, severity: 'error', message: access.message } };
           const runner = await request.resolveRunnerExecutable?.();
           const runnerConfig = runner
@@ -111,7 +112,7 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
             runId: request.runId, cwd: request.cwd, executable: { kind: 'managedDependency', id: 'review-executable' }, signal,
             instructions: input.instructions,
             env: access.env, unsetEnvKeys: request.launchEnvironment?.unset, configuration: runnerConfig + access.config,
-            reviewArgs: [...scopeArgs, '--panel', options?.panel ?? 'none', '--type', options?.reviewType ?? 'exhaustive',
+            reviewArgs: [...scopeArgs, '--panel', panel, '--type', options?.reviewType ?? 'exhaustive',
               ...(agent ? ['--agent', agent] : []), ...(effort ? ['--reasoning', effort] : []),
               ...(access.model ? ['--model', access.model] : [])],
             onProgress: () => emit({ kind: 'run-progress' }),

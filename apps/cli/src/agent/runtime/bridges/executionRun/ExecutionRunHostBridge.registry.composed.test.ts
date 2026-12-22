@@ -39,6 +39,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { CLAWPATCH_PLUGIN } from '../../../../../../../packages/plugins/review-slices/src/manifest';
+import { ROBOREV_PLUGIN } from '../../../../../../../packages/plugins/review-panels/src/manifest';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
 const presentUser = { verifiedPeerAuthority: 'present_user' } as const;
 const readRun = async (fixture: AdmittedSessionRunFixture, runId: string) => fixture.bridge
@@ -58,6 +60,48 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
   }, presentUser);
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
+  it.each(['runner', 'provider', 'connected-account', 'team'] as const)('refuses an explicit %s on a named native RoboRev panel before creating a Run', async binding => {
+    const runner = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const engine = { kind: 'agent' as const, identity: { pluginId: ROBOREV_PLUGIN.manifest.id, localId: 'roborev' } };
+    await withAdmittedSessionRun({ directOwner: true,
+      runtimePluginIds: [ROBOREV_PLUGIN.manifest.id, runner.identity.pluginId, 'happier.scm.backend.git'],
+      run: async fixture => {
+        runScmExecutable(fixture.directory, 'git', ['init']);
+        await writeFile(join(fixture.directory, 'units.ts'), 'export const units = 1;\n');
+        runScmExecutable(fixture.directory, 'git', ['add', 'units.ts']);
+        runScmExecutable(fixture.directory, 'git', ['-c', 'user.name=Review Fixture', '-c', 'user.email=review@example.test',
+          'commit', '-m', 'Initial units']);
+        await writeFile(join(fixture.directory, 'units.ts'), 'export const units = 100;\n');
+        const engineId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          fixture.admittedRuntime.registry.contributes.agents), engine.identity);
+        if (!engineId) throw new Error('The bundled RoboRev runtime was not admitted');
+        const intentInput = ReviewStartInputSchema.parse({
+          sessionId: fixture.session.sessionId,
+          cwd: fixture.directory,
+          scope: 'changes',
+          changeType: 'uncommitted',
+          instructions: 'Review the units conversion.',
+          reviewers: [{ kind: 'engine', engineId, options: { panel: 'checkout' } }],
+        });
+        const selections = {
+          runner: { runnerAgentTarget: runner },
+          provider: { modelSelection: { agentTargetKey: resolveBackendTargetKeyV2(engine),
+            providerConnectionId: 'pc_panel_fixture', modelId: 'selected-model' } },
+          'connected-account': { modelSelection: { source: 'connected_account' as const,
+            purpose: { consumer: runner.identity, purpose: 'review' }, endpointTemplateId: 'fixture-responses',
+            agentTargetKey: resolveBackendTargetKeyV2(engine), modelId: 'selected-model' } },
+          team: { modelSelection: undefined, teamCredentialModel: { kind: 'team_credential_provider_model' as const,
+            teamId: 'review-team', resourceId: 'review-model', expectedResourceRevision: 1,
+            deliveryMode: 'brokered' as const, agentTargetKey: resolveBackendTargetKeyV2(engine), modelId: 'selected-model' } },
+        };
+        await expect(fixture.start({ intent: 'review', backendTarget: engine, intentInput, ...selections[binding] }))
+          .rejects.toMatchObject({ code: 'roborev_panel_account_unsupported',
+            details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+        expect(await listExecutionRunMarkers()).toEqual([]);
+      },
+    });
+  });
+
   it.each([true, false])('completes an attached execution-only Review through the public Action (explicit runner: %s)', async explicitRunner => {
     await withAdmittedSessionRun({ directOwner: true,
       prepareAccountRoleOverrides: true,
