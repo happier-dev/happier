@@ -1,5 +1,6 @@
 import { auth } from "@/app/auth/auth";
 import { deleteMachineSessionSecretGrantsInTx } from "@/app/session/secretGrants/sessionSecretGrants";
+import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/machineDeclarationRemoval";
 import { linkLegacyPairingToMachineInTx, revokeLegacyMachinePairingsInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
@@ -552,6 +553,7 @@ export async function revokeMachineInTx(
     await revokeLegacyMachinePairingsInTx(tx, params.accountId, revokedMachine);
     if (revokedMachine.signInId) await revokeAccountSignInInTx(tx, params.accountId, revokedMachine.signInId);
     if (withdrawsContentReader) await completeAccountContentRootUpgradeInTx(tx, params.accountId);
+    await removeMachinePluginDeclarationsInTx(tx, params);
     await invalidateManagedWakeControllerInTx(tx, revokedMachine.id);
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,

@@ -83,6 +83,25 @@ export function planPluginDeclarationChange(
         retired: [...held].filter(digest => !next.has(digest)) };
 }
 
+/**
+ * References left once a Machine is gone for good, and the bodies nobody else
+ * holds. Null when this row has nothing to drop; inline rows of older formats
+ * keep their bodies in place until a claim or the backfill splits them.
+ */
+export function planMachineDeclarationRemoval(stored: unknown, pluginId: string, machineId: string):
+    Readonly<{ referenceText: string | null; retired: readonly string[] }> | null {
+    if (!isSplitReleaseLessDeclaration(stored)) return null;
+    const { machines: held, legacyDeclaration } = readReleaseLessDeclarationsV2(stored, pluginId);
+    const machines = held.filter(entry => entry.machineId !== machineId);
+    if (machines.length === held.length) return null;
+    const kept = new Set<string>(machines.map(entry => entry.declaration.manifestDigestSha256));
+    if (legacyDeclaration) kept.add(legacyDeclaration.manifestDigestSha256);
+    return {
+        referenceText: kept.size === 0 ? null : JSON.stringify({ schemaVersion: 4, machines, legacyDeclaration }),
+        retired: [...new Set(held.map(entry => entry.declaration.manifestDigestSha256))].filter(digest => !kept.has(digest)),
+    };
+}
+
 /** Physical encoding only: admission, provenance and currentness remain unchanged. */
 export function compactReleaseLessDeclarations(stored: unknown, pluginId: string): ReleaseLessDeclarationsV3 {
     const expanded = readReleaseLessDeclarationsV2(stored, pluginId);

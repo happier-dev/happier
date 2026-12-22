@@ -11,6 +11,7 @@ import type { Tx } from "@/storage/inTx";
 import type { MachineReplacementSource } from "./validateMachineReplacement";
 import { validateMachineReplacement } from "./validateMachineReplacement";
 import { matchesMachineInstallationIdentity } from "./installationProof";
+import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/machineDeclarationRemoval";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { catchUpAutomationRunLifecycleSourcesForRestoredMachineTx } from "@/app/automations/automationRunLifecycleAdmission";
 import type { AutomationPresetPoolSelection } from '@/app/automations/automationPresetPoolSelection';
@@ -102,16 +103,17 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     // replaced machine out of new admission and claim while this marker is
     // present; permanent revoke remains the sole destructive Automation
     // assignment cleanup and stranded-Run settlement boundary.
+    const sameInstallation = !!oldMachine && !!replacementMachine?.installationId && !!replacementMachine.installationPublicKey
+        && matchesMachineInstallationIdentity(oldMachine, {
+            installationId: replacementMachine.installationId,
+            installationPublicKey: replacementMachine.installationPublicKey,
+        });
     if (params.source === "automatic") {
         // A fresh reauthentication of the same installation retires its previous recorded sign-in.
         const retiredPredecessorSignIn = params.reason === "reauth" && oldMachine && oldSignInId
             && !transferredSignInId && !oldMachine.revokedAt && !oldMachine.deploymentAppDeploymentId
             && params.signInId && replacementMachine?.signInId === params.signInId
-            && replacementMachine.installationId && replacementMachine.installationPublicKey
-            && matchesMachineInstallationIdentity(oldMachine, {
-                installationId: replacementMachine.installationId,
-                installationPublicKey: replacementMachine.installationPublicKey,
-            })
+            && sameInstallation
             && await revokeAccountSignInInTx(params.tx, params.accountId, oldSignInId);
         const update = await params.tx.machine.updateMany({
             where: {
@@ -149,6 +151,11 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
         if (updated.count !== 1) throw new TransactionReplayRequiredError('transaction-account-audience-changed');
     }
 
+    // The same installation now claims under its new Machine id, so the old id never claims again,
+    // even if this replacement is undone. A different installation keeps its declarations for that undo.
+    if (sameInstallation) {
+        await removeMachinePluginDeclarationsInTx(params.tx, { accountId: params.accountId, machineId: params.oldMachineId });
+    }
     await completeAccountContentRootUpgradeInTx(params.tx, params.accountId);
     await invalidateManagedWakeControllerInTx(params.tx, params.oldMachineId);
     const cursor = await markAccountChanged(params.tx, {
