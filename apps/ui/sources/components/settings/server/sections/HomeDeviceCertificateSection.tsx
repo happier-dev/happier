@@ -1,13 +1,20 @@
 import * as React from 'react';
+import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import Reanimated, { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { HomeAddressCertificatePanel } from '@/components/homes/add/HomeAddressCertificate';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
-import { useHomeClientCertificate } from '@/hooks/home/useHomeClientCertificate';
+import { useHomeClientCertificate, type HomeClientCertificateControl } from '@/hooks/home/useHomeClientCertificate';
 import { Modal } from '@/modal';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -18,7 +25,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
  * Nothing shows on a device that cannot hold one, or for a Home it keeps none for.
  */
 export function HomeDeviceCertificateSection(props: Readonly<{
-    home: Parameters<typeof resolveHomeConnectionAddress>[0];
+    home: ServerProfile;
     testID: string;
 }>) {
     const address = resolveHomeConnectionAddress(props.home);
@@ -52,8 +59,48 @@ export function HomeDeviceCertificateSection(props: Readonly<{
                 <SectionContentRow showDivider={false}>
                     <HomeAddressCertificatePanel certificate={certificate} onChoose={onChoose} onRemove={onRemove} testID={props.testID} />
                 </SectionContentRow>
+                {certificate.binding && origin ? (
+                    <CertificateDetails key={`${props.home.id}:${origin}`} certificate={certificate}
+                        homeId={props.home.id} origin={origin} testID={`${props.testID}.details`} />
+                ) : null}
             </ItemGroup>
         </Reanimated.View>
+    );
+}
+
+function CertificateDetails({ certificate, homeId, origin, testID }: Readonly<{
+    certificate: HomeClientCertificateControl;
+    homeId: string;
+    origin: string;
+    testID: string;
+}>) {
+    const [expanded, setExpanded] = React.useState(false);
+    return (
+        <ExpandableItem expanded={expanded} onExpandedChange={setExpanded} testID={testID}
+            header={state => <Item {...state.headerProps} title={t('common.details')} testID={`${testID}.header`} />}
+        >
+            {expanded ? <CertificateDetailsContent certificate={certificate} homeId={homeId} origin={origin} /> : null}
+        </ExpandableItem>
+    );
+}
+
+function CertificateDetailsContent({ certificate, homeId, origin }: Readonly<{
+    certificate: HomeClientCertificateControl;
+    homeId: string;
+    origin: string;
+}>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const [otherUses] = React.useState(() => certificate.readOtherUses(homeId));
+    const issuer = certificate.binding?.issuer;
+    return (
+        <SectionContentRow showDivider={false}>
+            <HappierMetadata theme={pluginTheme} entries={[
+                { label: t('capabilities.mcp.config.address'), value: toServerUrlDisplay(origin) },
+                ...(issuer ? [{ label: t('homeGovernance.certificate.issuer'), value: issuer }] : []),
+                ...otherUses.map(({ label, address }) => ({ label, value: toServerUrlDisplay(address) })),
+            ]} />
+        </SectionContentRow>
     );
 }
 

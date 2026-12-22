@@ -77,7 +77,8 @@ const { HomesCollectionProvider } = await import('./HomesCollection');
 const { t } = await import('@/text');
 
 const ORIGIN = 'https://harbor.example.test:8443';
-const CARD = 'settings.homes.home.certificate.card';
+const CERTIFICATE = 'settings.homes.home.certificate';
+const CARD = `${CERTIFICATE}.card`;
 
 beforeEach(async () => {
     await home.reset();
@@ -138,6 +139,36 @@ describe('A saved Home’s certificate on this device', () => {
         expect(modal.confirm).toHaveBeenCalled();
         expect(device.removed).toEqual([]);
         expect(screen.findByTestId(CARD)).not.toBeNull();
+    });
+
+    it('shows current Homes sharing the exact certificate origin when opening its details', async () => {
+        device.bindings.set(ORIGIN, {
+            label: 'Maya Chen', issuer: 'Harbor CA', expiresAt: null, status: 'available', managed: false, locked: false,
+        });
+        const screen = await renderHome();
+        await vi.waitFor(() => expect(screen.findByTestId(CARD)).not.toBeNull());
+
+        const { adoptHomeProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const canonicalServerUrl = 'https://workshop.example.test';
+        const serverIdentityId = 'srv_workshop_home';
+        await act(async () => {
+            await adoptHomeProfile({
+                descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+                addressSelection: { enteredUrl: `${ORIGIN}/workshop`, canonicalServerUrl, serverIdentityId, useCanonical: false },
+                suggestedName: 'Workshop Home',
+                source: 'manual',
+            });
+            await upsertServerProfile({ serverUrl: 'https://harbor.example.test/other', name: 'Other port', source: 'manual' });
+        });
+
+        expect(screen.getTextContent()).not.toContain('Workshop Home');
+        expect(screen.findByTestId(`${CERTIFICATE}.details.header`)).not.toBeNull();
+        await act(async () => { screen.pressByTestId(`${CERTIFICATE}.details.header`); });
+        const details = screen.getTextContent();
+        expect(details).toContain('Harbor CA');
+        expect(details).toContain('Workshop Home');
+        expect(details).toContain(`${ORIGIN}/workshop`);
+        expect(details).not.toContain('Other port');
     });
 
     it('shows nothing for a Home this device keeps no certificate for', async () => {

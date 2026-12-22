@@ -3,9 +3,9 @@ import { Platform } from 'react-native';
 
 import { resolveHomeCertificateRemedy, type HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import { randomUUID } from '@/platform/randomUUID';
-import { resolveHomeConnectionAddress, resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
-import { getServerProfilesGeneration, listServerProfiles, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
-import { canonicalizeServerUrl, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
+import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
 import { isManagedHomeClientCertificateLocked, readHomeClientCertificateBinding, supportsHomeClientCertificateTransport } from '@/sync/runtime/homeClientCertificates/runtime';
 import {
@@ -26,7 +26,7 @@ type Selection = ReturnType<typeof createHomeClientCertificateSelection>;
 export type HomeClientCertificateControl = HomeClientCertificateSelectionSnapshot & Readonly<{
     origin: string | null;
     availability: 'native' | 'browser' | 'unavailable';
-    otherUses: readonly Readonly<{ label: string; address: string }>[];
+    readOtherUses: (homeId: string) => readonly Readonly<{ label: string; address: string }>[];
     remedy: HomeCertificateRemedy | null;
     locked: boolean;
     choose: () => ReturnType<Selection['choose']>;
@@ -37,8 +37,7 @@ export type HomeClientCertificateControl = HomeClientCertificateSelectionSnapsho
     submitImportPassword: () => Promise<void>;
 }>;
 
-const EMPTY_USES: HomeClientCertificateControl['otherUses'] = [];
-const readNoUses = () => EMPTY_USES;
+const EMPTY_USES: ReturnType<HomeClientCertificateControl['readOtherUses']> = [];
 const SavedHomeCertificateSelections = createContext<Map<string, Selection> | null>(null);
 const mountedSavedSelections = new Set<Map<string, Selection>>();
 
@@ -124,29 +123,17 @@ export function useHomeClientCertificate(input: Readonly<{
         selection?.getSnapshot ?? readEmpty,
         readEmpty,
     );
-    const showUses = enabled && observeBinding && mode === 'saved' && Boolean(state.binding) && Boolean(origin);
-    const currentAddress = canonicalizeServerUrl(input.address);
-    const readOtherUses = useMemo(() => {
-        if (!showUses) return readNoUses;
-        let lastGeneration = -1;
-        let otherUses = EMPTY_USES;
-        return () => {
-            const generation = getServerProfilesGeneration();
-            if (generation === lastGeneration) return otherUses;
-            lastGeneration = generation;
-            const next = listServerProfiles().flatMap(profile => {
-                if (canonicalizeServerUrl(resolveHomeConnectionAddress(profile)) === currentAddress) return [];
-                const address = resolveRetainedHomeAddresses(profile).find(candidate =>
-                    resolveHomeClientCertificateOrigin(candidate) === origin);
-                return address ? [{ label: profile.name, address }] : [];
-            });
-            if (next.length !== otherUses.length || next.some((row, index) => {
-                return row.label !== otherUses[index]?.label || row.address !== otherUses[index]?.address;
-            })) otherUses = next;
-            return otherUses;
-        };
-    }, [currentAddress, origin, showUses]);
-    const otherUses = useSyncExternalStore(showUses ? subscribeServerProfiles : subscribeEmpty, readOtherUses, readNoUses);
+    const readOtherUses = useCallback((homeId: string) => {
+        if (!enabled || !observeBinding || mode !== 'saved' || !origin || !selection?.getSnapshot().binding) {
+            return EMPTY_USES;
+        }
+        return listServerProfiles().flatMap(profile => {
+            if (profile.id === homeId) return [];
+            const address = resolveRetainedHomeAddresses(profile).find(candidate =>
+                resolveHomeClientCertificateOrigin(candidate) === origin);
+            return address ? [{ label: profile.name, address }] : [];
+        });
+    }, [enabled, observeBinding, mode, origin, selection]);
     const availability = !origin ? 'unavailable' : native ? 'native' : Platform.OS === 'web' ? 'browser' : 'unavailable';
     const locked = state.binding?.locked === true || (origin !== null && isManagedHomeClientCertificateLocked(origin));
     const remedy = useMemo(
@@ -157,7 +144,7 @@ export function useHomeClientCertificate(input: Readonly<{
 
     return useMemo(() => ({
         ...state,
-        otherUses,
+        readOtherUses,
         origin,
         availability,
         remedy,
@@ -168,7 +155,7 @@ export function useHomeClientCertificate(input: Readonly<{
         readCertificateAttempt,
         registerImportPasswordInput,
         submitImportPassword,
-    }), [state, otherUses, origin, availability, remedy, locked, choose, selection, remove,
+    }), [state, readOtherUses, origin, availability, remedy, locked, choose, selection, remove,
         readCertificateAttempt, registerImportPasswordInput, submitImportPassword]);
 }
 
