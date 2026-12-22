@@ -158,6 +158,7 @@ import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext 
 import { createRequesterSessionRuntimeContextResolver, resolveRequesterSessionBootstrapFromCustody, bindRequesterSessionRuntimeMachineAdmissionCurrentness, listRequesterSessionCredentialBindings, releaseUnretainedRequesterSessionRuntimeContext } from './sessionEncryption/requesterSessionCredentials';
 import { notifyActiveAccountConnectedServicesProjection } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { refreshRetainedProfileCatalogAfterRegistryApplied } from '@/settings/profiles/hydrateProfileCatalog';
 import { warmDaemonAccountCatalogs } from './startup/warmDaemonAccountCatalogs';
 import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { readGuardCeilingCapability } from './platform/linux/systemdUserResourceGovernor';
@@ -2322,6 +2323,13 @@ export async function startDaemon(
       onDurableRegistryApplied: () => {
         pluginRegistryProjectionInvalidation.invalidateProjection();
         reconcileTeamCredentialDirectMaterialAfterSourceChange('registry-applied');
+        void runWithServerHttpBaseUrl(readDaemonHomeServerHttpBaseUrl(), () =>
+          refreshRetainedProfileCatalogAfterRegistryApplied({ credentials, signal: homeTransportCancellation.signal }))
+          .catch(error => {
+            if (!homeTransportCancellation.signal.aborted) {
+              logger.warn('[DAEMON RUN] Retained Profile catalog refresh failed', serializeAxiosErrorForLog(error));
+            }
+          });
       },
       onRuntimeProjectionInvalidated: () => {
         pluginRegistryProjectionInvalidation.invalidateProjection();

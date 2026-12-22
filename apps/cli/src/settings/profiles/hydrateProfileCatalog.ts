@@ -16,7 +16,7 @@ import { cleanupTransferredProfileSourcesV1, transferLegacyProfilesV1 } from '@h
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isDeepStrictEqual } from 'node:util';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
-import { loadAiLaunchProfileArtifacts } from '@happier-dev/protocol/profiles/read';
+import { hasProfileTransferSourceV1, loadAiLaunchProfileArtifacts } from '@happier-dev/protocol/profiles/read';
 import { runWithServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, loadReadableApprovalProfilesV1, listReadableApprovalProfilesV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -183,6 +183,18 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
   });
   if (!context) pending.set(key, work);
   return work;
+}
+
+/** Receives notification that the daemon's Provider registry is applied. */
+export async function refreshRetainedProfileCatalogAfterRegistryApplied(
+  input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>,
+): Promise<void> {
+  const snapshot = getActiveAccountSettingsSnapshot();
+  if (snapshot?.rawSettings === undefined || !hasProfileTransferSourceV1(snapshot.rawSettings)) return;
+  const catalog = snapshot.profileCatalog;
+  if (catalog?.status === 'ready' && catalog.source === 'destination' && catalog.authority === 'active') return;
+  // A transfer in flight can have observed the previous registry, including no lease.
+  await refreshCapturedProfileCatalog(input, true);
 }
 
 /** Existing Account observer refreshes only an already-demanded domain. */

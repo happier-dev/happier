@@ -25,17 +25,26 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
-import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
+import { readActiveProfileCatalog, refreshActiveProfileCatalog, refreshRetainedProfileCatalogAfterRegistryApplied } from './hydrateProfileCatalog';
 import { ZAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/zai/src/provider/contribution';
 
 // The authoritative plugin runtime is the process boundary that loads Provider
 // plugins; the descriptor it serves here is the real Z.AI contribution.
-const runtimeLease = vi.hoisted(() => ({ contributions: null as readonly unknown[] | null }));
+const runtimeLease = vi.hoisted(() => ({
+  contributions: null as readonly unknown[] | null,
+  onUnavailable: undefined as (() => void) | undefined,
+}));
 vi.mock('@/plugins/runtime/reload/runtimeLease', async importOriginal => ({
   ...await importOriginal<typeof import('@/plugins/runtime/reload/runtimeLease')>(),
-  tryAcquireAuthoritativePluginRuntimeRegistryLease: () => runtimeLease.contributions === null ? null : {
-    registry: { contributes: { providersByContributionKey: new Map(runtimeLease.contributions.map((definition, index) => [`provider-${index}`, { definition }])) } },
-    release: async () => {},
+  tryAcquireAuthoritativePluginRuntimeRegistryLease: () => {
+    if (runtimeLease.contributions === null) {
+      runtimeLease.onUnavailable?.();
+      return null;
+    }
+    return {
+      registry: { contributes: { providersByContributionKey: new Map(runtimeLease.contributions.map((definition, index) => [`provider-${index}`, { definition }])) } },
+      release: async () => {},
+    };
   },
 }));
 
@@ -383,41 +392,68 @@ const releasedProfile = (id: string, name: string, environmentVariables: readonl
   defaultBackendTargetKey: 'agent:claude', compatibility: {}, isBuiltIn: false, createdAt: 1, updatedAt: 1, version: '1.0.0',
 });
 
-it.each([
-  { label: 'a custom profile copied from the Z.AI built-in', settings: {
+it.each(['cold', 'pending', 'in flight'] as const)('F9: applied Providers activate a %s retained 0.2 Profile catalog', async (phase) => {
+  const settings = {
     profiles: [
       releasedProfile('my-glm', 'My GLM', zaiEnvironment, [{ name: 'Z_AI_AUTH_TOKEN', kind: 'secret', required: true }]),
       releasedProfile('plain-review', 'Plain review', [{ name: 'REVIEW_DEPTH', value: 'deep' }], []),
     ],
     profileEnabledById: { 'my-glm': true, 'plain-review': true },
-  }, expectedIds: ['my-glm', 'plain-review'] },
-])('F9: the Machine hydrate converts $label to an active Preset catalog', async ({ settings, expectedIds }) => {
+  };
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-f9-upgrade-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7,
       settings: JSON.stringify({ t: 'plain', v: settings }) } });
     const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
+    const transferWrites: string[] = [];
+    server.addHook('preHandler', async request => {
+      if (request.method === 'POST' && request.url === PROFILE_TRANSFER_ROUTE_V1) {
+        transferWrites.push(ProfileTransferMutationV1Schema.parse(request.body).operation);
+      }
+    });
     accountRoutes(server);
     artifactsRoutes(server);
     const origin = await server.listen({ port: 0, host: '127.0.0.1' });
-    runtimeLease.contributions = [ZAI_PROVIDER_CONTRIBUTION];
     await runWithServerHttpBaseUrl(origin, async () => {
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(settings), rawSettings: settings,
         settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
-      const catalog = await refreshActiveProfileCatalog({ credentials });
-      const summary = JSON.stringify(catalog.status === 'ready' || catalog.status === 'partial' ? {
-        status: catalog.status, source: catalog.source, authority: catalog.authority, phase: catalog.control?.record.phase,
-        ids: catalog.records.map(row => row.record.id), diagnostics: catalog.diagnostics } : catalog);
-      expect(catalog, summary).toMatchObject({ status: 'ready', source: 'destination', authority: 'active',
+      const publishRegistry = () => {
+        runtimeLease.contributions = [ZAI_PROVIDER_CONTRIBUTION];
+        return refreshRetainedProfileCatalogAfterRegistryApplied({ credentials });
+      };
+      if (phase === 'in flight') {
+        // Publication follows selection of an unavailable lease in this pass.
+        // Only a new pass can consume the now-applied Provider classification.
+        let publication: ReturnType<typeof publishRegistry> | undefined;
+        runtimeLease.onUnavailable = () => {
+          runtimeLease.onUnavailable = undefined;
+          publication = publishRegistry();
+        };
+        await refreshActiveProfileCatalog({ credentials });
+        expect(publication).toBeDefined();
+        await publication;
+      } else {
+        if (phase === 'pending') {
+          expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({
+            status: 'ready', source: 'legacy', authority: 'inactive', control: null,
+          });
+        } else {
+          expect(readActiveProfileCatalog()).toEqual({ status: 'loading' });
+        }
+        expect(transferWrites).toEqual([]);
+        await publishRegistry();
+      }
+      const catalog = await createCliProfileStore({ credentials }).readProfileCatalog();
+      expect(catalog).toMatchObject({ status: 'ready', source: 'destination', authority: 'active',
         control: { record: { phase: 'active' } } });
-      if (catalog.status !== 'ready') throw new Error(summary);
-      expect(catalog.records.map(row => row.record.id).sort(), summary).toEqual(expectedIds);
-      // The Machine catalog is now the destination authority every later reader consumes.
-      expect(await createCliProfileStore({ credentials }).readProfileCatalog(), summary)
-        .toMatchObject({ status: 'ready', source: 'destination', authority: 'active' });
+      if (catalog.status !== 'ready') throw new Error('Expected the transferred Profile catalog to reopen');
+      expect(catalog.records.map(row => row.record.id).sort()).toEqual(['my-glm', 'plain-review']);
+      expect(readActiveProfileCatalog()).toMatchObject({ status: 'ready', source: 'destination', authority: 'active' });
+      expect(transferWrites).toEqual(['prepare', 'activate']);
     });
   } finally {
+    runtimeLease.onUnavailable = undefined;
     runtimeLease.contributions = null;
     resetActiveAccountSettingsSnapshotForTests();
     await server.close(); await database.close();
