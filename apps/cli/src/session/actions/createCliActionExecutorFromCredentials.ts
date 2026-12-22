@@ -83,7 +83,7 @@ import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import { awaitCliActionResult } from './awaitCliActionResult';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -471,6 +471,8 @@ function createCredentialSelectionReader(params: Readonly<{
 
 function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   credentials: StoredCredentials;
+  accountIdentityConnectAction?: ActionExecutorDeps['accountIdentityConnectAction'];
+  presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
   happyHomeDir?: Parameters<typeof CreateCliActionExecutor>[0]['happyHomeDir'];
   admittedAccountEncryptionMode?: Parameters<typeof createCliActionDeps>[0]['admittedAccountEncryptionMode'];
   decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
@@ -1030,7 +1032,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ? { externalActionMachineInstallationId: params.externalActionMachineInstallationId }
           : {}),
       }),
-      accountServerActionDeps,
+      ...(params.presentUserActionConfirmation ? { presentUserActionConfirmation: params.presentUserActionConfirmation } : {}),
+      accountServerActionDeps: {
+        ...accountServerActionDeps,
+        ...(params.accountIdentityConnectAction ? { accountIdentityConnectAction: params.accountIdentityConnectAction } : {}),
+      },
       token: credentials.token,
       credentials,
       ...(params.readOwnedMachine && sameStoredCredentials(credentials, params.credentials)
@@ -1828,6 +1834,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const placement = resolveOriginalAccountActionPlacement(spec, admittedInput, context);
       if (!placement.ok) return { context, invocation: createOneShotPatInvocation(async () => placement) };
       const executionPlacement = placement.placement;
+      // A certificate chosen at this terminal must keep its review and proof in that process.
+      if (originalCliCaller && !requireDaemonIngress && !params.machineId && !context.externalActionTarget
+        && params.presentUserActionConfirmation && params.accountIdentityConnectAction
+        && (actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 || actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)) {
+        return { context, invocation: null };
+      }
       // This invocation owns native answering-client custody; retain ordinary Action admission locally.
       if (originalCliCaller && params.externalActionClient && isMachineManagedInstallationActionIdV1(actionId)
         && executionPlacement === 'client') return { context, invocation: null };

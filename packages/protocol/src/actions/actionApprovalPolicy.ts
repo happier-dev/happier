@@ -1,4 +1,4 @@
-import { ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
@@ -589,7 +589,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const directReviewInvocation = isOwnUiInvocation(args.actionId, args.context)
     || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context)
     || args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context?.surface === 'cli'
-      && args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context);
+      && args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context)
+    || (args.actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 || args.actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)
+      && args.context?.surface === 'cli' && isPresentUserHostInvocation(args.context);
   const declaredDecider = approvalAlreadyOwned ? undefined : policy?.deciderRequirementForInput?.(args.input);
   // Policy confirmation with a person decider survives a saved waiver on any surface.
   const personConfirmationRequired = policy?.uiConfirmation === 'policy' && declaredDecider === 'person';

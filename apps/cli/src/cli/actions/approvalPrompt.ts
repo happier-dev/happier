@@ -42,7 +42,7 @@ function describeRollbackReview(preview: unknown): string | undefined {
   ].join('\n');
 }
 
-async function describeActionSummaryPrompt(actionId: string, getInput: (() => unknown) | undefined, prompt: string): Promise<string> {
+export async function describeActionSummaryPrompt(actionId: string, getInput: (() => unknown) | undefined, prompt: string): Promise<string> {
   if (!getInput) return prompt;
   try {
     const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');

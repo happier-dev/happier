@@ -102,6 +102,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     hostExternalSessionAction?: ActionExecutorDeps['hostExternalSessionAction'];
     /** Thin adapters to the canonical Account-server-owned auth routes. */
     accountServerActionDeps?: AccountServerActionDeps;
+    presentUserActionConfirmation?: ActionExecutorDeps['presentUserActionConfirmation'];
     /** Origin-neutral workflow family handler; absent until its server/session owners are bound. */
     workflowAction?: ActionExecutorDeps['workflowAction'];
     /** Reuses the root placement owner for Machine children of Account composites. */
@@ -431,6 +432,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
         ? { hostExternalSessionAction: params.hostExternalSessionAction }
         : {}),
       ...accountServerActionPorts,
+      ...(params.presentUserActionConfirmation ? { presentUserActionConfirmation: params.presentUserActionConfirmation } : {}),
       ...(personalSavedSecretActionExecute ? { personalSavedSecretActionExecute } : {}),
       ...(params.projectWorkerAction ? { projectWorkerAction: params.projectWorkerAction } : {}),
       ...(params.workflowAction ? { workflowAction: params.workflowAction } : {}),

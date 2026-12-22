@@ -218,6 +218,23 @@ present-user credential and an explicit confirmation. An authenticated API Token
 may run `auth security get`, which returns only the safe projection, but it cannot
 perform these mutations.
 
+### Manage your Account certificate (0.3 development)
+
+On a Home configured for certificate sign-in, use a terminal already signed in
+to your Account. Connect and replace verify your certificate through the Home's
+HTTPS gateway.
+
+```bash
+hdev auth security connect-certificate
+hdev auth security replace-certificate
+hdev auth security disconnect-certificate
+```
+
+The default confirmation for connect and replace shows the verified certificate
+holder when the gateway supplies a name. Cancelling keeps your current sign-in
+methods. Add another sign-in method before disconnecting your only usable one.
+Your saved certificate files for gateway access stay configured.
+
 ## API Tokens (Developer Preview)
 
 API Token authentication for automation is available in the current Developer

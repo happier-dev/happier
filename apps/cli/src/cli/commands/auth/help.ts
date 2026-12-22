@@ -2,7 +2,7 @@ import chalk from 'chalk';
 import { cmd, warn } from '@happier-dev/cli-common/output';
 import { USAGE as API_TOKEN_USAGE } from './apiTokensHelp';
 import { AUTH_DEVICES_USAGE } from './devicesHelp';
-import { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
+import { ACCOUNT_SECURITY_COMMAND_USAGE, ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 import { NATIVE_EMAIL_USAGE } from './nativeEmailHelp';
 import { USAGE as AUTH_SERVICE_USAGE } from './serviceHelp';
 
@@ -10,7 +10,7 @@ export function printAuthFamilyHelp(args: readonly string[]): void {
   switch (args[1]) {
     case 'api-tokens': console.log(API_TOKEN_USAGE); return;
     case 'devices': console.log(AUTH_DEVICES_USAGE); return;
-    case 'security': console.log('Usage: happier auth security get [--json]'); return;
+    case 'security': console.log(ACCOUNT_SECURITY_COMMAND_USAGE); return;
     case 'password': console.log(ACCOUNT_SECURITY_USAGE); return;
     case 'email':
     case 'recovery-key': console.log(NATIVE_EMAIL_USAGE); return;
@@ -52,6 +52,7 @@ ${chalk.bold('Usage:')}
   happier auth api-tokens revoke <tokenId> [--json]
   happier auth api-tokens revoke-all [--yes] [--json]
   happier auth security get [--json]   View Account security (sign-in email, password state)
+  happier auth security connect-certificate|replace-certificate|disconnect-certificate [--json]   Manage the Account certificate
   happier auth password change [--current-password <password>] --new-password <password> [--revision <n>] [--recover] [--yes] [--json]
   happier auth password remove [--current-password <password>] [--revision <n>] [--yes] [--json]
   happier auth password enroll-email-request --email <email> [--json]

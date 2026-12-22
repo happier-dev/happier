@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SECURITY_COMMAND_USAGE, ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 export { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 import axios from '@/api/client/credentialAxios';
 
@@ -409,18 +410,37 @@ async function confirmDangerousAction(message: string, args: readonly string[]):
   if (!confirmed) throw new AccountSecurityCommandError('confirmation_declined');
 }
 
-export async function handleAuthSecurityGet(args: string[], signal?: AbortSignal): Promise<void> {
+export async function handleAuthSecurityCommand(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_security_get';
   try {
     args = await applyServerSelectionFromArgs(args);
     signal?.throwIfAborted();
     const subcommand = args[0];
     if (args.includes('--help') || args.includes('-h')) {
-      console.log('Usage: happier auth security get [--json]');
+      console.log(ACCOUNT_SECURITY_COMMAND_USAGE);
+      return;
+    }
+    if (subcommand === 'connect-certificate' || subcommand === 'replace-certificate' || subcommand === 'disconnect-certificate') {
+      assertCommandArguments(args, {
+        usage: ACCOUNT_SECURITY_COMMAND_USAGE,
+        startIndex: 1,
+        booleanFlags: ['--json'],
+        valueFlags: [],
+        maxPositionals: 0,
+      });
+      const disconnect = subcommand === 'disconnect-certificate';
+      const input = disconnect ? { provider: 'mtls' } : {
+        provider: 'mtls', intent: subcommand === 'replace-certificate' ? 'replace' : 'connect',
+      };
+      const { handleActionsCommand } = await import('../actions');
+      await handleActionsCommand([
+        'invoke', disconnect ? ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1 : ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1,
+        '--input-json', JSON.stringify(input), ...args.slice(1),
+      ], {}, signal);
       return;
     }
     if (subcommand !== 'get') {
-      console.error('Usage: happier auth security get [--json]');
+      console.error(ACCOUNT_SECURITY_COMMAND_USAGE);
       process.exitCode = 1;
       return;
     }

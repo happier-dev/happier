@@ -29,7 +29,7 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       await (await import('./auth/devices')).handleAuthDevices(args.slice(1), signal);
       return;
     case 'security':
-      await (await import('./auth/accountSecurity')).handleAuthSecurityGet(args.slice(1), signal);
+      await (await import('./auth/accountSecurity')).handleAuthSecurityCommand(args.slice(1), signal);
       return;
     case 'recovery-key':
       if (args[1] === 'validate') {

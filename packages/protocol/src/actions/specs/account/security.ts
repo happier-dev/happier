@@ -5,7 +5,7 @@ import {
   AccountIdentityDisconnectActionInputV1Schema,
   AccountIdentityDisconnectActionOutputV1Schema,
 } from '../../../auth/accountSecurity.js';
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
@@ -221,7 +221,7 @@ function createAccountSecurityActionSpecs() {
     inputHints: { title: 'Forget the old encryption key', fields: [] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'account.identity.connect',
+    id: ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1,
     title: 'Connect a certificate',
     description: 'Connect or replace the certificate linked to the current Account using verified certificate evidence.',
     executionPlacement: 'account',
@@ -229,6 +229,7 @@ function createAccountSecurityActionSpecs() {
     safety: 'danger',
     approval: { result: 'required' },
     bindings: { mcpToolName: 'account_identity_connect' },
+    approvalPolicy: { uiConfirmationForInput: () => true },
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
     inputSchema: AccountIdentityConnectActionInputV1Schema,
@@ -239,7 +240,7 @@ function createAccountSecurityActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'account.identity.disconnect',
+    id: ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1,
     title: 'Disconnect the Account certificate',
     description: 'Remove the certificate link for this Account across devices.',
     executionPlacement: 'account',
@@ -247,6 +248,7 @@ function createAccountSecurityActionSpecs() {
     safety: 'danger',
     approval: { result: 'required' },
     bindings: { mcpToolName: 'account_identity_disconnect' },
+    approvalPolicy: { uiConfirmation: 'policy' },
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
     serverTransport: { method: 'DELETE', path: ACCOUNT_IDENTITY_DISCONNECT_PATH_V1 },

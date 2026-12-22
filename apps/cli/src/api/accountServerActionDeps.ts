@@ -135,6 +135,7 @@ export type AccountServerActionDeps = Pick<
   | 'accountApiTokensRevokeAction'
   | 'accountApiTokensRevokeAllAction'
   | 'accountSecurityGetAction'
+  | 'accountIdentityConnectAction'
   | 'accountPasswordEnrollAction'
   | 'accountPasswordChangeAction'
   | 'accountPasswordRemoveAction'

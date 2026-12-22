@@ -2,7 +2,7 @@ import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -478,11 +478,31 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         getInput: () => approvalInput,
       })
     : undefined;
+  let certificatePorts: Awaited<ReturnType<typeof import('@/cli/actions/adapters/certificateIdentity').createCliCertificateIdentityPorts>> | undefined;
+  if (!sessionMcp && !executionTarget && !machineId && credentials
+      && (localInvocation?.actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 || localInvocation?.actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)) {
+    const { hasStoredSessionCredentialProvenance } = await import('@/persistence');
+    const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
+    if (hasStoredSessionCredentialProvenance(credentials) && isInteractiveTerminal()) {
+      const { configuration } = await import('@/configuration');
+      const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+      const serverId = fixedServer?.serverId ?? configuration.activeServerId;
+      const ordinaryEndpoint = fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl();
+      const { createCliCertificateIdentityPorts } = await import('@/cli/actions/adapters/certificateIdentity');
+      certificatePorts = createCliCertificateIdentityPorts({
+        credentials, readCredentials, serverId, serverIdentityId, ordinaryEndpoint,
+        isCurrentTarget: () => fixedServer !== null || (
+          configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === ordinaryEndpoint
+        ),
+      });
+    }
+  }
   const executorOptions = credentials ? {
     credentials,
     ...(serverIdentityId ? { serverIdentityId } : {}),
     readCredentials,
     externalActionClient: true as const,
+    ...certificatePorts,
     ...(onApprovalRequested ? { onApprovalRequested } : {}),
     ...(machineId ? { machineId } : {}),
   } : null;
@@ -499,6 +519,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     return executorPromise;
   };
   const useLiveDaemonFastPath = !sessionMcp
+    && !certificatePorts
     && !contributed
     && !isUpload
     && !isDownload

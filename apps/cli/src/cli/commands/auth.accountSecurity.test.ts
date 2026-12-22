@@ -21,7 +21,7 @@ import { type AuthTokenProvenanceAny } from '@happier-dev/protocol/auth/authToke
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { readStoredCredentials, writeCredentialsDataKey, writeCredentialsTokenOnly, writeCredentialsLegacy } from '@/persistence';
-import { handleAuthSecurityGet } from './auth/accountSecurity';
+import { handleAuthSecurityCommand } from './auth/accountSecurity';
 import { handleAuthCommand } from './auth';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
@@ -215,7 +215,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
-      await handleAuthSecurityGet(['get', '--json']);
+      await handleAuthSecurityCommand(['get', '--json']);
       const envelope = JSON.parse(output.text());
       const featureRequests = vi.mocked(fetch).mock.calls;
       // No approval/external origin is built for these invocations. Home
@@ -258,7 +258,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const output = captureConsoleText();
     try {
       env.patch({ HAPPIER_TOKEN: apiToken });
-      await handleAuthSecurityGet(['get', '--json']);
+      await handleAuthSecurityCommand(['get', '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: true,
         data: { encryptionMode: 'plain', nativeEmail: 'automation@example.test' },
@@ -291,7 +291,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     reloadConfiguration();
     const output = captureConsoleText();
     try {
-      await handleAuthSecurityGet(['get', '--json']);
+      await handleAuthSecurityCommand(['get', '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: true,
         data: { nativeEmail: 'automation@example.test' },
@@ -318,7 +318,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       const output = captureConsoleText();
       try {
         env.patch({ HAPPIER_TOKEN: apiToken });
-        await handleAuthSecurityGet(['get', '--json']);
+        await handleAuthSecurityCommand(['get', '--json']);
         expect(JSON.parse(output.text())).toMatchObject({
           ok: false,
           error: { code: 'unsupported' },
