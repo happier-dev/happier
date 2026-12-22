@@ -187,6 +187,9 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
     pendingOutboxScope?: ServerAccountScope;
     pendingOutboxOperation?: 'enqueue' | 'cancel';
     pendingLaunch?: PendingMessage['pendingLaunch'];
+    sendState?: PendingMessage['sendState'];
+    /** Whose message this local row is, when no outbox owns it. */
+    authorScope?: ServerAccountScope;
 }>): PendingMessage {
     const createdAt = typeof params.createdAt === 'number' && Number.isFinite(params.createdAt)
         ? params.createdAt
@@ -194,6 +197,7 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
     const updatedAt = typeof params.updatedAt === 'number' && Number.isFinite(params.updatedAt)
         ? params.updatedAt
         : createdAt;
+    const authorScope = params.pendingOutboxScope ?? params.authorScope;
     return {
         id: params.localId,
         localId: params.localId,
@@ -202,10 +206,11 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
         source: 'local_outbound',
         deliveryStatus: params.deliveryStatus,
         pendingOutboxScope: params.pendingOutboxScope,
-        ...(params.pendingOutboxScope && params.rawRecord.role === 'user'
-            ? { accountActor: buildLocalOutboundAccountActor(params.pendingOutboxScope) }
+        ...(authorScope && params.rawRecord.role === 'user'
+            ? { accountActor: buildLocalOutboundAccountActor(authorScope) }
             : {}),
         pendingOutboxOperation: params.pendingOutboxOperation,
+        ...(params.sendState ? { sendState: params.sendState } : {}),
         text: params.text,
         displayText: params.displayText,
         rawRecord: params.rawRecord,
@@ -223,6 +228,9 @@ export function projectLocalOutboundUserMessage(params: Readonly<{
     createdAt?: number;
     updatedAt?: number;
     pendingLaunch?: PendingMessage['pendingLaunch'];
+    sendState?: PendingMessage['sendState'];
+    /** Whose message this local row is, when no outbox owns it. */
+    authorScope?: ServerAccountScope;
 }>): void {
     storage.getState().upsertPendingMessage(params.sessionId, buildLocalOutboundPendingUserMessage(params));
 }

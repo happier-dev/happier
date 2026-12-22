@@ -74,13 +74,14 @@ import {
 } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
 import { readFirstMessageTitle } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
+import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionAgentUpdateNoticeV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { awaitManualSessionSpawnOperation, readManualSessionSpawnOperation } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
-import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
@@ -121,9 +122,10 @@ import { createPresentedFirstTurnSettlement } from '@/components/sessions/new/mo
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import {
     clearLaunchingNewSessionFirstTurn,
+    getFirstTurnRefusalLabelKey,
     presentCreatedNewSession,
-    projectAcceptedNewSessionFirstTurn,
     projectLaunchingNewSessionFirstTurn,
+    projectSettledNewSessionFirstTurn,
     settleNewSessionFirstTurnLaunch,
 } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import {
@@ -1680,19 +1682,21 @@ export function useCreateNewSession(params: Readonly<{
                     const { sessionId, initialInput } = result.result;
                     const admittedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
                         ? initialInput : null;
+                    const firstTurnLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: input.creationKey,
+                    }) });
                     const createdAttempt = markNewSessionLaunchAttemptCreated(attempt, { createdSessionId: sessionId });
                     submittedLaunch.attempt(createdAttempt);
-                    if (initialMessage && (initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown')) {
+                    if (initialMessage && !admittedFirstTurn) {
                         preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
                             sessionId, draftText: initialMessage, scope: executionAccountScope,
                         });
-                        const rejectionLabel = getSessionInputFailureLabelKey({
-                            code: initialInput.status === 'rejected' ? initialInput.code : null,
-                        });
+                        const rejectionLabel = getFirstTurnRefusalLabelKey(initialInput);
                         const message = t(rejectionLabel ?? 'newSession.initialInputNotConfirmed');
                         launchDialogs.alert(t(rejectionLabel
                             ? 'newSession.initialInputRejectedTitle' : 'newSession.initialInputNotConfirmedTitle'),
-                        resolveSessionSpawnNewInitialInputFailureMessage(initialInput, message));
+                        initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown'
+                            ? resolveSessionSpawnNewInitialInputFailureMessage(initialInput, message) : message);
                     }
                     handOffBeforeFollowUp?.();
                     const completion = createCreatedNewSessionCompletion({
@@ -1710,14 +1714,15 @@ export function useCreateNewSession(params: Readonly<{
                         present: () => presentCreatedNewSession({
                             sessionId, serverId: resolvedTargetServerId, accountId: executionAccountScope.accountId,
                             requestId: attempt.attemptId, router: launchRouter, isStillActive: isLaunchScopeStillActive,
-                            prepareDestination: admittedFirstTurn && initialMessage ? () => {
-                                projectAcceptedNewSessionFirstTurn({
-                                    sessionId, localId: admittedFirstTurn.localId,
-                                    text: readFirstMessageTitle(initialMessage)?.body ?? initialMessage,
+                            prepareDestination: initialMessage ? () => {
+                                const text = readFirstMessageTitle(initialMessage)?.body ?? initialMessage;
+                                projectSettledNewSessionFirstTurn({
+                                    authorScope: executionAccountScope, sessionId, localId: firstTurnLocalId,
+                                    text,
                                     fallbackAgentId: current.agentType,
                                     fallbackPermissionMode: current.permissionMode,
                                     fallbackModelMode: current.modelMode,
-                                });
+                                }, initialInput, input.initialInput);
                             } : undefined,
                         }),
                         clearCapturedDraft: async () => {
@@ -2176,7 +2181,8 @@ export function useCreateNewSession(params: Readonly<{
             let initialInputLocalId: string | null = null;
             let initialMessageText = '';
             let initialInputWasNotAccepted = false;
-            let initialInputFailure: Extract<SessionSpawnNewInitialInputDispositionV1, { status: 'rejected' | 'outcomeUnknown' }> | null = null;
+            let initialInputResult: SessionSpawnNewInitialInputDispositionV1 | null = null;
+            let authoredFirstInput: SessionSpawnNewInitialInputV1 | undefined;
             // Set once the committed Session was presented at its commit receipt (before the launch settled).
             const presentedFirstTurn = createPresentedFirstTurnSettlement({
                 draftId: current.draftId ?? null,
@@ -2273,6 +2279,7 @@ export function useCreateNewSession(params: Readonly<{
                     current.selectedMachine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
                 ) ? current.authoringOrigin : undefined;
                 const spawnInput = { ...authoredSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}) };
+                authoredFirstInput = spawnInput.initialInput;
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.
                 launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt);
@@ -2849,17 +2856,11 @@ export function useCreateNewSession(params: Readonly<{
                             machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
                         });
                     }
-                    initialInputLocalId = (
-                        actionResult.result.initialInput.status === 'accepted'
-                        || actionResult.result.initialInput.status === 'alreadyAccepted'
-                    )
-                        ? actionResult.result.initialInput.localId
+                    initialInputResult = actionResult.result.initialInput;
+                    initialInputLocalId = initialInputResult.status === 'accepted' || initialInputResult.status === 'alreadyAccepted'
+                        ? initialInputResult.localId
                         : null;
                     initialInputWasNotAccepted = Boolean(spawnInput.initialInput) && initialInputLocalId === null;
-                    initialInputFailure = actionResult.result.initialInput.status === 'rejected'
-                        || actionResult.result.initialInput.status === 'outcomeUnknown'
-                        ? actionResult.result.initialInput
-                        : null;
                     if (launchAttempt.createdSessionId !== createdSessionId) {
                         launchAttempt = markNewSessionLaunchAttemptCreated(launchAttempt, { createdSessionId });
                         submittedLaunch.attempt(launchAttempt);
@@ -2876,6 +2877,8 @@ export function useCreateNewSession(params: Readonly<{
                 // Hosts and recovered custody may return success without a live acceptance observer.
                 handOffBeforeFollowUp?.();
                 if (initialInputWasNotAccepted) {
+                    const initialInputFailure = initialInputResult?.status === 'rejected' || initialInputResult?.status === 'outcomeUnknown'
+                        ? initialInputResult : null;
                     // Preserve the draft and distinguish a proven rejection from
                     // uncertain admission before navigation unmounts the launcher.
                     preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
@@ -2883,9 +2886,7 @@ export function useCreateNewSession(params: Readonly<{
                         draftText: initialMessageText || sessionPrompt,
                         scope: executionAccountScope,
                     });
-                    const rejectionLabel = getSessionInputFailureLabelKey({
-                        code: initialInputFailure?.status === 'rejected' ? initialInputFailure.code : null,
-                    });
+                    const rejectionLabel = getFirstTurnRefusalLabelKey(initialInputFailure);
                     const message = t(rejectionLabel ?? 'newSession.initialInputNotConfirmed');
                     // The Session exists and the draft is kept, so the title names what happened to the
                     // first message, never a bare "Error" (DESIGN.md error copy; lab `convo-ST`).
@@ -2938,18 +2939,22 @@ export function useCreateNewSession(params: Readonly<{
                     suffix: postSpawnSessionRouteSuffix,
                 });
 
+                const settledFirstTurnLocalId = initialInputResult?.status === 'outcomeUnknown'
+                    ? initialInputResult.localId : initialInputLocalId ?? launchAttempt.firstTurnLocalId;
                 const projectCreatedSessionFirstTurnForRoute = (): void => {
-                    if (!firstTurnPresentationText || !initialInputLocalId) {
+                    if (!firstTurnPresentationText || (!initialInputLocalId && !initialInputWasNotAccepted)) {
                         return;
                     }
-                    projectAcceptedNewSessionFirstTurn({
+                    projectSettledNewSessionFirstTurn({
+                        authorScope: executionAccountScope,
                         sessionId: createdSessionId,
-                        localId: initialInputLocalId,
-                        text: firstTurnPresentationText,
+                        localId: settledFirstTurnLocalId,
+                        text: initialInputWasNotAccepted ? titleDirective?.body ?? initialMessageText : firstTurnPresentationText,
+                        displayText: firstTurnPresentationText,
                         fallbackAgentId: current.agentType,
                         fallbackPermissionMode: current.permissionMode,
                         fallbackModelMode: current.modelMode,
-                    });
+                    }, initialInputResult, authoredFirstInput);
                 };
 
                 const presentCreatedSessionRoute = async (options?: Readonly<{ projectFirstTurn?: boolean }>) => {
@@ -2962,7 +2967,7 @@ export function useCreateNewSession(params: Readonly<{
                         router: launchRouter,
                         href: postSpawnReplacementHref ?? buildCreatedSessionRoute(),
                         isStillActive: isLaunchScopeStillActive,
-                        prepareDestination: options?.projectFirstTurn === true || initialInputLocalId !== null
+                        prepareDestination: options?.projectFirstTurn === true || initialInputLocalId !== null || initialInputWasNotAccepted
                             ? projectCreatedSessionFirstTurnForRoute
                             : undefined,
                     });
@@ -2971,12 +2976,11 @@ export function useCreateNewSession(params: Readonly<{
                 };
 
                 if (presentedAtCommit) {
-                    // Settle the launch-owned first message in place: accepted input replaces it,
-                    // anything else hands it to the owner that kept the text (the Session draft).
-                    if (presentedAtCommit.firstTurnLocalId && presentedAtCommit.firstTurnLocalId !== initialInputLocalId) {
+                    // Settle the launch-owned row in place if the committed Session is already open.
+                    if (presentedAtCommit.firstTurnLocalId && presentedAtCommit.firstTurnLocalId !== settledFirstTurnLocalId) {
                         clearLaunchingNewSessionFirstTurn({ sessionId: createdSessionId, localId: presentedAtCommit.firstTurnLocalId });
                     }
-                    if (initialInputLocalId) projectCreatedSessionFirstTurnForRoute();
+                    projectCreatedSessionFirstTurnForRoute();
                     presentedFirstTurn.markSettled();
                 }
 

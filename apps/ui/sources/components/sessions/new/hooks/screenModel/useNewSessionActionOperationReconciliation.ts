@@ -10,7 +10,7 @@ import {
 import { createNewSessionActionOperationOrigin } from '@/components/sessions/new/navigation/newSessionActionOperationOrigin';
 import {
     presentCreatedNewSession,
-    projectAcceptedNewSessionFirstTurn,
+    projectSettledNewSessionFirstTurn,
 } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import {
     clearCapturedNewSessionDraftAfterLaunch,
@@ -61,38 +61,40 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
     draftScope: ServerAccountScope;
     draftId: string;
     requestId: string;
-    initialInputLocalId: string | null;
+    initialInput: SessionSpawnNewInitialInputDispositionV1 | null;
     capturedFirstTurnText: string | null;
     router: NewSessionReentryRouter;
     isStillActive: () => boolean;
     operation?: QualifiedActionOperation;
     disableDraftPersistence: () => void;
 }>): Promise<boolean> {
-    const { sessionId, destinationServerId, draftScope, requestId, initialInputLocalId, capturedFirstTurnText } = input;
+    const { sessionId, destinationServerId, draftScope, requestId, initialInput, capturedFirstTurnText } = input;
     const draft = readNewSessionDraftFromRepository({ scope: draftScope, draftId: input.draftId });
     const sourceOriginAccount = draft?.authoringOrigin ? await captureLazyActionAccountContext(draftScope.serverId) : null;
     const isStillActive = () => input.isStillActive() && sourceOriginAccount?.accountLifetime.isCurrent() !== false;
     try {
         if (!isStillActive()) return false;
+        const destinationAccountId = input.operation?.snapshot.scope.accountId ?? draftScope.accountId;
+        const custodyState = readSpawnAttemptCustodyState({ serverId: destinationServerId, accountId: destinationAccountId });
+        const matching = custodyState.status === 'valid' ? Object.values(custodyState.attempts).filter(
+            attempt => attempt.userAttemptId === requestId && attempt.machineId === input.operation?.snapshot.scope.machineId,
+        ) : [];
+        const custody = matching.length === 1 ? matching[0] : null;
         if (draft?.authoringOrigin) {
             sourceOriginAccount?.assertCurrent();
             if (draft.authoringOrigin.accountId !== draftScope.accountId || sourceOriginAccount?.accountId !== draftScope.accountId) throw Object.assign(new Error('Authoring origin Account retired'), {
                 code: 'authoring_origin_scope_changed', phase: 'authoring_origin',
             });
-            const custodyState = readSpawnAttemptCustodyState({ serverId: destinationServerId,
-                accountId: input.operation?.snapshot.scope.accountId ?? draftScope.accountId });
-            const matching = custodyState.status === 'valid' ? Object.values(custodyState.attempts).filter(
-                attempt => attempt.userAttemptId === requestId && attempt.machineId === input.operation?.snapshot.scope.machineId,
-            ) : [];
             await persistCreatedSessionAuthoringOrigin({ sessionId, serverId: destinationServerId,
                 origin: draft.authoringOrigin,
-                originPersistence: (matching.length === 1 ? matching[0]?.authoringOriginPersistence : undefined) ?? 'unknown',
+                originPersistence: custody?.authoringOriginPersistence ?? 'unknown',
                 shouldContinue: isStillActive, updateSessionMetadataWithRetry: sync.patchSessionMetadataWithRetry,
             });
         }
         if (!isStillActive()) return false;
-        const destinationAccountId = input.operation?.snapshot.scope.accountId ?? draftScope.accountId;
-        if (capturedFirstTurnText && !initialInputLocalId) {
+        const accepted = initialInput?.status === 'accepted' || initialInput?.status === 'alreadyAccepted';
+        const firstTurnLocalId = initialInput && 'localId' in initialInput ? initialInput.localId : custody?.firstTurnLocalId;
+        if (capturedFirstTurnText && !accepted) {
             preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
                 scope: { serverId: destinationServerId, accountId: destinationAccountId },
                 sessionId,
@@ -113,12 +115,13 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
             router: input.router,
             isStillActive,
             ...(input.operation ? { operation: input.operation } : {}),
-            prepareDestination: capturedFirstTurnText && initialInputLocalId
-                ? () => projectAcceptedNewSessionFirstTurn({
+            prepareDestination: capturedFirstTurnText && firstTurnLocalId
+                ? () => projectSettledNewSessionFirstTurn({
+                    authorScope: { serverId: destinationServerId, accountId: destinationAccountId },
                     sessionId,
-                    localId: initialInputLocalId,
+                    localId: firstTurnLocalId,
                     text: capturedFirstTurnText,
-                })
+                }, initialInput)
                 : undefined,
         });
         if (presentation !== 'opened') {
@@ -138,12 +141,6 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
         });
         return true;
     } finally { sourceOriginAccount?.dispose(); }
-}
-
-function readAcceptedInitialInputLocalId(initialInput: SessionSpawnNewInitialInputDispositionV1 | null | undefined): string | null {
-    return initialInput?.status === 'accepted' || initialInput?.status === 'alreadyAccepted'
-        ? initialInput.localId
-        : null;
 }
 
 export function useNewSessionActionOperationReconciliation(params: Readonly<{
@@ -256,14 +253,13 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
                 if (!sessionId) return;
                 const destinationServerId = readActionOperationDestinationServerId(settled, executionScope.serverId)
                     ?? executionScope.serverId;
-                const initialInputLocalId = readAcceptedInitialInputLocalId(readActionOperationSessionSpawnNewInitialInput(settled));
                 completed = await settleCreatedNewSessionLaunch({
                     sessionId,
                     destinationServerId,
                     draftScope,
                     draftId: params.draftId,
                     requestId,
-                    initialInputLocalId,
+                    initialInput: readActionOperationSessionSpawnNewInitialInput(settled),
                     capturedFirstTurnText,
                     router: params.router,
                     isStillActive: () => !cancelled && (!crossHome || targetAccount?.accountLifetime.isCurrent() === true),

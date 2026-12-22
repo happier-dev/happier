@@ -6056,9 +6056,9 @@ class Sync {
                     if (!isCurrent()) { clearRetry(); return; }
                     const result = await retryPendingOutboxOperationV2({
                         sessionId: params.sessionId, localId: params.localId,
-                        request, outboxScope: params.outboxScope, serverWireMode,
+                        request, outboxScope: params.outboxScope, serverWireMode, isCurrent,
                     });
-                    if (!isCurrent() || result.accepted || !shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
+                    if (!isCurrent() || result.accepted || result.arrivalUnproven || !shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
                         clearRetry();
                         return;
                     }
@@ -7572,7 +7572,7 @@ class Sync {
                     outboxScope,
                     serverWireMode,
                 });
-                if (await isCurrent() && !result.accepted && shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
+                if (await isCurrent() && !result.accepted && !result.arrivalUnproven && shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
                     this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
                 }
             } catch (error) {

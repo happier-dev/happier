@@ -14,6 +14,8 @@ import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/mess
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 
 export type PendingMessageVisualStateKind =
@@ -433,6 +435,19 @@ export function getPendingMessageVisualState(
     }
 
     const hasDurableServerPendingTruth = message.source === 'server_pending';
+    if (isRetryableNewSessionFirstTurn(message)) {
+        const failure = message.pendingLaunch;
+        return {
+            kind: 'send_failed', showSpinner: false, iconName: 'warning-circle',
+            deliveryBlockedPresentation: failure.state === 'failed'
+                ? { labelKey: 'newSession.initialInputRejectedTitle', isUnknown: false, message: failure.message }
+                : {
+                    labelKey: 'newSession.initialInputNotConfirmedTitle',
+                    isUnknown: true,
+                    message: t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'),
+                },
+        };
+    }
     // The Session's start-failure banner is the one voice for a start that failed: the launch row stops
     // saying "starting" and carries no second cause.
     if (!hasDurableServerPendingTruth && (message.pendingLaunch?.state === 'starting' || message.pendingLaunch?.state === 'failed')
@@ -593,6 +608,23 @@ export function isNextTurnHostInput(message: PendingMessage): boolean {
 /** The launch of a new Session owns this row; Message writers never act on it (one writer per input). */
 export function isLaunchOwnedPendingMessage(message: PendingMessage): boolean {
     return message.source !== 'server_pending' && message.pendingLaunch !== undefined;
+}
+
+export function isRetryableNewSessionFirstTurn(message: PendingMessage): message is PendingMessage & {
+    localId: string;
+    pendingLaunch: Extract<NonNullable<PendingMessage['pendingLaunch']>, { state: 'failed' | 'unresolved' }>;
+} {
+    return isLaunchOwnedPendingMessage(message) && message.sendState === 'failed' && typeof message.localId === 'string'
+        && (message.pendingLaunch?.state === 'unresolved' || message.pendingLaunch?.state === 'failed');
+}
+
+/** An unsent message belongs to the Account that wrote it; nobody else sees, resends or removes it. */
+export function isAnotherAccountsUnsentMessage(message: PendingMessage, viewer: ServerAccountScope | null): boolean {
+    const isViewer = (author: Readonly<{ serverId: string; accountId: string }>) => viewer !== null
+        && author.accountId === viewer.accountId && areServerProfileIdentifiersEquivalent(author.serverId, viewer.serverId);
+    if (isRetryableNewSessionFirstTurn(message)) return !message.accountActor || !isViewer(message.accountActor);
+    return viewer !== null && message.source === 'local_outbound'
+        && message.pendingOutboxScope !== undefined && !isViewer(message.pendingOutboxScope);
 }
 
 export function isAcceptedLocalPendingProjection(message: PendingMessage): boolean {

@@ -23,6 +23,8 @@ import { PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX, resolvePendingQueueHeadMaxHeightP
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { buildLocalOutboundAccountActor } from '@/sync/domains/messages/outgoingUserMessage';
+import { loadPendingOutboxForSession, removePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { LOCAL_SETTINGS_STORAGE_KEY } from '@/sync/domains/state/persistenceStorageKeys';
 import { createDiscardedPendingMessageFixture, createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -119,6 +121,7 @@ const servedSessions = new Map<string, Session>();
 type SessionRpcRequest = { serverUrl: string | undefined; accountId: string | null; method: string; params: unknown };
 const sessionRpcRequests: SessionRpcRequest[] = [];
 let sessionRpcResponse: unknown;
+let storedMessageResponse: (() => Response) | null = null;
 let pendingResponse: ((request: Parameters<NonNullable<Parameters<typeof serveSessionActionHome>[0]>['route']>[0]) => Response | Promise<Response> | undefined) | null = null;
 const pendingWrites: Array<{ home: string; accountId: string | null; method: string; path: string; body: unknown }> = [];
 
@@ -316,6 +319,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         sessionRpcRequests.length = 0;
         sessionRpcResponse = undefined;
         pendingResponse = null;
+        storedMessageResponse = null;
         resetServerFeaturesClientForTests();
         resetSessionDraftRepositoryForTests();
         navigation.pushes.length = 0;
@@ -372,6 +376,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                 if (request.method === 'PUT' && request.path === buildSessionMessageReactionsPathV1('s1', 'committed-1')) {
                     return Response.json({ facts: [], wakeStatus: 'removed' });
                 }
+                if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.();
                 if (request.path.includes('/pending')) {
                     if (request.method === 'GET') return Response.json({ pending: [] });
                     pendingWrites.push(request);
@@ -3173,7 +3178,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             pendingMessages: [{
                 id: 'p1', text: 'durable prompt', createdAt: 0, updatedAt: 0, localId: 'p1',
                 source: 'local_outbound', deliveryStatus: 'queued', sendState: 'failed',
-                pendingOutboxScope: { serverId: 'server-a', accountId: 'account-a' },
+                pendingOutboxScope: { serverId: homeA, accountId: 'account-a' },
                 pendingOutboxOperation: 'enqueue', rawRecord: {},
             }],
             discardedMessages: [],
@@ -3185,5 +3190,162 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.edit:p1')).toBeNull();
         expect(screen.findByTestId('pendingMessages.steerNow:p1')).toBeNull();
         expect(screen.findByTestId('pendingMessages.sendNow:p1')).toBeNull();
+    });
+
+    describe('a new Session first message that was refused or not confirmed', () => {
+        let localId = '';
+        let nextId = 0;
+        beforeEach(() => { localId = `original-first-message-${nextId += 1}`; });
+        // The stored send queue outlives a test and reloads into the next one's Session.
+        afterEach(async () => {
+            const scope = { serverId: homeA, accountId: 'account-a' };
+            for (const row of await loadPendingOutboxForSession('s1', scope)) await removePendingOutboxMessage('s1', row.localId, scope, 'enqueue');
+        });
+        const text = 'Keep this first message';
+
+        async function renderNotice(pendingLaunch: PendingMessage['pendingLaunch'], authorAccountId = 'account-a') {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            sessionValue = { ...createFreshSteerCapableSession(), access: createSessionAccessFixture('edit') };
+            const row: PendingMessage = {
+                id: localId, localId, source: 'local_outbound', sendState: 'failed', createdAt: 1, updatedAt: 1, text, pendingLaunch,
+                accountActor: buildLocalOutboundAccountActor({ serverId: homeA, accountId: authorAccountId }),
+                rawRecord: { role: 'user', content: { type: 'text', text } },
+            };
+            storage.getState().upsertPendingMessage('s1', row);
+            return renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', pendingMessages: [row], discardedMessages: [],
+            }));
+        }
+        const refuse = (code: string) => { pendingResponse = () => Response.json({ error: code, code }, { status: 400 }); };
+        const storedMessage = (stored: string) => Response.json({ message: { id: 'committed-first', seq: 1, localId, createdAt: 1,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: stored } } } } });
+        const storedRow = () => storage.getState().sessionPending.s1?.messages ?? [];
+
+        it('sends an unconfirmed first message again as the requester with its original identity', async () => {
+            pendingResponse = () => Response.json({
+                requestedAction: { v: 1, kind: 'send_now' }, terminal: true, didWrite: false,
+                message: { id: 'existing-first-message', seq: 1, localId },
+            });
+            const screen = await renderNotice({ state: 'unresolved' });
+
+            expect(screen.findByTestId(`pendingMessages.message:${localId}`)).toBeTruthy();
+            await screen.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+            await vi.waitFor(() => expect(pendingWrites).toEqual([expect.objectContaining({
+                accountId: 'account-a', home: 'a', method: 'POST', path: '/v2/sessions/s1/pending',
+                body: expect.objectContaining({ localId, requestedAction: { v: 1, kind: 'send_now' },
+                    content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text } }) } }),
+            })]));
+            await vi.waitFor(() => expect(storedRow().filter(row => row.pendingLaunch || row.sendState === 'failed')).toEqual([]));
+            expect(modalAlert).not.toHaveBeenCalled();
+        });
+
+        it('hands the message to the ordinary queue when Home gives no answer and keeps the text when its retry is refused', async () => {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            pendingResponse = () => Response.json({ error: 'unavailable' }, { status: 503 });
+            const screen = await renderNotice({ state: 'unresolved' });
+
+            await screen.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+
+            await vi.waitFor(() => expect(storedRow()).toEqual([
+                expect.objectContaining({ localId, text, pendingOutboxOperation: 'enqueue' }),
+            ]));
+            expect(modalAlert).not.toHaveBeenCalled();
+
+            refuse('session_input_unauthorized');
+            await vi.waitFor(() => expect(storedRow()).toEqual([expect.objectContaining({ localId, text, sendState: 'failed' })]));
+            await screen.update(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', pendingMessages: storedRow(), discardedMessages: [],
+            }));
+            expect(screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)).toEqual([text]);
+            expect(new Set(pendingWrites.map(write => (write.body as { localId: string }).localId))).toEqual(new Set([localId]));
+        });
+
+        it.each([
+            { stored: text, arrived: true },
+            { stored: null, arrived: false },
+        ])('settles an id conflict on the queue retry by the text Home stores (arrived: $arrived)', async ({ stored, arrived }) => {
+            storedMessageResponse = () => stored === null ? Response.json({ error: 'not_found' }, { status: 404 }) : storedMessage(stored);
+            pendingResponse = () => Response.json({ error: 'unavailable' }, { status: 503 });
+            const screen = await renderNotice({ state: 'unresolved' });
+            await screen.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+            await vi.waitFor(() => expect(storedRow()).toEqual([expect.objectContaining({ localId, sendState: 'unconfirmed' })]));
+
+            const storedReads = () => home.requests.filter(request => request.path.includes('/messages/by-local-id/')).length;
+            refuse('session_input_idempotency_conflict');
+            await vi.waitFor(() => expect(storedReads()).toBe(1));
+
+            if (arrived) await vi.waitFor(() => expect(storedRow()).toEqual([]));
+            else {
+                const writes = pendingWrites.length;
+                // Longer than the queue's next delay: nothing retries it, and nobody calls it failed.
+                await new Promise(resolve => setTimeout(resolve, 3_000));
+                expect(pendingWrites).toHaveLength(writes);
+                expect(storedRow()).toEqual([expect.objectContaining({ localId, text, sendState: 'unconfirmed' })]);
+            }
+            expect(modalAlert).not.toHaveBeenCalled();
+        });
+
+        it('keeps the message and names a definite refusal, and Remove is local', async () => {
+            refuse('session_input_unauthorized');
+            const screen = await renderNotice({ state: 'failed', draftId: null, message: 'Machine not reachable' });
+
+            await screen.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+            await vi.waitFor(() => expect(modalAlert).toHaveBeenCalledWith(
+                t('newSession.initialInputRejectedTitle'), t('session.pendingMessages.admissionRejected.unauthorized')));
+            expect(pendingWrites).toHaveLength(1);
+            expect(storedRow()).toEqual([expect.objectContaining({ localId, text, sendState: 'failed' })]);
+
+            await hoverPendingMessageRow(screen, localId);
+            await screen.pressByTestIdAsync(`pendingMessages.remove:${localId}`);
+            await vi.waitFor(() => expect(storedRow()).toEqual([]));
+            expect(pendingWrites).toHaveLength(1);
+        });
+
+        it.each([
+            { stored: text, arrived: true },
+            { stored: null, arrived: false },
+        ])('settles an id conflict by the text Home already stores (arrived: $arrived)', async ({ stored, arrived }) => {
+            refuse('session_input_idempotency_conflict');
+            storedMessageResponse = () => stored === null ? Response.json({ error: 'not_found' }, { status: 404 }) : storedMessage(stored);
+            const screen = await renderNotice({ state: 'failed', draftId: null, message: 'Machine not reachable' });
+
+            await screen.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+
+            if (arrived) {
+                await vi.waitFor(() => expect(storedRow()).toEqual([]));
+                expect(modalAlert).not.toHaveBeenCalled();
+            } else {
+                await vi.waitFor(() => expect(modalAlert).toHaveBeenCalledWith(
+                    t('newSession.initialInputNotConfirmedTitle'), t('newSession.initialInputNotConfirmed')));
+                expect(storedRow()).toEqual([expect.objectContaining({ localId, text, pendingLaunch: { state: 'unresolved' } })]);
+            }
+            expect(pendingWrites).toHaveLength(1);
+        });
+
+        it('hides a queued message of another Account', async () => {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            sessionValue = createFreshSteerCapableSession();
+            const queued = (accountId: string): PendingMessage => createPendingMessageFixture({ id: `queued-${accountId}`, localId: `queued-${accountId}`,
+                source: 'local_outbound', deliveryStatus: 'queued', sendState: 'unconfirmed', pendingOutboxOperation: 'enqueue',
+                pendingOutboxScope: { serverId: homeA, accountId }, text: `Queued by ${accountId}`,
+                rawRecord: { role: 'user', content: { type: 'text', text: `Queued by ${accountId}` } } });
+            const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', pendingMessages: [queued('account-b'), queued('account-a')], discardedMessages: [],
+            }));
+
+            expect(screen.findByTestId('pendingMessages.message:queued-account-a')).toBeTruthy();
+            expect(screen.findByTestId('pendingMessages.message:queued-account-b')).toBeNull();
+            expect(screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)).toEqual(['Queued by account-a']);
+            expect(screen.getTextContent()).not.toContain('(2)');
+        });
+
+        it('shows another Account neither the text nor an action', async () => {
+            const screen = await renderNotice({ state: 'unresolved' }, 'account-b');
+
+            expect(screen.findAllByType('MarkdownView' as never)).toEqual([]);
+            expect(screen.getTextContent()).not.toContain('(1)');
+            for (const id of ['message', 'retrySend', 'remove']) expect(screen.findByTestId(`pendingMessages.${id}:${localId}`)).toBeNull();
+            expect(pendingWrites).toEqual([]);
+        });
     });
 });

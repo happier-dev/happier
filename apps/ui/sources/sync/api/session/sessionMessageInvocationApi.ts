@@ -58,6 +58,17 @@ export async function readSessionUserMessageText(input: SourceTranscriptScope & 
     });
 }
 
+/**
+ * Home already holds this message id under a different envelope (another route can wrap the same message
+ * differently). Only equal stored text proves that this message arrived.
+ */
+export async function readConflictingSessionMessageArrival(
+    { message, ...source }: Parameters<typeof readSessionUserMessageText>[0] & Readonly<{ message: string }>,
+): Promise<'arrived' | 'absent' | 'different'> {
+    const stored = await readSessionUserMessageText(source);
+    return stored === message ? 'arrived' : stored === null ? 'absent' : 'different';
+}
+
 /** Existing presentation history only. Never supplies executable target operands. */
 async function readSourceInvocation(context: SourceTranscriptContext, sessionId: string, submitLocalId: string) {
     const row = await readSourceRow(context, sessionId, deriveSessionMessageInvocationLocalIdV1(submitLocalId));

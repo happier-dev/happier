@@ -8,7 +8,7 @@ import { buildTrustedHostSessionInputAdmissionV1, buildUnavailableSessionInputTa
 import { isApprovalResultRouteAwayV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { readSessionUserMessageText } from '@/sync/api/session/sessionMessageInvocationApi';
+import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -191,11 +191,10 @@ export function createSessionMessageDelivery(params: Readonly<{
       const queueApprovalResult = async () => {
         const queued = await waitAtHome();
         if (!('ok' in queued) || queued.errorCode !== 'session_input_idempotency_conflict' || !localId) return queued;
-        // The Computer's route can wrap the same answer differently. Only equal stored text proves arrival.
-        const stored = await readSessionUserMessageText({ scope: account.accountLifetime.scope, sessionId, localId,
-          isCurrent: account.accountLifetime.isCurrent });
-        return stored === args.message ? { status: 'alreadyAccepted' as const, localId }
-          : stored === null ? { status: 'outcomeUnknown' as const, localId, code: queued.errorCode } : queued;
+        const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
+          message: args.message, isCurrent: account.accountLifetime.isCurrent });
+        return arrival === 'arrived' ? { status: 'alreadyAccepted' as const, localId }
+          : arrival === 'absent' ? { status: 'outcomeUnknown' as const, localId, code: queued.errorCode } : queued;
       };
       if (isApprovalResult && canWaitAtHome && pendingWhileOffline) return await queueApprovalResult();
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome

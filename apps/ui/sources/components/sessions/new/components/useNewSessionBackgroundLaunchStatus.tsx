@@ -3,6 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import type { SessionInstrumentStripConnectionStatus } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
 import { newSessionBackgroundLaunches, useNewSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
+import { isRetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -34,17 +35,22 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
         () => (sessionId ? { sessionPending: [sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [sessionId],
     );
-    const launchFailure = useStorage(
+    const unsettledFirstTurn = useStorage(
         (state) => (sessionId
             ? (state.sessionPending[sessionId]?.messages ?? EMPTY_PENDING)
-                .find((message) => message.pendingLaunch?.state === 'failed')?.pendingLaunch
+                .find((message) => message.pendingLaunch?.state === 'failed' || isRetryableNewSessionFirstTurn(message))
             : undefined),
         sessionPendingScope,
     ) ?? null;
+    const launchFailure = unsettledFirstTurn?.pendingLaunch ?? null;
+    // The Session started without its first message: the line says so, and the Session keeps the text, the reason and Send again.
+    const firstTurnNotice = unsettledFirstTurn && isRetryableNewSessionFirstTurn(unsettledFirstTurn)
+        ? t(unsettledFirstTurn.pendingLaunch.state === 'failed'
+            ? 'newSession.initialInputRejectedTitle' : 'newSession.initialInputNotConfirmedTitle') : null;
     // The Session's start-failure banner is the one voice for why it did not start; the receipt repeats its words.
     const startFailure = session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true }) : null;
-    const failureText = startFailure?.message ?? (launchFailure?.state === 'failed' ? launchFailure.message : null);
+    const failureText = startFailure?.message ?? firstTurnNotice ?? (launchFailure?.state === 'failed' ? launchFailure.message : null);
     const { openSession, openDraft } = actions;
     return React.useMemo(() => {
         const failure = latest?.kind === 'failed' ? latest

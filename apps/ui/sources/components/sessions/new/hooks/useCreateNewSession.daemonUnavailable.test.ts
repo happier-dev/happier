@@ -3271,23 +3271,35 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
 
   it.each([
     {
-      initialInput: { status: 'outcomeUnknown' as const, localId: 'input-session-created', code: 'transport_unavailable' },
+      initialInput: { status: 'rejected', code: 'session_input_target_unavailable' } as const,
+      expectedTitle: 'newSession.initialInputRejectedTitle',
+      expectedLabel: 'session.pendingMessages.admissionRejected.targetUnavailable',
+    },
+    {
+      initialInput: {
+        status: 'outcomeUnknown' as const,
+        localId: 'input-session-created',
+        code: 'session_input_rejoin_unavailable',
+      },
       // The Session exists and the draft is kept: the title says what to do, never a bare "Error".
       expectedTitle: 'newSession.initialInputNotConfirmedTitle',
       expectedLabel: 'newSession.initialInputNotConfirmed',
     },
     {
+      // Home already holds a message under this id, so nobody may claim it wasn't sent.
       initialInput: { status: 'rejected' as const, code: 'session_input_idempotency_conflict' as const },
-      expectedTitle: 'newSession.initialInputRejectedTitle',
-      expectedLabel: 'session.pendingMessages.admissionRejected.idempotencyConflict',
+      expectedTitle: 'newSession.initialInputNotConfirmedTitle',
+      expectedLabel: 'newSession.initialInputNotConfirmed',
     },
     {
       initialInput: { status: 'rejected', code: 'session_input_storage_unavailable' } as const,
       expectedTitle: 'newSession.initialInputRejectedTitle',
       expectedLabel: 'session.pendingMessages.admissionRejected.storageUnavailable',
     },
-  ])('preserves and explains a $initialInput.status ($initialInput.code) first prompt without sending it twice', async ({ initialInput, expectedTitle, expectedLabel }) => {
+  ])('opens a Session with a failed-send row and a kept draft for $initialInput.status ($initialInput.code)', async ({ initialInput, expectedTitle, expectedLabel }) => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope } = await setupTaskHarness();
+    const { getPendingMessageVisualState } = await import('@/components/sessions/pending/pendingMessageVisualState');
+    const { storage } = await import('@/sync/domains/state/storageStore');
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     await prepareSessionDraftPersistenceStorage();
     const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -3300,11 +3312,14 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       initialInput,
     });
     let firstPromptAtNavigation: string | undefined;
+    let rowsAtNavigation: typeof storageState.sessionPending[string]['messages'] = [];
     let warnedBeforeNavigation = false;
+    const code = initialInput.code;
     const router = { push: vi.fn(), replace: vi.fn(() => {
       firstPromptAtNavigation = readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' }));
+      rowsAtNavigation = storage.getState().sessionPending['session-created']?.messages ?? [];
       warnedBeforeNavigation = modalAlertSpy.mock.calls.some((call) => typeof call[1] === 'string'
-        && call[1].includes(expectedLabel) && call[1].includes(initialInput.code));
+        && call[1].includes(expectedLabel) && call[1].includes(code));
     }) };
     const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
       promptStore: createNewSessionPromptStore('Keep this first prompt'), router,
@@ -3318,8 +3333,21 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { sync } = await import('@/sync/sync');
     expect(sync.sendMessage).not.toHaveBeenCalled();
     expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(rowsAtNavigation).toEqual([
+      expect.objectContaining({ text: 'Keep this first prompt', accountActor: expect.objectContaining({ serverId: scope.serverId, accountId: scope.accountId }), localId: 'localId' in initialInput ? initialInput.localId : expect.any(String) }),
+    ]);
+    expect(getPendingMessageVisualState(rowsAtNavigation[0]!)).toMatchObject({
+      kind: 'send_failed',
+      deliveryBlockedPresentation: {
+        labelKey: expectedTitle,
+        isUnknown: expectedTitle === 'newSession.initialInputNotConfirmedTitle',
+        message: expectedTitle === 'newSession.initialInputNotConfirmedTitle'
+          ? 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'
+          : expectedLabel,
+      },
+    });
     // Launch dialogs pass their optional buttons through; `undefined` keeps the default OK.
-    expect(modalAlertSpy).toHaveBeenCalledWith(expectedTitle, expect.stringContaining(initialInput.code), undefined);
+    expect(modalAlertSpy).toHaveBeenCalledWith(expectedTitle, expect.stringContaining(code), undefined);
     expect(modalAlertSpy).toHaveBeenCalledWith(expectedTitle, expect.stringContaining(expectedLabel), undefined);
     expect(warnedBeforeNavigation).toBe(true);
     expect(firstPromptAtNavigation).toBe('Keep this first prompt');

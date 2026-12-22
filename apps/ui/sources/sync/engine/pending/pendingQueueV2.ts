@@ -104,6 +104,7 @@ import {
 } from './pendingOutboxProjectionIdentity';
 import type { PendingInputServerWireMode } from './pendingInputServerWireContract';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessageId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -2999,7 +3000,12 @@ export async function retryPendingOutboxOperationV2(params: {
     request: (path: string, init?: RequestInit) => Promise<Response>;
     outboxScope: ServerAccountScope;
     serverWireMode: PendingInputServerWireMode;
-}): Promise<Readonly<{ accepted: boolean }>> {
+    isCurrent?: () => boolean;
+}): Promise<Readonly<{
+    accepted: boolean;
+    /** Home holds this id under another envelope and the text didn't prove arrival: stays unconfirmed, no more retries. */
+    arrivalUnproven?: true;
+}>> {
     const { sessionId, localId, request } = params;
     const outboxScope = params.outboxScope;
     const isActiveScope = () => areServerAccountScopesEqual(getActiveServerAccountScope(), outboxScope);
@@ -3051,7 +3057,19 @@ export async function retryPendingOutboxOperationV2(params: {
                 body: wireBody,
             });
             if (!response.ok) {
-                await throwPendingEnqueueResponseError(response, current.request.recipient);
+                try {
+                    await throwPendingEnqueueResponseError(response, current.request.recipient);
+                } catch (error) {
+                    if (!isPlainObject(error) || error.code !== 'session_input_idempotency_conflict') throw error;
+                    // An earlier try may have reached Home by another route. Not readable now proves nothing.
+                    const arrival = await readConflictingSessionMessageArrival({ scope: outboxScope, sessionId, localId: pendingLocalId,
+                        message: auxiliaryRawRecord?.content.type === 'text' ? auxiliaryRawRecord.content.text : persisted.text,
+                        isCurrent: params.isCurrent ?? (() => true) }).catch(() => 'absent' as const);
+                    if (arrival !== 'arrived') return { committed: false, cancelled: false, arrivalUnproven: true };
+                    const settlement = await settleAcknowledgedPendingEnqueue({ sessionId, localId: pendingLocalId, outboxScope, request });
+                    // The transcript already holds this message, so its queue row has nothing left to say.
+                    return { committed: true, cancelled: settlement === 'cancelled', alreadySettled: settlement !== 'cancelled' };
+                }
             }
             serverCommitMayExist = true;
             const recordAcceptance = capturePendingSnapshotAcceptance(outboxScope, sessionId, current.request.recipient);
@@ -3133,10 +3151,10 @@ export async function retryPendingOutboxOperationV2(params: {
             return { accepted: true };
         }
 
-        if (outcome.wireIndeterminate === true) {
+        if (outcome.wireIndeterminate === true || outcome.arrivalUnproven === true) {
             (await setPendingMessageSendState(sessionId, pendingLocalId, 'unconfirmed', outboxScope));
             if (existing && !persisted.request.recipient && isActiveScope()) storage.getState().clearSessionOptimisticThinking(sessionId);
-            return { accepted: false };
+            return { accepted: false, ...(outcome.arrivalUnproven ? { arrivalUnproven: true as const } : {}) };
         }
 
         return { accepted: true };
