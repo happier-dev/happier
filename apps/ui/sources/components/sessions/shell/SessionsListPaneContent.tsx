@@ -208,10 +208,12 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
 
 function PhoneSessionsFirstRun(props: SessionsListPaneContentViewProps) {
     const presented = useLayoutPresentationActive();
-    const canShowHome = props.sessionListPaneState.summary.sessionCount === 0 && !props.sessionListPaneState.hasHiddenInactiveSessions;
+    // A narrowed view needs its own controls even when it has no rows. On an unnarrowed
+    // list, first-run guidance uses the unfiltered Session and Machine inventories.
+    const canShowHome = !props.filterController.filterControlsRequired
+        && props.sessionListPaneState.summary.sessionCount === 0
+        && !props.sessionListPaneState.hasHiddenInactiveSessions;
     const gettingStarted = useSessionGettingStartedGuidanceBaseModel(presented && canShowHome);
-    // The filtered list can report partial coverage before its first row. First-run guidance
-    // decides when the phone shows Home from the unfiltered Session and Machine inventories.
     if (canShowHome && gettingStarted.kind === 'connect_machine') {
         return (
             <View style={stylesheet.loadingContainerWrapper}>

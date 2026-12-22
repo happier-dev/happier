@@ -9,6 +9,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/
 import { addSessionPersonalAttentionReasonV1, QUIET_SESSION_PERSONAL_ATTENTION_V1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import { createDeferred, measureMountedCollections, renderHook, standardCleanup } from '@/dev/testkit';
 import { encodeBase64 } from '@/encryption/base64';
@@ -55,6 +56,105 @@ function record(id: string, active: boolean, manager?: { sessionId: string }, fl
         addSessionPersonalAttentionReasonV1(QUIET_SESSION_PERSONAL_ATTENTION_V1, 'manual'),
     }) : createSessionViewerFixture() };
 }
+
+it('keeps phone My work open after selecting and reopening an empty Runs Space', async () => {
+    const accountId = 'c1-phone-my-work';
+    const runsSpace = 'runs-only';
+    const session = record('session-outside-the-runs-space', true);
+    const homes = await serveSessionActionHome({
+        homes: [{
+            key: 'phone', serverUrl: 'https://phone-my-work.test', accountId, currentAccount: true,
+            settings: {
+                collectionSpacesEnabled: true,
+                sessionSpacesEnabled: true,
+                sessionListLayoutV1: 'recent_activity',
+                collectionSpacesV1: { v: 1, spaces: [{
+                    id: runsSpace, entityKind: 'sessionWork', name: 'Runs only',
+                    icon: { kind: 'icon', name: 'list' },
+                    filter: normalizeSessionListFilterV1({ show: ['runs'] }),
+                    includeNeedsYouEverywhere: false,
+                    membership: { mode: 'filter_or_manual', tags: [] },
+                }] },
+            },
+        }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(features());
+            }
+            if (['/v2/sessions', '/v2/sessions/active', '/v2/sessions/query'].includes(request.path)) {
+                return Response.json(createSessionListSourceFixture({
+                    sessions: [session], nextCursor: null, hasNext: false,
+                    attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            return serveEmptyRunWindow(request, accountId)
+                ?? createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                    { method: request.method, headers: request.headers })
+                ?? undefined;
+        },
+    });
+    try {
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
+        const { PhoneMainTabShell } = await import('@/components/navigation/shell/PhoneMainTabLine');
+        const { SessionsListWrapper } = await import('@/components/sessions/shell/SessionsListWrapper');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const { accountSettingsScopeKeySuffix } = await import('@/sync/domains/settings/scope/accountSettingsScope');
+        const { readCollectionSpaceId } = await import('@/sync/domains/session/listing/sessionListSpaces');
+        const scopeKey = accountSettingsScopeKeySuffix({ accountId, serverId: homes.serverId });
+        const sessionRow = 'session-list-item-' + buildSessionListIndexNodeId({
+            type: 'session', serverId: homes.serverId, sessionId: session.id,
+        });
+        const title = 'session-list-space-title';
+        const mount = () => renderMountedCurrentUiContext(<CorePluginUiPresentationScope>
+            <InboxSummaryProvider><CommandPaletteProvider>
+                <PhoneMainTabShell><SessionsListWrapper pathname="/" /></PhoneMainTabShell>
+            </CommandPaletteProvider></InboxSummaryProvider>
+        </CorePluginUiPresentationScope>, {
+            withModalProvider: true,
+            createNodeMock: () => ({ getBoundingClientRect: () => ({ x: 0, y: 0, width: 280, height: 32 }) }),
+        });
+        const expectRunsSpace = (screen: Awaited<ReturnType<typeof mount>>) => waitForHomeGovernance(async () => {
+            await measureMountedCollections(screen, { width: 390 });
+            expect({
+                title: screen.findByTestId(title)?.props.accessibilityLabel,
+                containsSession: screen.findHostByTestId(sessionRow) !== null,
+                showsHome: screen.findByTestId('home-hub') !== null || screen.findByTestId('home-hub.loading') !== null,
+            }, 'Phone My work stays mounted after selecting the empty Runs Space').toEqual({
+                title: expect.stringContaining('Runs only'),
+                containsSession: false,
+                showsHome: false,
+            });
+        });
+        startConcurrentSessionCacheSync();
+        try {
+            const screen = await mount();
+            try {
+                await waitForHomeGovernance(async () => {
+                    await measureMountedCollections(screen, { width: 390 });
+                    expect(screen.findHostByTestId(sessionRow), 'The signed Session arrived in phone My work').not.toBeNull();
+                    expect(screen.findByTestId(title)?.props.accessibilityLabel).toEqual(expect.stringContaining('My work'));
+                });
+                await screen.pressByTestIdAsync(title);
+                const option = 'session-list-space-menu:' + runsSpace;
+                await waitForHomeGovernance(() => expect(screen.findByTestId(option), 'Saved Runs Space in the title menu').not.toBeNull());
+                await screen.pressByTestIdAsync(option);
+                expect(readCollectionSpaceId(scopeKey, 'sessionWork')).toBe(runsSpace);
+                await expectRunsSpace(screen);
+            } finally { await screen.unmount(); }
+            const reopened = await mount();
+            try {
+                await expectRunsSpace(reopened);
+            } finally { await reopened.unmount(); }
+        } finally { stopConcurrentSessionCacheSync(); }
+    } finally {
+        standardCleanup();
+        await homes.dispose();
+    }
+});
 
 it.each([
     { source: 'ordinary', filteredListing: false },
