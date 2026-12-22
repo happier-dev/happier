@@ -7,6 +7,7 @@ import Color from 'color';
 import { useRouter } from 'expo-router';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
@@ -1411,6 +1412,56 @@ describe('HomeHub plugin widgets', () => {
         await act(async () => { carry!.choose(destination!.targetId, destination!.destination); expect((await carry!.release())?.status).toBe('applied'); });
         await vi.waitFor(() => expect(artifact.layout().order.at(-1)).toBe(first.id));
         expect(artifact.layout().order.filter(id => [first.id, second.id, third.id].includes(id))).toEqual([second.id, third.id, first.id]);
+    });
+
+    it('keeps existing Widget picker rows still when the saved-group inventory settles empty', async () => {
+        await import('./header/HomeCustomizeBar');
+        const fragments = createDeferred<void>();
+        let fragmentReads = 0;
+        const counts = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        function Measure({ children }: React.PropsWithChildren) {
+            return <React.Profiler id="home-picker" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+                {children}
+            </React.Profiler>;
+        }
+        const screen = await renderHome(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/artifacts' && url.searchParams.get('kind') === 'widget_layout_fragment') {
+                fragmentReads += 1;
+                await fragments.promise;
+            }
+            return createEmptyAccountBootstrapHttpResponse(url.pathname, init) ?? artifact.request(input, init);
+        }, 'stored', Measure);
+        readRoot = readTestRendererRoot(screen.tree.root);
+        try {
+            await act(async () => { screen.pressByTestId('home-hub.customize'); });
+            await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.add')).not.toBeNull());
+            counts.start();
+            await screen.pressByTestIdAsync('home-hub.customizing.add');
+            await vi.waitFor(() => {
+                expect(fragmentReads).toBe(1);
+                expect(screen.findByTestId('home-hub.add.pending.yours')).not.toBeNull();
+            });
+            counts.stop();
+            const mountedRows = counts.read().mounts.get('WidgetAddRow') ?? 0;
+            expect(mountedRows).toBeGreaterThan(1);
+
+            counts.start();
+            await act(async () => { fragments.resolve(); await flushHookEffects({ cycles: 4 }); });
+            await vi.waitFor(() => expect(screen.findByTestId('home-hub.add.pending.yours')).toBeNull());
+            counts.stop();
+            const update = counts.read();
+            const pickerRowRenders = update.renders.get('WidgetAddRow') ?? 0;
+            console.info('Widget picker empty saved-group inventory cost', {
+                fragmentReads, mountedRows, commits: update.commits, pickerRowRenders,
+            });
+            expect(update.commits).toBeGreaterThan(0);
+            expect(pickerRowRenders).toBe(0);
+        } finally {
+            fragments.resolve();
+            await screen.unmount();
+        }
     });
 
     it('opens Add from a group\'s empty slot and puts the new widget into that group', async () => {
