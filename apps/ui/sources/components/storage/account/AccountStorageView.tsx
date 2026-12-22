@@ -778,7 +778,8 @@ function AccountStorageItems(
   // Kind tells rows apart only where they can differ: All, and Artifacts (a document, a board, a video). A filter to one
   // single-item kind (Old versions, Attachments) would say the same word on every row.
   const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
-  const tableTitle = React.useCallback((item: AccountStorageItem) =>
+  // One name per row, on the table and the phone list alike.
+  const rowTitle = React.useCallback((item: AccountStorageItem) =>
     kindVaries && item.artifactFallback ? artifactFallbackTitle(item.artifactFallback) : itemTitle(item),
   [kindVaries]);
   const fields = React.useMemo(
@@ -790,7 +791,7 @@ function AccountStorageItems(
         priority: 1,
         render: (item: AccountStorageItem) => (
           <Text style={stylesheet.cell} numberOfLines={1}>
-            {itemKindSaid(item, tableTitle(item)) ? null : itemKindLabel(item)}
+            {itemKindSaid(item, rowTitle(item)) ? null : itemKindLabel(item)}
           </Text>
         ),
       }] : []),
@@ -814,15 +815,14 @@ function AccountStorageItems(
         render: (item) => <ItemSize item={item} bar largest={largest} mark={marks[item.kind]} />,
       },
     ],
-    [kindVaries, largest, marks, tableTitle],
+    [kindVaries, largest, marks, rowTitle],
   );
   const anatomy = React.useMemo(
     (): CollectionAnatomy<AccountStorageItem> => ({
       glyph: (item) => (
         <Icon name={itemIcon(item)} size={16} color={theme.colors.text.secondary} />
       ),
-      title: tableTitle,
-      listTitle: itemTitle,
+      title: rowTitle,
       // An Artifact's header is still being read for this page: its name shimmers in place.
       titlePending: (item) => item.pending,
       titleTruncates: !props.compact,
@@ -831,12 +831,12 @@ function AccountStorageItems(
         <View style={stylesheet.phoneLine}>
           <View style={stylesheet.phoneFacts}>
             <Text testID={`storage:item:${item.key}:line`} style={[stylesheet.where, stylesheet.grow]} numberOfLines={1}>
-              {[itemKindSaid(item) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
+              {[itemKindSaid(item, rowTitle(item)) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
             </Text>
             <ItemSize item={item} />
           </View>
           {item.listedBytes === undefined ? null : (
-            <StorageSizeMeter label={itemTitle(item)} bytes={item.listedBytes} largest={largest}
+            <StorageSizeMeter label={rowTitle(item)} bytes={item.listedBytes} largest={largest}
               hatched={marks[item.kind].hatched} color={marks[item.kind].color} />
           )}
         </View>
@@ -846,7 +846,7 @@ function AccountStorageItems(
       fields,
       accessibilityLabel: (item) =>
         t('artifacts.browser.storageView.items.rowLabel', {
-          name: itemTitle(item),
+          name: rowTitle(item),
           kind: itemKindLabel(item),
           size:
             item.listedBytes === undefined
@@ -856,7 +856,7 @@ function AccountStorageItems(
       testID: (item) => `storage:item:${item.key}`,
       columnTitles: { title: t('artifacts.browser.storageView.items.name') },
     }),
-    [fields, largest, marks, props.compact, tableTitle, theme.colors.text.secondary],
+    [fields, largest, marks, props.compact, rowTitle, theme.colors.text.secondary],
   );
   const kinds = props.kinds;
   return (
