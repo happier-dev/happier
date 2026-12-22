@@ -7,6 +7,7 @@ import {
     AccountSettingsV2GetResponseSchema} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1194,6 +1195,93 @@ describe('confidential approval human continuation', () => {
         expect(writes).toEqual([]);
         expect(storage.getState().artifacts['approval-1']?.body).not.toContain('one-time-value');
         expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
+    });
+
+    it('shows the private Team invitation reply after the Artifact retires the confidential prompt', async ({ onTestFailed }) => {
+        let stage = 'produce the real Team Ask';
+        onTestFailed(() => { console.info('Team approval witness stage:', stage); });
+        const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+        const { ApprovalDecisionBar } = await import('./ApprovalDecisionBar');
+        const actionId = 'teams.invitations.accept';
+        const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
+        const artifact = storage.getState().artifacts['approval-1'];
+        if (!artifact?.isDecrypted) throw new Error('Expected the readable approval fixture');
+        const requests: unknown[] = [];
+        const executor = createActionExecutor({ approvalsCreate: async ({ request }) => {
+            requests.push(request);
+            return { artifactId: 'approval-1' };
+        } });
+        await expect(executor.execute(actionId, { v: 1 }, {
+            authority: 'account_automation', surface: 'agent', actionCaller: { kind: 'host' },
+            serverId, serverIdentityId: 'srv_confidential-home', runtimeAccountId: 'account-a',
+            actionRequestId: 'team-invite-accept', defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-1',
+        })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1' } });
+        const produced = ApprovalRequestV2Schema.parse(requests[0]);
+        expect(produced.preview).toMatchObject({ confidentialInputs: { kind: 'action_inputs', paths: ['token'] } });
+        const origin = produced.executionOriginV1;
+        const metadata = { path: '/project', host: 'tester.local', machineId: 'machine-1' };
+        const requester = createSessionListRenderableSessionFixture({ id: 'session-1', metadata });
+        sessionInventory = [createPlainSessionCurrentProjectionRecordFixture({
+            id: requester.id, metadata, active: requester.active, activeAt: requester.activeAt,
+        })];
+        storage.getState().applyServerScopedSessionListRows(connection!.home.id, [requester], { source: 'ordinary', mode: 'replace' });
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: origin.requestId,
+            target: origin.target, input: produced.actionArgs });
+        // A paired terminal stamps its host surface while the request retains the Agent surface.
+        const open = ApprovalRequestV2Schema.parse({ ...produced, executionOriginV1: { ...origin, surface: 'ui', originalActionEnvelope: envelope,
+            externalActionExecutionAuthorization: { v: 1, token: 'signed-invocation', binding: { accountId: 'account-a',
+                authentication: { kind: 'terminal', tokenEpoch: 1 }, custodianAccountId: 'account-a', serverIdentityId: 'srv_confidential-home',
+                machineId: 'machine-1', installationId: 'machine-1-installation', accountEncryptionMode: 'plain', actionId,
+                requestId: origin.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target } } } });
+        const artifactHome = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        home = artifactHome;
+        const publish = (request: typeof open, version: number) => {
+            const header = buildApprovalRequestArtifactHeaderV1(request);
+            const updated = { ...artifact, title: request.summary, header, rawHeader: header, body: JSON.stringify(request),
+                headerVersion: version, bodyVersion: version, updatedAt: request.updatedAtMs };
+            artifactHome.replaceStoredRow(createPlainArtifactHttpFixture(updated, 'account-a'));
+            storage.getState().applyArtifacts([updated]);
+        };
+        publish(open, 2);
+        let releaseReply: (() => void) | undefined;
+        let submission: Promise<void> | undefined;
+        try {
+            stage = 'mount the requester Home approval';
+            const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={connection!.home.id} />);
+            stage = 'enter the confidential token';
+            await enterOnceValue(screen);
+            await vi.waitFor(() => expect(screen.findByTestId('approvals.secret-continue')?.props.disabled).toBe(false));
+            stage = 'dispatch the private reply request';
+            holdPrivateReply = new Promise<void>(resolve => { releaseReply = resolve; });
+            const approve = screen.findAllByType(ApprovalDecisionBar)
+                .map(bar => bar.props.approve)
+                .find(action => action?.testID === 'approvals.secret-continue');
+            if (!approve) throw new Error('Expected the mounted private approval action');
+            act(() => {
+                submission = Promise.resolve(approve.onPress());
+            });
+            await vi.waitFor(() => expect(deliveries).toEqual([expect.objectContaining({ actionId, request: { v: 1 },
+                choices: [{ path: 'token', choice: { kind: 'once', value: 'one-time-value' } }],
+            })]));
+            stage = 'render the durable terminal Artifact';
+            const decidedAtMs = open.updatedAtMs + 1;
+            const execution = { executedAtMs: decidedAtMs + 1, ok: true as const, result: { outcome: 'joined', teamId: 'team-1' } };
+            const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(open, execution),
+                updatedAtMs: execution.executedAtMs, status: 'executed', execution,
+                decision: { kind: 'approve', decidedAtMs, authority: 'present_user' } });
+            expect(settled.preview).toBeUndefined();
+            await act(async () => { publish(settled, 3); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.status.executed'));
+            expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+            stage = 'render Done after the private reply';
+            await act(async () => { releaseReply?.(); await submission; });
+            expect(screen.getTextContent(), 'private reply after durable Executed').toContain('approvals.confidential.inputsDone');
+            stage = 'reopen the durable result';
+            await screen.unmount();
+            const reopened = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={connection!.home.id} />);
+            await vi.waitFor(() => expect(reopened.getTextContent()).toContain('approvals.status.executed'));
+            expect(reopened.findByTestId('approvals.secret-outcome')).toBeFalsy();
+        } finally { releaseReply?.(); }
     });
 
     it('keeps the consequence and required consent in the private-entry decision foot', async () => {

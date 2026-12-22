@@ -408,13 +408,14 @@ export function ConfidentialSecretApproval(props: Readonly<{ artifactId: string;
     if (!fill) {
         // One section per requested input, titled by what the Action calls it; the privacy promise is said once.
         return <>
-            {inputs.map((input, index) => <ItemGroup key={input.path} title={input.label} action={modeChoice(input, index)}
-                description={index === 0 ? t('approvals.confidential.inputsDescription') : undefined}>
-                {entry(input, index)}
+            {inputs.map((input, index) => <ItemGroup key={input.path} title={input.label}
+                action={props.isOpen ? modeChoice(input, index) : undefined}
+                description={props.isOpen && index === 0 ? t('approvals.confidential.inputsDescription') : undefined}>
+                {props.isOpen ? entry(input, index) : null}
                 {index === inputs.length - 1 ? <>{unavailableRow}{outcomeRow}</> : null}
                 {rememberedRow(input, index)}
             </ItemGroup>)}
-            {decisionBar}
+            {props.isOpen ? decisionBar : null}
         </>;
     }
     return <>

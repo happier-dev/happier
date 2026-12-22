@@ -245,18 +245,30 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const confidentialInputs = review?.confidentialInputs ?? null;
   const commandSecretRequest = parsed?.kind === 'built_in' && parsed.request.actionId === SECRET_REQUEST_ACTION_ID_V1;
   const secretPrompt = confidentialAction || confidentialInputs !== null || commandSecretRequest;
-  // The private prompt is keyed by what the person reviews: its continuation binding. Settlement rewrites the
-  // stored request (it retires the replay envelope and projects the Action input), so once the request leaves
-  // `open` the binding reviewed while open stays the key; a remount would cancel the person's Remember (C61).
   const confidentialPrompt = confidentialApproval ?? confidentialInputs;
-  const reviewedBindingKey = confidentialPrompt && parsed?.kind === 'built_in' ? JSON.stringify(confidentialPrompt) : null;
-  const [openReviewKey, setOpenReviewKey] = React.useState<Readonly<{ artifactId: string; key: string }> | null>(null);
-  if (reviewedBindingKey && parsed?.request.status === 'open'
-    && (openReviewKey?.key !== reviewedBindingKey || openReviewKey.artifactId !== props.artifactId)) {
-    setOpenReviewKey({ artifactId: props.artifactId, key: reviewedBindingKey });
+  // The terminal Artifact retires the private prompt before the Machine returns its reply. Keep the
+  // prompt reviewed in this view mounted for that reply and Remember, using the same signed request identity.
+  const [openConfidentialReview, setOpenConfidentialReview] = React.useState<Readonly<{
+    requestKey: string; bindingKey: string; prompt: NonNullable<typeof confidentialPrompt>;
+  }> | null>(null);
+  const confidentialRequest = parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+  const confidentialOrigin = confidentialRequest?.executionOriginV1;
+  const confidentialRequestKey = confidentialOrigin && (confidentialPrompt || openConfidentialReview)
+    ? JSON.stringify([props.artifactId, confidentialOrigin.serverIdentityId ?? confidentialOrigin.serverId,
+        confidentialOrigin.requestId, confidentialOrigin.actionId]) : null;
+  const openPrompt = confidentialPrompt && confidentialRequestKey && confidentialRequest?.status === 'open'
+    ? { requestKey: confidentialRequestKey, bindingKey: JSON.stringify(confidentialPrompt), prompt: confidentialPrompt } : null;
+  const sameRequest = openConfidentialReview?.requestKey === confidentialRequestKey;
+  if (openPrompt) {
+    if (!sameRequest || openConfidentialReview?.bindingKey !== openPrompt.bindingKey) setOpenConfidentialReview(openPrompt);
+  } else if (openConfidentialReview && (!sameRequest || confidentialRequest?.status === 'open')) {
+    setOpenConfidentialReview(null);
   }
-  const confidentialReviewKey = reviewedBindingKey && parsed?.request.status !== 'open' && openReviewKey?.artifactId === props.artifactId
-    ? openReviewKey.key : reviewedBindingKey;
+  const retainedPrompt = sameRequest && confidentialRequest?.status !== 'open' ? openConfidentialReview : null;
+  const presentedConfidentialPrompt = retainedPrompt?.prompt ?? confidentialPrompt;
+  const bindingKey = retainedPrompt?.bindingKey ?? openPrompt?.bindingKey
+    ?? (confidentialPrompt ? JSON.stringify(confidentialPrompt) : null);
+  const confidentialReviewKey = `${confidentialRequestKey}:${bindingKey}`;
   const requesterSurface = readApprovalRequesterSurface(parsed?.request ?? null, parsed?.kind === 'built_in');
   const sessionId = parsed?.kind === 'built_in'
     ? parsed.request.v === 2
@@ -924,8 +936,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         : null}
     />
   ) : null;
-  const confidential = confidentialPrompt ? <ConfidentialSecretApproval key={confidentialReviewKey} artifactId={props.artifactId}
-        approval={confidentialPrompt} serverId={approvalServerId} isOpen={parsed.request.status === 'open' && !answeredWhileOpen}
+  const confidential = presentedConfidentialPrompt ? <ConfidentialSecretApproval key={confidentialReviewKey} artifactId={props.artifactId}
+        approval={presentedConfidentialPrompt} serverId={approvalServerId} isOpen={parsed.request.status === 'open' && !answeredWhileOpen}
         outcomeRecorded={fillNotEntered}
         blocked={approvalRouteUnavailable ? approvalHomeBlock : props.confidentialTray?.blocked ?? null}
         isDeciding={isDeciding} onDecision={decide} tray={props.confidentialTray} /> : null;
