@@ -316,7 +316,7 @@ async function prepareDaemonHomeIrohTransportOnce(
     superviseReadiness?: boolean;
   }> = {},
 ): Promise<ActiveDaemonHomeTransport> {
-  assertManagedClientCertificateAvailable(resolveServerProfileApiUrl(profile));
+  assertManagedClientCertificateAvailable(resolveServerProfileApiUrl(profile), { unattended: true });
   const descriptor = profile.homeConnectionDescriptor;
   let authenticatedHomeServerIdentityId: string | null = null;
   let needsHomeBinding = !descriptor || profile.homeConnectionDescriptorAuthority === 'advisory';

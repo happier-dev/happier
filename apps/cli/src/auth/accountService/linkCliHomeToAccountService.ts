@@ -14,7 +14,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
-import { assertManagedClientCertificateAvailable, fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import {
   createCliAccountServiceSessionOwner,
@@ -131,7 +131,8 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   ) {
     return { kind: 'failed' };
   }
-  assertManagedClientCertificateAvailable(selection.endpoint, 'accountService');
+  await prepareConfiguredManagedCertificateForUrl(selection.endpoint, 'accountService', { signal: input.signal });
+  const accountServiceFetch = createAccountServiceTransportFetch();
   let accountServiceCredential: CliAccountServiceRestrictedCredential | null;
   try {
     accountServiceCredential = await session.readCredential(selection);
@@ -144,6 +145,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
 
   const renewal = await renewAccountServiceCredential({
     requestOrigin: selection.endpoint,
+    fetchImpl: createAccountServiceTransportFetch({ recheck: true }),
     credential: accountServiceCredential,
     ...(input.signal ? { signal: input.signal } : {}),
   });
@@ -163,6 +165,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   // The issuer's identity and Directory capability come from its public feature projection.
   const snapshot = await fetchServerFeaturesSnapshot({
     serverUrl: selection.endpoint,
+    fetchImpl: accountServiceFetch,
     signal: input.signal,
   });
   const capability = snapshot.status === 'ready'
@@ -197,6 +200,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           url: endpointUrl(selection.endpoint, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1),
           token: credential.token,
           schema: AccountDirectoryMeResponseV1Schema,
+          fetchImpl: accountServiceFetch,
           signal: input.signal,
         });
         const encryptionMode = await admitCliReportedAccountMode(me.encryptionMode, {
@@ -234,6 +238,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
       publishHomeToAccountService: async ({ home, credential, issuer }) => {
         const label = await prepareCliPrivateLabel({
           endpoint: selection.endpoint,
+          certificateScope: 'accountService',
           token: credential.token,
           accountId: issuer.accountId,
           readXWingPublicKey: async () => {
@@ -261,6 +266,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           url: endpointUrl(selection.endpoint, buildAccountDirectoryHomeHttpPathV1(home.homeServerIdentityId)),
           token: credential.token,
           schema: AccountDirectoryHomePutResponseV1Schema,
+          fetchImpl: accountServiceFetch,
           init: { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
         });
       },

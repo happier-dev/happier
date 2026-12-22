@@ -33,7 +33,7 @@ import {
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
-import axios from '@/api/client/credentialAxios';
+import axios, { accountServiceCredentialAxios } from '@/api/client/credentialAxios';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { AccountEncryptionCredentials } from '@/persistence';
 
@@ -55,6 +55,7 @@ type PrepareCliPrivateLabelInput = Readonly<{
   accountMode: PrivateLabelRecipientCensusResponseV1['contentEncryptionMode'];
   /** The credential-specific Account transport that authorizes this census. */
   recipientCensusPath: string;
+  certificateScope?: 'accountService';
   owner?: PrivateLabelRecipientCensusOwnerV1;
   authorizationHeaders?: Readonly<Record<string, string>>;
   binding: PrivateLabelBindingV1;
@@ -91,6 +92,7 @@ export async function requestCliPrivateLabelRecipientCensus(params: Readonly<{
   token: string;
   owner: PrivateLabelRecipientCensusOwnerV1;
   recipientCensusPath: string;
+  certificateScope?: 'accountService';
   authorizationHeaders?: Readonly<Record<string, string>>;
   signal?: AbortSignal;
 }>) {
@@ -99,7 +101,8 @@ export async function requestCliPrivateLabelRecipientCensus(params: Readonly<{
 
   let response;
   try {
-    response = await axios.post<unknown>(censusUrl(params.endpoint, params.recipientCensusPath), request.data, {
+    const client = params.certificateScope === 'accountService' ? accountServiceCredentialAxios : axios;
+    response = await client.post<unknown>(censusUrl(params.endpoint, params.recipientCensusPath), request.data, {
       headers: {
         ...(params.authorizationHeaders ?? { Authorization: `Bearer ${params.token}` }),
         'Content-Type': 'application/json',
@@ -138,6 +141,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
     token: input.token,
     owner: input.owner,
     recipientCensusPath: input.recipientCensusPath,
+    certificateScope: input.certificateScope,
     ...(input.authorizationHeaders ? { authorizationHeaders: input.authorizationHeaders } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
   });

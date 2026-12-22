@@ -7,6 +7,10 @@ import {
   createOriginBoundHttpsAgent, getDirectHttpAgents, getHttpRequestProxyAgent, getHttpsProxyAgent, resolveConnectProxyCredentials,
 } from './agents';
 import { InvalidHomeProxyConfigurationError, resolveProxyForUrl, type ProxyResolution } from './resolveProxyForUrl';
+import { resolveManagedHomeHttpsTransport, retainManagedHomeHttpsRoute, type CertificateScope } from './resolveManagedHomeHttpsTransport';
+import {
+  resolveDaemonServiceLabelFromEnv, resolveDaemonStartupSourceFromEnv, resolveDaemonStartupSourceServiceManagedState,
+} from '@/daemon/ownership/daemonOwnershipMetadata';
 import {
   assertHomeClientCertificateValidity,
   HomeClientCertificateUnavailableError,
@@ -86,16 +90,50 @@ function hasScopedHomeCertificateFiles(targetUrl: string): boolean {
   return declaredOrigin === targetOrigin;
 }
 
+function readManagedReference(
+  targetUrl: string,
+  scope: CertificateScope,
+  personalFiles = scope === 'home' && hasScopedHomeCertificateFiles(targetUrl),
+): string | undefined {
+  const selector = getOrganizationPolicyClientCertificateSelector(configuration.organizationPolicy, scope, targetUrl);
+  return selector && (selector.locked || !personalFiles) ? selector.reference : undefined;
+}
+
 export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
-  return hasScopedHomeCertificateFiles(targetUrl);
+  return hasScopedHomeCertificateFiles(targetUrl) || readManagedReference(targetUrl, 'home') !== undefined;
+}
+
+export function prepareConfiguredManagedCertificateForUrl(
+  targetUrl: string,
+  scope: CertificateScope,
+  options: Readonly<{ signal?: AbortSignal; env?: NodeJS.ProcessEnv; recheck?: boolean; trial?: Readonly<{ personalFiles: boolean }> }> = {},
+) {
+  const { signal, env = process.env, recheck = false, trial } = options;
+  retainManagedHomeHttpsRoute(scope, (origin, reference) => readManagedReference(origin, scope) === reference);
+  const reference = readManagedReference(targetUrl, scope, trial?.personalFiles);
+  if (reference === undefined) return undefined;
+  const origin = readHomeHttpsOrigin(targetUrl);
+  if (!origin) throw new HomeClientCertificateUnavailableError('invalid_configuration');
+  if (resolveDaemonStartupSourceServiceManagedState(resolveDaemonStartupSourceFromEnv(), resolveDaemonServiceLabelFromEnv())) {
+    retainManagedHomeHttpsRoute(scope, () => false);
+    throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
+  }
+  let proxyUrl: string | undefined;
+  try {
+    proxyUrl = readHomeProxyUrl(resolveProxyForUrl({ targetUrl: origin, env }), true);
+  } catch (error) {
+    retainManagedHomeHttpsRoute(scope, () => false);
+    throw error;
+  }
+  return resolveManagedHomeHttpsTransport({ scope, origin, reference, proxyUrl, recheck, signal, trial: trial ? true : undefined });
 }
 
 export function assertManagedClientCertificateAvailable(
   targetUrl: string,
-  scope: 'home' | 'accountService' = 'home',
+  options: Readonly<{ unattended?: true }> = {},
 ): void {
-  if (getOrganizationPolicyClientCertificateSelector(configuration.organizationPolicy, scope, targetUrl)?.locked) {
-    // The CLI has no native identity grant for this reference. A file binding cannot satisfy it.
+  if (readManagedReference(targetUrl, 'home', options.unattended ? undefined : true) !== undefined) {
+    // Explicit file trials and unattended startup cannot use the interactive grant.
     throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
   }
 }
@@ -106,13 +144,20 @@ export async function resolveConfiguredHomeTransportForUrl(
   env = process.env,
   recheckFiles = false,
 ) {
-  assertManagedClientCertificateAvailable(targetUrl);
+  const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', { signal, env, recheck: recheckFiles });
+  if (managed) {
+    if (activeCertificate && hasScopedHomeCertificateFiles(targetUrl)) {
+      retireCertificateRoutes(activeCertificate.routes);
+      activeCertificate = undefined;
+    }
+    return managed;
+  }
   const association = configuration.homeClientCertificate;
   if (association === undefined) {
     if (activeCertificate) retireCertificateRoutes(activeCertificate.routes);
     activeCertificate = undefined;
   }
-  if (!hasConfiguredHomeCertificateForUrl(targetUrl)) return undefined;
+  if (!hasScopedHomeCertificateFiles(targetUrl)) return undefined;
   const files = parseHomeClientCertificateFiles(association);
   if (!files) return undefined;
   let held = activeCertificate?.association === association ? activeCertificate : undefined;
@@ -168,8 +213,19 @@ export async function resolveConfiguredHomeTransportForUrl(
   }
 }
 
-export async function prepareHomeCertificateTrial(targetUrl: string, files?: HomeClientCertificateFiles) {
-  assertManagedClientCertificateAvailable(targetUrl);
+export async function prepareHomeCertificateTrial(
+  targetUrl: string,
+  files?: HomeClientCertificateFiles,
+  options: Readonly<{ savedFiles?: true }> = {},
+) {
+  if (!files || options.savedFiles) {
+    const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', {
+      trial: { personalFiles: files?.origin === readHomeHttpsOrigin(targetUrl) },
+    });
+    if (managed) return managed;
+  } else {
+    assertManagedClientCertificateAvailable(targetUrl);
+  }
   if (!files || files.origin !== readHomeHttpsOrigin(targetUrl)) return undefined;
   return resolveHomeTransportForUrl({
     targetUrl,
@@ -180,7 +236,11 @@ export async function prepareHomeCertificateTrial(targetUrl: string, files?: Hom
 
 export async function resolveHomeSocketTransport(targetUrl: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
   const transport = await resolveConfiguredHomeTransportForUrl(targetUrl, signal, env, true);
-  if (transport) return { agent: transport.socketAgent, pollingFetch: transport.fetch, websocketFactory: transport.socketWebSocketFactory };
+  if (transport) return {
+    agent: 'managed' in transport ? undefined : transport.socketAgent,
+    pollingFetch: transport.fetch,
+    websocketFactory: transport.socketWebSocketFactory,
+  };
   return { agent: resolveHomeTransportForUrl({ targetUrl, env }).socketAgent };
 }
 
@@ -193,12 +253,23 @@ function retireCertificateRoutes(routes: NonNullable<typeof activeCertificate>['
 
 async function fetchWithSelectedHomeTransport(input: Parameters<typeof fetch>[0], init: RequestInit | undefined, recheckFiles: boolean) {
   const url = input instanceof Request ? input.url : String(input);
-  const transport = await resolveConfiguredHomeTransportForUrl(url, init?.signal ?? undefined, process.env, recheckFiles);
+  const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckFiles);
   return transport ? transport.fetch(input, init) : fetch(input, init);
 }
 
 export const fetchWithConfiguredHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, false);
 export const fetchWithRecheckedHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, true);
+
+export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTransport?: boolean; recheck?: boolean }> = {}): typeof fetch {
+  return async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const transport = await prepareConfiguredManagedCertificateForUrl(url, 'accountService', { signal, recheck: options.recheck });
+    if (transport) return transport.fetch(input, init);
+    return options.useHomeTransport ? fetchWithSelectedHomeTransport(input, init, options.recheck ?? false) : fetch(input, init);
+  };
+}
 
 export function resolveHomeTransportForUrl(params: Readonly<{
   targetUrl: string | URL;

@@ -18,7 +18,7 @@ test-relay-fixture = ["happier-iroh-native/test-relay-fixture", "dep:serde_json"
 # `happier_iroh_native_*_json` symbols — and the one process-wide tokio
 # runtime / NativeRuntime / EndpointManager behind them — stay the single
 # owner shared with every other host binding.
-happier-iroh-native = { path = "../happier-iroh-native" }
+happier-iroh-native = { path = "../happier-iroh-native", features = ["home-https-forwarder"] }
 # Keep the NAPI stack pinned to the exact versions `packages/desktop-native`
 # resolves, so both addons stay on one audited release line.
 napi = { version = "3.12.1", default-features = false, features = ["napi8"] }

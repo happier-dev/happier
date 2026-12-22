@@ -65,10 +65,14 @@ import {
   type IrohNodeTunnelStatus,
   type LoadIrohNodeNativeResult,
   type NodeIrohNativeModule,
+  type PrepareManagedHomeHttpsRequest,
 } from './nodeNative.types.js';
 import type { IrohObservedPath } from './types.js';
 
 export {
+  HOME_HTTPS_LOCAL_ADMISSION_HEADER,
+  HOME_HTTPS_LOCAL_FAILURE_HEADER,
+  HOME_HTTPS_FORWARDED_STATUS_HEADER,
   IROH_MACHINE_ADMISSION_PATH,
   IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
   IROH_MACHINE_APPLICATION_PORT_HEADER,
@@ -76,6 +80,7 @@ export {
   IROH_MACHINE_STREAM_ACCEPT_BYTE,
   IROH_MACHINE_STREAM_REJECT_BYTE,
 } from './nodeNative.types.js';
+export type { ManagedHomeHttpsBinding, PrepareManagedHomeHttpsRequest } from './nodeNative.types.js';
 
 export const IROH_NODE_NATIVE_ADDON_PREFIX = 'happier-iroh-native-lifecycle';
 
@@ -222,9 +227,10 @@ function readAddonExports(candidate: unknown): IrohNodeNativeAddon | null {
   if (typeof candidate !== 'object' || candidate === null) return null;
   const record = candidate as Record<string, unknown>;
   for (const name of IROH_NODE_NATIVE_EXPORTS) {
-    // Older native hosts keep every existing operation usable; guest previews
-    // retire to server admission if this additional observer is unavailable.
-    if (name === 'waitMachineTunnelClosed' && record[name] === undefined) continue;
+    // Older native hosts keep the existing lifecycle operations available.
+    // A caller that needs a managed certificate must still fail closed.
+    if ((name === 'waitMachineTunnelClosed' || name === 'prepareManagedHomeHttps' || name === 'stopManagedHomeHttps')
+        && record[name] === undefined) continue;
     if (typeof record[name] !== 'function') return null;
   }
   return candidate as IrohNodeNativeAddon;
@@ -915,6 +921,26 @@ export function createIrohNodeNativeModule(
           'waitMachineTunnelClosed',
         );
       },
+    } : {}),
+    ...(addon.prepareManagedHomeHttps && addon.stopManagedHomeHttps ? {
+      prepareManagedHomeHttps: async (request: PrepareManagedHomeHttpsRequest) => {
+        const result = requireRecord(
+          await callOperation(addon.prepareManagedHomeHttps!(serializeRequest({ ...request }))),
+          'prepareManagedHomeHttps result',
+        );
+        const handle = requireString(result.handle, 'handle');
+        const capability = requireString(result.capability, 'capability');
+        const port = requireNumber(result.port, 'port');
+        const expiresAtMs = requireNumber(result.expiresAtMs, 'expiresAtMs');
+        if (!/^[0-9]+$/u.test(handle) || !/^[A-Za-z0-9_-]{43}$/u.test(capability)
+            || !Number.isInteger(port) || port < 1 || port > 65535 || !Number.isSafeInteger(expiresAtMs)) {
+          throw new IrohError('unknown', 'Native managed Home transport returned invalid admission metadata');
+        }
+        return { handle, port, capability, expiresAtMs };
+      },
+      stopManagedHomeHttps: (handle: string) => requireNullResult(callOperation(
+        addon.stopManagedHomeHttps!(serializeRequest({ handle })),
+      ), 'stopManagedHomeHttps'),
     } : {}),
     getMachineTunnelStatus: async (machineTunnelId: string) =>
       validateMachineTunnelStatus(

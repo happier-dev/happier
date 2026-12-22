@@ -26,7 +26,11 @@ pub fn client_config(
     }
     let key = PlatformKey { algorithm, schemes, sign };
     let certificate = CertifiedKey::new(chain, Arc::new(key));
-    Ok(ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    #[cfg(target_os = "ios")]
+    let provider = rustls::crypto::ring::default_provider();
+    #[cfg(not(target_os = "ios"))]
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    Ok(ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()?
         .with_platform_verifier()?
         .with_client_cert_resolver(Arc::new(SingleCertAndKey::from(certificate))))

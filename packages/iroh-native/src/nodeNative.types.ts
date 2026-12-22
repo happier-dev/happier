@@ -39,9 +39,30 @@ export const IROH_NODE_NATIVE_EXPORTS = [
   'stopMachineTunnel',
   'getMachineTunnelStatus',
   'waitMachineTunnelClosed',
+  'prepareManagedHomeHttps',
+  'stopManagedHomeHttps',
 ] as const;
 
 export type IrohNodeNativeExportName = (typeof IROH_NODE_NATIVE_EXPORTS)[number];
+type OptionalIrohNodeNativeExport = 'waitMachineTunnelClosed' | 'prepareManagedHomeHttps' | 'stopManagedHomeHttps';
+
+export const HOME_HTTPS_LOCAL_ADMISSION_HEADER = 'x-happier-home-client-certificate-admission';
+export const HOME_HTTPS_LOCAL_FAILURE_HEADER = 'x-happier-home-client-certificate-failure';
+export const HOME_HTTPS_FORWARDED_STATUS_HEADER = 'x-happier-home-client-certificate-status';
+
+export type PrepareManagedHomeHttpsRequest = Readonly<{
+  origin: string;
+  reference: string;
+  proxy: Readonly<{ url: string; authorization?: string }> | null;
+  previousHandle?: string;
+}>;
+
+export type ManagedHomeHttpsBinding = Readonly<{
+  handle: string;
+  port: number;
+  capability: string;
+  expiresAtMs: number;
+}>;
 
 /** Availability/status metadata reported by the addon (`getAvailability`). */
 export type IrohNodeAvailability = Readonly<{
@@ -58,6 +79,8 @@ export type IrohNodeNativeAddon = Readonly<{
   trimProcessAllocator?: () => Promise<boolean>;
   /** Optional on older addons; absence only disables guest-preview observation. */
   waitMachineTunnelClosed?: (request: string) => Promise<string>;
+  prepareManagedHomeHttps?: (request: string) => Promise<string>;
+  stopManagedHomeHttps?: (request: string) => Promise<string>;
   getAvailability: () => IrohNodeAvailability;
   startMachineHttpTunnel: (
     request: string,
@@ -65,7 +88,7 @@ export type IrohNodeNativeAddon = Readonly<{
     httpObserver?: (eventJson: string) => Promise<void>,
   ) => Promise<string>;
 }> & {
-  [Name in Exclude<IrohNodeNativeExportName, 'getAvailability' | 'startMachineHttpTunnel' | 'waitMachineTunnelClosed'>]: (
+  [Name in Exclude<IrohNodeNativeExportName, 'getAvailability' | 'startMachineHttpTunnel' | OptionalIrohNodeNativeExport>]: (
     request: string,
   ) => Promise<string>;
 };
@@ -291,6 +314,8 @@ export type NodeIrohNativeModule = Readonly<{
   stopMachineTunnel: (machineTunnelId: string) => Promise<void>;
   getMachineTunnelStatus: (machineTunnelId: string) => Promise<IrohNodeMachineTunnelStatus | null>;
   waitMachineTunnelClosed?: (machineTunnelId: string) => Promise<void>;
+  prepareManagedHomeHttps?: (request: PrepareManagedHomeHttpsRequest) => Promise<ManagedHomeHttpsBinding>;
+  stopManagedHomeHttps?: (handle: string) => Promise<void>;
 }>;
 
 /**

@@ -40,6 +40,8 @@ function createNullAddon(): IrohNodeNativeAddon {
     stopMachineTunnel: nullEnvelope,
     getMachineTunnelStatus: nullEnvelope,
     waitMachineTunnelClosed: nullEnvelope,
+    prepareManagedHomeHttps: nullEnvelope,
+    stopManagedHomeHttps: nullEnvelope,
   };
 }
 
@@ -77,6 +79,8 @@ describe('no-payload crossing of the Node/Bun lifecycle binding', () => {
       throw new Error('native addon unexpectedly unavailable');
     }
     const addon = loadIrohNodeNativeAddon(loaded.addonPath);
-    expect(Object.keys(addon).sort()).toEqual([...IROH_NODE_NATIVE_EXPORTS, 'trimProcessAllocator'].sort());
+    const managedHome = typeof addon.prepareManagedHomeHttps === 'function';
+    const expected = IROH_NODE_NATIVE_EXPORTS.filter(name => managedHome || (name !== 'prepareManagedHomeHttps' && name !== 'stopManagedHomeHttps'));
+    expect(Object.keys(addon).sort()).toEqual([...expected, 'trimProcessAllocator'].sort());
   });
 });

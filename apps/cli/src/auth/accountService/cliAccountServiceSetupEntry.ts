@@ -28,7 +28,7 @@ import {
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
-import { assertManagedClientCertificateAvailable, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import { createStepPrinter } from '@happier-dev/cli-common/output';
 
@@ -267,12 +267,15 @@ async function discoverService(
   input: CliAccountServiceSetupEntryInput & Readonly<{
     endpoint: string;
     requestOrigin: string;
+    fetchImpl: typeof fetch;
     selfTarget?: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
     selfRuntime?: CliHomeEnrollmentTransport['runtime'];
   }>,
 ): Promise<CliAccountServiceDiscoveryResult> {
   const endpoint = input.endpoint.trim().replace(/\/+$/u, '');
-  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: input.requestOrigin, signal: input.signal, timeoutMs: input.timeoutMs });
+  const snapshot = await fetchServerFeaturesSnapshot({
+    serverUrl: input.requestOrigin, signal: input.signal, timeoutMs: input.timeoutMs, fetchImpl: input.fetchImpl,
+  });
   if (snapshot.status !== 'ready') return { kind: 'account_service_unavailable' };
   if (input.selfTarget && input.selfRuntime) {
     try {
@@ -295,6 +298,7 @@ async function discoverService(
   const entry = await fetchCliHomeAuthEntry({
     serverUrl: input.requestOrigin,
     purpose: 'account_service',
+    fetchImpl: input.fetchImpl,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
   });
@@ -539,10 +543,14 @@ export async function runCliAccountServiceSetupEntry(
         : { kind: 'home_unavailable' };
     }
   }
-  const requestOrigin = selfTransport?.runtime.runtimeOrigin
-    ?? (effectiveService.kind === 'self' ? selfTarget!.applicationUrl : effectiveService.endpoint);
-  const accountServiceFetch = effectiveService.kind === 'self' ? fetchWithConfiguredHomeTransport : undefined;
-  const accountServiceRenewalFetch = effectiveService.kind === 'self' ? fetchWithRecheckedHomeTransport : undefined;
+  const useHomeTransport = effectiveService.kind === 'self';
+  if (!useHomeTransport && selfTransport) {
+    await selfTransport.close();
+    selfTransport = null;
+  }
+  const requestOrigin = useHomeTransport ? selfTransport!.runtime.runtimeOrigin : effectiveService.endpoint;
+  const accountServiceFetch = createAccountServiceTransportFetch({ useHomeTransport });
+  const accountServiceRenewalFetch = createAccountServiceTransportFetch({ useHomeTransport, recheck: true });
   const canonicalEndpoint = effectiveService.kind === 'self'
     ? selfTarget!.canonicalAuthUrl
     : effectiveService.endpoint;
@@ -551,11 +559,12 @@ export async function runCliAccountServiceSetupEntry(
     ? selfTarget!.homeServerIdentityId ?? undefined
     : effectiveService.expectedServerIdentityId;
   try {
-    assertManagedClientCertificateAvailable(canonicalEndpoint, 'accountService');
+    await prepareConfiguredManagedCertificateForUrl(requestOrigin, 'accountService', { signal: input.signal });
     const discovery = await discoverService({
       ...input,
       endpoint: canonicalEndpoint,
       requestOrigin,
+      fetchImpl: accountServiceFetch,
       ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
       ...(selfTarget && selfTransport
         ? { selfTarget, selfRuntime: selfTransport.runtime }

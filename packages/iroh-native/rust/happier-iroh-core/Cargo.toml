@@ -13,7 +13,7 @@ test-relay-fixture = ["dep:iroh-relay"]
 # The app's HTTPS candidate shares only the native byte pump with Iroh.
 home-https-forwarder = [
   "dep:http", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:hyper-rustls",
-  "dep:rustls-platform-verifier", "dep:subtle", "rustls/ring", "rustls/tls12",
+  "dep:rustls-platform-verifier", "dep:subtle", "dep:tower-service", "rustls/ring", "rustls/tls12",
 ]
 
 [dependencies]
@@ -38,10 +38,11 @@ futures-util = { version = "0.3", features = ["sink"] }
 http = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 hyper = { version = "1", default-features = false, features = ["client", "server", "http1"], optional = true }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"], optional = true }
+hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "tokio"], optional = true }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1"], optional = true }
 rustls-platform-verifier = { version = "0.7", optional = true }
 subtle = { version = "2", optional = true }
+tower-service = { version = "0.3", optional = true }
 tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 

@@ -1,4 +1,5 @@
-import axios, { type AxiosHeaders, type AxiosInstance, type AxiosRequestConfig, type AxiosRequestTransformer, type AxiosResponse } from 'axios';
+import { PassThrough, Readable, pipeline } from 'node:stream';
+import axios, { AxiosError, AxiosHeaders, CanceledError, type AxiosInstance, type AxiosRequestConfig, type AxiosRequestTransformer, type AxiosResponse } from 'axios';
 import { assertCredentialRequestRedirectAllowed, CREDENTIAL_REQUEST_REDIRECT_POLICY, CredentialRequestRedirectError,
   resolveCredentialRequestRedirect } from '@happier-dev/cli-common/homeTarget';
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
@@ -9,7 +10,8 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
 
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
-import { resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { prepareConfiguredManagedCertificateForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
 import { cliRequestOrigin } from './requestOrigin';
 import { sessionSignInToken } from './sessionSignInToken';
@@ -56,9 +58,14 @@ async function untilAborted(renewal: Promise<string>, token: string, signal: Axi
   }
 }
 
-async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined) {
+async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined, purpose: CertificateScope) {
   installAxiosProxySupport({ axios, env: process.env });
-  const homeTransport = await resolveConfiguredHomeTransportForUrl(client.getUri(config));
+  const signal = config?.signal instanceof AbortSignal ? config.signal : undefined;
+  const url = client.getUri(config);
+  const homeTransport = purpose === 'accountService'
+    ? await prepareConfiguredManagedCertificateForUrl(url, purpose, { signal })
+    : await resolveConfiguredHomeTransportForUrl(url, signal);
+  const managedHome = homeTransport && 'managed' in homeTransport ? homeTransport : undefined;
   const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
     ? undefined : encodeRequestOrigin(cliRequestOrigin());
   let executionProof: 'header' | 'body' | false | undefined;
@@ -123,7 +130,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
           name.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER && carriesExecutionAuthorization(value))
         : executionProof !== false;
       return signed ? requestUrl ?? client.getUri(config) : undefined;
-    }, homeTransport !== undefined),
+    }, homeTransport !== undefined, managedHome),
   };
 }
 
@@ -139,8 +146,29 @@ function assertCredentialResponseAllowed(status: number, payload: unknown, readS
   }
 }
 
+type ManagedHome = Extract<Awaited<ReturnType<typeof resolveConfiguredHomeTransportForUrl>>, { managed: true }>;
+
+function settleManagedResponse(response: AxiosResponse<unknown>, managed: ManagedHome): AxiosResponse<unknown> {
+  const failure = managed.readFailure(response.status, name => response.headers instanceof AxiosHeaders
+    ? response.headers.get(name) : response.headers[name]);
+  if (failure) {
+    if (response.data instanceof Readable) response.data.destroy();
+    throw failure;
+  }
+  const data = response.data instanceof Readable ? new PassThrough() : response.data;
+  if (data instanceof PassThrough && response.data instanceof Readable) {
+    // IncomingMessage and decompression streams can retain the private request.
+    // Forward the body without exposing that request and propagate cancellation.
+    pipeline(response.data, data, () => undefined);
+  }
+  return {
+    ...response, data, request: undefined,
+    config: { ...response.config, httpAgent: undefined, httpsAgent: undefined, transformRequest: undefined },
+  };
+}
+
 async function settle(response: Promise<AxiosResponse<unknown>>, readSignedRequestUrl: () => string | undefined,
-  protectedHome: boolean): Promise<AxiosResponse<unknown>> {
+  protectedHome: boolean, managedHome: ManagedHome | undefined): Promise<AxiosResponse<unknown>> {
   let result: AxiosResponse<unknown>;
   try {
     result = await response;
@@ -159,10 +187,16 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
       const data = typeof response === 'object' && response !== null && 'data' in response ? response.data : undefined;
       assertCredentialResponseAllowed(status, data, readSignedRequestUrl);
     }
+    if (managedHome && axios.isAxiosError(error)) {
+      if (axios.isCancel(error)) throw new CanceledError();
+      const safeResponse = error.response && settleManagedResponse(error.response, managedHome);
+      throw new AxiosError(status === null ? 'Managed Home request failed' : `Home request failed (HTTP ${status})`,
+        error.code, undefined, undefined, safeResponse);
+    }
     throw error;
   }
   assertCredentialResponseAllowed(result.status, result.data, readSignedRequestUrl);
-  return result;
+  return managedHome ? settleManagedResponse(result, managedHome) : result;
 }
 
 const bodyMethodNames = ['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm'] as const;
@@ -176,7 +210,7 @@ function isAxiosMethodName(key: PropertyKey): key is AxiosMethodName {
 }
 
 /** Preserve the Axios API and its existing proxy/authority interceptors at one boundary. */
-function credentialClient<T extends AxiosInstance>(client: T): T {
+function credentialClient<T extends AxiosInstance>(client: T, purpose: CertificateScope = 'home'): T {
   const methods = new Map<PropertyKey, unknown>();
   const request = (args: unknown[]) => {
     const [first, second] = args;
@@ -184,7 +218,7 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
       ? { ...(second as AxiosRequestConfig | undefined), url: first }
       : first as AxiosRequestConfig;
     return sendWithCurrentSignIn(client, config, undefined, async current => {
-      const scoped = await scopeRequest(client, current);
+      const scoped = await scopeRequest(client, current, purpose);
       return scoped.settle(client.request(scoped.config));
     });
   };
@@ -195,7 +229,7 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
       let method: unknown;
       if (key === 'request') method = (...args: unknown[]) => request(args);
       else if (key === 'create') method = (config?: AxiosRequestConfig) => credentialClient(
-        Reflect.apply(Reflect.get(target, key), target, [config]) as AxiosInstance,
+        Reflect.apply(Reflect.get(target, key), target, [config]) as AxiosInstance, purpose,
       );
       else if (isAxiosMethodName(key)) {
         method = (...args: unknown[]) => {
@@ -205,7 +239,7 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
               ...current,
               url: String(args[0]), method: key.replace('Form', ''),
               ...(bodyMethods.has(key) ? { data: args[1] } : {}),
-            });
+            }, purpose);
             args[configIndex] = scoped.config;
             // Axios owns these public method signatures; the decorator changes only config.
             const instance: AxiosInstance = target;
@@ -219,4 +253,5 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
   });
 }
 
+export const accountServiceCredentialAxios = credentialClient(axios, 'accountService');
 export default credentialClient(axios);

@@ -13,7 +13,6 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::upgrade::{self, OnUpgrade};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use subtle::ConstantTimeEq;
@@ -24,6 +23,9 @@ use tokio::task::JoinSet;
 use crate::stream::pump_bidirectional;
 
 pub mod identity;
+mod proxy;
+pub use proxy::HomeHttpsProxy;
+use proxy::{HomeHttpsConnector, ProxyConnectFailure};
 
 #[cfg(test)]
 mod tests;
@@ -33,7 +35,7 @@ const FORWARDED_STATUS: &str = "x-happier-home-client-certificate-status";
 const LOCAL_FAILURE: &str = "x-happier-home-client-certificate-failure";
 
 type ResponseBody = UnsyncBoxBody<Bytes, hyper::Error>;
-type Upstream = Client<HttpsConnector<HttpConnector>, Incoming>;
+type Upstream = Client<HttpsConnector<HomeHttpsConnector>, Incoming>;
 type AdmitUpstream = dyn Fn(&Uri) -> Result<(), &'static str> + Send + Sync;
 
 struct ListenerScope {
@@ -46,17 +48,17 @@ struct ListenerScope {
 /// Replaces idle connections on resume. Admitted requests retain their client's pool
 /// for the lifetime of the request, while the next request dials under the same identity.
 pub struct HomeHttpsUpstreamPool {
-    connector: HttpsConnector<HttpConnector>,
+    connector: HttpsConnector<HomeHttpsConnector>,
     client: Mutex<Upstream>,
 }
 
 impl HomeHttpsUpstreamPool {
-    fn new(connector: HttpsConnector<HttpConnector>) -> Self {
+    fn new(connector: HttpsConnector<HomeHttpsConnector>) -> Self {
         let client = Mutex::new(Self::build_client(connector.clone()));
         Self { connector, client }
     }
 
-    fn build_client(connector: HttpsConnector<HttpConnector>) -> Upstream {
+    fn build_client(connector: HttpsConnector<HomeHttpsConnector>) -> Upstream {
         Client::builder(TokioExecutor::new())
             .pool_timer(TokioTimer::new())
             .retry_canceled_requests(false)
@@ -86,6 +88,7 @@ impl HomeHttpsForwarder {
         capability: HeaderValue,
         tls: rustls::ClientConfig,
         admit_upstream: Arc<AdmitUpstream>,
+        proxy: Option<HomeHttpsProxy>,
     ) -> io::Result<Self> {
         if origin.scheme() != Some(&Scheme::HTTPS)
             || origin.authority().is_none_or(|authority| authority.as_str().contains('@'))
@@ -94,14 +97,11 @@ impl HomeHttpsForwarder {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected an HTTPS origin"));
         }
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).await?;
-        let mut tcp = HttpConnector::new();
-        tcp.enforce_http(false);
-        tcp.set_nodelay(true);
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(tls)
             .https_only()
             .enable_http1()
-            .wrap_connector(tcp);
+            .wrap_connector(HomeHttpsConnector::new(proxy)?);
         let upstream = Arc::new(HomeHttpsUpstreamPool::new(connector));
         Ok(Self {
             listener,
@@ -243,6 +243,9 @@ fn local_failure(code: &'static str) -> Response<ResponseBody> {
 
 fn classified_tls_error(mut error: &(dyn Error + 'static)) -> Option<&'static str> {
     loop {
+        if error.downcast_ref::<ProxyConnectFailure>().is_some() {
+            return Some("client_certificate_proxy_required");
+        }
         if let Some(error) = error.downcast_ref::<rustls::Error>() {
             use rustls::AlertDescription as Alert;
             return match error {
@@ -251,10 +254,17 @@ fn classified_tls_error(mut error: &(dyn Error + 'static)) -> Option<&'static st
                     | Alert::CertificateRevoked | Alert::CertificateExpired | Alert::UnknownCA)
                     => Some("client_certificate_rejected"),
                 rustls::Error::InvalidCertificate(_) => Some("server_certificate_untrusted"),
+                rustls::Error::General(reason) if reason == "client_certificate_unavailable" => {
+                    Some("client_certificate_unavailable")
+                }
                 _ => None,
             };
         }
-        error = error.source()?;
+        // The I/O wrapper may forward source() past the contained TLS error.
+        error = match error.downcast_ref::<io::Error>().and_then(io::Error::get_ref) {
+            Some(inner) => inner,
+            None => error.source()?,
+        };
     }
 }
 

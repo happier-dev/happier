@@ -42,7 +42,17 @@ All versions require a nonempty `organization`. Optional `supportUrl` supplies t
 
 Version 4 adds the optional `signInMethod` and `clientCertificate` fields to each HTTPS Home or Account Service entry. The sign-in preference applies to the complete endpoint, including its mount path. The App and interactive Account Service CLI can suggest an offered login at that endpoint. The person chooses whether to sign in.
 
-The CLI and daemon derive the certificate selector's origin from its entry, including its port. A missing locked managed identity blocks the route before file selection and reports `managed_identity_unavailable`. Account Service admission checks its own entry. The reference stays on the Machine and inspection projects only the lock.
+The desktop and interactive CLI derive the certificate selector's origin from its entry, including its port. Home and Account Service resolve their own entries. The reference stays on the Machine and inspection projects only the lock. A locked managed selector whose identity is unavailable blocks the route before file selection. Follow the operating system's certificate recovery steps or contact IT.
+
+The 0.3 native computer path resolves the local grant before opening an authenticated connection. The operating system or managed key provider signs the TLS handshake. Requests and sockets use the same scoped certificate transport. A separately authorized origin needs its own pairing. The native transport verifies the gateway and puts the Home TLS connection inside the selected CONNECT route when the operator's proxy configuration requires it. Proxy authentication uses the proxy connection and the Home key signs only the Home handshake.
+
+The reference format depends on the signed-in user's certificate provider:
+
+- Windows uses the 40-character hexadecimal certificate thumbprint in `CurrentUser\My`. The certificate must have an accessible CNG signing key.
+- macOS uses `keychain:<absolute path>#<exact certificate label>`. Unlock that keychain and grant the Happier process access to the matching private key.
+- Linux uses a PKCS#11 URI with `token` and `id` for a provider installed through p11-kit. Use `serial` to distinguish otherwise identical tokens. For a provider without a protected PIN prompt, a `pin-source=file:///...` URI can identify a local PIN file readable only by the operating user. The policy contains the reference, with the PIN provisioned independently on that computer.
+
+The installed daemon continues to use the service identity and its file permissions. An interactive certificate grant cannot satisfy an unattended service's identity requirement. The policy observation is loaded at process startup. A new certificate behind a retained native reference is resolved at the transport's next refresh or reconnect.
 
 For the exact accepted field shapes, use the schema owner rather than maintaining a separate settings catalog here. A complete deployment example appears in the operator guide.
 

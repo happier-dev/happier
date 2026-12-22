@@ -35,6 +35,7 @@ function isUnsupportedStatus(status: number): boolean {
 
 export async function fetchCliHomeAuthEntry(input: Readonly<{
   serverUrl: string;
+  fetchImpl?: typeof fetch;
   purpose?: 'home' | 'account_service';
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -52,7 +53,7 @@ export async function fetchCliHomeAuthEntry(input: Readonly<{
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal,
-      }, fetchWithConfiguredHomeTransport),
+      }, input.fetchImpl ?? fetchWithConfiguredHomeTransport),
       input.signal,
     );
     if (isUnsupportedStatus(response.status)) return { kind: 'unsupported' };

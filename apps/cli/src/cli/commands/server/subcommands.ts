@@ -382,6 +382,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
   );
   const discoveryUrl = localServerUrl || serverUrl;
   const trial = await prepareHomeCertificateTrial(discoveryUrl, clientCertificate);
+  const requiresCertificate = Boolean(trial);
 
   try {
     let verifiedCertificateTrial = false;
@@ -394,10 +395,10 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       if (advertisedCanonical && advertisedCanonical !== serverUrl) {
         const shouldAdopt = canPrompt
           ? parseYesNoWithDefault(await promptInput(`Server reports canonical URL ${advertisedCanonical}. Use it? [Y/n]: `), true)
-          : (!localServerUrl && !clientCertificate && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl)));
+          : (!localServerUrl && !requiresCertificate && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl)));
 
         if (shouldAdopt) {
-          if (!localServerUrl && (clientCertificate || isLocalishServerUrl(serverUrl))) {
+          if (!localServerUrl && (requiresCertificate || isLocalishServerUrl(serverUrl))) {
             localServerUrl = serverUrl;
           }
           serverUrl = advertisedCanonical;
@@ -531,7 +532,7 @@ async function cmdTest(args: string[]): Promise<void> {
   const identifier = String(nonFlagArgs[0] ?? '').trim();
   const profile = identifier ? await getServerProfile(identifier) : await getActiveServerProfile();
   const url = profile.localServerUrl ?? profile.serverUrl;
-  const trial = await prepareHomeCertificateTrial(url, profile.clientCertificate);
+  const trial = await prepareHomeCertificateTrial(url, profile.clientCertificate, { savedFiles: true });
   const result = await probeServerVersion(url, trial?.fetch).finally(() =>
     trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.')),
   );

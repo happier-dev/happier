@@ -5,7 +5,7 @@ import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskExecutionError, type ManagedNativePayloadInstallation } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { installRemoteFirstPartyComponentPayload } from '@happier-dev/cli-common/systemTasks';
 import { logger } from '@/ui/logger';
-import { assertManagedClientCertificateAvailable, fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { writeManagedChannelFile } from './channelFileDelivery';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
 
@@ -16,7 +16,7 @@ export async function installManagedNativePayload(input: ManagedNativePayloadIns
   const { channel, signal, dedicatedIdentity, home, os, arch, remoteHomeDir, resource, exec, putFile, bootstrapExec, cleanupExec } = input;
   const openChannel = input.openChannel;
   if (input.guestCli?.source === 'home-payload' && input.guestCli.payloads) {
-    assertManagedClientCertificateAvailable(input.homeUrl);
+    await prepareConfiguredManagedCertificateForUrl(input.homeUrl, 'home', { signal });
   }
   return await installRemoteFirstPartyComponentPayload({
     requireHomePayload: true,

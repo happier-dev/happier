@@ -38,6 +38,18 @@ account sign-in, your certificate authority must issue a personal identifier
 that remains unique to the same person. Keep another working administrator
 sign-in route before requiring certificates at the gateway.
 
+### Managed computer certificates (0.3 development)
+
+For 0.3 development clients with a native managed certificate provider, configure
+the identity for the exact HTTPS address your organization has approved. A Home
+and a separate Account Service each need their own certificate selection. The
+operating system or local managed provider signs without exporting the key.
+
+When a required identity is unavailable, unlock the certificate provider or ask
+IT to restore your access. The unattended daemon needs a certificate it can use
+under its own service account. An interactive certificate selection belongs to
+the signed-in person.
+
 ## Stable identity mapping (multi-device behavior)
 
 Enterprises typically want a user to be the “same account” across devices.

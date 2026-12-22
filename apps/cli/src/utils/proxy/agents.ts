@@ -63,7 +63,7 @@ export function resolveConnectProxyCredentials(url: string): Readonly<{ proxy: U
 
 type HomeAgentIdentity = Readonly<{ origin: string; cert: Buffer; key: Buffer }>;
 
-function assertHomeAgentTarget(origin: string, host: string | null | undefined, port: string | number | null | undefined): void {
+export function assertHomeAgentTarget(origin: string, host: string | null | undefined, port: string | number | null | undefined): void {
   const domain = host && isIPv6(host) ? `[${host}]` : host;
   if (!domain || readHomeHttpsOrigin(`https://${domain}:${port || 443}`) !== origin) {
     throw new HomeClientCertificateUnavailableError('invalid_configuration');

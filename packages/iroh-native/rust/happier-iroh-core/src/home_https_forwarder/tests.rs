@@ -1,5 +1,73 @@
 use super::*;
 use http::header::{COOKIE, ORIGIN, SET_COOKIE};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[test]
+fn preserves_tls_failures_wrapped_by_the_connector() {
+    let failures = [
+        (
+            rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+            "server_certificate_untrusted",
+        ),
+        (
+            rustls::Error::General("client_certificate_unavailable".into()),
+            "client_certificate_unavailable",
+        ),
+    ];
+    for (failure, code) in failures {
+        let transport = io::Error::new(io::ErrorKind::InvalidData, failure);
+        let connector = io::Error::other(transport);
+        assert_eq!(classified_tls_error(&connector), Some(code));
+    }
+}
+
+#[tokio::test]
+async fn required_proxy_receives_the_exact_connect_authority_and_its_own_authorization() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_uri = format!("http://{}", proxy.local_addr().unwrap()).parse().unwrap();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_origin = format!("https://{}", upstream.local_addr().unwrap());
+    let upstream_authority = upstream.local_addr().unwrap().to_string();
+    let authorize_proxy = HeaderValue::from_static("Basic dGVzdDp0ZXN0");
+    let forwarder = HomeHttpsForwarder::bind(
+        upstream_origin.parse().unwrap(),
+        HeaderValue::from_static("test-capability"),
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions().unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth(),
+        Arc::new(|_| Ok(())),
+        Some(HomeHttpsProxy { url: proxy_uri, authorization: Some(authorize_proxy) }),
+    ).await.unwrap();
+    let port = forwarder.port().unwrap();
+    let (stop, current) = watch::channel(false);
+    let (closed, _) = oneshot::channel();
+    let job = tokio::spawn(forwarder.run(current, closed));
+
+    let mut local = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    local.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nx-happier-home-client-certificate-admission: test-capability\r\nConnection: close\r\n\r\n").await.unwrap();
+    tokio::select! {
+        connection = proxy.accept() => {
+            let (mut stream, _) = connection.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(stream.read_u8().await.unwrap());
+            }
+            let headers = String::from_utf8(headers).unwrap();
+            assert!(headers.starts_with(&format!("CONNECT {upstream_authority} HTTP/1.1\r\n")));
+            assert!(headers.contains("\r\nProxy-Authorization: Basic dGVzdDp0ZXN0\r\n"));
+            assert!(!headers.contains("test-capability"));
+            stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await.unwrap();
+        }
+        _ = upstream.accept() => panic!("required proxy was bypassed by a direct Home dial"),
+    }
+    let mut response = String::new();
+    local.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 502 "), "{response}");
+    assert!(response.contains("x-happier-home-client-certificate-failure: client_certificate_proxy_required"), "{response}");
+    stop.send(true).unwrap();
+    job.await.unwrap().unwrap();
+}
 
 #[test]
 fn rejects_admission_without_one_matching_capability_and_refuses_proxy_requests() {
