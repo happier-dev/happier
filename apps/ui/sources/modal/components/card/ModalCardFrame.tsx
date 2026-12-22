@@ -41,7 +41,25 @@ function resolveFlowSheetGeometry(theme: Readonly<{ space: Readonly<{ s12: numbe
  */
 export function useFlowSheetGutterPx(): number {
     const { theme } = useUnistyles();
-    return resolveFlowSheetGeometry(theme, useIsBottomSheet()).gutterPx;
+    const bottomSheet = useIsBottomSheet();
+    const pageGutter = React.useContext(FlowSheetPageGutterContext);
+    return pageGutter ?? resolveFlowSheetGeometry(theme, bottomSheet).gutterPx;
+}
+
+/**
+ * A flow's body placed on a page (`ModalCardPageFlow`) stands on the page section's own edge, not a sheet's gutter:
+ * inside this scope `useFlowSheetGutterPx` answers 0 and the page's section owns the inset.
+ */
+const FlowSheetPageGutterContext = React.createContext<number | null>(null);
+
+export function FlowSheetPageGutterScope(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+    return <FlowSheetPageGutterContext.Provider value={0}>{props.children}</FlowSheetPageGutterContext.Provider>;
+}
+
+/** The flow sheet's wide footer room above its actions, which a page placement keeps between its body and footer. */
+export function useFlowSheetFooterTopPx(): number {
+    const { theme } = useUnistyles();
+    return resolveFlowSheetGeometry(theme, false).footerPadding.paddingTop;
 }
 
 /** The rail an `aside` takes beside the card's own width (plans-system r2: 300 beside the 560 sheet). */

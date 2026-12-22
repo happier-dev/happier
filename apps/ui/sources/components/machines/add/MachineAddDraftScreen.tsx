@@ -21,6 +21,8 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MachineAddFormWithFlow, machineAddWayTitle, useMachineAddPushesWays } from './MachineAddForm';
+import { MachineAddFlowPage } from './MachineAddFlowPage';
+import { MachineDataDisclosureSection } from './MachineDataDisclosureSection';
 import type { MachineAddPageLead } from './MachineAddPanes';
 import { machineAddLeadsWithCreate, readMachineAddRoutePath } from './machineAddPaths';
 import { readMachineAddDevice } from './useMachineAddPaths';
@@ -33,9 +35,11 @@ import type { ManagedMachineUse } from '@/components/sessions/new/components/mac
 import { completeMachineAddWatch } from './machineAddTaskLifetime';
 
 /**
- * Settings → Machines → the machine being added (lab `add-flows` M4/M5): the collection's draft, titled
- * "Add a machine" (the typed host names the draft row, never the page; a phone's pushed way takes that way's name), with the same form as Home's "Add a machine" block. A machine that joins
- * replaces the draft; Discard stops watching (a machine that joins later still shows up in the list).
+ * Settings → Machines → the machine being added: the collection's draft, titled "Add a machine" (the typed host names
+ * the draft row, never the page; a phone's pushed way takes that way's name). Wide, it hosts the Connect a machine flow
+ * (lab machine-pick-1204 n-1…n-3, `MachineAddFlowPage`); on a phone it lists the ways and pushes the chosen one
+ * (58d §D2, `MachineAddForm`). A machine that joins replaces the draft; Discard stops watching (a machine that joins
+ * later still shows up in the list).
  */
 type BeforeRemoveNavigation = Readonly<{
     addListener(type: 'beforeRemove', listener: (event: { preventDefault(): void }) => void): () => void;
@@ -169,6 +173,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
     // A pushed way's pane decides its lead; this header shows it under the way's name, before the Home it joins.
     const [wayLead, setWayLead] = React.useState<string | null>(null);
     const pageLead = React.useMemo<MachineAddPageLead>(() => ({ publish: setWayLead }), []);
+    const onArrived = returning && focused && !separateCreateHome ? returnToComposer : undefined;
 
     return (
         <ItemList keyboardShouldPersistTaps="handled">
@@ -190,6 +195,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
                 )}
             />
             <SettingAnchor setting={MACHINES_ADD_SETTINGS.settings.setupNewMachineAction}>
+                {pushesWays ? (
                     <MachineAddFormWithFlow
                         flow={flow}
                         layout="page"
@@ -202,10 +208,26 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
                         onOpenWay={openWay}
                         onClose={discard}
                         onStartSession={startSession}
-                        onArrived={returning && focused && !separateCreateHome ? returnToComposer : undefined}
+                        onArrived={onArrived}
                         onUseManagedMachine={returning ? useCreatedMachine : undefined}
                     />
+                ) : (
+                    <MachineAddFlowPage
+                        testID="settings.machines.draft.form"
+                        flow={flow}
+                        purpose={returning ? 'session' : 'machine'}
+                        canCreate={canCreate}
+                        creationServerId={serverId}
+                        openCreate={routePath === 'create'}
+                        startOnWay={routePath !== undefined && routePath !== 'create'}
+                        onUseMachine={startSession}
+                        onArrived={onArrived}
+                        onUseManagedMachine={returning ? useCreatedMachine : undefined}
+                    />
+                )}
             </SettingAnchor>
+            {/* What leaves the machine stays beneath the ways (lab dConnect #2); a phone's ways list draws its own. */}
+            {pushesWays ? null : <MachineDataDisclosureSection testID="settings.machines.draft.form.disclosure" />}
         </ItemList>
     );
 });

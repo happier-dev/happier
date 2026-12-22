@@ -9,7 +9,6 @@ import { useSshHostKeyTrustSheet } from '@/components/ssh/SshHostKeyTrustSheet';
 import type { RemoteSshBootstrapPrompt } from '@/components/systemTasks/remoteSshBootstrap/useRemoteSshBootstrapTask';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { OsCommandBlock } from '@/components/ui/code/blocks/OsCommandBlock';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -20,8 +19,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { MachineDataDisclosureSection } from './MachineDataDisclosureSection';
 import { SetupPathPanel, type SetupPath } from '@/components/ui/setupBlocks/SetupPathPanel';
 import { Text } from '@/components/ui/text/Text';
-import { InlineCode } from '@/components/ui/text/InlineCode';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { HAPPIER_DESKTOP_DOWNLOAD_URL } from '@/constants/downloadUrls';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -36,6 +33,7 @@ import {
     type MachineAddPageLead,
     MachineAddStepList,
     MachineArrivedCard,
+    MachineCertificateFilesNote,
     MachineNotSeeingNotice,
     MachineWatchLine,
 } from './MachineAddPanes';
@@ -68,7 +66,7 @@ export function machineAddWayTitle(way: MachineAddRoutePath): string {
     }
 }
 
-/** At phone width the Add page lists the ways and pushes the chosen one as its own page. */
+/** At phone width the Add page lists the ways and pushes the chosen one as its own page; wider, it hosts the flow. */
 export function useMachineAddPushesWays(): boolean {
     return useDeviceType() === 'phone';
 }
@@ -84,7 +82,8 @@ function MachineAddCreateSheet(props: ManagedMachineFlowRequest & CustomModalInj
     return <ManagedOneOffMachineFlow {...props} draftControllerSelection={{ choice, select: selectMachineAddController }} />;
 }
 
-function useMachineAddCreate(props: Readonly<{ serverId: string; enabled: boolean; onUse?: ManagedMachineUse }>) {
+/** Create one: the shared one-off flow as its own sheet, opened once on its own when `enabled` (a link names it). */
+export function useMachineAddCreate(props: Readonly<{ serverId: string; enabled: boolean; onUse?: ManagedMachineUse }>) {
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const opened = React.useRef(false);
     const open = React.useCallback(() => {
@@ -102,8 +101,16 @@ function useMachineAddCreate(props: Readonly<{ serverId: string; enabled: boolea
     return open;
 }
 
-/** Published docs: setting up certificate sign-in, including the files a new computer needs. */
-const MTLS_GUIDE_URL = 'https://docs.happier.dev/apps/cli#try-a-client-certificate-for-a-home-03-development';
+/** Reports, once per machine, the machine that joined through this flow (first-run onboarding advances on it). */
+export function useReportMachineArrival(flow: Flow, onArrived: ((machine: Readonly<{ machineId: string; serverId: string }>) => void) | undefined): void {
+    const arrivedMachineId = flow.arrived?.machineId ?? null;
+    const reportedArrivalRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!arrivedMachineId || !onArrived || reportedArrivalRef.current === arrivedMachineId) return;
+        reportedArrivalRef.current = arrivedMachineId;
+        onArrived({ machineId: arrivedMachineId, serverId: flow.serverId });
+    }, [arrivedMachineId, flow.serverId, onArrived]);
+}
 
 const PATH_ICON: Readonly<Record<MachineAddPathId, IconName>> = {
     thisComputer: 'laptop',
@@ -129,8 +136,9 @@ function describePath(path: Flow['paths'][number]): Omit<SetupPath<MachineAddPat
 
 /**
  * Add a machine: the one form, in two frames (lab `add-flows` M1–M6). `panel` is Home's opened "Add a
- * machine" block (paths in a column, or chips when narrow); `page` is Settings → Machines' draft (paths
- * as cards above the pane). Everything it shows comes from the one flow owner (`useMachineAddFlow`):
+ * machine" block (paths in a column, or chips when narrow); `page` is Settings → Machines' draft on a phone,
+ * which lists the ways and pushes the chosen one as its own page (58d §D2). A wider page hosts the flow sheet's
+ * body instead (`MachineAddFlowPage`). Everything it shows comes from the one flow owner (`useMachineAddFlow`):
  * which ways this device can run, the command, the SSH draft, the running setup and the machine that
  * joins. Nothing navigates away; the machine arrives in the form.
  */
@@ -151,9 +159,9 @@ type MachineAddFormProps = Readonly<{
     /** Once, when a machine joins (first-run onboarding advances on it). */
     onArrived?: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
     onUseManagedMachine?: ManagedMachineUse;
-    /** `page` on a phone: push the chosen way as its own page (the route's `path`). */
+    /** `page`: push the chosen way as its own page (the route's `path`). */
     onOpenWay?: (way: MachineAddRoutePath) => void;
-    /** `page` on a phone: the way this pushed page shows (the route's `path`); absent, the page lists the ways. */
+    /** `page`: the way this pushed page shows (the route's `path`); absent, the page lists the ways. */
     openedWay?: MachineAddRoutePath;
     /** The page header that names an opened way and shows its pane's lead (the draft screen's). */
     pageLead?: MachineAddPageLead;
@@ -171,14 +179,7 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
     // "Create one" is the fourth way to add a machine, beside the paths (lab `m-add`), when this Home allows it.
     const creating = useMachineAddFlowDraftSelector((draft) => draft.creating);
     const setCreating = React.useCallback((next: boolean) => updateMachineAddFlowDraft((draft) => draft.creating === next ? draft : { ...draft, creating: next }), []);
-    const arrivedMachineId = flow.arrived?.machineId ?? null;
-    const { onArrived } = props;
-    const reportedArrivalRef = React.useRef<string | null>(null);
-    React.useEffect(() => {
-        if (!arrivedMachineId || !onArrived || reportedArrivalRef.current === arrivedMachineId) return;
-        reportedArrivalRef.current = arrivedMachineId;
-        onArrived({ machineId: arrivedMachineId, serverId: flow.serverId });
-    }, [arrivedMachineId, flow.serverId, onArrived]);
+    useReportMachineArrival(flow, props.onArrived);
     const paths = React.useMemo(() => flow.paths.map((path): SetupPath<MachineAddPathId> => ({
         id: path.id,
         glyph: <Icon name={PATH_ICON[path.id]} size={17} color={theme.colors.text.secondary} />,
@@ -192,10 +193,9 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
     const showCreate = offerCreate && (props.openedWay === 'create' || creating || paths.length === 0 || active === null);
     // A phone lists the ways in and pushes the chosen one full height; nothing stacks under the list.
     const { onOpenWay } = props;
-    const pushes = useMachineAddPushesWays() && props.layout === 'page' && Boolean(onOpenWay);
     const { choosePath } = flow;
-    // The sheet opens when Create one is chosen: the bar's Create segment, a phone's pushed Create page, or a link that
-    // names it. Arriving on a page that merely starts on Create one opens nothing over it (REREVIEW-E-1208 #6).
+    // The sheet opens when Create one is chosen: a phone's pushed Create page, or a link that names it. Arriving on a
+    // page that merely starts on Create one opens nothing over it (REREVIEW-E-1208 #6).
     const openCreate = useMachineAddCreate({ serverId: props.creationServerId ?? flow.serverId,
         enabled: showCreate && props.openedWay === 'create', onUse: props.onUseManagedMachine });
     const openWay = React.useCallback((way: MachineAddRoutePath) => {
@@ -243,7 +243,7 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
         );
     }
 
-    if (pushes) {
+    if (props.layout === 'page') {
         const opened = props.openedWay === 'create' ? (offerCreate ? 'create' : null)
             : props.openedWay && paths.some((path) => path.id === props.openedWay) ? props.openedWay : null;
         if (opened === 'create') return <View testID={props.testID}>{createPane}</View>;
@@ -279,37 +279,8 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
         );
     }
 
-    // Page sections own the page edge: the paths and a connect pane sit in edge-only groups, and Create
-    // one's own sections render at page level so they line up with the title (anatomy: no nested insets).
-    return (
-        <View testID={props.testID}>
-            <ItemGroup surface="none">
-            {/* Two to four short ways in: one segmented bar, as wide as its words (lab m-add). Each pane
-                opens with its own lead line, so the bar carries names only. */}
-            <View style={styles.pathsRow}>
-            <View style={styles.paths}>
-            <SegmentedTabBar<MachineAddPathId | 'create'>
-                role="radiogroup"
-                segmentSizing="content"
-                testIDPrefix={`${props.testID}.path`}
-                accessibilityLabel={t('settings.addMachine')}
-                tabs={[
-                    ...paths.map((path) => ({ id: path.id, label: machineAddWayTitle(path.id) })),
-                    ...(offerCreate ? [{ id: 'create' as const, label: machineAddWayTitle('create') }] : []),
-                ]}
-                activeTabId={showCreate || active === null ? 'create' : active}
-                onSelectTab={(next) => {
-                    if (next === 'create') { setCreating(true); openCreate(); }
-                    else { setCreating(false); flow.choosePath(next); }
-                }}
-            />
-            </View>
-            </View>
-            </ItemGroup>
-            {pane}
-            <MachineDataDisclosureSection testID={`${props.testID}.disclosure`} />
-        </View>
-    );
+    // A panel always has a way here: it never offers Create one, so no way to show ends at the fallback above.
+    return null;
 }
 
 /** The chosen way to add a machine, in whichever state the flow is in. */
@@ -322,7 +293,6 @@ function MachineAddPane(props: Readonly<{
     onStartSession: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
 }>) {
     const { flow, pathId, testID, onPage } = props;
-    const { theme } = useUnistyles();
     const router = useRouter();
     const headerDrawn = useMachineAddPaneHeaderDrawn();
     const path = flow.paths.find((candidate) => candidate.id === pathId) ?? null;
@@ -399,28 +369,7 @@ function MachineAddPane(props: Readonly<{
     ) : null;
 
     const run = flow.run && flow.run.kind === (pathId === 'ssh' ? 'ssh' : 'thisComputer') ? flow.run : null;
-    // A remote computer's CLI cannot use this device's certificate: it joins with its own files (MTLS M3).
-    // A quiet note led by its key, with the guide that explains the files (lab r2 `machines`, Command step).
-    const certificateFiles = flow.certificateFilesNeeded ? (
-        <View testID={`${testID}.certificateFiles`} style={styles.certificateNote}>
-            <Icon name="key" size={14} color={theme.colors.text.secondary} />
-            <View style={styles.certificateNoteText}>
-                <Text variant="meta" style={styles.secondaryInk}>
-                    {t('addFlows.certificateFilesNeeded')}{' '}
-                    <InlineCode>happier server add …</InlineCode>{' '}
-                    <InlineCode>--client-certificate …</InlineCode>{' '}
-                    <InlineCode>--client-key …</InlineCode>
-                </Text>
-                <TextLinkButton
-                    testID={`${testID}.certificateFiles.guide`}
-                    label={t('addFlows.certificateFilesGuide')}
-                    size="meta"
-                    trailingIcon="arrow-square-out"
-                    onPress={() => { void requestOpenExternalUrl(MTLS_GUIDE_URL); }}
-                />
-            </View>
-        </View>
-    ) : null;
+    const certificateFiles = flow.certificateFilesNeeded ? <MachineCertificateFilesNote testID={`${testID}.certificateFiles`} /> : null;
 
     switch (pathId) {
         case 'thisComputer': {
@@ -702,17 +651,6 @@ function MachineAddPane(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-    pathsRow: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: theme.space.s12,
-    },
-    paths: {
-        alignSelf: 'flex-start',
-        maxWidth: '100%',
-    },
     pane: {
         gap: 14,
         minWidth: 0,
@@ -736,20 +674,6 @@ const styles = StyleSheet.create((theme) => ({
     note: {
         flexShrink: 1,
         ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
-    },
-    certificateNote: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s6,
-    },
-    certificateNoteText: {
-        flex: 1,
-        minWidth: 0,
-        alignItems: 'flex-start',
-        gap: theme.space.s2,
-    },
-    secondaryInk: {
         color: theme.colors.text.secondary,
     },
     hint: {

@@ -20,6 +20,8 @@ type ModalCardHeaderProps = Readonly<{
     presentation?: 'band' | 'question';
     /** `question` only: the flow's step dots, or a result's done dots and fact line (`HappierFlowResultLine`). */
     top?: React.ReactNode;
+    /** `page`: a flow placed on a page (`ModalCardPageFlow`); the brand band belongs to sheets and stays off. */
+    placement?: 'page';
     leading?: React.ReactNode;
     leadingPlacement?: 'above' | null;
     /** `question` only: a phone flow sheet's way back, the chevron opposite the close (the frame decides when). */
@@ -115,7 +117,8 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
     const words = props.part === 'words';
     return (
         <HappierModalHeader
-            {...(question ? { presentation: 'question' as const, top: props.top, backdrop: <SheetHeadBand /> } : {})}
+            {...(question ? { presentation: 'question' as const, top: props.top,
+                ...(props.placement === 'page' ? {} : { backdrop: <SheetHeadBand /> }) } : {})}
             leading={words ? undefined : leading}
             {...(props.leadingPlacement ? { leadingPlacement: props.leadingPlacement } : {})}
             title={props.title}

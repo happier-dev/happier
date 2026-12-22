@@ -74,7 +74,7 @@ async function renderSsh() {
   const { MachineAddForm } = await import('./MachineAddForm');
   const screen = await renderScreen(
     <MachineAddForm
-      layout="page"
+      layout="panel"
       initialPath="ssh"
       testID="form"
       onClose={() => {}}
@@ -117,7 +117,7 @@ describe('Over SSH', () => {
     await harness.requireUiApproval(serverId, 'machines.add.ssh.start');
     const { MachineAddForm, MachineAddFormWithFlow } = await import('./MachineAddForm');
     const { t } = await import('@/text');
-    const screen = await renderMountedCurrentUiContext(<ApprovalCommandPage><MachineAddForm layout="page" initialPath="ssh"
+    const screen = await renderMountedCurrentUiContext(<ApprovalCommandPage><MachineAddForm layout="panel" initialPath="ssh"
       testID="form" onClose={() => {}} onStartSession={() => {}} /></ApprovalCommandPage>);
     await waitForHomeGovernance(() => expect(screen.findByTestId(`${PANE}.facts`)).not.toBeNull());
     await typeHost('build-box');
@@ -162,7 +162,7 @@ describe('Over SSH', () => {
     const { MachineAddForm } = await import('./MachineAddForm');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <MachineAddForm layout="page" initialPath={initialPath} testID="form"
+      <MachineAddForm layout="panel" initialPath={initialPath} testID="form"
         onClose={() => {}} onStartSession={() => {}} />
     </InjectedAuthProvider>);
     if (initialPath === 'anotherComputer') {
@@ -179,7 +179,7 @@ describe('Over SSH', () => {
     const { MachineAddForm } = await import('./MachineAddForm');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <MachineAddForm layout="page" initialPath={initialPath} testID="form"
+      <MachineAddForm layout="panel" initialPath={initialPath} testID="form"
         onClose={() => {}} onStartSession={() => {}} />
     </InjectedAuthProvider>);
     await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.homeUnavailable`).length).toBeGreaterThan(0));
@@ -205,7 +205,7 @@ describe('Over SSH', () => {
     const { MachineAddForm } = await import('./MachineAddForm');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
-      <MachineAddForm layout="page" initialPath={initialPath} testID="form" onClose={() => {}} onStartSession={() => {}} />
+      <MachineAddForm layout="panel" initialPath={initialPath} testID="form" onClose={() => {}} onStartSession={() => {}} />
     </InjectedAuthProvider>);
     if (initialPath === 'anotherComputer') {
       await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.terminal`).length).toBeGreaterThan(0));
@@ -279,7 +279,7 @@ describe('Over SSH', () => {
     harness.answer(serverId, '/v1/features/authenticated', { body: features });
     const { MachineAddForm } = await import('./MachineAddForm');
     const { t } = await import('@/text');
-    const screen = await renderScreen(<MachineAddForm layout="page" initialPath="ssh" testID="form"
+    const screen = await renderScreen(<MachineAddForm layout="panel" initialPath="ssh" testID="form"
       onClose={() => {}} onStartSession={() => {}} />);
     await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.certificateFiles`).length).toBeGreaterThan(0));
     expect(screen.getTextContent()).toContain(t('addFlows.certificateFilesNeeded'));

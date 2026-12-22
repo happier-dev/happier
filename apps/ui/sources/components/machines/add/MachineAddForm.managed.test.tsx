@@ -77,8 +77,8 @@ describe('Add machine Connect and Create entry', () => {
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
         const screen = await renderScreen(<MachineAddDraftScreen />);
         try {
-            await waitForHomeGovernance(() => expect(screen.findAllByTestId('settings.machines.draft.form.path:create').length).toBeGreaterThan(0));
-            await screen.pressByTestIdAsync('settings.machines.draft.form.path:create');
+            await waitForHomeGovernance(() => expect(screen.findAllByTestId('settings.machines.draft.form.choice:create').length).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync('settings.machines.draft.form.choice:create');
             const { t } = await import('@/text');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.continue')));
             expect(routeBoundary.push).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ describe('Add machine Connect and Create entry', () => {
         const { readMachineAddFlowDraft } = await import('./machineAddFlowStore');
         const screen = await renderScreen(<MachineAddDraftScreen />);
         try {
-            await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.path:create').length).toBeGreaterThan(0));
+            await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.choice:create').length).toBeGreaterThan(0));
             expect(readMachineAddFlowDraft()).toMatchObject({ creating: false, path: 'thisComputer' });
             expect(screen.tree.findAll(node => node.props.testID === 'managed-picker')).toHaveLength(0);
         } finally { await screen.unmount(); }
@@ -100,7 +100,7 @@ describe('Add machine Connect and Create entry', () => {
     it('keeps the Add Machine draft quiet on retention edits and observes creation eligibility', async () => {
         const target = await harness.addHome({ name: 'Compute', serverUrl: 'https://draft-eligibility.example', accountId: 'owner' });
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
-        const { MachineAddFormWithFlow } = await import('./MachineAddForm');
+        const { MachineAddFlowSheet } = await import('./MachineAddFlowSheet');
         const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         const { settingsDefaults } = await import('@/sync/domains/settings/settings');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -113,7 +113,7 @@ describe('Add machine Connect and Create entry', () => {
         const screen = await renderScreen(<React.Profiler id="add-machine-draft" onRender={commits}>
             <MachineAddDraftScreen />
         </React.Profiler>);
-        const canCreate = () => screen.findByType(MachineAddFormWithFlow).props.canCreate;
+        const canCreate = () => screen.findByType(MachineAddFlowSheet).props.canCreate;
         try {
             await waitForHomeGovernance(() => expect(canCreate()).toBe(true));
             const scope = binding.getCurrent()?.scope;
@@ -195,14 +195,14 @@ describe('Add machine Connect and Create entry', () => {
             expect(other).toBeDefined();
             await act(async () => selection()?.selectTarget(other!));
             expect(selection()?.selectedTarget?.machineId).toBe('other');
-            expect(screen.findHostByTestId('settings.machines.draft.form.path:create')).not.toBeNull();
+            expect(screen.findHostByTestId('settings.machines.draft.form.choice:create')).not.toBeNull();
 
             const phone = { width: 390, height: 844, scale: 1, fontScale: 1 };
             viewport.mockReturnValue(phone);
             await act(async () => {
                 for (const listener of [...listeners]) listener({ window: phone, screen: phone });
             });
-            expect(screen.findHostByTestId('settings.machines.draft.form.path:create')).toBeNull();
+            expect(screen.findHostByTestId('settings.machines.draft.form.choice:create')).toBeNull();
             await waitForHomeGovernance(() => expect(selection()?.selectedTarget?.machineId).toBe('other'));
 
             // Settings can replace its navigator when the presentation changes.
@@ -260,27 +260,29 @@ describe('Add machine Connect and Create entry', () => {
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
         const screen = await renderScreen(<MachineAddDraftScreen />);
         await flushHookEffects({ cycles: 20 });
-        expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.path:create')).toHaveLength(0);
-        expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.path:ssh').length).toBeGreaterThan(0);
+        expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.choice:create')).toHaveLength(0);
+        expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.choice:ssh').length).toBeGreaterThan(0);
         expect(harness.requests.some(request => request.path.includes('machines.provisioners'))).toBe(false);
         await screen.unmount();
     });
 
-    it('opens on Create one in the cloud in a browser, with Create one last on the bar, and opens its sheet only once chosen (58d §D2, P-M7 order, REREVIEW-E-1208 #6)', async () => {
+    it('opens on Create one in the cloud in a browser, with Create one the last way, and opens its sheet only once continued (58d §D2, P-M7 order, REREVIEW-E-1208 #6)', async () => {
         const target = await harness.addHome({ name: 'Build', serverUrl: 'https://creation-on.example', serverIdentityId: 'srv_creation_on', accountId: 'owner' });
         harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
         const screen = await renderScreen(<MachineAddDraftScreen />);
-        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.path:create').length).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.choice:create').length).toBeGreaterThan(0));
         // Arriving opens nothing over the page: the person chooses a way first, as on a phone.
         await flushHookEffects({ cycles: 10 });
         expect(screen.tree.findAll(node => node.props.testID === 'managed-picker')).toHaveLength(0);
-        await act(async () => screen.pressByTestId('settings.machines.draft.form.path:create'));
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.choice:create'));
+        expect(screen.tree.findAll(node => node.props.testID === 'managed-picker')).toHaveLength(0);
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.primary'));
         await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'managed-picker').length).toBeGreaterThan(0));
-        // Create one is a way in beside the connection paths, not a second tab layer; it ends the bar.
-        const segmentIds = screen.tree.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('settings.machines.draft.form.path:'))
+        // Create one is a way in beside the connection paths, not a second tab layer; it ends the ways.
+        const segmentIds = screen.tree.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('settings.machines.draft.form.choice:'))
             .map(node => node.props.testID as string).filter((id, index, all) => all.indexOf(id) === index);
-        expect(segmentIds.at(-1)).toBe('settings.machines.draft.form.path:create');
+        expect(segmentIds.at(-1)).toBe('settings.machines.draft.form.choice:create');
         expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.mode:create')).toHaveLength(0);
         const { readMachineAddFlowDraft } = await import('./machineAddFlowStore');
         expect(readMachineAddFlowDraft().creating).toBe(true);
@@ -288,7 +290,7 @@ describe('Add machine Connect and Create entry', () => {
         // Close the sheet before choosing a connection path on the underlying page.
         const { Modal } = await import('@/modal');
         await act(async () => Modal.hideAll());
-        await act(async () => screen.pressByTestId('settings.machines.draft.form.path:ssh'));
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.choice:ssh'));
         expect(screen.tree.findAll(node => node.props.testID === 'managed-picker')).toHaveLength(0);
         expect(readMachineAddFlowDraft().creating).toBe(false);
         await screen.unmount();
@@ -301,15 +303,23 @@ describe('Add machine Connect and Create entry', () => {
         const { readMachineAddFlowDraft } = await import('./machineAddFlowStore');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><MachineAddDraftScreen /></InjectedAuthProvider>);
-        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.path:ssh').length).toBeGreaterThan(0));
-        const watchLines = () => screen.tree.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('.watch'));
+        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'settings.machines.draft.form.choice:ssh').length).toBeGreaterThan(0));
+        const watchLines = () => screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string' && node.props.testID.endsWith('.watch'));
         // An empty SSH form has no command to run yet, so nothing can be on its way.
-        await act(async () => screen.pressByTestId('settings.machines.draft.form.path:ssh'));
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.choice:ssh'));
         await flushHookEffects({ cycles: 5 });
         expect(readMachineAddFlowDraft().startedAtMs).toBeNull();
         expect(watchLines()).toHaveLength(0);
+        // Another machine's command is on its own step: watching starts there, with one waiting line beside it.
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.choice:anotherComputer'));
+        await flushHookEffects({ cycles: 5 });
+        expect(readMachineAddFlowDraft().startedAtMs).toBeNull();
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.primary'));
+        await flushHookEffects({ cycles: 5 });
+        expect(readMachineAddFlowDraft().startedAtMs).not.toBeNull();
+        expect(watchLines()).toHaveLength(1);
         // The pairing panel carries its own waiting line; arrival is still watched behind it.
-        await act(async () => screen.pressByTestId('settings.machines.draft.form.path:anotherComputer'));
+        await act(async () => screen.pressByTestId('settings.machines.draft.form.useLink'));
         await flushHookEffects({ cycles: 5 });
         expect(readMachineAddFlowDraft().startedAtMs).not.toBeNull();
         expect(watchLines()).toHaveLength(0);

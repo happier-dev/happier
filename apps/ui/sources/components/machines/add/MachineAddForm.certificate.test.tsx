@@ -56,7 +56,7 @@ afterEach(async () => {
 
 async function renderSsh() {
     const screen = await renderScreen(
-        <MachineAddForm layout="page" initialPath="ssh" testID="form" onClose={() => {}} onStartSession={() => {}} />,
+        <MachineAddForm layout="panel" initialPath="ssh" testID="form" onClose={() => {}} onStartSession={() => {}} />,
     );
     await waitForHomeGovernance(() => expect(
         screen.findAll((node) => node.props.testID === `${PANE}.ssh-sshHostInput` || node.props.testID === `${PANE}.facts`).length,
@@ -80,6 +80,23 @@ describe('Adding a Machine to a Home that needs a certificate', () => {
         await vi.waitFor(() => expect(open).toHaveBeenCalledWith(
             'https://docs.happier.dev/apps/cli#try-a-client-certificate-for-a-home-03-development', '_blank', 'noopener,noreferrer',
         ));
+        await screen.unmount();
+    });
+
+    it('on the wide Add a machine page, says it beside the command another computer runs', async () => {
+        device.bindings.set(ORIGIN, {
+            label: 'Maya Chen', issuer: 'Gateway CA', expiresAt: null, status: 'available', managed: false, locked: false,
+        });
+        const { MachineAddFlowPage } = await import('./MachineAddFlowPage');
+        const { useMachineAddFlow } = await import('./useMachineAddFlow');
+        function Page() {
+            const flow = useMachineAddFlow({ initialPath: 'anotherComputer', initialCreating: false });
+            return <MachineAddFlowPage testID="page" flow={flow} purpose="machine" canCreate={false} startOnWay onUseMachine={() => {}} />;
+        }
+        const screen = await renderScreen(<Page />);
+
+        await vi.waitFor(() => expect(screen.findByTestId('page.certificateFiles')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('--client-key');
         await screen.unmount();
     });
 

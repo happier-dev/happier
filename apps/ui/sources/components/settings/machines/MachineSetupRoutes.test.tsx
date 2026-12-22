@@ -61,8 +61,27 @@ describe('Machines settings routes', () => {
         isDesktopHostMock.mockReturnValue(true);
         const screen = await renderScreen(React.createElement(AddMachineRoute));
 
-        expect(screen.findByTestId('settings.machines.draft.form.path:ssh')).toBeTruthy();
-        expect(screen.findByTestId('settings.machines.draft.form.path:thisComputer')).toBeTruthy();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:ssh')).toBeTruthy();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:thisComputer')).toBeTruthy();
+    });
+
+    it('hosts the Connect a machine flow on a wide page: the ways are choice rows and the primary names the result', async () => {
+        viewport.width = 1440;
+        viewport.height = 900;
+        isDesktopHostMock.mockReturnValue(true);
+        const screen = await renderScreen(React.createElement(AddMachineRoute));
+        for (const id of ['thisComputer', 'ssh', 'anotherComputer']) {
+            expect(screen.findByTestId(`settings.machines.draft.form.choice:${id}`)).not.toBeNull();
+        }
+        await screen.pressByTestIdAsync('settings.machines.draft.form.choice:ssh');
+        const { updateMachineAddFlowDraft } = await import('@/components/machines/add/machineAddFlowStore');
+        await act(async () => updateMachineAddFlowDraft((draft) => ({ ...draft, sshDraft: { ...draft.sshDraft, host: 'build.fathom.dev' } })));
+        const { t } = await import('@/text');
+        const primary = screen.findAllByTestId('settings.machines.draft.form.primary').find((node) => typeof node.props.title === 'string');
+        expect(primary?.props.title).toBe(t('addFlows.connectHost', { host: 'build.fathom.dev' }));
+        // The page header keeps the way out (Discard), so the first step has no Back of its own.
+        expect(screen.findByTestId('settings.machines.draft.form.back')).toBeNull();
+        expect(screen.findByTestId('settings.machines.draft.discard')).not.toBeNull();
     });
 
     it('renders a setup wizard launcher for this-computer route on desktop', async () => {
@@ -76,8 +95,8 @@ describe('Machines settings routes', () => {
         isDesktopHostMock.mockReturnValue(false);
         const screen = await renderScreen(React.createElement(AddMachineRoute));
 
-        expect(screen.findByTestId('settings.machines.draft.form.path:thisComputer')).toBeTruthy();
-        expect(screen.findByTestId('settings.machines.draft.form.path:ssh')).toBeTruthy();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:thisComputer')).toBeTruthy();
+        expect(screen.findByTestId('settings.machines.draft.form.choice:ssh')).toBeTruthy();
     });
 
     it('renders a setup wizard launcher for this-computer route on web', async () => {

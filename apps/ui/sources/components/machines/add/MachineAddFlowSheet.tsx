@@ -44,6 +44,7 @@ import {
   MachineAddFailureNotice,
   MachineAddStepList,
   MachineArrivedCard,
+  MachineCertificateFilesNote,
   MachineNotSeeingNotice,
   MachineWatchLine,
 } from './MachineAddPanes';
@@ -91,7 +92,7 @@ function wayNote(way: Way | null): string | null {
  * "Which machine should join?" with each way a choice row, the chosen one opening its fields in place; then the
  * way's own step: the command and its watch, the setup it runs, and the machine that joined, with Use and Add
  * another in the footer. Everything comes from the one Add a machine owner (`useMachineAddFlow`); this draws the
- * sheet's head, rows and footer around it.
+ * sheet's head, rows and footer around it. A wide Add a machine page hosts the same flow (`MachineAddFlowPage`).
  */
 export function MachineAddFlowSheet(
   props: Readonly<{
@@ -102,11 +103,14 @@ export function MachineAddFlowSheet(
     /** This Home's Account allows Create one. */
     canCreate: boolean;
     setChrome: NonNullable<CustomModalInjectedProps['setChrome']>;
-    onClose: () => void;
+    /** The first step's Back closes the sheet; absent (a page, whose header keeps Discard), that step has no Back. */
+    onClose?: () => void;
     /** A machine joined and the person chose to use it. */
     onUseMachine: UseMachine;
     /** Create one continues in the one-off machine flow. */
     onCreate?: () => void;
+    /** A link named the way: a way that joins by its command opens on that command (SSH keeps its fields first). */
+    startOnWay?: boolean;
   }>,
 ) {
   const { flow, setChrome, onClose, testID } = props;
@@ -121,6 +125,15 @@ export function MachineAddFlowSheet(
       ? 'connect'
       : 'which',
   );
+  // The linked way settles after the flow resolves its paths, so it is applied once, when it first resolves.
+  const linkedWaySettled = React.useRef(props.startOnWay !== true);
+  React.useEffect(() => {
+    if (linkedWaySettled.current || chosen === null) return;
+    linkedWaySettled.current = true;
+    if (chosen !== 'create' && chosen !== 'ssh' && flow.paths.find((path) => path.id === chosen)?.runs === 'command') {
+      setStep('connect');
+    }
+  }, [chosen, flow.paths]);
   // A running setup or a machine that joined is always the second step's.
   const step: Step = flow.arrived || flow.run ? 'connect' : chosenStep;
   const host = flow.ssh.draft.host.trim();
@@ -421,7 +434,7 @@ export function MachineAddFlowSheet(
   const flowBack = React.useMemo(
     (): ModalCardFlowBack | undefined =>
       step === 'which'
-        ? { onPress: onClose, testID: `${testID}.back` }
+        ? onClose ? { onPress: onClose, testID: `${testID}.back` } : undefined
         : !arrived && !running
           ? { onPress: backToWhich, testID: `${testID}.stepBack` }
           : undefined,
@@ -474,6 +487,9 @@ export function MachineAddFlowSheet(
       style={[styles.body, styles.connect, { paddingHorizontal: gutter }]}
     >
       <CorePluginUiPresentationScope>
+        {flow.certificateFilesNeeded && !arrived && (chosen === 'ssh' || chosen === 'anotherComputer') ? (
+          <MachineCertificateFilesNote testID={`${testID}.certificateFiles`} />
+        ) : null}
         {arrived ? (
           <MachineArrivedCard
             testID={`${testID}.arrived`}

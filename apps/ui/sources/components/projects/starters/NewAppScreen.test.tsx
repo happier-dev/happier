@@ -480,12 +480,12 @@ it('leaves Back with the Machine owner once a managed creation draft exists', as
 it('refuses a Machine arriving in another Home while preserving the New app draft', async () => {
   const fixture = await starterHome('https://new-app-starter-foreign-arrival.test');
   try {
-    const { MachineAddForm } = await import('@/components/machines/add/MachineAddForm');
+    const { MachineAddFlowPage } = await import('@/components/machines/add/MachineAddFlowPage');
     const screen = await describeApp(vi.fn());
     await screen.pressByTestIdAsync('newApp.addComputer');
-    await waitForHomeGovernance(() => expect(screen.findAllByType(MachineAddForm)).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(screen.findAllByType(MachineAddFlowPage)).toHaveLength(1));
     // The real connection owner reports its exact Home; it may be a retained task from another Home.
-    await act(async () => screen.findByType(MachineAddForm).props.onArrived({
+    await act(async () => screen.findByType(MachineAddFlowPage).props.onArrived({
       serverId: 'another-home', machineId: 'another-home-machine',
     }));
     expect(screen.findByTestId('newApp.addMachine')).toBeTruthy();
