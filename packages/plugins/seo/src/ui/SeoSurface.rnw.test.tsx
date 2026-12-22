@@ -89,6 +89,11 @@ async function settle(page: MountedSeo, text: string) {
     await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
+async function pressPaidResearchControl(page: MountedSeo, name: string) {
+  const control = await page.kit.findByRole('button', { name });
+  await act(async () => page.kit.press(control));
+}
+
 async function selectSiteAction(page: MountedSeo, name: string) {
   await page.pressByName('More site actions');
   await act(async () => page.kit.press(await page.getByRole('menuitem', { name })));
@@ -317,22 +322,22 @@ describe('the site surface', () => {
       },
     });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
-    await mounted.pressByName('Competitor keyword gap');
-    await mounted.pressByName('Choose DataForSEO account');
+    await pressPaidResearchControl(mounted, 'Competitor keyword gap');
+    await pressPaidResearchControl(mounted, 'Choose DataForSEO account');
     await act(async () => {
       changeResearchField('Competitor domain', 'first.example');
       changeResearchField('Location code', '2826');
       changeResearchField('Language code', 'en');
     });
     const add = { name: 'Add usage-based pricing to Launch' };
-    await mounted.pressByName('Run keyword gap');
-    expect(await mounted.getByRole('button', add)).toBeDefined();
+    await pressPaidResearchControl(mounted, 'Run keyword gap');
+    expect(await mounted.kit.findByRole('button', add)).toBeDefined();
 
     await act(async () => {
       changeResearchField('Competitor domain', 'second.example');
       changeResearchField('Location code', '2840');
     });
-    await mounted.pressByName('Run keyword gap');
+    await pressPaidResearchControl(mounted, 'Run keyword gap');
 
     expect(requests).toEqual([
       { credentialRef, domain: site.baseUrl, comparisonDomain: 'first.example', locationCode: 2826, languageCode: 'en' },
@@ -505,14 +510,14 @@ describe('the site surface', () => {
     await settle(mounted!, 'No list attached to this site yet.');
     expect(mounted!.text()).toContain('No list attached to this site yet.');
     expect(admissions).not.toHaveBeenCalled();
-    await mounted!.pressByName('Broken backlinks');
-    await mounted!.pressByName('Choose DataForSEO account');
+    await pressPaidResearchControl(mounted, 'Broken backlinks');
+    await pressPaidResearchControl(mounted, 'Choose DataForSEO account');
     expect(mounted!.text()).toContain('Read one billable backlink result page on the selected account.');
     expect(paidSearch).not.toHaveBeenCalled();
-    await mounted!.pressByName('Find broken backlinks');
+    await pressPaidResearchControl(mounted, 'Find broken backlinks');
     await vi.waitFor(() => expect(admissions).toHaveBeenCalledOnce());
     expect(paidSearch).not.toHaveBeenCalled();
-    await mounted!.pressByName('Find broken backlinks');
+    await pressPaidResearchControl(mounted, 'Find broken backlinks');
     await settle(mounted!, 'https://fathom.dev/current-product');
     const text = mounted!.text();
     expect(text).toContain('https://fathom.dev/broken-product');

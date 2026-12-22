@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Button, ErrorState, FlowSheet, Item, ItemGroup, Select, Stack, Text, TextField,
-  isPluginActionConfirmationDeclined, useExecutePluginAction,
+  useExecutePluginAction,
 } from '@happier-dev/plugin-ui';
 import {
   dataForSeoAccountRef, dataForSeoKeywordGapConfirmation, dataForSeoKeywordGapRef, dataForSeoKeywordResults,
@@ -9,12 +9,16 @@ import {
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { normalizeKeyword, type SeoKeywordList } from './keywordModel.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
+import { useDataForSeoResearch } from './useDataForSeoResearch.js';
 
-type KeywordResults = ReturnType<typeof dataForSeoKeywordResults.parse>['keywords'];
 type ActionFailure = { code?: string; message: string };
-type ResearchResult = { queryKey: string } & (
-  { status: 'success'; keywords: KeywordResults } | { status: 'failed'; failure: ActionFailure }
-);
+
+function decodeKeywords(value: unknown) {
+  const parsed = dataForSeoKeywordResults.safeParse(value);
+  if (!parsed.success) return null;
+  const distinct = new Map(parsed.data.keywords.map(row => [normalizeKeyword(row.keyword), row]));
+  return [...distinct.values()];
+}
 
 export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   domain: string;
@@ -29,7 +33,6 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   const [location, setLocation] = useState('');
   const [language, setLanguage] = useState('');
   const [listId, setListId] = useState<string | null>(null);
-  const [result, setResult] = useState<ResearchResult | null>(null);
   const [controlFailure, setControlFailure] = useState<ActionFailure | null>(null);
   const [added, setAdded] = useState<Readonly<Record<string, readonly string[]>>>({});
   const appendIds = useRef(new Map<string, string>());
@@ -39,10 +42,13 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   const comparisonDomain = competitor.trim();
   const locationCode = Number(location);
   const languageCode = language.trim();
-  const queryKey = JSON.stringify([accountId, domain, comparisonDomain, locationCode, languageCode]);
-  const currentResult = result?.queryKey === queryKey ? result : null;
-  const keywords = currentResult?.status === 'success' ? currentResult.keywords : null;
-  const failure = controlFailure ?? (currentResult?.status === 'failed' ? currentResult.failure : null);
+  const { result, run: runResearch } = useDataForSeoResearch(
+    [accountId, domain, comparisonDomain, locationCode, languageCode],
+    decodeKeywords,
+    'The keyword research result could not be read.',
+  );
+  const keywords = result?.status === 'success' ? result.data : null;
+  const failure = controlFailure ?? (result?.status === 'failed' ? result.failure : null);
   const inList = selected
     ? new Set([...selected.terms.map(term => normalizeKeyword(term.keyword)), ...(added[selected.id] ?? [])])
     : new Set<string>();
@@ -50,23 +56,10 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   async function run() {
     if (!accountId) return;
     setControlFailure(null);
-    setResult(null);
-    const outcome = await research.execute({
+    await runResearch(() => research.execute({
       credentialRef: { service: dataForSeoAccountRef, accountId },
       domain, comparisonDomain, locationCode, languageCode,
-    });
-    if (outcome.status === 'success') {
-      const parsed = dataForSeoKeywordResults.safeParse(outcome.result);
-      if (parsed.success) {
-        const distinct = new Map(parsed.data.keywords.map(row => [normalizeKeyword(row.keyword), row]));
-        setResult({ queryKey, status: 'success', keywords: [...distinct.values()] });
-      } else {
-        setResult({ queryKey, status: 'failed', failure: { message: 'The keyword research result could not be read.' } });
-      }
-    } else if (outcome.status === 'outcomeUnknown' ||
-      (outcome.status === 'error' && !isPluginActionConfirmationDeclined(outcome))) {
-      setResult({ queryKey, status: 'failed', failure: outcome });
-    }
+    }));
   }
 
   async function add(keyword: string) {
