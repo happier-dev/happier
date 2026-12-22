@@ -276,6 +276,9 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
                     ...(useStoredBrowserState ? { storageState: storage } : {}) });
                 const page = await context.newPage();
                 page.setDefaultTimeout(65_000);
+                const failedRequests = [];
+                page.on('requestfailed', request => failedRequests.push(
+                    `${new URL(request.url()).pathname} ${request.failure()?.errorText ?? 'failed'}`.slice(0, 200)));
                 if (bootstrapAccount || (!storage && !restoreAccount)) {
                     await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
                         serverUrl: home, credentials: buildTestAccountCliAuthCredentials(bootstrapAccount ?? account),
@@ -293,7 +296,12 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
                     // The browser closes before the run settles, so the page is the only witness of what it showed.
                     // Visible text excludes field values, which hold the recovery key.
                     const shown = await page.locator('body').innerText().catch(() => 'page unavailable');
-                    console.log(JSON.stringify({ step: 'browser-step-failed', path: new URL(page.url()).pathname, shown }));
+                    // A loading state has only an accessible name, so visible text alone reads as an empty page.
+                    const states = await page.locator('[role="progressbar"],[role="alert"],[aria-busy="true"]').evaluateAll(
+                        elements => elements.filter(element => element.checkVisibility()).map(element =>
+                            `${element.getAttribute('role') ?? 'busy'}: ${element.getAttribute('aria-label') ?? ''}`)).catch(() => []);
+                    console.log(JSON.stringify({ step: 'browser-step-failed', path: new URL(page.url()).pathname, shown, states,
+                        failedRequests: failedRequests.slice(-20) }));
                     throw error;
                 }
                 if (!bootstrapAccount) storage = await context.storageState();

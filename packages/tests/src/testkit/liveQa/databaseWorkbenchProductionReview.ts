@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { deploymentBackupTargetOperands, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { DatabaseOperationResultV1Schema, type DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -18,6 +18,108 @@ import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/s
 
 type SavePassword = (name: string) => Promise<{ kind: 'secret'; ref: string; resourceRevision: number }>;
 
+const stagedTitle = 'Uncommitted invoice draft';
+
+function productionDraftControls(page: Page, row: Locator, title: string) {
+    const originalValue = row.getByText(title, { exact: true });
+    const reviewButton = page.getByRole('button', { name: /^Review(?: 1)?$/u }).filter({ visible: true });
+    const reviewRow = page.getByTestId('database-workbench-review-row').filter({ visible: true });
+    return {
+        originalValue,
+        reviewButton,
+        takeBackButton: reviewRow.getByRole('button', { name: /^Take back /u }),
+        async expectStaged() {
+            await expect(reviewRow).toHaveCount(1);
+            const change = reviewRow.getByTestId('database-workbench-review-change');
+            await expect(change.getByText(stagedTitle, { exact: true })).toBeVisible();
+        },
+        async expectDiscarded() {
+            await expect(reviewRow).toHaveCount(0);
+            await expect(originalValue).toBeVisible();
+            await expect(row.getByText(stagedTitle, { exact: true })).toBeHidden();
+            await expect(row.getByText('Edited', { exact: true })).toBeHidden();
+            await expect(reviewButton).toBeHidden();
+        },
+    };
+}
+
+type OpenPage = (path: string, params?: Record<string, string>, ready?: () => Promise<void>) => Promise<void>;
+async function tabTo(page: Page, target: Locator) {
+    const focusedTarget = target.and(page.locator(':focus'));
+    const tabStops = await page.locator('a[href], button, input, select, textarea, [tabindex], [contenteditable]').count();
+    for (let index = 0; index <= tabStops; index++) {
+        if (await focusedTarget.count()) return;
+        await page.keyboard.press('Tab');
+    }
+    await expect(target).toBeFocused();
+}
+
+async function verifyReviewAccessibility({
+    page, open, openBrowse, row, marker, report,
+}: {
+    page: Page;
+    open: OpenPage;
+    openBrowse: () => Promise<void>;
+    row: Locator;
+    marker: string;
+    report: (step: string, fields: object) => void;
+}) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches));
+    const phone = { width: 390, height: 844 };
+    const draft = productionDraftControls(page, row, marker);
+    const textSize = () => draft.originalValue.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+    await page.setViewportSize(phone);
+    await openBrowse();
+    const normalSize = await textSize();
+    const slider = page.getByTestId('settings-appearance-textSize-slider').and(page.getByRole('slider'));
+    await open('/settings/appearance', undefined, () => slider.waitFor({ state: 'visible' }));
+    const largest = await slider.getAttribute('aria-valuemax');
+    assert(largest);
+    await slider.press('End');
+    await expect(slider).toHaveAttribute('aria-valuenow', largest);
+    await openBrowse();
+    await expect.poll(textSize).toBeGreaterThan(normalSize);
+    const scaledSize = await textSize();
+
+    for (const viewport of [phone, { width: 1440, height: 900 }]) {
+        await page.setViewportSize(viewport);
+        if (viewport.width !== phone.width) await openBrowse();
+        const rowActivator = row.filter({ visible: true });
+        await expect(rowActivator).toBeVisible();
+        await expect(rowActivator).toHaveAccessibleName('1');
+        await tabTo(page, rowActivator);
+        await page.keyboard.press('Enter');
+        const title = page.getByRole('textbox', { name: 'title', exact: true }).filter({ visible: true });
+        await expect(title).toHaveValue(marker);
+        await tabTo(page, title);
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.insertText(stagedTitle);
+        await page.keyboard.press('Tab');
+        await tabTo(page, draft.reviewButton);
+        await page.keyboard.press('Enter');
+        const heading = page.getByRole('heading', { name: 'Apply 1 change to Production', exact: true }).filter({ visible: true });
+        const takeBack = draft.takeBackButton;
+        const apply = page.getByRole('button', { name: 'Apply to Production', exact: true }).filter({ visible: true });
+        await expect(heading).toBeVisible();
+        await draft.expectStaged();
+        await expect(takeBack).toHaveAccessibleName('Take back id 1');
+        await expect(apply).toBeVisible();
+        for (const control of [heading, takeBack, apply]) {
+            const box = await control.boundingBox();
+            assert(box && box.x >= -1 && box.x + box.width <= viewport.width + 1,
+                'The Review heading and named controls must fit in the viewport at the largest text size');
+        }
+        await tabTo(page, takeBack);
+        await page.keyboard.press('Enter');
+        await expect(heading).toBeHidden();
+        await draft.expectDiscarded();
+        report('production-review-accessibility', { viewport, normalSize, scaledSize, reducedMotion: true,
+            keyboard: true, accessibleNames: true });
+    }
+}
+
+
 /** Drive the real Production Review through the signed deployment and its native backup receipt. */
 export async function replayProductionReview(fixture: {
     name: string;
@@ -32,8 +134,9 @@ export async function replayProductionReview(fixture: {
     bind: (set: object[]) => Promise<void>;
     update: (patch: object) => Promise<void>;
     action: (id: ActionId, input: object, options?: { onMachine?: boolean; wait?: boolean }) => Promise<unknown>;
-    mounted: (step: (page: Page, open: (path: string) => Promise<void>) => Promise<void>) => Promise<void>;
+    mounted: (step: (page: Page, open: OpenPage) => Promise<void>) => Promise<void>;
     report: (step: string, fields: object) => void;
+    accessibility?: boolean;
 }) {
     const { target, name, machineId, installationId, testDir, home, accountId, action, password, mounted, report } = fixture;
     const { environmentId, serverId } = target.environment;
@@ -122,40 +225,49 @@ export async function replayProductionReview(fixture: {
             subPath: encodeWorkbenchSubPath({ mode: 'data', relation: { schema: 'public', name: 'qa_invoice' } }, target),
         });
         const visibleText = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).last();
-        const button = (text: string | RegExp) => page.getByRole('button', { name: text, exact: true }).filter({ visible: true }).last();
+        const data = page.getByTestId('database-data').filter({ visible: true });
+        const row = data.getByTestId(/^database-data-row:/)
+            .and(data.getByRole('button', { name: '1', exact: true }));
+        const draft = productionDraftControls(page, row, marker);
         let first = true;
+        const openBrowse = async () => {
+            const ready = () => draft.originalValue.waitFor();
+            if (!first) {
+                await open(path, undefined, ready);
+                return;
+            }
+            const [profile] = await Promise.all([
+                page.waitForResponse(response => response.ok() && new URL(response.url()).origin === home
+                    && new URL(response.url()).pathname === '/v1/account/profile'),
+                open(path, undefined, ready),
+            ]);
+            assert.equal((await profile.json()).id, accountId);
+            first = false;
+        };
+        if (fixture.accessibility) {
+            await verifyReviewAccessibility({ page, open, openBrowse, row, marker, report });
+            return;
+        }
         for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
             await page.setViewportSize(viewport);
             for (const colorScheme of ['light', 'dark'] as const) {
                 await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
-                if (first) {
-                    const [profile] = await Promise.all([
-                        page.waitForResponse(response => response.ok() && new URL(response.url()).origin === home
-                            && new URL(response.url()).pathname === '/v1/account/profile'),
-                        open(path),
-                    ]);
-                    assert.equal((await profile.json()).id, accountId);
-                    first = false;
-                } else {
-                    await open(path);
-                }
-                const data = page.getByTestId('database-data').filter({ visible: true });
-                const row = data.getByTestId(/^database-data-row:/)
-                    .and(data.getByRole('button', { name: '1', exact: true })).filter({ hasText: marker });
+                const openedAt = Date.now();
+                await openBrowse();
+                report('production-review-row-ready', { viewport, colorScheme, elapsedMs: Date.now() - openedAt });
                 await row.click();
                 const title = page.getByRole('textbox', { name: 'title', exact: true }).filter({ visible: true });
-                await title.fill(marker + ' · staged');
+                await title.fill(stagedTitle);
                 await title.press('Tab');
-                await button('Review').or(button(/Review 1/)).click();
+                await draft.reviewButton.click();
                 await expect(visibleText('Apply 1 change to Production')).toBeVisible();
                 await expect(visibleText(`Changes to ${target.database} in ${name} apply together, or not at all.`)).toBeVisible();
                 await expect(page.getByTestId('database-workbench.production-backup.run').filter({ visible: true })).toBeVisible();
                 await page.getByText(/^Last successful backup\s+\d/u).filter({ visible: true }).waitFor();
-                await visibleText('Take back').click();
-                const cancel = button('Cancel');
-                if (await cancel.isVisible()) await cancel.click();
+                await draft.expectStaged();
+                await draft.takeBackButton.click();
                 await expect(visibleText('Apply 1 change to Production')).toBeHidden();
-                await expect(row).toContainText(marker);
+                await draft.expectDiscarded();
                 report('production-review-discard', { viewport, colorScheme, verifiedBackup: true });
             }
         }

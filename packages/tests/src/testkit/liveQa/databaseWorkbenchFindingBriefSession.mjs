@@ -45,22 +45,39 @@ function normalizeEvidence(evidence) {
     }));
 }
 
-export async function replayFindingBriefSession(resources, {
-    root, databaseTarget, expected, edit, selectFinding, invoke, report, mcp,
-}) {
+/** Start a real Session on the disposable Machine, answered by the receipt Agent instead of a signed-in vendor. */
+export async function openReceiptSession(resources, { root, invoke, title, mcpActionId }) {
     const { homeId, signed } = resources;
-    const expectedEvidence = normalizeEvidence(expected.evidence);
-    const expectedDraft = expected.text + edit;
-    const attachmentLabel = expectedEvidence.items[0].source.label;
-    await configureReceiptAgent(resources, mcp?.actionId);
+    await configureReceiptAgent(resources, mcpActionId);
     const session = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
         executionTarget: { serverId: homeId, machineId: signed.machineId },
         directory: { kind: 'path', path: root }, agentTarget: buildConfiguredAcpAgentSelectionV1(backendId).agentTarget,
         connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
-        ...(mcp ? { capabilitySelection: { mcp: { v: 1, happierToolsEnabled: true, managedServersEnabled: false } } } : {}),
+        ...(title ? { title } : {}),
+        ...(mcpActionId ? { capabilitySelection: { mcp: { v: 1, happierToolsEnabled: true, managedServersEnabled: false } } } : {}),
     }, { change: true });
     assert.equal(session.type, 'success');
     const { sessionId } = session;
+    return {
+        sessionId,
+        async stop() {
+            try {
+                await resources.cli('receipt-session-stop', ['session', 'stop', sessionId, '--server-id', signed.serverId]);
+            } catch {
+                console.error('Cleanup incomplete for the disposable receipt Session');
+                process.exitCode = 1;
+            }
+        },
+    };
+}
+
+export async function replayFindingBriefSession(resources, {
+    root, databaseTarget, expected, edit, selectFinding, invoke, report, mcp,
+}) {
+    const expectedEvidence = normalizeEvidence(expected.evidence);
+    const expectedDraft = expected.text + edit;
+    const attachmentLabel = expectedEvidence.items[0].source.label;
+    const { sessionId, stop } = await openReceiptSession(resources, { root, invoke, mcpActionId: mcp?.actionId });
     const rows = async () => {
         const result = await invoke(SESSION_TRANSCRIPT_GET_ACTION_ID_V1, { sessionId, roles: ['user'], limit: 20,
             includeStructuredPayload: true, includeRaw: true, includeMeta: true, maxCharsPerMessage: null, maxRawPayloadChars: null });
@@ -140,13 +157,6 @@ export async function replayFindingBriefSession(resources, {
         }, { restoreAccount: true });
         await mcp?.verify(sessionId);
     } finally {
-        try {
-            await resources.cli('finding-brief-session-stop', [
-                'session', 'stop', sessionId, '--server-id', signed.serverId,
-            ]);
-        } catch {
-            console.error('Cleanup incomplete for the disposable Finding recipient Session');
-            process.exitCode = 1;
-        }
+        await stop();
     }
 }

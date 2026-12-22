@@ -12,6 +12,15 @@ import { encodeWorkbenchPageSubPath, encodeWorkbenchSubPath } from '../../../../
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor';
 
+export async function waitForCompactServicesAppsRow(page: Page, row: Locator) {
+    const apps = page.getByTestId('services.view:apps').filter({ visible: true }).first();
+    await row.or(apps).first().waitFor();
+    if (!await row.isVisible() && await apps.getAttribute('aria-selected') !== 'true') {
+        await apps.click();
+    }
+    await row.waitFor();
+}
+
 type PagesFixture = {
     serverId: string;
     machineId: string;

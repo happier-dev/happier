@@ -26,9 +26,10 @@ const config = databaseWorkbenchConfiguration({
     'database-index-performance': { type: 'boolean' },
     'expect-index-projections': { type: 'string' },
     'pages-journey': { type: 'string' },
+    'pages-phone-only': { type: 'boolean', default: false },
 });
 const pagesJourney = config.values['pages-journey'];
-assert(pagesJourney === undefined || pagesJourney === 'production-review');
+assert(pagesJourney === undefined || ['apps-row', 'environment-back', 'production-review', 'production-accessibility'].includes(pagesJourney));
 assert(!(pagesJourney && (config.values['policy-save-only'] || config.values['own-console-backup-only'] || config.values['database-index-performance'])));
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
@@ -279,12 +280,14 @@ async function replay(resources) {
         const { secrets } = await action('secrets.list', {}, { onMachine: false });
         return readSecretSource(secrets, title);
     };
-    const production = pagesJourney === 'production-review';
+    const production = pagesJourney === 'production-review' || pagesJourney === 'production-accessibility';
     const { item } = await action('registries.items.read', { kind: 'app', sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql' });
     assert.equal(item.payload.state, 'ready');
-    const name = (production ? 'Production QA billing database ' : 'DBW Review policy ') + randomUUID();
+    const name = (pagesJourney === 'apps-row' ? 'Billing and revenue reconciliation ' :
+        production ? 'Production QA billing database ' : 'DBW Review policy ') + randomUUID();
+    const projectName = pagesJourney === 'apps-row' ? 'Pages QA Own Server audit fixture' : name;
     const created = await action('deployments.environments.create', {
-        serverId, name, requestKey: randomUUID(), newProject: { name, requestKey: randomUUID(), owner: { kind: 'account', accountId: accountId } },
+        serverId, name, requestKey: randomUUID(), newProject: { name: projectName, requestKey: randomUUID(), owner: { kind: 'account', accountId: accountId } },
         definition: { from: 'catalogApp', templateRef: { sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql', version: item.summary.version, ref: item.payload.ref } },
         protection: production ? 'production' : 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
         buildMachineId: machineId, retainPreviousDeployments: 1,
@@ -319,6 +322,18 @@ async function replay(resources) {
         assert.equal(selected?.target.deploymentId, deploymentId);
         assert.equal(selected.target.targetLinkId, targetLinkId);
         assert.equal(selected.placement.installationId, installationId);
+        if (pagesJourney && !production) {
+            if (pagesJourney === 'environment-back') {
+                await bind([{ purpose: 'dataRole', service: selected.target.serviceId, role: 'readOnlyPassword',
+                    source: await password(name + ' reader') }]);
+            }
+            const { replayEnvironmentPages } = await import('./databaseWorkbenchEnvironmentPages.ts');
+            await replayEnvironmentPages({ environmentId, projectSourceId, name, projectName, home, accountId,
+                databaseService: selected.target.serviceId, mounted: browserStep, report }, pagesJourney,
+                { phoneOnly: config.values['pages-phone-only'] });
+            phaseFailed = false;
+            return;
+        }
         const { stdout } = await exec('docker', ['ps', '--filter', 'label=com.docker.compose.service=database', '--format', '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}']);
         const matches = stdout.split('\n').filter(line => line.endsWith('--' + environmentId + '/releases/' + deploymentId));
         assert.equal(matches.length, 1);
@@ -329,7 +344,8 @@ async function replay(resources) {
         if (production) {
             const { replayProductionReview } = await import('./databaseWorkbenchProductionReview.ts');
             await replayProductionReview({ name, target: selected.target, machineId, installationId, testDir, home, accountId,
-                admin: sql, password, bind, update: updateEnvironment, action, mounted: browserStep, report });
+                admin: sql, password, bind, update: updateEnvironment, action, mounted: browserStep, report,
+                accessibility: pagesJourney === 'production-accessibility' });
             phaseFailed = false;
             return;
         }
