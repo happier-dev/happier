@@ -50,7 +50,7 @@ import {
   decideDevStartupTopology,
   observeDevServerStartupTopology,
   reclaimDevServerStartupOrphan,
-  resolveDevWatchEnabled,
+  resolveDevRefreshPolicy,
   shouldResolveAdoptedServerRuntimePid,
   shouldExitAdoptedDevRuntime,
 } from './utils/dev/devStartupTopology.mjs';
@@ -477,7 +477,9 @@ async function main() {
   installExitCleanup({ label: 'local', children });
 
   // Watch mode (interactive only by default): rebuild happier-cli and restart daemon when code changes.
-  const watchEnabled = resolveDevWatchEnabled({
+  const { watchEnabled, followCommittedRuntime, refreshLocalRuntime } = resolveDevRefreshPolicy({
+    committed: Boolean(committedWorktree),
+    restoringSourceSelection,
     watchRequested: flags.has('--watch'),
     noWatchRequested: flags.has('--no-watch'),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
@@ -1110,7 +1112,7 @@ async function main() {
     reloadExecutors.push(sourceProducerReload.executor);
   }
   const daemonReloadEnabled =
-    startDaemon
+    refreshLocalRuntime && startDaemon
     && daemonStartGate({ env: baseEnv, cliHomeDir, serverUrl: internalServerUrl }).ok;
   const remoteCliWorkspacePreparationEnabled = servicePlans.targets.some(
     planRequiresRemoteCliWorkspacePreparation,
@@ -1166,7 +1168,7 @@ async function main() {
       serverProcRef.current = { pid: Number(pid), exitCode: null };
     }
   }
-  const serverReloadEnabled = startServer
+  const serverReloadEnabled = refreshLocalRuntime && startServer
     && Boolean(serverProcRef.current?.pid);
   if (serverReloadEnabled) {
     reloadDescriptors.push(...await createDevServerReloadDescriptors({ serverDir }));
@@ -1211,7 +1213,6 @@ async function main() {
     logger: console,
   });
   if (reloadWatcher) watchers.push(reloadWatcher);
-  const followCommittedRuntime = committedWorktree && (watchEnabled || !flags.has('--no-watch'));
   const initialRefreshes = requestInitialDevRefreshes({
     reloadWatcher,
     dependencyReloadEnabled: true,
@@ -1220,7 +1221,7 @@ async function main() {
   });
   if (sourceProducerReload) initialRefreshes.push(reloadWatcher.requestReload('source-runtime'));
   if (committedWorktree) {
-    if (!followCommittedRuntime) console.warn('[local] committed mode with --no-watch: server and daemon refresh on explicit restart');
+    if (!followCommittedRuntime) console.warn('[local] committed mode: Server and daemon refresh on explicit restart');
     watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
       requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
       readActiveRefresh: followCommittedRuntime ? reloadWatcher?.readActiveRefresh : undefined,

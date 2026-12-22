@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   decideDevStartupTopology,
   observeDevServerStartupTopology,
-  resolveDevWatchEnabled,
+  resolveDevRefreshPolicy,
   shouldResolveAdoptedServerRuntimePid,
   shouldExitAdoptedDevRuntime,
 } from './devStartupTopology.mjs';
@@ -35,10 +35,17 @@ test('occupied server ownership failure retains its port, probe and cause after 
 
 
 test('dev watch admission honors an explicit flag and otherwise follows interactive mode', () => {
-  assert.equal(resolveDevWatchEnabled({ watchRequested: true, noWatchRequested: true, interactive: false }), true);
-  assert.equal(resolveDevWatchEnabled({ watchRequested: false, noWatchRequested: false, interactive: true }), true);
-  assert.equal(resolveDevWatchEnabled({ watchRequested: false, noWatchRequested: true, interactive: true }), false);
-  assert.equal(resolveDevWatchEnabled({ watchRequested: false, noWatchRequested: false, interactive: false }), false);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: true, noWatchRequested: true, interactive: false }).watchEnabled, true);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: false, noWatchRequested: false, interactive: true }).watchEnabled, true);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: false, noWatchRequested: true, interactive: true }).watchEnabled, false);
+  assert.equal(resolveDevRefreshPolicy({ watchRequested: false, noWatchRequested: false, interactive: false }).watchEnabled, false);
+});
+
+test('a rollback starts the restored runtime without automatic local replacement', () => {
+  const policy = resolveDevRefreshPolicy({ watchRequested: true, interactive: true,
+    committed: true, restoringSourceSelection: true });
+  assert.deepEqual(policy, { watchEnabled: false, followCommittedRuntime: false, refreshLocalRuntime: false });
+  assert.equal(resolveDevRefreshPolicy({ committed: true }).followCommittedRuntime, true);
 });
 
 test('an explicit watch keeps the dev lifecycle owner alive after adopting healthy components', () => {

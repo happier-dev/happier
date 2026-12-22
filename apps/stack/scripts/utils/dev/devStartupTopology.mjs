@@ -5,12 +5,20 @@ import { resolveServerShutdownGraceMs } from '../server/shutdown_grace.mjs';
 const EXACT_SERVER_TOPOLOGIES = new Set(['absent', 'exact-owned-direct', 'exact-owned-proxy', 'exact-owned-orphan']);
 const DEFAULT_STARTUP_PORT_OBSERVATION_TIMEOUT_MS = 3_000;
 
-export function resolveDevWatchEnabled({
+export function resolveDevRefreshPolicy({
   watchRequested = false,
   noWatchRequested = false,
   interactive = false,
+  committed = false,
+  restoringSourceSelection = false,
 } = {}) {
-  return Boolean(watchRequested || (!noWatchRequested && interactive));
+  const refreshLocalRuntime = !restoringSourceSelection;
+  const watchEnabled = refreshLocalRuntime && (watchRequested || (!noWatchRequested && interactive));
+  return {
+    watchEnabled,
+    followCommittedRuntime: refreshLocalRuntime && committed && (watchEnabled || !noWatchRequested),
+    refreshLocalRuntime,
+  };
 }
 
 export function shouldResolveAdoptedServerRuntimePid({
