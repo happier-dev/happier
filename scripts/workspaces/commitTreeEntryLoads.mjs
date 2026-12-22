@@ -498,7 +498,11 @@ async function withEntryLoadScratch(env, cacheRoot, run) {
   try {
     return await run({ ...env, P03_COMMIT_TREE_WORK_DIR: scratch });
   } finally {
-    await removeHappierTempDirAsync(scratch);
+    try {
+      await removeHappierTempDirAsync(scratch);
+    } catch (error) {
+      console.error(`WARNING HSTACK_COMMIT_SCRATCH_CLEANUP_FAILED: ${error.message}`);
+    }
   }
 }
 

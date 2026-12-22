@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1893,9 +1893,10 @@ for (const boardReplay of [false, true]) test(boardReplay
   assert.deepEqual(new Map(changedHelper.files), expected('new helper'));
 });
 
-test('a bundled product render refusal reports the plugin failure record', async t => {
+test('bundled product render cleanup preserves the renderer verdict', async t => {
   const input = 'packages/plugins/design/src/manifest.ts';
   const output = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const peer = 'packages/plugins/peer/src/manifest.ts';
   const { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } =
     await import('../../packages/cli-common/bundledPluginPublicationPolicy.mjs');
   const failurePath = 'apps/cli/' + BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH;
@@ -1910,25 +1911,52 @@ test('a bundled product render refusal reports the plugin failure record', async
     'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': 'export {};',
     [input]: 'export {};',
     [output]: '{}',
+    'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+    'apps/cli/assets/bundled-plugin-manifests/peer.json': '{}',
+    [peer]: 'export {};',
     'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
       ${checkCapturedCliTools()}
       import { mkdirSync, writeFileSync } from 'node:fs';
       import { dirname } from 'node:path';
-      const failurePath = ${JSON.stringify(failurePath)};
-      mkdirSync(dirname(failurePath), { recursive: true });
-      writeFileSync(failurePath, JSON.stringify([{
-        packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
-        diagnostic: { code: 'plugin_manifest_invalid', message: 'A capability is missing' },
-      }]));
-      console.error('ExperimentalWarning: stripTypeScriptTypes');
-      process.exitCode = 1;
+      writeFileSync(process.env.RENDER_TEST_SCRATCH, dirname(process.env.NODE_COMPILE_CACHE));
+      if (process.env.RENDER_TEST_REFUSAL !== '1') {
+        writeFileSync(${JSON.stringify(output)}, '{"projected":true}');
+      } else {
+        const failurePath = ${JSON.stringify(failurePath)};
+        mkdirSync(dirname(failurePath), { recursive: true });
+        writeFileSync(failurePath, JSON.stringify([{
+          packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
+          diagnostic: { code: 'plugin_manifest_invalid', message: 'A capability is missing' },
+        }]));
+        console.error('ExperimentalWarning: stripTypeScriptTypes');
+        process.exitCode = 1;
+      }
     `,
   });
   const { renderBundledProductOutputs, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+  const scratchMarker = path.join(repo, 'render-scratch');
+  const remove = fs.promises.rm;
+  const cleanup = t.mock.method(fs.promises, 'rm', async (directory, options) => {
+    if (fs.existsSync(scratchMarker) && directory === fs.readFileSync(scratchMarker, 'utf8')) {
+      throw Object.assign(new Error('fixture bytecode directory still contains a cache write'), { code: 'ENOTEMPTY' });
+    }
+    return await remove(directory, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { cleanup.mock.restore(); syncBuiltinESMExports(); });
+  const warnings = t.mock.method(console, 'error');
   let inputs;
-  await assert.rejects(renderBundledProductOutputs({ repo, base: tree, tree, paths: [input], env: process.env,
-    recordRefusedInputs: paths => { inputs = paths; } }),
+  const render = refusal => renderBundledProductOutputs({ repo, base: tree, tree, paths: [input, peer],
+    env: { ...process.env, P03_COMMIT_TREE_WORK_DIR: repo, RENDER_TEST_SCRATCH: scratchMarker, RENDER_TEST_REFUSAL: refusal ? '1' : '0' },
+    recordRefusedInputs: paths => { inputs = paths; } });
+  let result;
+  await assert.doesNotReject(async () => { result = await render(false); });
+  const projected = new Map(result.files).get(output);
+  assert.deepEqual(JSON.parse(Buffer.from(projected, 'base64').toString('utf8')), { projected: true });
+  await assert.rejects(render(true),
     /@happier-dev\/plugins-design \(plugin_manifest_invalid\): A capability is missing/u);
+  assert.equal(warnings.mock.calls.filter(({ arguments: [message] }) =>
+    String(message).includes('fixture bytecode directory still contains a cache write')).length, 2);
   assert.ok(inputs?.length, 'a repeated plugin refusal can settle across an unrelated parent move');
   assert.equal(recordedGeneratedInputsChanged(inputs, [input]), true);
   assert.equal(recordedGeneratedInputsChanged(inputs, ['apps/docs/content/docs/plugins/ui/react-native.mdx']), false);
