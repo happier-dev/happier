@@ -41,7 +41,7 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type PrivateLabelBindingV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -69,6 +69,7 @@ import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachin
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+import { registerLegacyFullMachine } from '@/testkit/accountEncryption';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -169,6 +170,56 @@ describe('Account recovery key rotation', () => {
         }, { authentication: 'real' });
     });
 
+    it('rejoins a retained Full Machine and registers its hybrid replacement before the Home content switch', async () => {
+        const f = await createRotationAccountFixture(false);
+        const headers = { authorization: `Bearer ${f.token}` };
+        await withAuthenticatedTestApp(app => { machinesRoutes(app); registerAccountEncryptionRoutes(app); }, async app => {
+            const incumbent = await registerLegacyFullMachine(app, f);
+            expect(incumbent.signInId).toBeTruthy();
+            const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: f.enrollment });
+            expect(enrolled.statusCode, enrolled.body).toBe(200);
+            expect(await db.account.findUniqueOrThrow({ where: { id: f.accountId },
+                select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
+
+            const rejoined = await app.inject({ method: 'POST', url: '/v1/machines', headers: incumbent.headers, payload: incumbent.payload });
+            expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect(rejoined.json()).toMatchObject({ machine: { id: incumbent.payload.id, metadata: incumbent.payload.metadata,
+                dataEncryptionKey: incumbent.payload.dataEncryptionKey, contentPublicKeyFingerprint: incumbent.payload.contentPublicKeyFingerprint } });
+            const { id: replacesMachineId, installationId, installationPublicKey } = incumbent.payload;
+            const machineId = randomUUID();
+            const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(decodeBase64(f.enrollment.xWingDraft11Pk, 'base64url'));
+            const machineKey = new Uint8Array(randomBytes(32));
+            const envelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine', dataKey: machineKey,
+                contentRoot: f.contentRoot, randomBytes });
+            const payload = {
+                id: machineId, installationId, installationPublicKey, contentPublicKeyFingerprint, replacesMachineId,
+                dataEncryptionKey: encodeBase64(envelope), metadata: 'encrypted-replacement-metadata', replacementReason: 'reauth',
+                installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: f.accountId,
+                    machineId, installationId, contentPublicKeyFingerprint, replacesMachineId, replacementReason: 'reauth' },
+                privateKey: toWire(incumbent.installation.secretKey) }),
+            };
+            const replace = () => app.inject({ method: 'POST', url: '/v1/machines', headers: incumbent.headers, payload });
+            const replacement = await replace();
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            expect(replacement.json()).toMatchObject({ machine: { id: machineId, contentPublicKeyFingerprint },
+                machineReplacement: { status: 'applied', replacesMachineId } });
+            const opened = await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers });
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(opened.json().machine.dataEncryptionKey),
+                contentRoot: f.contentRoot, purpose: 'machine' })).toEqual(machineKey);
+            expect(await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { signInId: true } }))
+                .toEqual({ signInId: incumbent.signInId });
+            const retained = await db.machine.findUniqueOrThrow({ where: { id: replacesMachineId } });
+            expect(retained).toMatchObject({ replacedByMachineId: machineId, signInId: null,
+                contentPublicKeyFingerprint: incumbent.payload.contentPublicKeyFingerprint,
+                dataEncryptionKey: decodeBase64(incumbent.payload.dataEncryptionKey) });
+            const replay = await replace();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ machineReplacement: { status: 'alreadyApplied', replacesMachineId } });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: replacesMachineId } })).toEqual(retained);
+        }, { authentication: 'real' });
+    });
+
     it('claims Restricted installation custody only after explicit binding admission', async () => {
         const f = await createRotationAccountFixture(false);
         const headers = { authorization: `Bearer ${f.token}` };
@@ -180,6 +231,7 @@ describe('Account recovery key rotation', () => {
                 isTerminalAuthExpired: () => false,
             });
         }, async app => {
+            await registerLegacyFullMachine(app, f);
             const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: f.enrollment });
             expect(enrolled.statusCode, enrolled.body).toBe(200);
             const pqBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, f.accountId));
@@ -257,8 +309,9 @@ describe('Account recovery key rotation', () => {
                 headers: { authorization: `Bearer ${wire.token}` } });
             expect(forbidden.statusCode).toBe(403);
 
-            // This branch is available after the Account write switch admits OTHER wraps.
-            await db.account.update({ where: { id: f.accountId }, data: { accountScopedWriteV2At: new Date() } });
+            const account = await db.account.findUniqueOrThrow({ where: { id: f.accountId },
+                select: { accountScopedWriteV2At: true } });
+            expect(account.accountScopedWriteV2At).toBeNull();
             if (!installationBinding) throw new Error('Expected the signed installation binding');
             const machineKey = randomBytes(32);
             const accountRecipient = decodeBase64(pqBinding.binding.xWingDraft11Pk, 'base64url');

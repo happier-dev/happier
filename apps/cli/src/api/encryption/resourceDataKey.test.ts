@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { createResourceDataKey, openResourceDataKey } from './resourceDataKey';
+import type { AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { deriveKey } from '@/utils/deriveKey';
@@ -12,6 +13,14 @@ describe('resource data key envelopes', () => {
   const credentials = {
     token: 'owner', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
   };
+
+  it('requires exactly one source of recipient custody at compilation', () => {
+    type BirthInput = Parameters<typeof createResourceDataKey>[0];
+    type BirthBase = Pick<BirthInput, 'credentials' | 'mode' | 'purpose'>;
+    expectTypeOf<BirthBase>().not.toMatchTypeOf<BirthInput>();
+    expectTypeOf<BirthBase & { suite: 'self'; accountRecipient: AdmittedAccountSealRecipient }>()
+      .not.toMatchTypeOf<BirthInput>();
+  });
 
   it('creates a pre-ID SELF Session key and opens it through the ordinary Session reader', async () => {
     const born = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials, mode: 'e2ee' });

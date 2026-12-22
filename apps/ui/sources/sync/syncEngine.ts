@@ -4603,6 +4603,7 @@ class Sync {
                 return await this.hostedSystemSessionEnsurer.ensure({
                     ...input,
                     scopeKey: serverAccountScopeKeySuffix(scope),
+                    homeIdentityId: getServerProfileById(activeServer.serverId)?.serverIdentityId,
                     credentials: capturedCredentials,
                     encryption,
                     serverBasis: {

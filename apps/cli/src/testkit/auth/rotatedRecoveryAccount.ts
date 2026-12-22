@@ -207,10 +207,11 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       return reply.code(400).send({ error: 'invalid-params', reason: 'content_public_key_fingerprint_mismatch' });
     }
     if ((!kept || approvedAgain) && claimed) state.machineFingerprints.set(body.id, claimed);
-    const row = incumbent ?? { id: body.id, managedMachineRef: null, metadata: body.metadata ?? null, metadataVersion: 1,
+    const row = { ...(incumbent ?? { id: body.id, managedMachineRef: null, metadata: body.metadata ?? null, metadataVersion: 1,
       daemonState: body.daemonState ?? null, daemonStateVersion: body.daemonState ? 1 : 0,
       dataEncryptionKey: body.dataEncryptionKey ?? null, installationId: body.installationId ?? null,
-      installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 };
+      installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
+      contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null };
     state.machines.set(body.id, row);
     return { machine: row, ...(body.rePairSignIn ? { machineSignInRePair: true } : {}) };
   });

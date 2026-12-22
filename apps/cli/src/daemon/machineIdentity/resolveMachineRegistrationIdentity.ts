@@ -17,7 +17,7 @@ export type ResolvedMachineRegistrationIdentity = MachineRegistrationIdentity & 
 export async function resolveMachineRegistrationIdentity(params: Readonly<{
     machineId: string;
     token: string;
-    contentPublicKey?: Uint8Array;
+    contentPublicKeyFingerprint?: string;
     rePairInstallation?: MachineInstallationIdentityV1;
 }>): Promise<ResolvedMachineRegistrationIdentity> {
     const accountId = readAccountIdFromToken(params.token);
@@ -36,7 +36,7 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
         installationXWingPublicKey,
         machineId: params.machineId,
         token: params.token,
-        contentPublicKey: params.contentPublicKey,
+        contentPublicKeyFingerprint: params.contentPublicKeyFingerprint,
         ...(rePairSignInId ? { rePairSignInId } : {}),
         replacementIntent: replacementCandidate
             ? {

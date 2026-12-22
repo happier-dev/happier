@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import tweetnacl from 'tweetnacl';
 
 import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
-import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import {
@@ -166,8 +166,8 @@ export function createMachineDataEncryptionKeyV1(params: Readonly<{
 )): Readonly<{ encryptionKey: Uint8Array; encryptionVariant: 'dataKey'; dataEncryptionKey: Uint8Array }> {
   const encryptionKey = params.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
   if ('contentRoot' in params) {
-    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
-      suite: 'self', purpose: 'machine', contentRoot: params.contentRoot, dataKey: encryptionKey, randomBytes: params.randomBytes,
+    const dataEncryptionKey = sealOwnResourceDataKeyEnvelopeV1({
+      purpose: 'machine', contentRoot: params.contentRoot, dataKey: encryptionKey, randomBytes: params.randomBytes,
     });
     return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
   }
@@ -175,8 +175,8 @@ export function createMachineDataEncryptionKeyV1(params: Readonly<{
     material: params.material, ...(params.dataKeyPublicKey ? { dataKeyPublicKey: params.dataKeyPublicKey } : {}) });
   const accountSecret = resolveAccountContentSecretKey(snapshot.material);
   try {
-    const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: encryptionKey,
-      recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey, randomBytes: params.randomBytes });
+    const dataEncryptionKey = sealOwnResourceDataKeyEnvelopeV1({ purpose: 'machine', dataKey: encryptionKey,
+      predecessorPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountSecret).publicKey, randomBytes: params.randomBytes });
     return { encryptionKey, encryptionVariant: 'dataKey', dataEncryptionKey };
   } finally {
     accountSecret.fill(0);

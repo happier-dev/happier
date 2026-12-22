@@ -1,6 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { readEncryptedDataKeyEnvelopeV1Tag, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -110,6 +112,21 @@ async function recoveryHome() {
       host: registered.machine.metadata?.host } };
   };
 
+  // Restore the released BOX wrap and its pin on the same persisted Machine and DEK.
+  const retainClassicalRegistration = async (dir: string) => {
+    const { credentials, machineId, machine } = await registerSavedMachine(dir);
+    if (credentials.encryption?.type !== 'dataKey' || !machine.encryptionKey) throw new Error('Expected the original Machine custody');
+    const { publicKey } = credentials.encryption;
+    const pin = computeContentPublicKeyFingerprint(publicKey);
+    const envelope = sealEncryptedDataKeyEnvelopeV1({
+      suite: 'legacy', purpose: 'machine', dataKey: machine.encryptionKey, recipientPublicKey: publicKey, randomBytes,
+    });
+    home.state.machineFingerprints.set(machineId, pin);
+    home.state.machines.set(machineId, { ...home.state.machines.get(machineId),
+      dataEncryptionKey: Buffer.from(envelope).toString('base64'), contentPublicKeyFingerprint: pin });
+    return machineId;
+  };
+
   /**
    * The kept Machine registered under the original key, then `auth login --force --keep-machine-id` approved by an App
    * holding the current root: it opens the rotated custody, re-pairs the same Machine with it, then saves it.
@@ -118,7 +135,7 @@ async function recoveryHome() {
     home.state.phase = 'original';
     expect(await login(dir, formatRecoveryKey(account.original), ['--server-url', home.origin, '--persist']))
       .toEqual({ exitCode: 0, error: null, historyReads: 0 });
-    const [machineId] = [...home.state.machines.keys()] as [string];
+    const machineId = await retainClassicalRegistration(dir);
     expect(await machineKeyTag(machineId)).toBe(0);
     const before = home.state.machines.get(machineId)?.dataEncryptionKey;
     home.state.phase = 'replaced';
@@ -146,7 +163,7 @@ async function recoveryHome() {
   };
 
   return { account, home, login, reopen, artifactStore, countReads, machineKeyTag, registerSavedMachine,
-    keptMachineApprovedAgainFromApp, openSavedMachine,
+    keptMachineApprovedAgainFromApp, openSavedMachine, retainClassicalRegistration,
     selectHome: ['--server-url', home.origin, '--persist'],
     originalKey: formatRecoveryKey(account.original), currentKey: formatRecoveryKey(account.current, account.locator) };
 }
@@ -203,14 +220,16 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       const f = await recoveryHome();
       f.home.state.phase = 'original';
       expect(await f.login(dir, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
-      const [machineId] = [...f.home.state.machines.keys()];
-      // Registration sealed this Machine's key as the legacy BOX under the Account's unchanged content key.
+      const machineId = await f.retainClassicalRegistration(dir);
+      // The released registration sealed this Machine's key as the legacy BOX under the Account's unchanged content key.
       expect(await f.machineKeyTag(machineId!)).toBe(0);
 
       f.home.state.phase = 'replaced';
       // Only the sign-in's own history read: its original content key already opens the Machine.
       expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 1 });
 
+      const currentPin = computeContentPublicKeyFingerprint(Buffer.from(f.account.currentness.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
+      expect(f.home.state.machines.get(machineId)?.contentPublicKeyFingerprint).toBe(currentPin);
       const again = await f.countReads(() => f.registerSavedMachine(dir));
       expect(again).toMatchObject({ value: { registered: { machineId, rotated: false, host: expect.any(String) } }, historyReads: 0 });
       expect([...f.home.state.machines.keys()]).toEqual([machineId]);
@@ -230,8 +249,7 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
         .toEqual({ exitCode: 0, error: null, historyReads: 0 });
       const { serverId, credentials } = await f.reopen(dir);
       const old = f.home.state;
-      const [machineId] = old.machines.keys();
-      expect(machineId).toBeDefined();
+      const machineId = await f.retainClassicalRegistration(dir);
 
       const moved = await startReplacedRecoveryHome({ homeId, accountId, account: f.account });
       onTestFinished(async () => { await moved.close(); });

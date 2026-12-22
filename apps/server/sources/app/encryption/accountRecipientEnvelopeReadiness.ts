@@ -135,7 +135,7 @@ export function isAccountClassicalSealRetired(
 
 /**
  * The one decision for content the Home itself seals to an Account (notices,
- * webhook deliveries, hosted Machine keys). It follows the Account's own write
+ * webhook deliveries). It follows the Account's own write
  * policy: once `accountScopedWriteV2At` is set (PQ upgrade completed, or a
  * recovery rotation committed) the Home seals OTHER to the current signed PQ
  * binding; before that it seals LEGACY to the classical binding, which no

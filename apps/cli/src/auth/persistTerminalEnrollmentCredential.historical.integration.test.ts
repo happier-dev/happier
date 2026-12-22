@@ -97,10 +97,10 @@ describe('managed enrollment historical custody', () => {
       await persistTerminalEnrollmentCredential({ token: token('paired'), opened, ...proofContext });
       const restored = await readStoredCredentialsForServerId(configuration.activeServerId);
       expect(restored?.encryption).toEqual({ type: 'rotatedContent', contentRoot, recoveryLocator });
-      if (!restored) throw new Error('Paired custody was not restored');
-      const { resolveMachineEncryptionContext } = await import('@/api/client/encryptionKey');
+      if (restored?.encryption?.type !== 'rotatedContent') throw new Error('Paired custody was not restored');
+      const { createMachineDataEncryptionKeyV1 } = await import('@happier-dev/protocol/machines/machineStoredContent');
       const { openResourceDataKeyEnvelope } = await import('@/api/encryption/resourceDataKey');
-      const machine = await resolveMachineEncryptionContext(restored);
+      const machine = createMachineDataEncryptionKeyV1({ contentRoot: restored.encryption.contentRoot, randomBytes: nacl.randomBytes });
       const envelope = Buffer.from(machine.dataEncryptionKey!).toString('base64');
       await expect(openResourceDataKeyEnvelope({ credentials: restored, dataEncryptionKey: envelope, purpose: 'machine' }))
         .resolves.toEqual(machine.encryptionKey);

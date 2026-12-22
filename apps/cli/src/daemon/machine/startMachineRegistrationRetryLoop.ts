@@ -5,8 +5,7 @@ import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import type { DaemonState, MachineMetadata } from '@/api/types';
 import { computeRestartDelayMs } from '@/subprocess/supervision/backoff';
 import { logger } from '@/ui/logger';
-import { isMachineContentPublicKeyMismatchError, isMachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
-import { shouldRetryMachineRegistrationError } from '../machineRegistrationRetryPolicy';
+import { readMachineRegistrationTerminalFailure } from '../machineRegistrationRetryPolicy';
 import { classifyDaemonServerWorkError } from '../serverWork/classifyDaemonServerWorkError';
 
 type EnsuredMachineRegistration = Awaited<ReturnType<typeof ensureMachineRegistered>>;
@@ -200,13 +199,11 @@ export function startMachineRegistrationRetryLoop(
             pausedForQuiescence = true;
             return;
           }
-          if (!shouldRetryMachineRegistrationError(error)) {
-            const message = isMachineSignInRePairRequiredError(error)
-              ? error.message
-              : 'Machine registration rejected (non-retryable); giving up';
-            logger.warn(`[DAEMON RUN] ${message}`, {
-              ...(isMachineContentPublicKeyMismatchError(error) ? { reason: error.reason } : {}),
-              ...(serializeAxiosErrorForLog(error) as Record<string, unknown>),
+          const terminalFailure = readMachineRegistrationTerminalFailure(error);
+          if (terminalFailure) {
+            logger.warn(`[DAEMON RUN] ${terminalFailure.message}`, {
+              ...(terminalFailure.reason === undefined ? {} : { reason: terminalFailure.reason }),
+              ...serializeAxiosErrorForLog(error),
             });
             completed = true;
             return;

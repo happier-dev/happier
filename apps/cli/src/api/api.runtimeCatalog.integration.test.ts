@@ -114,6 +114,13 @@ async function readApiGetFixture(url: string) {
     if (url.includes('/v1/machines/')) {
         throw { isAxiosError: true, response: { status: 404, data: { error: 'machine_not_found' } } };
     }
+    if (url.endsWith('/v1/account/encryption/currentness?recipient=seal')) {
+        return { status: 200, data: AccountEncryptionCurrentnessResponseSchema.parse({
+            mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',
+            contentKeyFingerprint: 'content-fingerprint', updatedAt: 1,
+            recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        }) };
+    }
     if (url.endsWith('/v1/account/encryption/currentness')) {
         return { status: 200, data: AccountEncryptionCurrentnessResponseSchema.parse({
             mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-fingerprint',

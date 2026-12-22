@@ -10,7 +10,6 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { RunnerBirthRecipientAdmission } from '@/app/ephemeralRunner/materializeEphemeralRunner';
-import { isAccountClassicalSealRetired } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
@@ -59,7 +58,8 @@ import type {
     Layout1SessionCreateRejection,
     PreparedLayout1SessionCreate,
 } from "./prepareLayout1SessionCreate";
-import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { projectResourceBirthRecipientState, readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readResourceRecipientEnvelopeBindingRejectionV1 } from '@/app/encryption/resourceRecipientEnvelopeBinding';
 import { readOwnSessionContentRootTargetInTx } from './readOwnSessionContentRootTargetInTx';
 
@@ -122,7 +122,7 @@ export class SessionOwnerEnvelopeError extends Error {
     }
 }
 
-/** The creating client still writes the Session key format this Account's recovery rotation retired. */
+/** Fresh encrypted Sessions use the Account's admitted key format. A rejoin keeps its stored key. */
 export class SessionOwnerKeyRetiredError extends Error {
     constructor() {
         super("session-owner-key-retired");
@@ -130,18 +130,21 @@ export class SessionOwnerKeyRetiredError extends Error {
     }
 }
 
-/**
- * Only the retired recovery key opens an older envelope, or a Session that names no key at all, so the
- * owner's other devices could never read it. This judges fresh rows only: an existing tag still rejoins
- * its Session, whatever format it was written in.
- */
-export function assertSessionOwnerKeyNotRetired(
-    account: Parameters<typeof isAccountClassicalSealRetired>[0],
+export async function assertSessionOwnerKeyNotRetired(
+    tx: Tx,
+    accountId: string,
+    accountMode: "e2ee" | "plain",
     sessionMode: "e2ee" | "plain",
     dataEncryptionKey: Uint8Array | null,
-): void {
-    if (sessionMode === "plain" || !isAccountClassicalSealRetired(account)) return;
-    if (!dataEncryptionKey || readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+): Promise<void> {
+    if (accountMode === "plain" || sessionMode === "plain") return;
+    const tag = dataEncryptionKey && readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey);
+    if (tag !== null && tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG) return;
+    const owner = (await readAccountResourceRecipientAdmissionsInTx(tx, [accountId])).get(accountId);
+    const format = resolveResourceBirthEnvelopeV1({
+        mode: sessionMode, accountRecipient: projectResourceBirthRecipientState(owner), custody: "local-root",
+    });
+    if (format.kind !== "legacy") {
         throw new SessionOwnerKeyRetiredError();
     }
 }
@@ -225,7 +228,9 @@ export async function insertLayout1SessionRowInTx(
     }>,
 ): Promise<Readonly<{ session: CreatedSessionRow; ownerDataEncryptionKey: string | null; machineAccessBindingCommittedFor?: string }>> {
     const { prepared, effectiveEncryptionMode } = params;
-    assertSessionOwnerKeyNotRetired(params.ownerAccount, effectiveEncryptionMode, prepared.dataEncryptionKey);
+    await assertSessionOwnerKeyNotRetired(
+        tx, prepared.accountId, params.ownerAccountMode, effectiveEncryptionMode, prepared.dataEncryptionKey,
+    );
     const display = prepared.displayProjectionV1 == null ? null
         : validateSessionDisplayProjectionV1({ projection: prepared.displayProjectionV1,
             sessionMode: effectiveEncryptionMode, accountMode: params.ownerAccountMode,
@@ -306,15 +311,21 @@ export async function insertLayout1SessionRowInTx(
     }
     const writesSelfEnvelope = prepared.dataEncryptionKey !== null
         && readEncryptedDataKeyEnvelopeV1Tag(prepared.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
-    // After a recovery rotation only the current root opens a new Session key, so a Session that names no
-    // computer is written for the owner's own devices alone. `ownerAccount` was read behind this
-    // transaction's owner fence. Any named computer still has to be admitted and ready.
+    // A Session that names no computer is sealed for its owner's enrolled devices.
+    // A named computer keeps the exact installation admission below.
     const namesComputer = Boolean(birthMachineId || prepared.launch || authorization || prepared.managedCreation
         || prepared.enrolledManagedBirth || prepared.restrictedSpawnBirth || runnerBirth || prepared.discussionParticipantLaunch);
     if (writesSelfEnvelope && (params.ownerAccountMode !== 'e2ee' || effectiveEncryptionMode !== 'e2ee')) {
         throw new SessionOwnerEnvelopeError();
     }
-    if (writesSelfEnvelope && (namesComputer || !isAccountClassicalSealRetired(params.ownerAccount))) {
+    if (writesSelfEnvelope && !namesComputer) {
+        const owner = (await readAccountResourceRecipientAdmissionsInTx(tx, [prepared.accountId])).get(prepared.accountId);
+        const format = resolveResourceBirthEnvelopeV1({
+            mode: effectiveEncryptionMode, accountRecipient: projectResourceBirthRecipientState(owner), custody: "local-root",
+        });
+        if (format.kind !== "self") throw new SessionOwnerEnvelopeError();
+    }
+    if (writesSelfEnvelope && namesComputer) {
         const launch = prepared.launch;
         if (!birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId) throw new SessionOwnerEnvelopeError();
         // A scoped start seals the Machine its own copy of the Session key, so that Machine never opens this one.

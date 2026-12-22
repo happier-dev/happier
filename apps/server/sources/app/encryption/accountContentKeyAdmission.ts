@@ -12,7 +12,7 @@ import {
     ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1,
 } from '@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1';
 import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { computeContentPublicKeyFingerprint, type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import {
     AccountPqEnrollmentBindingV1Schema,
@@ -345,6 +345,28 @@ export async function readAdmittedAccountPqEnrollmentInTx(tx: Tx, accountId: str
     return state?.status === "enrolled" && state.mode === "e2ee" ? state.enrollment : null;
 }
 
+/** Raw pin continuity from a verified classical binding to the same Account's initial hybrid recipient. */
+export async function readInitialMachineRecipientPinContinuityInTx(tx: Tx, accountId: string): Promise<Readonly<{
+    classical: string;
+    hybrid: string;
+}> | null> {
+    const account = await tx.account.findUnique({
+        where: { id: accountId, OR: accountPqEnrollmentHistoryFilter() },
+        select: { ...accountPqEnrollmentSelect, contentPublicKey: true, contentPublicKeySig: true },
+    });
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    const state = await readAccountPqEnrollmentState({ account, homeId, accountId });
+    if (!account || state?.status !== "enrolled" || state.mode !== "e2ee") return null;
+    const classicalBinding = verifyStoredAccountContentKeyBinding(account);
+    if (!classicalBinding) return null;
+    const proof = await readAccountPqBindingProof(state);
+    if (!proof || proof.binding.v !== 1) return null;
+    return {
+        classical: classicalBinding.contentPublicKeyFingerprint,
+        hybrid: computeContentPublicKeyFingerprint(decodeBase64(proof.binding.xWingDraft11Pk, 'base64url')),
+    };
+}
+
 /** Return only the exact persisted, signed binding for current recipient and rotation admission. */
 export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string): Promise<Readonly<{
     binding: AccountPqCurrentBindingProof['binding'];
@@ -377,6 +399,11 @@ export type AccountResourceRecipientRefusal = Extract<AccountRecipientEnvelopeRe
 export type AccountResourceRecipientAdmission =
     | Readonly<{ status: "available"; value: CurrentAccountResourceRecipient }>
     | AccountResourceRecipientRefusal;
+
+export function projectResourceBirthRecipientState(admission: AccountResourceRecipientAdmission | undefined) {
+    if (admission?.status === "available") return "current" as const;
+    return admission?.reason === "encryption_setup_required" ? "predecessor" as const : "unavailable" as const;
+}
 
 export async function readCurrentAccountResourceRecipientsInTx(
     tx: Tx, accountIds: readonly string[],

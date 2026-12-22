@@ -326,8 +326,8 @@ async function createCodec(params: Readonly<{
   }
   if (params.mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
   requireCredentials(params.credentials);
-  const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee', suite: 'legacy', purpose: params.purpose,
-    ...({ accountRecipient: await params.readAccountRecipient() }) });
+  const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee', purpose: params.purpose,
+    accountRecipient: await params.readAccountRecipient() });
   if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
   const key = resource.dataKey;
   return {

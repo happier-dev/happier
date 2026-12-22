@@ -2160,7 +2160,7 @@ async function prepareOriginalAccountAction(
         if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) {
           return fail('requester_account_material_unavailable');
         }
-        const key = await resolveSessionEncryptionContext(input.credentials, 'session');
+        const key = await resolveSessionEncryptionContext(input.credentials, { suite: 'self' });
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
           metadata: buildScopedSessionBirthMetadata(root.machineId, sessionInput.data), agentState: null,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '@/api/encryption';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol';
+import { computeContentPublicKeyFingerprint, verifyMachineInstallationProof } from '@happier-dev/protocol';
 
 import { buildInstallationProofForMachine } from './proof';
 
@@ -27,7 +27,7 @@ describe('installation identity proof', () => {
             },
             machineId: 'machine-new',
             token: createJwt('account-1'),
-            contentPublicKey: new Uint8Array([1, 2, 3]),
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array([1, 2, 3])),
             replacementIntent: {
                 replacesMachineId: 'machine-old',
                 replacementReason: 'reauth',

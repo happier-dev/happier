@@ -69,7 +69,7 @@ describe('pendingQueueNudge', () => {
         const accountId = 'session-owner';
         const { signedXWingRecipient } = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret });
         const recipient = await requireOwnAccountSealRecipient({ credentials, signedXWingRecipient, homeId, accountId });
-        const key = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'legacy', purpose: 'session', accountRecipient: recipient });
+        const key = await createResourceDataKey({ credentials, mode: 'e2ee', purpose: 'session', accountRecipient: recipient });
         if (key.mode !== 'e2ee') throw new Error('Expected the sealed Session key');
         const raw = createRawSession({ encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey });
         const readSession = vi.mocked(fetchSessionByIdCompat).mockResolvedValue(raw);

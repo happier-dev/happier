@@ -22,7 +22,7 @@ import { projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPub
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -1014,7 +1014,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (!ownerMaterial.contentRoot) return failure('requester_account_material_unavailable');
                 const reviewDataKey = restrictedSessionDataKey ?? getRandomBytes(32);
                 restrictedReviewBirth = { reviewDataKey: encodeBase64(reviewDataKey),
-                    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact',
+                    dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact',
                         contentRoot: ownerMaterial.contentRoot, dataKey: reviewDataKey, randomBytes: getRandomBytes })) };
             } catch (error) {
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
@@ -1037,7 +1037,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const projection = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(root.machineId, spawnInput) });
                     if (!projection.ok) return failure('invalid_parameters');
                     const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: async dataKey =>
-                        sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes }) });
+                        sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes }) });
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');
                     restrictedSessionDataKey = key.dataKey;
                     restrictedSessionBirth = {

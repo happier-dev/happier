@@ -1,4 +1,3 @@
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { ContentPublicKeyFingerprint, MachineInstallationIdentityV1, MachineInstallationProofPayloadV1, MachineInstallationProofV1, MachineReplacementReason, MachineReplacementRegistrationIntent } from '@happier-dev/protocol';
 
@@ -19,14 +18,12 @@ export function buildInstallationProofForMachine(params: Readonly<{
     identity: MachineInstallationIdentityV1;
     machineId: string;
     token: string;
-    contentPublicKey?: Uint8Array;
+    contentPublicKeyFingerprint?: ContentPublicKeyFingerprint;
     replacementIntent?: MachineReplacementRegistrationIntent | null;
     rePairSignInId?: string;
     installationXWingPublicKey?: string;
 }>): InstallationMachineProofBundle {
-    const contentPublicKeyFingerprint = params.contentPublicKey
-        ? computeContentPublicKeyFingerprint(params.contentPublicKey)
-        : undefined;
+    const { contentPublicKeyFingerprint } = params;
     const accountId = readAccountIdFromToken(params.token) ?? undefined;
     const payload: MachineInstallationProofPayloadV1 = {
         version: 1,

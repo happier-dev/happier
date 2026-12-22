@@ -4505,8 +4505,10 @@ The fixed DEK suite table allocates tag `00` and 105 bytes for predecessor NaCl
 boxes, tag `01` and 73 bytes for purpose-bound SELF secretboxes, and tag `02`
 and 1169 bytes for recipient OTHER X-Wing draft-11 envelopes. Tag `00` is
 reserved for predecessor reads in the new profile. The existing box format
-below describes the predecessor profile. Sealers require an explicit suite and purpose. The predecessor encoding keeps
-its historical bytes. The current suites use the purpose to bind the key to its
+below describes the predecessor profile. Sealers require an explicit purpose.
+The shared Session and Machine owner sealer uses the caller's admitted content
+root for SELF or the admitted predecessor public key for BOX. The predecessor
+encoding keeps its historical bytes. The current suites use the purpose to bind the key to its
 intended use.
 
 Protocol wire schemas use the same fixed tag and byte-length checks as the
@@ -6898,8 +6900,8 @@ Task, Collection and Discussion mode conversion validate the complete recipient
 set before replacing content or key envelopes. Retained envelopes remain
 readable under the released custody rules.
 
-Content the Home seals itself follows one owner read,
-`readAccountSealRecipientInTx`: plain, LEGACY to the classical binding before
+Account notices and plugin webhook deliveries use
+`readAccountSealRecipientInTx` to select plain content, LEGACY to the classical binding before
 the Account write switch (refused if a recovery rotation proof exists without
 the switch), or OTHER to the current signed X-Wing binding once
 `accountScopedWriteV2At` is set. Account notices wrap their key with purpose
@@ -6910,11 +6912,21 @@ deliveries store `{ t: 'encrypted-other', c }`, an X-Wing box with purpose
 `webhook-delivery` bounded at 36,701,297 bytes; `{ t: 'encrypted' }` stays the
 BOX bundle to the classical key. Admission re-reads the recipient under the
 Account content fence and refuses an envelope whose kind or key fingerprint no
-longer matches. Hosted Machine keys are server-sealed to the same recipient, and
-a supplied LEGACY wrap is refused for a rotated requester. A pending webhook
-sealed to the classical binding can reach `content_unavailable` after the
-worker re-pairs with the rotated Account and loses access to that binding.
-The sender can submit a new delivery after the worker re-pairs.
+longer matches. A pending webhook sealed to the classical binding can reach
+`content_unavailable` after the worker re-pairs with the rotated Account and
+loses access to that binding. The sender can submit a new delivery after the
+worker re-pairs.
+
+In 0.3 development source, new E2EE Machines use the verified Account resource
+recipient as soon as the Account enrolls. Ordinary Full Machines with the
+admitted local Account root seal their new key with Machine-purpose SELF.
+A new Full Machine with only a classical key after enrollment must re-link
+from a trusted device that holds the current Account content key.
+The Home seals new hosted Machine keys with Machine-purpose OTHER to the
+same Account recipient. Restricted Machine enrollment uses OTHER for both the
+Account and the explicitly bound installation. The existing classical Machine
+registration is available for genuinely unenrolled E2EE Accounts. A pending
+Account settings and KV write switch still allows enrolled Machine registration.
 
 At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
 Machine with its stored installation identity. It cannot register a Machine,
@@ -6932,7 +6944,11 @@ without an installation key requires re-pairing.
   installation signature may rebind that Account's existing Machine id to a
   different installation id or public key. Registration preserves the incumbent
   metadata, daemon state and content-key envelope; content-key compatibility
-  checks still apply. Another Account cannot claim the Machine id. Controller-bound
+  checks still apply. Reconnect uses the exact stored recipient fingerprint,
+  including an absent fingerprint. A deliberate re-pair after recovery-key
+  rotation uses the current fingerprint. Replacement between different Machine
+  IDs can follow the same Account's verified initial classical-to-X-Wing
+  enrollment. A different Account cannot claim the Machine id. Controller-bound
   managed resources retain their Machine id and follow its new installation in
   the same transaction, so the owner can admit Stop or Delete again.
   Existing Machine sockets close after commit. A displaced installation receives
@@ -9348,10 +9364,9 @@ primary Team in that transaction. For a direct Account grant, the creator reads
 that eligible recipient's signed current binding before birth and seals the
 Session DEK as OTHER. Home rechecks eligibility and the binding fingerprint in
 the birth transaction. A changed binding refuses the whole birth with
-`recipient_changed`, so the creator can prepare again. While an Account's
-recovery key has not been rotated, seeded and replay births, other foreign-Machine
-creators, and non-rotated CLI requester births still use the predecessor
-envelope where they previously used it.
+`recipient_changed`, so the creator can prepare again. A new owner envelope for
+an enrolled Account uses the current format even while the Account blob write
+stamp is unset.
 
 A managed Session with a PQ-enrolled owner seals its fresh DEK to the
 owner's verified current Account recipient as OTHER before Home allocates
@@ -9366,35 +9381,29 @@ the local content root, so resume, attach, memory, Fork, replay and Session
 lists read a managed Session like any other. Bootstrap credentials remain
 subject to the existing shared admission gates. Plain and unenrolled births use their existing formats.
 
-After Account recovery rotation, a signed-in CLI requester uses the current
-Account content root from its own persisted credential to seal an own-Machine
-Session DEK as SELF. The requester verifies the current Account write rule and
-credential binding before sealing. Home uses the same Machine installation
-admission to decide readiness for both the app and CLI requester.
+For an enrolled Account, a signed-in CLI requester seals an own-Machine Session
+DEK as SELF with its current local content root. Home supplies the signed
+Account binding, which the requester verifies against that root before sealing.
+Home uses the same installation admission to decide Machine readiness for both
+the app and CLI requester.
 
-After that rotation every CLI birth uses this path: an ordinary start, a replay
-Fork, Continue with replay, a start with another Session's context, and an
-external Session link. `resolveRotatedSessionBirthCredentials` selects the
-credential and proves its content root against the binding Home publishes, so a
-CLI without the current root refuses instead of writing a Session the person's
-other devices cannot open. Home enforces the same rule for every client in
-`assertSessionOwnerKeyNotRetired`: a new encrypted Session on a rotated Account
-with a missing or predecessor owner envelope is refused with
-`metadata_privacy_upgrade_required`, and no Session is written. Sessions created
-before the rotation keep their envelope and can still be rejoined and read.
+This covers an ordinary CLI start, a replay Fork, Continue with replay, a start
+with another Session's context, and an external Session link. Home checks the
+Account recipient admission inside the birth transaction. It refuses a missing or
+predecessor owner envelope with `metadata_privacy_upgrade_required` on new
+encrypted Sessions for enrolled Accounts. Existing Session tags keep their
+committed envelopes when clients rejoin them, including when a CLI reopens an
+archived external link with a predecessor credential before recovery rotation.
 
-A Session that names no computer, such as Voice history or another hosted system
-Session, is opened only by the owner's own devices. After the rotation the app
-seals its DEK as SELF under the current Account content root. The app reads the
-rotation from `rotatedContentKeyFingerprint` in `resolveSessionOwnerContentForWrite`,
-the same owner that selects the current root. Home admits that SELF envelope
-without a launch Machine only when the request names no computer at all: no
-launch header, no signed, restricted, managed or Cloud Machine birth, and no
-discussion launch. The Account row read behind the birth transaction's owner
-fence must also carry the rotation proof. A request that names a computer keeps
-the launch-Machine rules above, so an unadmitted Machine is refused and an
-unready one returns `session-content-root-upgrade-pending`. Before a rotation,
-these Sessions keep the predecessor envelope.
+A Session that names no computer, such as Voice history or another hosted
+system Session, is opened only by the owner's own devices. Once the Account
+enrolls, the app verifies the current local content root and seals the DEK as
+SELF. Home requires the enrolled Account recipient admission and confirms that
+the request names no computer, including through a launch header, a signed,
+restricted, managed or Cloud Machine birth, or a Discussion launch. Requests
+that name a computer still require the launch-Machine admission. An unready
+installation returns `session-content-root-upgrade-pending`. Before Account
+enrollment these hosted Sessions use the predecessor envelope.
 
 For browser-prepared onboarding, the existing private Pending admission has an
 `own_content_root_v1` descriptor carrying only the installation id. The admitted

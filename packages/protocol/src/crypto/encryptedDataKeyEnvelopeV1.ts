@@ -72,6 +72,20 @@ type OtherMaterial = OtherContext & Readonly<{ kem: XWingDraft11Kem; digest?: XW
 
 const emptyContext = new Uint8Array(0);
 
+/** Seal an own-resource key using the custody already admitted by its writer. */
+export function sealOwnResourceDataKeyEnvelopeV1(params: SealInput & Readonly<{
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+}> & (
+  | Readonly<{ contentRoot: Uint8Array; predecessorPublicKey?: never }>
+  | Readonly<{ predecessorPublicKey: Uint8Array; contentRoot?: never }>
+)): Uint8Array<ArrayBuffer> {
+  const { purpose, dataKey, randomBytes } = params;
+  if (params.contentRoot !== undefined) {
+    return sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose, dataKey, randomBytes, contentRoot: params.contentRoot });
+  }
+  return sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey, randomBytes, recipientPublicKey: params.predecessorPublicKey });
+}
+
 export function sealEncryptedDataKeyEnvelopeV1(params: SealInput & (
   | Readonly<{ suite: 'legacy'; purpose: EncryptedDataKeyPurpose; recipientPublicKey: Uint8Array }>
   | Readonly<{ suite: 'self' }> & SelfMaterial

@@ -528,8 +528,8 @@ export function createDiscussionActionDeps(options: Readonly<{
             }
             signal?.throwIfAborted();
           }
-          key = await createResourceDataKey({ credentials: options.credentials, mode: currentness!.mode, suite: 'legacy', purpose: 'discussion',
-            ...(accountRecipient ? { accountRecipient } : {}),
+          key = await createResourceDataKey({ credentials: options.credentials, mode: currentness!.mode, purpose: 'discussion',
+            ...(accountRecipient ? { accountRecipient } : { suite: 'legacy' }),
             ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
           });
           if (key.mode === 'e2ee' && key.recipientFingerprint) ownerContentPublicKeyFingerprint = key.recipientFingerprint;

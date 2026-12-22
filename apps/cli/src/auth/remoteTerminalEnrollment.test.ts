@@ -5,6 +5,12 @@ import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { sealTerminalProvisioningV3Payload, sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import tweetnacl from 'tweetnacl';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -189,6 +195,10 @@ describe('managed remote terminal enrollment', () => {
       const requesterKey = new Uint8Array(randomBytes(32));
       const custodianKey = new Uint8Array(randomBytes(32));
       const issuedKey = refused ? custodianKey : requesterKey;
+      const accountSecret = new Uint8Array(32).fill(91);
+      const recipient = mode === 'e2ee' && enrollment && 'source' in enrollment
+        ? await createArtifactOwnerRecipientFixture({ homeId: descriptor.homeServerIdentityId, accountId: 'requester-account', accountSecret }) : null;
+      const contentRoot = recipient ? deriveAccountContentRootV2(accountSecret) : accountSecret;
       const initialAdminAccess = { version: 1, mode: 'ask', administratorUsername: 'operator' } as const;
       let response = '';
       let registrationAttempts = 0;
@@ -200,6 +210,10 @@ describe('managed remote terminal enrollment', () => {
       // Account mode, encrypted Machine content and credential-file IO stay real.
       vi.spyOn(transport, 'get').mockImplementation(async url => {
         const path = String(url);
+        if (path.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) return httpResult(createAccountEncryptionCurrentnessFixture({
+          ...(recipient ? { mode, ...recipient, pqEnrollmentAvailable: true, accountScopedWriteV2At: null }
+            : { mode, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }),
+        }));
         if (path.endsWith('/v1/account/encryption')) return httpResult({ mode, updatedAt: 1 });
         if (path.includes('/v1/machines/') && registeredRow) return httpResult({ machine: registeredRow });
         if (path.includes('/v1/machines/')) throw new transport.AxiosError('Absent Machine', 'ERR_BAD_REQUEST', undefined, undefined, {
@@ -222,7 +236,13 @@ describe('managed remote terminal enrollment', () => {
         expect(input).not.toHaveProperty('serviceName');
         expect(input).not.toHaveProperty('port');
         if (enrollment) expect(JSON.stringify(input.managedEnrollment)).not.toContain(deploymentAppBinding.serviceName);
-        if (mode === 'plain') expect(input.contentPublicKey).toBeUndefined();
+        if (recipient) {
+          expect(input.contentPublicKey).toBeUndefined();
+          expect(input.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(
+            Buffer.from(recipient.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url')));
+          expect(openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(String(input.dataEncryptionKey), 'base64'),
+            purpose: 'machine', contentRoot })).toHaveLength(32);
+        } else if (mode === 'plain') expect(input.contentPublicKey).toBeUndefined();
         else expect(input.contentPublicKey).toBe(Buffer.from(tweetnacl.box.keyPair.fromSecretKey(issuedKey).publicKey).toString('base64'));
         if (refused) throw new transport.AxiosError('Wrong enrollment Account', 'ERR_BAD_REQUEST', undefined, undefined, {
           status: 409, statusText: 'Conflict', data: { error: 'invalid-params', reason: 'resource_mismatch' }, headers: {},
@@ -252,7 +272,7 @@ describe('managed remote terminal enrollment', () => {
             pairingSecret: Buffer.from(request.pairing.secretB64Url, 'base64url'), createdAtMs: request.pairing.createdAtMs,
             expiresAtMs: request.pairing.expiresAtMs, randomBytes: (length: number) => new Uint8Array(randomBytes(length)) };
           response = Buffer.from(mode === 'plain' ? sealTerminalProvisioningV3TokenOnlyPayload(context)
-            : sealTerminalProvisioningV3Payload({ ...context, contentPrivateKey: issuedKey, contentRoot: new Uint8Array(32).fill(91) })).toString('base64');
+            : sealTerminalProvisioningV3Payload({ ...context, contentPrivateKey: issuedKey, contentRoot })).toString('base64');
         },
       };
       if (retained) {
@@ -316,7 +336,7 @@ describe('managed remote terminal enrollment', () => {
         expect(raw).not.toContain(Buffer.from(custodianKey).toString('base64'));
         if (mode === 'plain') expect(credentials?.encryption).toBeNull();
         else expect(credentials?.encryption).toEqual({ type: 'dataKey', machineKey: requesterKey,
-          publicKey: tweetnacl.box.keyPair.fromSecretKey(requesterKey).publicKey, contentRoot: new Uint8Array(32).fill(91) });
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(requesterKey).publicKey, contentRoot });
       }
       expect(registrationAttempts).toBe(postClaimDescriptor ? 1 : 0);
     });

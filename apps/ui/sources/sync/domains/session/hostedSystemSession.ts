@@ -8,6 +8,7 @@ import { projectSessionDisplayV1, addSessionInitialAccessTeamShareStatement,
     type SessionInitialAccessMaterializedV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions';
 import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { AccountRecipientKeyUnavailableError, readResourceBirthRecipientStateV1, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageTimingV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -28,7 +29,8 @@ import type {
 type HostedSystemSessionEncryption = Readonly<{
     openEncryption(dataEncryptionKey: Uint8Array | null): Promise<Encryptor>;
     borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
-    encryptEncryptionKey(key: Uint8Array, envelope: Readonly<{ suite: 'self' | 'legacy'; purpose: 'session' }>): Promise<Uint8Array | null>;
+    readOwnAccountXWingPublicKey?(): Promise<Uint8Array | undefined>;
+    sealOwnResourceDataKey(key: Uint8Array, owner: Readonly<{ custody: 'content-root' | 'predecessor'; purpose: 'session' }>): Promise<Uint8Array | null>;
 }>;
 
 export type SessionCreateOrLoadInput = Readonly<{
@@ -36,6 +38,7 @@ export type SessionCreateOrLoadInput = Readonly<{
     accountMode: 'plain' | 'e2ee';
     encryption: HostedSystemSessionEncryption | null;
     selfBirthTarget?: Readonly<{ machineId: string; installationId: string }>;
+    ownDevicesOnly?: true;
     recipientHomeId?: string;
     accountOwnerContent: SessionOwnerWriteContent;
     tag: string;
@@ -64,6 +67,7 @@ export type EnsureHostedSystemSessionInput = Readonly<{
         generation: number;
     }>;
     authority: ServerAccountRequestAuthority;
+    homeIdentityId?: string | null;
     tag: string;
     metadata: Readonly<Record<string, unknown>>;
 }>;
@@ -224,13 +228,10 @@ async function buildCreateBody(
     if (!encryption || !material) {
         throw new Error('Account encryption material is required to create an E2EE hosted system session');
     }
-    // After a recovery rotation a Session that names no computer is for the owner's own devices, which
-    // open only the current format. A named computer keeps its own launch rules at Home.
-    const ownDevicesOnly = input.accountOwnerContent.recoveryRotated === true && typeof input.metadata.machineId !== 'string';
-    const suite = input.selfBirthTarget || ownDevicesOnly ? 'self' : 'legacy';
+    const custody = input.selfBirthTarget || input.ownDevicesOnly ? 'content-root' : 'predecessor';
     const resourceKey = await createResourceDataKey({
         mode: 'e2ee',
-        encryptDataEncryptionKey: (dataKey) => encryption.encryptEncryptionKey(dataKey, { suite, purpose: 'session' }),
+        encryptDataEncryptionKey: (dataKey) => encryption.sealOwnResourceDataKey(dataKey, { custody, purpose: 'session' }),
     });
     if (!resourceKey || resourceKey.mode !== 'e2ee') {
         throw new Error('Account encryption material is required to create an E2EE hosted system session');
@@ -298,6 +299,12 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
             status: response.status, kind: 'server', code: SESSION_RECORD_ASSOCIATION_CONFLICT,
         });
     }
+    if (response.status === 409 && responsePayload && typeof responsePayload === 'object'
+        && Reflect.get(responsePayload, 'code') === 'metadata_privacy_upgrade_required') {
+        throw new HappyError('Session owner encryption format must be upgraded', false, {
+            status: response.status, kind: 'config', code: 'metadata_privacy_upgrade_required',
+        });
+    }
     if (!response.ok) {
         const rejection = SessionAccessErrorCodeV1Schema.safeParse(responsePayload && typeof responsePayload === 'object'
             && 'error' in responsePayload ? responsePayload.error : undefined);
@@ -329,10 +336,31 @@ export function createHostedSystemSessionEnsurer(deps: HostedSystemSessionEnsure
         };
         assertCurrent();
         const identity = await deps.fetchAccountEncryptionCurrentness(input.credentials, input.authority.request);
+        assertCurrent();
+        const ownerDevices = identity.mode === 'e2ee' && typeof input.metadata.machineId !== 'string';
+        const format = resolveResourceBirthEnvelopeV1({
+            mode: identity.mode, accountRecipient: readResourceBirthRecipientStateV1(identity), custody: 'local-root',
+        });
+        if (format.kind === 'unavailable') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        let ownDevicesOnly = ownerDevices && format.kind === 'self' && Boolean(identity.rotatedContentKeyFingerprint);
+        if (ownerDevices && format.kind === 'self' && !ownDevicesOnly) {
+            const xWingPublicKey = await input.encryption?.readOwnAccountXWingPublicKey?.();
+            // Home can rejoin an existing tag from a predecessor candidate. It refuses to write one.
+            if (xWingPublicKey) {
+                if (!input.homeIdentityId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+                await requireOwnAccountSealRecipientV1({
+                    signedXWingRecipient: requireAccountSealCurrentnessProofV1(identity), homeId: input.homeIdentityId,
+                    own: { accountId: input.authority.scope.accountId, xWingPublicKey },
+                });
+                ownDevicesOnly = true;
+            }
+            assertCurrent();
+        }
         const accountOwnerContent = await resolveSessionOwnerContentForWrite({ credentials: input.credentials,
             identity, encryption: input.encryption, serverId: input.serverBasis.serverId });
         const created = await createSessionCreateOrLoad({
             ...input, accountMode: identity.mode, randomBytes: deps.randomBytes, assertCurrent,
+            ...(ownDevicesOnly ? { ownDevicesOnly: true } : {}),
             request: (path, init) => deps.request(path, init, { expectedActiveServer: input.serverBasis }),
             accountOwnerContent,
         }).finally(() => accountOwnerContent.release?.());

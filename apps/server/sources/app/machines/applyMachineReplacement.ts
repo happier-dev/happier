@@ -1,3 +1,4 @@
+import { readInitialMachineRecipientPinContinuityInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { MachineContentRootUpgradeSlotV1Schema } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
@@ -37,7 +38,21 @@ export class MachineReplacementWriteConflictError extends Error {
     }
 }
 
-export async function applyMachineReplacement(params: ApplyMachineReplacementParams): Promise<void> {
+/** An automatic registration replay reads its durable result without entering the write path. */
+export async function readAppliedMachineReplacement(params: Pick<ApplyMachineReplacementParams,
+    'tx' | 'accountId' | 'oldMachineId' | 'replacementMachineId'>): Promise<boolean> {
+    const replayRows = await params.tx.machine.findMany({
+        where: { accountId: params.accountId, kind: 'persistent', OR: [
+            { id: params.oldMachineId, replacedByMachineId: params.replacementMachineId },
+            { id: params.replacementMachineId },
+        ] },
+        select: { id: true, replacedByMachineId: true },
+    });
+    return replayRows.length === 2 && replayRows.some(row => row.id === params.oldMachineId
+        && row.replacedByMachineId === params.replacementMachineId);
+}
+
+export async function applyMachineReplacement(params: ApplyMachineReplacementParams): Promise<'applied' | 'alreadyApplied'> {
     // Reciprocal replacements touch different rows. The existing Account admission
     // serializes their one write-boundary validation before either row changes.
     const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(params.tx, [params.oldMachineId]);
@@ -52,8 +67,6 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
             kind: true,
             active: true,
             revokedAt: true,
-            installationId: true,
-            installationPublicKey: true,
             contentPublicKeyFingerprint: true,
             replacedByMachineId: true,
             signInId: true,
@@ -63,12 +76,15 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     });
     const oldMachine = machines.find(machine => machine.id === params.oldMachineId) ?? null;
     const replacementMachine = machines.find(machine => machine.id === params.replacementMachineId) ?? null;
-    const validation = validateMachineReplacement({ accountId: params.accountId,
+    const validation = await validateMachineReplacement({ accountId: params.accountId,
         oldMachine,
         replacementMachine,
         replacementMachineId: params.replacementMachineId, source: params.source,
-        confirmActiveOldMachine: params.confirmActiveOldMachine });
+        confirmActiveOldMachine: params.confirmActiveOldMachine,
+        readInitialRecipientPinContinuity: () => readInitialMachineRecipientPinContinuityInTx(params.tx, params.accountId),
+    });
     if (!validation.ok) throw new MachineReplacementWriteConflictError(validation.reason, validation.statusCode);
+    if (validation.alreadyApplied && params.source === 'automatic') return 'alreadyApplied';
     const replacedAt = params.replacedAt ?? new Date();
     const oldSignInId = oldMachine?.signInId;
     const transferredSignInId = params.source === "automatic" && !oldMachine?.revokedAt && !oldMachine?.deploymentAppDeploymentId
@@ -181,6 +197,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
             recipientFilter: { type: "user-scoped-only" },
         });
     });
+    return 'applied';
 }
 
 export async function clearMachineReplacement(params: Readonly<{

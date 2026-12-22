@@ -1349,6 +1349,7 @@ async function createSpawnedSessionInTransportScope(
           ...pickSessionCreateOriginFields(params),
           credentials: params.credentials,
           tag: params.sessionCreationTag,
+          retainedSessionId: existing.id,
           metadata: buildCommittedLaunchMetadata({ options: spawnRequest, directory: params.directory,
             ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
           }),
@@ -1357,10 +1358,6 @@ async function createSpawnedSessionInTransportScope(
           ...(params.creationAuthorization ? { creationAuthorizationToken: params.creationAuthorization.token,
             prepareCreationAuthorizationProof: params.creationAuthorization.prepareRequestProof } : {}),
         });
-        if (current.session.id !== existing.id) {
-          throw createCodedError('Session tag rejoin changed its committed Session', 'creation_conflict',
-            { sessionId: existing.id });
-        }
         existing = current.session;
       }
       if (params.beforeLaunch) {

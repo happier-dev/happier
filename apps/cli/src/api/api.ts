@@ -2,8 +2,11 @@ import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures'
 import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { fetchAccountProfile } from './accountProfile';
 import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
+import { fetchAccountSealEncryptionCurrentness } from './client/accountEncryptionCurrentness';
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { requireOwnAccountSealRecipient, type ResourceDataKeyHistory } from './encryption/resourceDataKey';
+import { requireOwnAccountSealRecipient, requireOwnAccountSelfBirthRoot, type ResourceDataKeyHistory } from './encryption/resourceDataKey';
 
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -125,7 +128,6 @@ import {
   AccountEncryptionMaterialUnavailableError,
   requireAccountEncryptionCredentials,
   resolveMachineEncryptionContext,
-  resolveMachineRegistrationContentPublicKey,
   resolveSessionEncryptionContext,
 } from './client/encryptionKey';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
@@ -217,7 +219,7 @@ import type {
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
-import { createSessionContentRootUpgradePendingError, resolveRotatedSessionBirthCredentials } from '@/api/session/rotatedSessionBirth';
+import { createSessionContentRootUpgradePendingError, resolveSessionBirthEncryption } from '@/api/session/rotatedSessionBirth';
 import { readCliAccountPredecessorHistory, resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
@@ -715,46 +717,40 @@ export class ApiClient {
     const usesRequesterAccountRoot = opts.localBirthMachineId !== undefined
       && opts.localBirthMachineId === localBirthMachineId
       && (requesterEncryption?.type === 'rotatedContent'
-        || (requesterEncryption?.type === 'dataKey' && requesterEncryption.contentRoot !== undefined))
-      && accountWritePolicy.writeRule === 'current';
+        || (requesterEncryption?.type === 'dataKey' && requesterEncryption.contentRoot !== undefined));
     const usesLocalMachineAccountRoot = this.localMachineId != null && localBirthMachineId === this.localMachineId
       && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization;
-    const rotatedCredentials = desiredSessionEncryptionMode === 'e2ee' && !managedCreation
-      ? await resolveRotatedSessionBirthCredentials({
-          credentials: this.credential, currentness: accountEncryptionCurrentness, serverId: birthServerId, signal: opts.signal,
-        })
-      : null;
-    const writesSessionSelf = rotatedCredentials !== null || (desiredSessionEncryptionMode === 'e2ee'
-      && accountEncryptionCurrentness.pqEnrollmentAvailable === true
-      && !managedCreation && (usesLocalMachineAccountRoot || usesRequesterAccountRoot));
-    const launchInstallationId = writesSessionSelf ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
-    if (writesSessionSelf && (!localBirthMachineId || !launchInstallationId)) throw createSessionContentRootUpgradePendingError();
-    if (writesSessionSelf && !rotatedCredentials && usesRequesterAccountRoot) {
-      const admitted = await resolveCliAccountContentStorageForIdentity({
-        currentness: accountEncryptionCurrentness, credentials: this.credential, signal: opts.signal,
-      });
-      if (!admitted.material?.contentRoot) throw new AccountEncryptionMaterialUnavailableError();
+    const { format, credentials: resourceCredentials } = await resolveSessionBirthEncryption({
+      credentials: this.credential, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
+      serverId: birthServerId, homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
+      custody: managedCreation ? 'public-recipient' : 'local-root', admittedLocalCustody: usesRequesterAccountRoot,
+      predecessorRejoinCandidate: !usesLocalMachineAccountRoot && !usesRequesterAccountRoot, signal: opts.signal,
+    });
+    const launchInstallationId = format === 'self' ? readInstallationIdentityIfExistsSync()?.installationId : undefined;
+    if (format === 'self' && (!localBirthMachineId || !launchInstallationId)) throw createSessionContentRootUpgradePendingError();
+    if (format === 'self' && usesRequesterAccountRoot && !accountEncryptionCurrentness.rotatedContentKeyFingerprint) {
+      // Predecessor owner metadata uses the Account's separate classical key.
+      if (accountWritePolicy.writeRule === 'predecessor') {
+        await resolveCliAccountContentStorageForIdentity({
+          currentness: accountEncryptionCurrentness, credentials: this.credential, signal: opts.signal,
+        });
+      }
+      opts.signal?.throwIfAborted();
     }
-    const resourceCredentials = rotatedCredentials ?? (writesSessionSelf && !usesRequesterAccountRoot
-      ? await readCurrentMachineContentRootCredential(birthServerId, this.credential)
-      : this.credential);
     const sessionOwnerAccountId = managedCreation ? readAccountIdFromToken(this.credential.token) : null;
-    const writesManagedOwnerEnvelope = managedCreation && desiredSessionEncryptionMode === 'e2ee'
-      && accountEncryptionCurrentness.pqEnrollmentAvailable === true;
-    if (writesManagedOwnerEnvelope && (!sessionOwnerAccountId || !localBirthMachineId)) {
+    if (format === 'other' && (!managedCreation || !sessionOwnerAccountId || !localBirthMachineId)) {
       throw createHttpStatusError(403, 'Managed Session birth requires the committing installation');
     }
-    const managedOwnerRecipient = writesManagedOwnerEnvelope && sessionOwnerAccountId
-      ? await requireOwnAccountSealRecipient({
+    const encryptionContext = format === 'other' && managedCreation && sessionOwnerAccountId
+      ? await resolveSessionEncryptionContext(resourceCredentials, { accountRecipient: await requireOwnAccountSealRecipient({
           credentials: resourceCredentials,
           signedXWingRecipient: requireAccountSealCurrentnessProofV1(accountEncryptionCurrentness),
           homeId: managedCreation.homeId,
           accountId: sessionOwnerAccountId,
-        })
-      : undefined;
-    const encryptionContext = desiredSessionEncryptionMode === 'e2ee'
-      ? await resolveSessionEncryptionContext(resourceCredentials, writesSessionSelf ? 'session' : undefined, managedOwnerRecipient)
-      : null;
+        }) })
+      : format === 'self' || format === 'legacy'
+        ? await resolveSessionEncryptionContext(resourceCredentials, { suite: format })
+        : null;
     const submittedDataEncryptionKey = encryptionContext?.dataEncryptionKey
       ? encodeBase64(encryptionContext.dataEncryptionKey) : null;
     const ownerRecipientFingerprint = encryptionContext?.recipientFingerprint;
@@ -1734,6 +1730,8 @@ export class ApiClient {
     const machineStorageMode = accountMode === 'plain' ? 'plain' : 'e2ee';
     const registrationServerId = configuration.activeServerId;
     const registrationServerUrl = resolveServerHttpBaseUrl();
+    const registrationCredentials = accountMode === 'e2ee'
+      ? await readCurrentMachineContentRootCredential(registrationServerId, this.credential) : this.credential;
     let incumbentRow = managedBootstrap ? null : await this.readPublishedMachineRow(opts.machineId);
     if (incumbentRow && accountMode === 'plain'
       && !isPlainMachineDataKeyMarker(incumbentRow.dataEncryptionKey)) {
@@ -1742,13 +1740,35 @@ export class ApiClient {
       if (recovered.encryptionMode !== 'plain') throw new MachineContentKeyUnavailableError(opts.machineId);
       incumbentRow = await this.readPublishedMachineRow(opts.machineId);
     }
-    const incumbent = incumbentRow ? await this.decodePublishedMachine(opts.machineId, incumbentRow, accountMode, history) : null;
+    const incumbent = incumbentRow ? await ApiClient.decodePublishedMachineForAuthority(
+      opts.machineId, incumbentRow, accountMode, registrationCredentials, undefined, undefined, history,
+    ) : null;
     if (incumbent?.access && incumbent.access.custodian.accountId !== readAccountIdFromToken(this.credential.token)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
-    const encryptionContext = !incumbent && machineStorageMode === 'e2ee'
-      ? resolveMachineEncryptionContext(this.credential)
+    const recipientCurrentness = machineStorageMode === 'e2ee' && (!incumbentRow || opts.rePairInstallation)
+      ? await fetchAccountSealEncryptionCurrentness({ token: registrationCredentials.token, serverBaseUrl: registrationServerUrl, timeoutMs })
       : null;
+    const needsCurrentRePairPin = incumbentRow && opts.rePairInstallation && (recipientCurrentness?.signedXWingRecipient?.binding.v === 2
+      || recipientCurrentness?.rotatedContentKeyFingerprint !== undefined);
+    const homeId = recipientCurrentness?.signedXWingRecipient && (!incumbentRow || needsCurrentRePairPin)
+      ? readVerifiedServerHttpRuntimeHomeIdentityId(registrationServerId, registrationServerUrl)
+        ?? (registrationServerUrl === normalizeServerHttpBaseUrl(configuration.apiServerUrl)
+          ? await resolveServerProfileHomeIdentityId(registrationServerId) : null)
+        ?? await readAuthenticatedHomeServerIdentityId({ serverUrl: registrationServerUrl, token: registrationCredentials.token })
+      : undefined;
+    const encryptionContext = !incumbentRow && recipientCurrentness
+      ? await resolveMachineEncryptionContext(registrationCredentials, { currentness: recipientCurrentness, homeId })
+      : null;
+    const repairedRecipient = needsCurrentRePairPin && recipientCurrentness
+      ? await requireOwnAccountSelfBirthRoot({ credentials: registrationCredentials, currentness: recipientCurrentness, homeId })
+      : null;
+    const pin = repairedRecipient ? computeContentPublicKeyFingerprint(repairedRecipient.recipient.publicKey)
+      : incumbentRow ? incumbentRow.contentPublicKeyFingerprint ?? undefined : encryptionContext?.recipientFingerprint;
+    const incumbentClassical = incumbentRow && registrationCredentials.encryption?.type === 'dataKey'
+      && computeContentPublicKeyFingerprint(registrationCredentials.encryption.publicKey) === pin
+      ? registrationCredentials.encryption.publicKey : undefined;
+    const classicalPublicKey = encryptionContext?.classicalPublicKey ?? incumbentClassical;
     const encodeMachineContent = (value: unknown): string => {
       if (machineStorageMode === 'plain') {
         return encodePlainMachineStoredContent(value);
@@ -1764,7 +1784,7 @@ export class ApiClient {
     };
     const registrationIdentity = opts.registrationIdentity && !opts.rePairInstallation
       ? MachineRegistrationIdentitySchema.parse(opts.registrationIdentity)
-      : await this.resolveMachineRegistrationIdentity(opts.machineId, machineStorageMode, opts.rePairInstallation);
+      : await this.resolveMachineRegistrationIdentity(opts.machineId, pin, opts.rePairInstallation);
     const initialMetadata = devcontainerChild ? { ...(incumbent?.metadata ?? opts.metadata), devcontainerChild } : opts.metadata;
     const metadata = parseMachinePublishedMetadataV1({
       ...initialMetadata,
@@ -1790,7 +1810,7 @@ export class ApiClient {
       }
       if (registrationMode !== accountMode) throw new MachineContentKeyUnavailableError(opts.machineId);
     }
-    if (opts.publishInstallationKeySelfBinding
+    if ((recipientCurrentness || opts.publishInstallationKeySelfBinding)
       && (configuration.activeServerId !== registrationServerId || resolveServerHttpBaseUrl() !== registrationServerUrl)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
@@ -1814,9 +1834,7 @@ export class ApiClient {
             : encryptionContext?.dataEncryptionKey
               ? encodeBase64(encryptionContext.dataEncryptionKey)
               : undefined,
-          ...(machineStorageMode === 'e2ee' && this.credential.encryption?.type === 'dataKey'
-            ? { contentPublicKey: encodeBase64(this.credential.encryption.publicKey) }
-            : null),
+          ...(classicalPublicKey ? { contentPublicKey: encodeBase64(classicalPublicKey) } : null),
           ...(registrationIdentity
             ? {
                 installationId: registrationIdentity.installationId,
@@ -1884,7 +1902,8 @@ export class ApiClient {
       }
 
       // Registration may return an incumbent/winning row, never the proposed context.
-      const registered = await this.decodePublishedMachine(opts.machineId, MachinePublishedRowV1Schema.parse(raw), accountMode, history);
+      const registered = await ApiClient.decodePublishedMachineForAuthority(opts.machineId, MachinePublishedRowV1Schema.parse(raw),
+        accountMode, registrationCredentials, undefined, undefined, history);
       // A Machine key only the recovery history opens moves to the current recipient through the owner's transition.
       // Registration already succeeded; a failed move leaves the key on the history and is reported beside it.
       if (registered.encryptionMode !== 'e2ee' || !registered.historical) return registered;
@@ -2013,7 +2032,7 @@ export class ApiClient {
 
   private async resolveMachineRegistrationIdentity(
     machineId: string,
-    storageMode: 'plain' | 'e2ee',
+    contentPublicKeyFingerprint: string | undefined,
     rePairInstallation?: MachineInstallationIdentityV1,
   ): Promise<MachineRegistrationIdentity | undefined> {
     if (!rePairInstallation && !configuration.installationIdentityFile) return undefined;
@@ -2021,7 +2040,7 @@ export class ApiClient {
       machineId,
       token: this.credential.token,
       rePairInstallation,
-      contentPublicKey: storageMode === 'e2ee' ? await resolveMachineRegistrationContentPublicKey(this.credential) : undefined,
+      contentPublicKeyFingerprint,
     });
     return {
       installationId: identity.installationId,

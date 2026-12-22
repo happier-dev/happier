@@ -28,7 +28,7 @@ import { decryptBox, encryptBox } from "@/encryption/libsodium";
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, ENCRYPTED_DATA_KEY_V1_BYTES, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, ENCRYPTED_DATA_KEY_V1_BYTES, openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -1520,23 +1520,28 @@ export class Encryption {
     async encryptEncryptionKey(key: Uint8Array, {
         suite, purpose,
     }: Readonly<{ suite: 'legacy' | 'self'; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>): Promise<Uint8Array> {
+        return this.sealOwnResourceDataKey(key, { custody: suite === 'self' ? 'content-root' : 'predecessor', purpose });
+    }
+
+    async sealOwnResourceDataKey(key: Uint8Array, {
+        custody, purpose,
+    }: Readonly<{ custody: 'content-root' | 'predecessor'; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>): Promise<Uint8Array> {
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.encryptDataKey',
             { items: 1 },
             async () => {
-                if (suite === 'self') {
+                if (custody === 'content-root') {
                     const rotatedRoot = await this.readRotatedContentRoot();
-                    const envelope = this.deriveFromContentRoot(contentRoot => sealEncryptedDataKeyEnvelopeV1({
-                        suite, purpose, dataKey: key, contentRoot, randomBytes: getRandomBytes,
+                    const envelope = this.deriveFromContentRoot(contentRoot => sealOwnResourceDataKeyEnvelopeV1({
+                        purpose, dataKey: key, contentRoot, randomBytes: getRandomBytes,
                     }), rotatedRoot);
                     if (!envelope) throw new PairingContentRelinkRequiredError();
                     return envelope;
                 }
-                return sealEncryptedDataKeyEnvelopeV1({
-                    suite,
+                return sealOwnResourceDataKeyEnvelopeV1({
                     purpose,
                     dataKey: key,
-                    recipientPublicKey: this.contentDataKey,
+                    predecessorPublicKey: this.contentDataKey,
                     randomBytes: getRandomBytes,
                 });
             },

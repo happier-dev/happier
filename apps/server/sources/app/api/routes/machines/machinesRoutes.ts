@@ -67,7 +67,7 @@ import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGua
 import type { FastifyRequest } from "fastify";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
@@ -633,9 +633,10 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         // can create machine rows that permanently fail DEK decryption for the actual account key.
         const proposedEnvelope = machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string"
             ? decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey) : null;
-        const proposedSelfEnvelope = proposedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(proposedEnvelope) === ENCRYPTED_DATA_KEY_SELF_TAG;
-        // The create transaction checks SELF against the Account's signed current recipient.
-        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedSelfEnvelope && !restricted) {
+        const proposedTag = proposedEnvelope && readEncryptedDataKeyEnvelopeV1Tag(proposedEnvelope);
+        const proposedHybridEnvelope = proposedTag === ENCRYPTED_DATA_KEY_SELF_TAG || proposedTag === ENCRYPTED_DATA_KEY_OTHER_TAG;
+        // Hybrid creation admits the Account recipient under the registration fence.
+        if (machineStorageMode === "e2ee" && typeof dataEncryptionKey === "string" && !proposedHybridEnvelope && !restricted) {
             const requireContentPublicKeyForDek = parseBooleanEnv(
                 requestHomeEnv.HAPPIER_MACHINES_REQUIRE_CONTENT_PUBLIC_KEY_FOR_DEK,
                 false,
@@ -1038,7 +1039,6 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                             tx,
                             accountId: userId,
                             replacementMachineId: updatedMachine.id,
-                            replacementMachine: updatedMachine,
                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId,
                             reason: automaticReplacementReason,
                             signInId: readMachineRegistrationCredentialToBind(updatedMachine, registrationCredential),
@@ -1156,7 +1156,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 newMachine = created.machine;
                 machineReplacement = created.machineReplacement;
             } catch (e) {
-                if (e instanceof AccountRecipientKeyUnavailableError && e.reason === "encryption_inconsistent") {
+                if (e instanceof AccountRecipientKeyUnavailableError) {
                     return reply.code(409).send({ error: e.code, reason: e.reason });
                 }
                 if (e instanceof MachineStorageModeMismatchError) {
@@ -1221,7 +1221,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                                     await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);
                                     if (verifiedInstallationIdentity?.replacesMachineId) {
                                         machineReplacement = await applyVerifiedMachineRegistrationReplacement({ tx, accountId: userId,
-                                            replacementMachineId: existingSameAccount.id, replacementMachine: winningMachine,
+                                            replacementMachineId: existingSameAccount.id,
                                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason,
                                             signInId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
                                     }

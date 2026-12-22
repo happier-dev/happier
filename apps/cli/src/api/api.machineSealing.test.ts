@@ -8,18 +8,20 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { encodeBase64, encrypt } from './encryption';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 import { ApiClient } from './api';
 import { readHttpStatus } from './client/httpStatusError';
 import { consumeMachineReplacementCandidateAfterRegistration, readMachineReplacementCandidateForActiveServer,
   recordMachineReplacementCandidateForActiveServer } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { logger } from '@/ui/logger';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -28,6 +30,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import { initializeBackendApiContext } from '@/agent/runtime/initializeBackendApiContext';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
+import { commitMachineContentRootToCredentials, readStoredCredentialCustodyForServerId, writeCredentialsDataKey } from '@/persistence';
 
 async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const app = fastify();
@@ -42,6 +45,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   let identityReads = 0;
   let writes = 0;
   let registered = true;
+  let enrolled = false;
   let machineReplacement: unknown;
   let registrationBody: unknown;
   let registrationRefusal: { error: string; reason: string; status: number } | undefined;
@@ -50,9 +54,14 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const row = { id: 'machine', storageMode: initialMode,
     metadata: initialMode === 'plain' ? encodePlainMachineStoredContent(metadata) : encodeBase64(encrypt(secret, 'legacy', metadata)),
     metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
-    dataEncryptionKey: initialMode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null };
-  app.get('/v1/account/encryption/currentness', async () => {
+    dataEncryptionKey: initialMode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null, contentPublicKeyFingerprint: null as string | null };
+  app.get<{ Querystring: { recipient?: string } }>('/v1/account/encryption/currentness', async request => {
     identityReads++;
+    if (mode === 'e2ee' && request.query.recipient === 'seal') {
+      return createAccountEncryptionCurrentnessFixture(enrolled
+        ? { mode, pqEnrollmentAvailable: true, accountScopedWriteV2At: null, ...accountRecipient }
+        : { mode, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } });
+    }
     return createAccountEncryptionCurrentnessFixture({ mode });
   });
   app.get('/v1/account/encryption', async (_request, reply) => {
@@ -71,12 +80,13 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
       reason: registrationRefusal.reason,
     });
     if (!registered) {
-      const { metadata, dataEncryptionKey } = request.body as { metadata?: unknown; dataEncryptionKey?: unknown };
+      const { metadata, dataEncryptionKey, contentPublicKeyFingerprint } = request.body as { metadata?: unknown; dataEncryptionKey?: unknown; contentPublicKeyFingerprint?: string };
       if (typeof metadata !== 'string' || (dataEncryptionKey != null && typeof dataEncryptionKey !== 'string')) {
         return reply.code(400).send({ error: 'invalid-params' });
       }
       row.metadata = metadata;
       row.dataEncryptionKey = dataEncryptionKey ?? null;
+      row.contentPublicKeyFingerprint = contentPublicKeyFingerprint ?? null;
       registered = true;
     }
     return { machine: row, ...(machineReplacement === undefined ? {} : { machineReplacement }) };
@@ -95,6 +105,8 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const api = await ApiClient.create({ token, encryption: initialMode === 'plain' ? null : { type: 'legacy', secret } });
   return {
     api, metadata, channel, serverBaseUrl, accountId, secret, token, homeId,
+    xWingPublicKey: Buffer.from(accountRecipient.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'),
+    enroll() { enrolled = true; },
     /** Saves the fixture Home as the active profile, so an unscoped transition knows its Home identity. */
     async useHomeProfile() {
       const home = await createTempDir('happier-machine-sealing-home-');
@@ -151,6 +163,70 @@ it('binds the current recipient published by own Machine registration', async ()
   expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: differentRecipient, contentRoot })).toBe(false);
 });
 
+it('uses the admitted local root and its raw pin for fresh Full Machine registration before the Home switch', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.enroll();
+  f.markUnregistered();
+  const contentRoot = deriveAccountContentRootV2(f.secret);
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(f.secret);
+  const api = await ApiClient.create({ token: f.token, encryption: {
+    type: 'dataKey', machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey), contentRoot,
+  } });
+  const registration = f.run(() => api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }));
+  await expect(registration).resolves.toMatchObject({ metadata: f.metadata });
+  const machine = await registration;
+  expect(f.registration()).toMatchObject({ contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.xWingPublicKey) });
+  const { dataEncryptionKey } = f.registration() as { dataEncryptionKey: string };
+  expect(openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(dataEncryptionKey, 'base64'),
+    purpose: 'machine', contentRoot })).toEqual(machine.encryptionKey);
+});
+
+it('requires re-linking when an enrolled Full Machine has no current root at first registration', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.enroll();
+  f.markUnregistered();
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(f.secret);
+  await writeCredentialsDataKey({ token: f.token, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey) });
+  const predecessor = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
+  if (!predecessor) throw new Error('Expected the stored predecessor credential');
+  const api = await ApiClient.create(predecessor);
+  const register = () => f.run(() => api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }));
+
+  await expect(register()).rejects.toMatchObject({ code: PAIRING_CONTENT_RELINK_REQUIRED });
+  expect(f.counts().writes).toBe(0);
+
+  const contentRoot = deriveAccountContentRootV2(f.secret);
+  expect(await commitMachineContentRootToCredentials(configuration.activeServerId, predecessor, contentRoot)).toBe(true);
+  const machine = await register();
+  const { dataEncryptionKey } = f.registration() as { dataEncryptionKey: string };
+  expect(openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(dataEncryptionKey, 'base64'),
+    purpose: 'machine', contentRoot })).toEqual(machine.encryptionKey);
+});
+
+it.each([null, 'classical'] as const)('signs the stored %s pin when reconnecting an encrypted Machine', async retainedPin => {
+  const f = await fixture();
+  f.enroll();
+  const contentRoot = deriveAccountContentRootV2(f.secret);
+  const machineAccountKey = deriveAccountMachineKeyFromRecoverySecret(f.secret);
+  const classicalPin = retainedPin === 'classical'
+    ? computeContentPublicKeyFingerprint(deriveBoxPublicKeyFromSeed(machineAccountKey)) : null;
+  const dataKey = randomBytes(32);
+  const retainedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    suite: 'self', purpose: 'machine', dataKey, contentRoot, randomBytes,
+  }));
+  f.publish({ dataEncryptionKey: retainedEnvelope, metadata: encodeBase64(encrypt(dataKey, 'dataKey', f.metadata)),
+    contentPublicKeyFingerprint: classicalPin });
+  const api = await ApiClient.create({ token: f.token, encryption: {
+    type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(91),
+  } });
+  const machine = await f.run(() => api.getOrCreateMachine({ machineId: 'machine', metadata: { ...f.metadata, host: 'new-host' } }));
+  expect(machine.metadata).toEqual(f.metadata);
+  expect(f.registration()).toMatchObject({ dataEncryptionKey: retainedEnvelope, installationProof: expect.anything() });
+  expect((f.registration() as { contentPublicKeyFingerprint?: string }).contentPublicKeyFingerprint ?? null).toBe(classicalPin);
+});
+
 it.each(['content_public_key_mismatch', 'content_public_key_fingerprint_mismatch'])(
   'preserves a reachable registration content refusal as its typed reason (%s)', async reason => {
     const f = await fixture('plain');
@@ -163,14 +239,14 @@ it.each(['content_public_key_mismatch', 'content_public_key_fingerprint_mismatch
 it.each([403, 409])('tells a restored predecessor how to re-pair and settles its registration retry (HTTP %i)', async status => {
   const f = await fixture();
   f.refuseRegistration('machine_registration_sign_in_required', status);
-  const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
+  const { readMachineRegistrationTerminalFailure } = await import('@/daemon/machineRegistrationRetryPolicy');
   const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
     .catch((cause: unknown) => cause);
   expect(error).toMatchObject({
     name: 'MachineSignInRePairRequiredError',
     message: expect.stringContaining('happier auth login --force --keep-machine-id'),
   });
-  expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+  expect(readMachineRegistrationTerminalFailure(error)).toMatchObject({ message: expect.stringContaining('happier auth login --force --keep-machine-id') });
 });
 
 it('stops login and a foreground start with the re-pair step when the Home keeps the Machine on another sign-in', async () => {
@@ -198,14 +274,14 @@ it('directs a Machine away from retrying a retired Account recipient and into re
   const f = await fixture();
   f.markUnregistered();
   f.refuseRegistration('encryption_inconsistent', 409, 'recipient_key_unavailable');
-  const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
+  const { readMachineRegistrationTerminalFailure } = await import('@/daemon/machineRegistrationRetryPolicy');
   const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
     .catch((cause: unknown) => cause);
   expect(error).toMatchObject({
     name: 'MachineSignInRePairRequiredError',
     message: expect.stringContaining('happier auth login --force --keep-machine-id'),
   });
-  expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+  expect(readMachineRegistrationTerminalFailure(error)).toMatchObject({ message: expect.stringContaining('happier auth login --force --keep-machine-id') });
 });
 
 it('keeps ordinary Machine opening on the connected observed identity', async () => {
@@ -301,11 +377,11 @@ it.each([
 it('preserves a sign-in conflict as a terminal typed re-pair refusal', async () => {
   const f = await fixture('plain');
   f.refuseRegistration('machine_registration_sign_in_conflict', 409);
-  const { shouldRetryMachineRegistrationError } = await import('@/daemon/machineRegistrationRetryPolicy');
+  const { readMachineRegistrationTerminalFailure } = await import('@/daemon/machineRegistrationRetryPolicy');
   const error = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }))
     .catch((cause: unknown) => cause);
   expect(error).toMatchObject({ name: 'MachineSignInRePairRequiredError', code: 'machine_registration_sign_in_conflict' });
   expect(projectSafeAuthError(error)).toMatchObject({ code: 'machine_registration_sign_in_conflict' });
-  expect(shouldRetryMachineRegistrationError(error)).toBe(false);
+  expect(readMachineRegistrationTerminalFailure(error)).not.toBeNull();
   expect(f.counts().writes).toBe(1);
 });

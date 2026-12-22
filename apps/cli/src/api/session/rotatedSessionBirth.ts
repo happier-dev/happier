@@ -1,5 +1,6 @@
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { AccountRecipientKeyUnavailableError, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
@@ -9,6 +10,41 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readCurrentMachineContentRootCredential, type StoredCredentials } from '@/persistence';
+import { requireOwnAccountSelfBirthRoot } from '@/api/encryption/resourceDataKey';
+
+export async function resolveSessionBirthEncryption(params: Readonly<{
+  credentials: StoredCredentials;
+  mode: 'plain' | 'e2ee';
+  currentness: AccountEncryptionCurrentnessResponse;
+  serverId: string;
+  homeId: string | null | undefined;
+  custody: 'local-root' | 'public-recipient';
+  admittedLocalCustody?: boolean;
+  predecessorRejoinCandidate?: boolean;
+  signal?: AbortSignal;
+}>) {
+  const { currentness } = params;
+  const format = resolveResourceBirthEnvelopeV1({
+    mode: params.mode,
+    accountRecipient: readResourceBirthRecipientStateV1(currentness),
+    custody: params.custody,
+  });
+  if (format.kind === 'unavailable') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  if (format.kind !== 'self') return { format: format.kind, credentials: params.credentials } as const;
+  if (params.predecessorRejoinCandidate && !currentness.rotatedContentKeyFingerprint) {
+    // The existing tag route can rejoin retained rows with a predecessor candidate.
+    // Home applies the fresh birth rule before inserting a new envelope.
+    return { format: 'legacy', credentials: params.credentials } as const;
+  }
+  const rotated = await resolveRotatedSessionBirthCredentials(params);
+  if (rotated) return { format: 'self', credentials: rotated } as const;
+  const credentials = params.admittedLocalCustody
+    ? params.credentials
+    : await readCurrentMachineContentRootCredential(params.serverId, params.credentials);
+  await requireOwnAccountSelfBirthRoot({ credentials, currentness, homeId: params.homeId });
+  params.signal?.throwIfAborted();
+  return { format: 'self', credentials } as const;
+}
 
 /**
  * The sign-in that can seal a new encrypted Session once recovery rotation has

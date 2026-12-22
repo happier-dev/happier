@@ -1176,7 +1176,7 @@ describe('Machine current access (real SQLite)', () => {
         const replacement = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
             metadata: f.machine.metadata, daemonState: f.machine.daemonState, dataEncryptionKey: f.machine.dataEncryptionKey,
             installationId: f.machine.installationId } });
-        expect(validateMachineReplacement({ accountId: f.owner.id, oldMachine: f.machine, replacementMachine: replacement,
+        expect(await validateMachineReplacement({ accountId: f.owner.id, oldMachine: f.machine, replacementMachine: replacement,
             replacementMachineId: replacement.id, source: 'automatic' })).toEqual({ ok: true });
         const reads: string[] = [];
         await inTx(async tx => {

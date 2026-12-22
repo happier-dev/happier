@@ -7,6 +7,8 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount, registerLegacyFullMachine } from '@/testkit/accountEncryption';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
@@ -15,7 +17,7 @@ import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { ManagedMachinePresetStoredContentV1Schema, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
 import { db } from '@/storage/db';
@@ -226,6 +228,46 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         const opened = openEncryptedDataKeyEnvelopeV1({ envelope: stored.dataEncryptionKey!, recipientSecretKeyOrSeed: content.secretKey });
         expect(opened).not.toBeNull();
         expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ host: 'hosted-sandbox', platform: 'linux' });
+    });
+
+    it('seals new hosted Machine content to the enrolled recipient before the Home content switch', async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createRealLaunchablePreset(accountId, presetId);
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: accountId, requestId: randomUUID(),
+        }));
+        const { machine: managed } = await admitHostedPresetSandbox({ job });
+        const recoverySecret = new Uint8Array(randomBytes(32));
+        const legacySecret = new Uint8Array(randomBytes(32));
+        const classical = tweetnacl.box.keyPair.fromSecretKey(legacySecret);
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(classical.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            await registerLegacyFullMachine(app, { accountId, legacySecret });
+        }, { authentication: 'real' });
+        await enrollE2eeFixtureAccount(accountId, recoverySecret);
+        expect(await db.account.findUniqueOrThrow({ where: { id: accountId },
+            select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
+
+        const signing = tweetnacl.sign.keyPair();
+        const enroll = (content?: { encryptedMetadata: string; dataEncryptionKey: Uint8Array }) =>
+            inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: managed.id, installationPublicKey: signing.publicKey,
+                nativeResource: { vmId: 'enrolled-unrotated' }, ...content }));
+        const oldWrap = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine', dataKey: randomBytes(32),
+            recipientPublicKey: classical.publicKey, randomBytes });
+        await expect(enroll({ encryptedMetadata: Buffer.from('opaque').toString('base64'), dataEncryptionKey: oldWrap }))
+            .rejects.toMatchObject({ code: 'admission_unavailable' });
+        expect(await db.machine.count({ where: { accountId } })).toBe(1);
+
+        const { enrolledMachineId } = await enroll();
+        const stored = await db.machine.findUniqueOrThrow({ where: { id: enrolledMachineId } });
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+        expect(stored.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(recipient.publicKey));
+        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: stored.dataEncryptionKey!, recipient, purpose: 'machine',
+            kem: await loadXWingDraft11() });
+        expect(dataKey).toHaveLength(32);
+        expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), dataKey!)).toMatchObject({ host: 'hosted-sandbox' });
     });
 
     it('seals the hosted Machine key to the current Account key after rotation and refuses a supplied retired-key wrap', async () => {

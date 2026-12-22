@@ -1,9 +1,9 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createHash, createHmac } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, type EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { createRecoverySelectedResealHistoryReader, RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -12,7 +12,10 @@ import type { XWingBoxDigest } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
-import type { Credentials, StoredCredentials, TokenOnlyCredentials } from '@/persistence';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+
+import { readAccountE2eeCustody, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
 
 export type ResourceDataKey =
@@ -31,6 +34,9 @@ export class ResourceDataKeyUnavailableError extends Error {
 
 type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Pick<TokenOnlyCredentials, 'encryptionUnavailable'>;
 type ResourceSelfPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+export type ResourceKeyCustody =
+  | Readonly<{ suite: 'legacy' | 'self'; accountRecipient?: never }>
+  | Readonly<{ suite?: never; accountRecipient: AdmittedAccountSealRecipient }>;
 /** One read operation's signed recovery history, fetched at most once and only when current custody can't open a record. */
 export type ResourceDataKeyHistory = Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
 
@@ -63,15 +69,14 @@ export async function createResourceDataKey(params: Readonly<{
   credentials: ContentEncryption;
   mode: 'plain' | 'e2ee';
   expectedContentPublicKeyFingerprint?: string;
-  accountRecipient?: AdmittedAccountSealRecipient;
-  suite: 'legacy' | 'self';
   purpose: ResourceSelfPurpose;
-}>): Promise<ResourceDataKey> {
+}> & ResourceKeyCustody): Promise<ResourceDataKey> {
   if (params.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
-  if (params.accountRecipient) {
+  const { accountRecipient, suite, purpose, expectedContentPublicKeyFingerprint } = params;
+  if (accountRecipient) {
     const dataKey = getRandomBytes(32);
     try {
-      const envelope = await sealAccountRecipientDataKey({ recipient: params.accountRecipient, purpose: params.purpose,
+      const envelope = await sealAccountRecipientDataKey({ recipient: accountRecipient, purpose,
         dataKey, randomBytes: getRandomBytes });
       return { mode: 'e2ee', dataKey, dataEncryptionKey: envelope.encryptedDataKey,
         recipientFingerprint: envelope.recipientContentPublicKeyFingerprint };
@@ -81,15 +86,14 @@ export async function createResourceDataKey(params: Readonly<{
     }
   }
   const { encryption } = requireEncryption(params.credentials);
-  const { suite, purpose, expectedContentPublicKeyFingerprint } = params;
   const lacksLegacyKey = encryption.type === 'rotatedContent' || encryption.type === 'legacy' && encryption.recoveryLocator !== undefined;
   if (lacksLegacyKey && (suite === 'legacy' || expectedContentPublicKeyFingerprint !== undefined)) {
     throw new ResourceDataKeyUnavailableError();
   }
   const dataKey = getRandomBytes(32);
   if (suite === 'self' && expectedContentPublicKeyFingerprint === undefined) {
-    const envelope = withResourceContentRoot(encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
-      suite, purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
+    const envelope = withResourceContentRoot(encryption, contentRoot => sealOwnResourceDataKeyEnvelopeV1({
+      purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
     }));
     return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
   }
@@ -101,10 +105,10 @@ export async function createResourceDataKey(params: Readonly<{
     throw new ResourceDataKeyUnavailableError();
   }
   const envelope = suite === 'self'
-    ? withResourceContentRoot(encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
-      suite, purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
+    ? withResourceContentRoot(encryption, contentRoot => sealOwnResourceDataKeyEnvelopeV1({
+      purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
     }))
-    : sealEncryptedDataKeyEnvelopeV1({ suite, purpose, dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
+    : sealOwnResourceDataKeyEnvelopeV1({ purpose, dataKey, predecessorPublicKey: publicKey, randomBytes: getRandomBytes });
   return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
 }
 
@@ -243,6 +247,23 @@ export async function requireOwnAccountSealRecipient(params: Readonly<{
   const xWingPublicKey = await readOwnAccountXWingPublicKey(params.credentials);
   return requireOwnAccountSealRecipientV1({ signedXWingRecipient: params.signedXWingRecipient, homeId: params.homeId,
     own: xWingPublicKey ? { accountId: params.accountId, xWingPublicKey } : null });
+}
+
+/** Proves the active local root belongs to the birth's Account at this Home. */
+export async function requireOwnAccountSelfBirthRoot(params: Readonly<{
+  credentials: StoredCredentials;
+  currentness: AccountEncryptionCurrentnessResponse;
+  homeId: string | null | undefined;
+}>) {
+  const { credentials, currentness, homeId } = params;
+  assertAccountContentKeysAvailable(credentials);
+  const accountId = readAccountIdFromToken(credentials.token);
+  if (!homeId || !accountId || readAccountE2eeCustody(credentials) !== 'active') {
+    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  }
+  return requireOwnAccountSealRecipient({
+    credentials, homeId, accountId, signedXWingRecipient: requireAccountSealCurrentnessProofV1(currentness),
+  });
 }
 
 /** An authenticated slot supplies its purpose and custody. Omitted purpose is a predecessor-only read. */

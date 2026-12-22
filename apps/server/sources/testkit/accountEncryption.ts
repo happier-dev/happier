@@ -1,3 +1,10 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Fastify } from '@/app/api/types';
+import { auth } from '@/app/auth/auth';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import { signInitialAccountMlDsa65Proof } from "@happier-dev/protocol/crypto/accountMlDsa65";
@@ -49,6 +56,38 @@ export function createSignedAccountContentBinding(
             contentPublicKey,
         }),
     };
+}
+
+/** A signed Full Machine keeps the Home content switch waiting for its root acknowledgement. */
+export async function registerLegacyFullMachine(app: Pick<Fastify, 'inject'>, fixture: Readonly<{
+    accountId: string;
+    legacySecret: Uint8Array;
+    installation?: Readonly<{ id: string; keys: tweetnacl.SignKeyPair }>;
+}>) {
+    const { accountId, legacySecret } = fixture;
+    const machineId = randomUUID();
+    const installationId = fixture.installation?.id ?? randomUUID();
+    const installation = fixture.installation?.keys ?? tweetnacl.sign.keyPair();
+    const token = await auth.createToken(accountId, { session: randomUUID() }, {
+        signIn: 'new', kind: 'terminal', authority: 'account_automation',
+    });
+    const headers = { authorization: `Bearer ${token}` };
+    const classicalKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
+    const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(classicalKey);
+    const machineKey = createMachineDataEncryptionKeyV1({
+        material: { type: 'dataKey', machineKey: legacySecret }, dataKeyPublicKey: classicalKey, randomBytes,
+    });
+    const payload = {
+        id: machineId, installationId, metadata: 'encrypted-incumbent-metadata',
+        dataEncryptionKey: encodeBase64(machineKey.dataEncryptionKey),
+        installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), contentPublicKey: encodeBase64(classicalKey),
+        contentPublicKeyFingerprint,
+        installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: accountId,
+            machineId, installationId, contentPublicKeyFingerprint }, privateKey: encodeBase64(installation.secretKey, 'base64url') }),
+    };
+    const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers, payload });
+    expect(registered.statusCode, registered.body).toBe(200);
+    return { headers, installation, payload, signInId: (await auth.verifyToken(token))?.signIn?.id };
 }
 
 /** Enroll a disposable E2EE Account through the production proof and persistence owners. */

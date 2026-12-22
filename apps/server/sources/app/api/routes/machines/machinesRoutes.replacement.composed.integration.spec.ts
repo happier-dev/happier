@@ -495,6 +495,31 @@ describe("machinesRoutes machine replacement", () => {
         expect((await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).replacedByMachineId).toBeNull();
     });
 
+    it("keeps unrelated content keys ineligible for connected manual replacement", async () => {
+        await readyReplacement();
+        const unrelatedPin = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
+        await db.machine.update({ where: { id: "m2" }, data: { contentPublicKeyFingerprint: unrelatedPin } });
+        const before = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });
+
+        const response = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path: "/v1/machines/m1/replacement" });
+
+        expect(response.statusCode, response.body).toBe(400);
+        expect(response.json()).toEqual({ error: "invalid-params", reason: "content_public_key_fingerprint_mismatch" });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toEqual(before);
+    });
+
+    it("records the operator action when asking manually for an existing automatic replacement", async () => {
+        await readyReplacement();
+        await db.machine.update({ where: { id: "m1" }, data: { replacedByMachineId: "m2", replacedAt: new Date(1),
+            replacementSource: "automatic", replacementReason: "reauth", replacementActorUserId: null } });
+
+        const response = await invoke({ replacementMachineId: "m2", confirmActiveOldMachine: true }, { path: "/v1/machines/m1/replacement" });
+
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ machine: { replacedByMachineId: "m2", replacementSource: "manual",
+            replacementReason: "manual_repair", replacementActorUserId: accountId } });
+    });
+
     it("does not apply manual replacement for a marked Machine when the caller is legacy", async () => {
         await readyReplacement(true);
         const before = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });

@@ -147,17 +147,18 @@ earlier, or verified by an earlier Home that ignores the claim, stay subject to
 Account-wide sign-out and the existing Machine withdrawal rules. The public
 binding and stored formats are unchanged.
 
-## New Sessions after recovery rotation (unreleased 0.3)
+## New Sessions after Account PQ enrollment (unreleased 0.3)
 
-Once an encrypted Account's recovery key has been rotated, Home refuses a new
-Session whose owner key is missing or uses the predecessor envelope. Both create
-layouts answer 409 with the existing `metadata_privacy_upgrade_required` code, so
-no new wire value is added. A released 0.2 CLI cannot write the current envelope:
-it reports that the Session could not be created with status 409 and writes
-nothing. A released app that started it through that computer only shows its
-generic startup failure. Updating that client and signing it in again restores Session starts.
-Existing Sessions stay readable and can be rejoined. Plain Accounts and Accounts
-that were never rotated keep their existing admission.
+Once an encrypted Account enrolls for its current recipient key, Home refuses
+a new Session whose owner key is missing or uses the predecessor envelope.
+Both create layouts use the existing 409
+`metadata_privacy_upgrade_required` response. The Account blob write stamp
+continues to govern Account blob writes independently. A released 0.2 CLI
+reports Session creation status 409 and writes nothing. A released app starting
+through that computer shows its generic startup failure. Updating that client
+and signing in again restores Session starts. Existing Sessions keep their
+stored envelope on read and rejoin. Plain Accounts and encrypted Accounts that
+have yet to enroll keep their existing admission.
 
 ## Portable Workflow Action inputs (unreleased 0.3)
 
