@@ -233,6 +233,8 @@ export type InvokeTargetActionParams = Readonly<{
     approvalReplayMachine?: PluginInvocationContext['chosenMachine'];
     /** Account custody retained by the admitted containing Session. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+    /** Another person's request without their own Saved Secret custody; Account Secret reads refuse. */
+    requesterSavedSecretCustodyWithheld?: true;
     /**
      * Exact target-occurrence fact from an admitted targeted operation. It is
      * private Action-dispatch evidence, not a caller assertion or SDK input.
@@ -819,6 +821,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(context ? { approvalContext: admittedReadRoot
                         ? { ...context, admittedReadOnlyContributedAction: true as const } : context } : {}),
                     ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
+                    ...(invocation.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
                     actionInput: input,
                     ...(invocation.selectedActionInputCarrier
                         ? { selectedActionInputCarrier: invocation.selectedActionInputCarrier }

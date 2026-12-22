@@ -1166,11 +1166,9 @@ export async function executeContributedAction(params: Readonly<{
       ?? params.context.operationRpcContext?.callerInputAuthorization;
     const requesterAccount = readRequesterAccountActionContext(requesterAuthorization)?.savedSecretOperationContext;
     // Another person's signed request spends only their own admitted Saved Secret custody.
-    // Without it, the installed Account's custody must not stand in (resolveRequesterSavedSecretActionCustody).
-    if (!requesterAccount
-      && resolveReceivedSessionRequester({ externalActionExecutionAuthorization: requesterAuthorization }) !== null) {
-      return { matched: true, result: actionHandlerNotStartedFailure('client_required', 'Saved Secret requester custody is unavailable') };
-    }
+    // Without it, its Account Secret reads refuse rather than fall back to the installed Account.
+    const requesterSavedSecretCustodyWithheld = !requesterAccount
+      && resolveReceivedSessionRequester({ externalActionExecutionAuthorization: requesterAuthorization }) !== null;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1193,6 +1191,7 @@ export async function executeContributedAction(params: Readonly<{
             installationId: params.approvalReplayInstallationId } }
         : {}),
       ...(requesterAccount ? { requesterAccount } : {}),
+      ...(requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
       ...(params.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope } : {}),
       ...(params.approvalContext?.invocationServices?.machineConnectorSecrets
         ? { machineConnectorSecrets: params.approvalContext.invocationServices.machineConnectorSecrets }

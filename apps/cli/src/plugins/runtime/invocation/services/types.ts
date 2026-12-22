@@ -64,6 +64,8 @@ export type PluginInvocationServicesSeed = Readonly<{
     readCheckpointedSourceAutomation?: import('@happier-dev/plugin-sdk/events').EventsService['readCheckpointedSourceAutomation'];
     /** Account custody retained by the Session admission; never an SDK operand. */
     requesterAccount?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+    /** Another person's request without their own Saved Secret custody; Account Secret reads refuse. */
+    requesterSavedSecretCustodyWithheld?: true;
     growthPlacementAccount?: import('./growthPlacement').GrowthPlacementAccount;
     homeMediaReadFeatures?: () => Promise<import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined>;
     /** Exact host-admitted managed data role; no role, link, or ref reaches plugin input. */

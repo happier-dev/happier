@@ -40,7 +40,7 @@ const credential = (accountId: string): StoredCredentials => ({
 describe('executeContributedAction requester Secret custody', () => {
     afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
-    it('never resolves another person\'s plugin Secret from the installed Account', async () => {
+    it('refuses another person\'s Secret read without the installed Account, and runs their Secret-free Action', async () => {
         const installed = credential(custodianAccountId);
         const requester = credential(requesterAccountId);
         // The installed daemon's credential file is the persistence boundary.
@@ -96,15 +96,19 @@ describe('executeContributedAction requester Secret custody', () => {
         const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{
             manifest: createPluginManifestV2Fixture({ id: pluginId,
                 secrets: [{ id: secretId, custody: 'account' }],
-                contributes: { actions: [{ id: 'read', title: 'Read token', scopes: ['global'], surfaces: ['cli'],
-                    dangerLevel: 'safe', execution: { target: 'daemon' } }] },
+                contributes: { actions: [
+                    { id: 'read', title: 'Read token', scopes: ['global'], surfaces: ['cli'],
+                        dangerLevel: 'safe', execution: { target: 'daemon' } },
+                    { id: 'ping', title: 'Ping', scopes: ['global'], surfaces: ['cli'],
+                        dangerLevel: 'safe', execution: { target: 'daemon' } },
+                ] },
             }),
             files: { 'daemon.mjs': `export function activate(api) {
                 api.actions.register('read', async (_input, context) => {
                     // Host redaction masks the raw value, so report only which Account's Secret was read.
-                    try { return { read: (await context.services.secrets.get('${secretId}')) === '${installedSecretValue}' ? 'installed' : 'other' }; }
-                    catch (error) { return { refused: String(error?.code ?? 'unknown') }; }
+                    return { read: (await context.services.secrets.get('${secretId}')) === '${installedSecretValue}' ? 'installed' : 'other' };
                 });
+                api.actions.register('ping', async () => ({ pong: true }));
             }` },
         }], async resolveContributes(happyHomeDir) {
             return createMergedContributionRegistry(projectLoadedPluginContributes({
@@ -113,8 +117,9 @@ describe('executeContributedAction requester Secret custody', () => {
         } });
         onTestFinished(() => runtime.dispose());
 
-        const invoke = (callerInputAuthorization?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>) =>
-            executeContributedAction({ runtimeRegistry: runtime.registry, actionId: `${pluginId}/read`, input: {},
+        const invoke = (callerInputAuthorization?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>,
+            localId = 'read') =>
+            executeContributedAction({ runtimeRegistry: runtime.registry, actionId: `${pluginId}/${localId}`, input: {},
                 context: { surface: 'cli', signal: new AbortController().signal,
                     // Only the admitted root crosses this ingress seam; no other RPC facts apply here.
                     ...(callerInputAuthorization ? { operationRpcContext: { callerInputAuthorization } as NonNullable<
@@ -143,7 +148,10 @@ describe('executeContributedAction requester Secret custody', () => {
             if (!carrier) throw new Error('The requester projection refused the signed root');
             const result = await invoke(carrier);
             expect(result, JSON.stringify(result)).toMatchObject({ matched: true,
-                result: { ok: false, errorCode: 'client_required', actionHandlerInvocation: 'notStarted' } });
+                result: { ok: false, errorCode: 'client_required' } });
+            // An Action that reads no Saved Secret needs no Secret custody.
+            const ping = await invoke(carrier, 'ping');
+            expect(ping, JSON.stringify(ping)).toMatchObject({ matched: true, result: { ok: true, result: { pong: true } } });
         }
     });
 });

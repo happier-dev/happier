@@ -630,6 +630,8 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
     readDataRole?: NonNullable<SecretsService['readDataRole']>;
     sharedSaveAdmission?: PluginSharedSaveAdmission;
     requesterAccount?: SavedSecretOperationContextV1;
+    /** Another person's request without their own custody never reads the installed Account's Secrets. */
+    requesterSavedSecretCustodyWithheld?: true;
 }>): SecretsService {
     const declarations = new Map<string, DeclaredPluginSecret>();
     for (const declaration of params.declarations) {
@@ -657,7 +659,7 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
     // service must not begin under one Account and resolve a different Account
     // after a switch before its first secret operation. Daemon custody remains
     // lazy so an unused declaration cannot initialize device-local storage.
-    const accountCustody = params.resolveCustody({
+    const accountCustody = params.requesterSavedSecretCustodyWithheld ? null : params.resolveCustody({
         pluginId: params.pluginId,
         declaration: { custody: 'account' },
         signal: params.signal,
@@ -677,6 +679,9 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
     }
 
     async function readAccountCustody(signal?: AbortSignal): Promise<PluginSecretCustody | null> {
+        if (params.requesterSavedSecretCustodyWithheld) {
+            throw stableSecretError('client_required', 'Saved Secret requester custody is unavailable');
+        }
         if (accountCustody) await params.requesterAccount?.prepareSettings?.(signal ?? params.signal);
         assertCurrent(signal);
         return accountCustody;
@@ -854,6 +859,7 @@ export type StableDeclaredPluginSecretsHost = Readonly<{
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
         requesterAccount?: SavedSecretOperationContextV1;
+        requesterSavedSecretCustodyWithheld?: true;
     }>): SecretsService | null;
     /**
      * Secret-native daemon administration. This does not materialize a
@@ -905,6 +911,7 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
         requesterAccount?: SavedSecretOperationContextV1;
+        requesterSavedSecretCustodyWithheld?: true;
     }>): SecretsService => {
         return createDeclaredPluginSecretsService({
             pluginId: input.pluginId,
@@ -916,6 +923,7 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
             ...(input.readDataRole ? { readDataRole: input.readDataRole } : {}),
             ...(input.sharedSaveAdmission ? { sharedSaveAdmission: input.sharedSaveAdmission } : {}),
             ...(input.requesterAccount ? { requesterAccount: input.requesterAccount } : {}),
+            ...(input.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
         });
     };
     const bindDaemonPluginSecretAdministrationPort = (input: Readonly<{

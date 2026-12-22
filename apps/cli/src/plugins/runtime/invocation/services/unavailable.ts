@@ -425,6 +425,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                 isOccurrenceCurrent: seed.isOccurrenceCurrent,
                 ...(seed.readDataRole ? { readDataRole: seed.readDataRole } : {}),
                 ...(seed.requesterAccount ? { requesterAccount: seed.requesterAccount } : {}),
+                ...(seed.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
                 ...(seed.sharedSaveAdmission ? { sharedSaveAdmission: seed.sharedSaveAdmission } : {}),
                 registerRawForRedaction: (value) => params.secretRedactor!.registerRaw({
                     pluginId: seed.plugin.id,
