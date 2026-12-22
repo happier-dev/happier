@@ -329,7 +329,9 @@ describe('protected local state publication', () => {
     fileCloseFailure.forPath = candidate => candidate === path
       || (candidate.startsWith(`${path}.`) && candidate.endsWith('.tmp'));
 
-    await expect(publish(path, 'unpublished')).rejects.toMatchObject({ code: 'EIO', message: 'file close failed' });
+    await expect(publish(path, 'unpublished', {
+      windowsAclBoundary: { async applyAndVerify() {}, async verify() {} },
+    })).rejects.toMatchObject({ code: 'EIO', message: 'file close failed' });
     await expect(readdir(directory)).resolves.toEqual([]);
   });
 
