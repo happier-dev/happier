@@ -129,25 +129,24 @@ diff --git a/android/src/main/java/expo/modules/fetch/NativeRequest.kt b/android
  import expo.modules.kotlin.AppContext
  import expo.modules.kotlin.sharedobjects.SharedObject
  import okhttp3.Call
-@@ -38,6 +39,15 @@
+@@ -38,6 +39,12 @@
  
    fun start(client: OkHttpClient, url: URL, requestInit: NativeRequestInit, requestBody: ByteArray?) {
      val clientBuilder = client.newBuilder()
 +    val headers = requestInit.headers.toHeaders()
 +    val requestBuilder = Request.Builder().url(OkHttpFileUrlInterceptor.handleFileUrl(url))
-+    val privateHomeLoopback = OkHttpClientProvider.isPrivateHomeCertificateLoopback(
-+      requestBuilder.build().url,
-+      headers[OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER]
-+    )
-+    if (privateHomeLoopback) {
-+      OkHttpClientProvider.configureHomeCertificateLoopback(clientBuilder)
-+    }
++    val admissionHeader = OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER
++    val scoped = OkHttpClientProvider.useHomeCertificateDirect(
++      clientBuilder, requestBuilder.build().url, headers[admissionHeader]
++    ) != null
      if (requestInit.credentials != NativeRequestCredentials.INCLUDE) {
        clientBuilder.cookieJar(CookieJar.NO_COOKIES)
      }
-@@ -49,14 +59,11 @@
+@@ -48,25 +55,26 @@
+ 
      val newClient = clientBuilder.build()
      response.redirectMode = requestInit.redirect
++    response.homeCertificateRequest = scoped
  
 -    val headers = requestInit.headers.toHeaders()
      val mediaType = headers["Content-Type"]?.toMediaTypeOrNull()
@@ -158,8 +157,48 @@ diff --git a/android/src/main/java/expo/modules/fetch/NativeRequest.kt b/android
 -      .url(OkHttpFileUrlInterceptor.handleFileUrl(url))
 -      .build()
 +    requestBuilder.headers(headers).method(requestInit.method, reqBody)
-+    if (privateHomeLoopback) requestBuilder.removeHeader("Cookie")
++    if (scoped) {
++      requestBuilder.removeHeader(admissionHeader)
++      requestBuilder.removeHeader("Cookie")
++    }
 +    val request = requestBuilder.build()
      this.requestHolder.request = request
  
      this.task = newClient.newCall(request)
++    response.onStarted()
+     this.task?.enqueue(this.response)
+-    response.onStarted()
+   }
+ 
+   fun cancel() {
+     val task = this.task ?: return
++    response.emitRequestCanceled()
+     task.cancel()
+-    response.emitRequestCanceled()
+   }
+ }
+diff --git a/android/src/main/java/expo/modules/fetch/NativeResponse.kt b/android/src/main/java/expo/modules/fetch/NativeResponse.kt
+--- a/android/src/main/java/expo/modules/fetch/NativeResponse.kt
++++ b/android/src/main/java/expo/modules/fetch/NativeResponse.kt
+@@ -38,6 +38,7 @@
+   var error: Exception? = null
+     private set
+   var redirectMode: NativeRequestRedirect? = null
++  var homeCertificateRequest = false
+ 
+   val bodyUsed: Boolean
+     get() = this.sink.bodyUsed
+@@ -121,8 +122,12 @@
+   //region Callback implementations
+ 
+   override fun onFailure(call: Call, e: IOException) {
+-    // Canceled request should be handled by emitRequestCanceled
++    // A Home certificate lease can cancel an active request before JavaScript calls cancel().
+     if (e.message == "Canceled") {
++      if (homeCertificateRequest && state == ResponseState.STARTED) {
++        emitRequestCanceled()
++        emit("readyForJSFinalization")
++      }
+       return
+     }
+ 

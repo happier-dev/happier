@@ -7,7 +7,7 @@
 //! adapters over that single owner. Status/metadata only: no tunnel payload
 //! byte ever crosses this boundary.
 
-#[cfg(all(feature = "home-https-forwarder", any(target_os = "android", target_os = "ios")))]
+#[cfg(all(feature = "home-https-forwarder", target_os = "ios"))]
 mod home_https;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};

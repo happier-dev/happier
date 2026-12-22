@@ -54,4 +54,40 @@ describe('protected Home socket failure evidence', () => {
             await endpoint.release();
         }
     });
+
+    it('keeps the approved upstream socket dial and classifies a direct gateway 400 as generic', async () => {
+        const owner = createHomeCertificateEndpointSupervisor({
+            async startEndpoint() { return { handle: 'native-lease-direct', port: 8443, capability: 'local-only', direct: true }; },
+            async stopEndpoint() {},
+            async isEndpointListening() { return true; },
+        });
+        const bindingId = 'native-binding-direct';
+        const endpoint = await owner.acquire({ origin, bindingId });
+        try {
+            const dial = resolveSocketIoDial(`${origin}/prefix`, { origin, bindingId, endpoint });
+            expect(dial.endpoint).toBe(`${origin}/prefix`);
+            expect(dial.withCredentials).toBe(false);
+            const error = Object.assign(new Error('xhr poll error'), {
+                type: 'TransportError',
+                context: { responseURL: `${origin}/prefix/v1/updates/?EIO=4&transport=polling`, status: 400 },
+            });
+            expect(dial.mapTransportError?.(error)).toEqual(new HomeClientCertificateTransportError('http_bad_request'));
+            const socketFailure = {
+                url: `${origin.replace(/^https:/, 'wss:')}/prefix/v1/updates/?EIO=4&transport=websocket`,
+                status: 400,
+            };
+            const rejectedSocket = Object.assign(new Error('websocket error'), {
+                type: 'TransportError', description: { socketFailure },
+            });
+            expect(dial.mapTransportError?.(rejectedSocket)).toEqual(new HomeClientCertificateTransportError('http_bad_request'));
+            const upstream502 = Object.assign(new Error('websocket error'), {
+                type: 'TransportError',
+                description: { socketFailure: { ...socketFailure, status: 502, code: 'client_certificate_rejected' } },
+            });
+            expect(dial.mapTransportError?.(upstream502)).toBe(upstream502);
+        } finally {
+            await endpoint.release();
+        }
+    });
+
 });

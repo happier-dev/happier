@@ -12,14 +12,12 @@ import android.security.KeyChain
 import android.security.KeyChainException
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.AtomicFile
-import android.util.Log
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.FileNotFoundException
-import java.lang.ref.WeakReference
 import java.net.URI
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
@@ -147,68 +145,51 @@ class HappierHomeClientCertificateModule : Module() {
       }
     }
 
-    if (HomeCertificateForwarder.supportsScopedTransport) {
+    if (AndroidHomeCertificateTransport.supportsScopedTransport) {
       AsyncFunction("startEndpoint") { origin: String, bindingId: String, promise: Promise ->
         io(promise) {
           if (parseOrigin(origin) == null) return@io failure("client_certificate_unavailable")
-          val context = requireContext()
-          val managed = managedBindings.find(origin, bindingId)
-          val identity = if (managed != null) {
-            val (scope, selected) = managed
-            val (current, grant) = observeManagedGrant(context, scope, selected.reference)
-            if (grant == null || current.id != bindingId) {
-              return@io failure(current.failure ?: "client_certificate_unavailable")
-            }
-            grant
-          } else {
-            val binding = loadBinding(origin)?.takeIf { it.id == bindingId }
-              ?: trials.values.firstOrNull { it.origin == origin && it.id == bindingId }
-              ?: return@io failure("client_certificate_unavailable")
-            readIdentity(context, binding.alias)?.takeIf { it.fingerprint == binding.fingerprint }
-              ?: return@io failure("client_certificate_unavailable")
-          }
+          val (identity, reason) = readEndpointIdentity(requireContext(), origin, bindingId)
+          if (identity == null) return@io failure(reason ?: "client_certificate_unavailable")
           if (identity.status == "expired") return@io failure("client_certificate_expired")
           if (identity.status != "available") return@io failure("client_certificate_unavailable")
-          val listener = try {
-            val module = WeakReference(this@HappierHomeClientCertificateModule)
-            HomeCertificateForwarder.start(context, origin, identity) { handle ->
-              module.get()?.sendEvent("endpointClosed", mapOf("leaseId" to handle))
-            }
-          } catch (failure: ForwarderFailure) {
-            return@io failure(failure.code)
-          }
-          listeners[listener.handle] = Listener(origin, bindingId, listener.port)
-          listener.response()
+          if (identity.requiresUserAuthentication()) return@io failure("client_certificate_locked")
+          val endpoint = AndroidHomeCertificateTransport.start(origin, identity)
+          listeners[endpoint.id] = Listener(origin, bindingId, identity.fingerprint, endpoint)
+          endpoint.response()
         }
       }
     }
 
     AsyncFunction("stopEndpoint") { handle: String, promise: Promise ->
-      worker.execute {
-        if (HomeCertificateForwarder.stop(handle)) {
-          listeners.remove(handle)
-          promise.resolve(null)
-        } else {
-          promise.reject("client_certificate_unavailable", "Could not stop the Home certificate endpoint", null)
-        }
+      io(promise) {
+        listeners.remove(handle)?.endpoint?.stop()
+        null
       }
     }
 
     AsyncFunction("isEndpointListening") { origin: String, bindingId: String, port: Int, promise: Promise ->
       io(promise) {
-        val entry = listeners.entries.firstOrNull { it.value == Listener(origin, bindingId, port) }
-        entry != null && HomeCertificateForwarder.isListening(entry.key)
+        listeners.values.any {
+          it.origin == origin && it.bindingId == bindingId &&
+            it.endpoint.port == port && it.endpoint.isAvailable()
+        }
       }
     }
 
     AsyncFunction("retireUpstreamConnections") { handles: List<String>, promise: Promise ->
-      worker.execute {
-        var success = true
+      io(promise) {
+        val context = requireContext()
         for (handle in handles) {
-          if (handle in listeners && !HomeCertificateForwarder.retireIdleConnections(handle)) success = false
+          val listener = listeners[handle] ?: continue
+          val identity = readEndpointIdentity(context, listener.origin, listener.bindingId).identity
+          if (identity?.status == "available" && identity.fingerprint == listener.fingerprint) {
+            listener.endpoint.retireIdleConnections()
+          } else {
+            listeners.remove(handle)?.endpoint?.stop()
+          }
         }
-        if (success) promise.resolve(null)
-        else promise.reject("client_certificate_unavailable", "Could not retire idle Home certificate connections", null)
+        null
       }
     }
 
@@ -231,6 +212,7 @@ class HappierHomeClientCertificateModule : Module() {
         store.put(origin, binding.json())
         writeStore(store)
         trials.remove(attempt)
+        if (previous != null) stopBindingEndpoints(origin, previous)
         sendEvent("bindingChanged", mapOf("origin" to origin))
         mapOf("status" to "committed", "binding" to binding.display("available"), "previousBindingId" to previous)
       }
@@ -260,6 +242,7 @@ class HappierHomeClientCertificateModule : Module() {
         val previous = (store.remove(origin) as? JSONObject)?.optString("id")
         if (previous != null) {
           writeStore(store)
+          stopBindingEndpoints(origin, previous)
           sendEvent("bindingChanged", mapOf("origin" to origin))
         }
         // The association is app owned. The KeyChain entry belongs to Android.
@@ -271,7 +254,7 @@ class HappierHomeClientCertificateModule : Module() {
         managedBindings.stopObservingGrantChanges()
         managedPolicyReceiverContext?.unregisterReceiver(managedPolicyReceiver)
         managedPolicyReceiverContext = null
-        listeners.keys.forEach { HomeCertificateForwarder.stop(it) }
+        listeners.values.forEach { it.endpoint.stop() }
         listeners.clear()
         trials.clear()
       }
@@ -362,7 +345,7 @@ class HappierHomeClientCertificateModule : Module() {
     }
 
   private fun refreshManagedGrants(context: Context, reference: String?, revoked: Boolean = false) {
-    val grants = mutableMapOf<String, ManagedKeyChainAccess>()
+    val grants = mutableMapOf<String, KeyChainAccess>()
     managedBindings.references(reference).forEach { (scope, alias) ->
       val access = grants.getOrPut(alias) { readManagedKeyChainGrant(context, alias) }
       observeManagedGrant(scope, alias, access, revoked)
@@ -382,7 +365,7 @@ class HappierHomeClientCertificateModule : Module() {
   private fun observeManagedGrant(
     scope: ManagedKeyChainBindings.Scope,
     reference: String,
-    access: ManagedKeyChainAccess,
+    access: KeyChainAccess,
     revoked: Boolean = false,
   ): Pair<ManagedKeyChainBindings.Binding, KeyChainIdentity?> {
     val failure = if (revoked && access.identity == null) "client_certificate_revoked" else access.failure
@@ -390,19 +373,35 @@ class HappierHomeClientCertificateModule : Module() {
     return observed to access.identity
   }
 
+  private fun readEndpointIdentity(context: Context, origin: String, bindingId: String): KeyChainAccess {
+    val managed = managedBindings.find(origin, bindingId)
+    if (managed != null) {
+      val (scope, selected) = managed
+      val (current, identity) = observeManagedGrant(context, scope, selected.reference)
+      return if (identity != null && current.id == bindingId) KeyChainAccess(identity)
+      else KeyChainAccess(failure = current.failure ?: "client_certificate_unavailable")
+    }
+    val binding = loadBinding(origin)?.takeIf { it.id == bindingId }
+      ?: trials.values.firstOrNull { it.origin == origin && it.id == bindingId }
+    val identity = binding?.let { selected ->
+      readIdentity(context, selected.alias)?.takeIf { it.fingerprint == selected.fingerprint }
+    }
+    return KeyChainAccess(identity)
+  }
+
   private fun retireManagedBinding(origin: String, bindingId: String?) {
     if (bindingId != null) {
-      val retiredHandles = listeners.filterValues { it.origin == origin && it.bindingId == bindingId }.keys
-      for (handle in retiredHandles) {
-        if (HomeCertificateForwarder.stop(handle)) {
-          listeners.remove(handle)
-        } else {
-          Log.w("HappierHomeCertificate", "Could not stop the managed certificate endpoint")
-        }
+      stopBindingEndpoints(origin, bindingId).forEach { handle ->
         sendEvent("endpointClosed", mapOf("leaseId" to handle))
       }
     }
     sendEvent("bindingChanged", mapOf("origin" to origin))
+  }
+
+  private fun stopBindingEndpoints(origin: String, bindingId: String): List<String> {
+    val handles = listeners.filterValues { it.origin == origin && it.bindingId == bindingId }.keys.toList()
+    handles.forEach { handle -> listeners.remove(handle)?.endpoint?.stop() }
+    return handles
   }
 
   private fun acceptPicker(selection: Picker, alias: String?) {
@@ -467,7 +466,12 @@ class HappierHomeClientCertificateModule : Module() {
     )
   }
 
-  private data class Listener(val origin: String, val bindingId: String, val port: Int)
+  private data class Listener(
+    val origin: String,
+    val bindingId: String,
+    val fingerprint: String,
+    val endpoint: AndroidHomeCertificateTransport.Handle,
+  )
 
   private class Picker(val origin: String, val attempt: String, val promise: Promise) {
     var cancelled = false
@@ -522,15 +526,15 @@ private fun readIdentity(context: Context, alias: String): KeyChainIdentity? = t
   null
 }
 
-private data class ManagedKeyChainAccess(
+private data class KeyChainAccess(
   val identity: KeyChainIdentity? = null,
   val failure: String? = null,
   val absent: Boolean = false,
 )
 
-private fun readManagedKeyChainGrant(context: Context, alias: String): ManagedKeyChainAccess {
-  val unavailable = ManagedKeyChainAccess(failure = "client_certificate_unavailable")
-  val locked = ManagedKeyChainAccess(failure = "client_certificate_locked")
+private fun readManagedKeyChainGrant(context: Context, alias: String): KeyChainAccess {
+  val unavailable = KeyChainAccess(failure = "client_certificate_unavailable")
+  val locked = KeyChainAccess(failure = "client_certificate_locked")
   if (context.getSystemService(UserManager::class.java)?.isUserUnlocked == false) return locked
   val identity = try {
     readGrantedIdentity(context, alias)
@@ -551,8 +555,8 @@ private fun readManagedKeyChainGrant(context: Context, alias: String): ManagedKe
     return unavailable.copy(absent = true)
   }
   return when (identity.status) {
-    "available" -> ManagedKeyChainAccess(identity)
-    "expired" -> ManagedKeyChainAccess(identity, "client_certificate_expired")
+    "available" -> KeyChainAccess(identity)
+    "expired" -> KeyChainAccess(identity, "client_certificate_expired")
     else -> unavailable.copy(identity = identity)
   }
 }

@@ -11,10 +11,10 @@ android {
   defaultConfig {
     versionCode 1
     versionName version
-    consumerProguardFiles "consumer-rules.pro"
   }
 }
 
 dependencies {
+  implementation 'com.facebook.react:react-android'
   testImplementation 'junit:junit:4.13.2'
 }

@@ -30,7 +30,7 @@ export function createHomeTransportFetch(
             }, beforeIssue && (() => beforeIssue(headers)));
             // The native listener strips these fields from upstream responses.
             // Read them only for this acquired loopback route.
-            if (response.status !== 502) return response;
+            if (certificate.endpoint.direct || response.status !== 502) return response;
             const failure = readHomeClientCertificateFailureCode(
                 response.headers.get('x-happier-home-client-certificate-failure') ?? undefined,
             );

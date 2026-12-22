@@ -7,7 +7,7 @@ import { HomeClientCertificateTransportError } from './types';
 
 type BindingScope = Readonly<{ origin: string; bindingId: string }>;
 type CertificateEndpointRequest = LoopbackTunnelRequest & BindingScope;
-type EndpointMetadata = Readonly<{ handle: string; port: number; capability: string }>;
+type EndpointMetadata = Readonly<{ handle: string; port: number; capability: string; direct?: true }>;
 type CertificateEndpointLease = LoopbackTunnelLease & Readonly<{ dial: EndpointMetadata }>;
 
 export type HomeCertificateEndpointAdapter = Readonly<{
@@ -19,6 +19,7 @@ export type HomeCertificateEndpointAdapter = Readonly<{
 
 export type HomeCertificateEndpoint = Readonly<{
     leaseId: string;
+    direct?: true;
     requestUrl(upstream: string): string;
     socketDial(endpoint: string, extraHeaders?: Readonly<Record<string, string>>): Readonly<{ endpoint: string; extraHeaders: Readonly<Record<string, string>> }>;
     requestHeaders(headers: Headers): Headers;
@@ -34,12 +35,11 @@ export function assertHomeCertificateDispatchActive(): void {
 
 function scopeKey(scope: BindingScope): string { return JSON.stringify([scope.origin, scope.bindingId]); }
 
-function rewriteEndpoint(upstream: string, origin: string, port: number): string {
-    const url = new URL(upstream);
-    if (url.protocol === 'wss:') url.protocol = 'https:';
-    if (url.origin !== origin || url.username || url.password) throw new Error('client_certificate_origin_mismatch');
+function scopedDialUrl(upstream: string, origin: string, dial: EndpointMetadata): string {
+    const url = new URL(upstream.replace(/^wss:/i, 'https:'));
+    if (url.origin !== origin || url.username || url.password || url.hash) throw new Error('client_certificate_origin_mismatch');
     assertHomeCertificateDispatchActive();
-    return `http://127.0.0.1:${port}${url.pathname}${url.search}`;
+    return dial.direct ? url.href : `http://127.0.0.1:${dial.port}${url.pathname}${url.search}`;
 }
 
 /** Keep the local dial capability behind the native endpoint lease, never in the saved Home identity. */
@@ -79,7 +79,7 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
                 if (!supervisor.canUseTunnel(lease.key, lease.leaseId)) {
                     throw new HomeClientCertificateTransportError('client_certificate_unavailable');
                 }
-                return rewriteEndpoint(upstream, scope.origin, lease.dial.port);
+                return scopedDialUrl(upstream, scope.origin, lease.dial);
             };
             const requestHeaders = (headers: Headers) => {
                 const result = new Headers(headers);
@@ -90,6 +90,7 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
             let release: Promise<void> | null = null;
             return {
                 leaseId: lease.leaseId,
+                ...(lease.dial.direct ? { direct: lease.dial.direct } : {}),
                 requestUrl,
                 socketDial(endpoint, extraHeaders) {
                     return { endpoint: requestUrl(endpoint), extraHeaders: Object.fromEntries(requestHeaders(new Headers(extraHeaders))) };

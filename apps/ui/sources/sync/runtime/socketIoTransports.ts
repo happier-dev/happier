@@ -47,31 +47,31 @@ export function resolveSocketIoTransportOptionsForCarrier(
     return resolveSocketIoTransportOptions();
 }
 
-function belongsToLocalDial(url: unknown, origin: string): boolean {
+function belongsToCertificateDial(url: unknown, origin: string): boolean {
     if (typeof url !== 'string') return false;
-    try { return new URL(url.replace(/^ws:/, 'http:')).origin === origin; }
+    try { return new URL(url.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:')).origin === origin; }
     catch { return false; }
 }
 
-function mapLocalCertificateResponse(status: unknown, code?: unknown): HomeClientCertificateTransportError | undefined {
+function mapCertificateDialResponse(status: unknown, code?: unknown): HomeClientCertificateTransportError | undefined {
     if (status === 400) return new HomeClientCertificateTransportError('http_bad_request');
     if (status !== 502 || typeof code !== 'string') return undefined;
     const failure = readHomeClientCertificateFailureCode(code);
     return failure ? new HomeClientCertificateTransportError(failure.code) : undefined;
 }
 
-function mapHomeCertificateSocketError(error: unknown, localOrigin: string): unknown {
+function mapHomeCertificateSocketError(error: unknown, dialOrigin: string, forwarded: boolean): unknown {
     if (!(error instanceof Error) || !('type' in error) || error.type !== 'TransportError') return error;
     // Engine.IO supplies an XHR only for the actual polling request that failed.
     const xhr = 'context' in error ? error.context : undefined;
     if (xhr && typeof xhr === 'object' && 'responseURL' in xhr && 'status' in xhr
-        && belongsToLocalDial(xhr.responseURL, localOrigin)) {
+        && belongsToCertificateDial(xhr.responseURL, dialOrigin)) {
         let code: unknown;
-        if (xhr.status === 502 && 'getResponseHeader' in xhr && typeof xhr.getResponseHeader === 'function') {
+        if (forwarded && xhr.status === 502 && 'getResponseHeader' in xhr && typeof xhr.getResponseHeader === 'function') {
             try { code = xhr.getResponseHeader(localCertificateFailureHeader); }
             catch { return error; }
         }
-        return mapLocalCertificateResponse(xhr.status, code) ?? error;
+        return mapCertificateDialResponse(xhr.status, code) ?? error;
     }
 
     // WebSocket headers are exposed only by the native failure event for the
@@ -79,8 +79,8 @@ function mapHomeCertificateSocketError(error: unknown, localOrigin: string): unk
     const event = 'description' in error ? error.description : undefined;
     const failure = event && typeof event === 'object' && 'socketFailure' in event ? event.socketFailure : undefined;
     if (failure && typeof failure === 'object' && 'url' in failure && 'status' in failure
-        && belongsToLocalDial(failure.url, localOrigin)) {
-        return mapLocalCertificateResponse(failure.status, 'code' in failure ? failure.code : undefined) ?? error;
+        && belongsToCertificateDial(failure.url, dialOrigin)) {
+        return mapCertificateDialResponse(failure.status, forwarded && 'code' in failure ? failure.code : undefined) ?? error;
     }
     return error;
 }
@@ -98,11 +98,11 @@ export function resolveSocketIoDial(
 }> {
     if (!certificateEndpoint) return { endpoint, ...(engineOptions ? { engineOptions } : {}) };
     const dial = certificateEndpoint.endpoint.socketDial(endpoint, engineOptions?.extraHeaders);
-    const localOrigin = new URL(dial.endpoint).origin;
+    const dialOrigin = new URL(dial.endpoint).origin;
     return {
         endpoint: dial.endpoint,
         withCredentials: false,
         engineOptions: { ...engineOptions, extraHeaders: dial.extraHeaders },
-        mapTransportError: error => mapHomeCertificateSocketError(error, localOrigin),
+        mapTransportError: error => mapHomeCertificateSocketError(error, dialOrigin, !certificateEndpoint.endpoint.direct),
     };
 }

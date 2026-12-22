@@ -844,51 +844,39 @@ new file mode 100644
 diff --git a/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt b/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt
 --- a/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt
 +++ b/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/WebSocketModule.kt
-@@ -105,6 +105,28 @@
-       socketID: Double,
-   ) {
-     val id = socketID.toInt()
-+    val requestHeaders =
-+        if (options?.hasKey("headers") == true && options.getType("headers") == ReadableType.Map) {
-+          options.getMap("headers")
-+        } else {
-+          null
-+        }
-+    val localUrl = if (url.startsWith("ws://127.0.0.1:")) runCatching { Request.Builder().url(url).build().url() }.getOrNull() else null
-+    val privateHomeSocket = localUrl != null &&
-+        requestHeaders?.let { headers ->
-+          val keys = headers.keySetIterator()
-+          var match = false
-+          while (keys.hasNextKey()) {
-+            val name = keys.nextKey()
-+            if (name.equals(OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER, ignoreCase = true) &&
-+                headers.getType(name) == ReadableType.String &&
-+                OkHttpClientProvider.isPrivateHomeCertificateLoopback(localUrl, headers.getString(name))) {
-+              match = true
-+              break
-+            }
-+          }
-+          match
-+        } == true
-     val okHttpBuilder =
-         OkHttpClientProvider.getOkHttpClient()
-             .newBuilder()
-@@ -115,24 +137,30 @@
-             .readTimeout(0, TimeUnit.MINUTES) // Disable timeouts for read
+@@ -116,23 +116,45 @@
  
      applyCustomBuilder(okHttpBuilder)
-+    if (privateHomeSocket) {
-+      // The loopback hop carries a device-private admission header. Upstream proxy
-+      // eligibility is handled separately by the scoped native forwarder.
-+      OkHttpClientProvider.configureHomeCertificateLoopback(okHttpBuilder)
-+    }
  
++    val builder = Request.Builder().tag(id).url(url)
++    val headers = if (options?.hasKey("headers") == true && options.getType("headers") == ReadableType.Map) {
++      options.getMap("headers")
++    } else {
++      null
++    }
++    val admissionHeader = OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER
++    val capability = headers?.let {
++      val keys = it.keySetIterator()
++      while (keys.hasNextKey()) {
++        val name = keys.nextKey()
++        if (name.equals(admissionHeader, ignoreCase = true) && it.getType(name) == ReadableType.String) {
++          return@let it.getString(name)
++        }
++      }
++      null
++    }
++    val directHomeCertificate = try {
++      OkHttpClientProvider.useHomeCertificateDirect(okHttpBuilder, builder.build().url(), capability)
++    } catch (error: IOException) {
++      notifyWebSocketFailed(id, error.message)
++      return
++    }
      val client = okHttpBuilder.build()
  
-     val builder = Request.Builder().tag(id).url(url)
- 
+-    val builder = Request.Builder().tag(id).url(url)
+-
 -    val cookie = this.getCookie(url)
-+    val cookie = if (privateHomeSocket) null else this.getCookie(url)
++    val cookie = if (directHomeCertificate == null) this.getCookie(url) else null
      if (cookie != null) {
        builder.addHeader("Cookie", cookie)
      }
@@ -897,38 +885,206 @@ diff --git a/ReactAndroid/src/main/java/com/facebook/react/modules/websocket/Web
  
 -    if (options?.hasKey("headers") == true && options.getType("headers") == ReadableType.Map) {
 -      val headers = checkNotNull(options.getMap("headers"))
-+    if (requestHeaders != null) {
-+      val headers = requestHeaders
++    if (headers != null) {
        val iterator = headers.keySetIterator()
  
        while (iterator.hasNextKey()) {
          val key = iterator.nextKey()
-+        if (privateHomeSocket && key.equals("cookie", ignoreCase = true)) continue
++        if (key.equals(admissionHeader, ignoreCase = true)) continue
++        if (directHomeCertificate != null && key.equals("Cookie", ignoreCase = true)) continue
          if (ReadableType.String == headers.getType(key)) {
            if (key.equals("origin", ignoreCase = true)) {
              hasOriginHeader = true
-@@ -230,7 +258,7 @@
-               InspectorNetworkReporter.reportWebSocketClosed(requestId)
-             }
-             inspectorRequestIds.remove(id)
--            notifyWebSocketFailed(id, t.message)
-+            notifyWebSocketFailed(id, t.message, response.takeIf { privateHomeSocket })
-           }
+@@ -189,88 +211,97 @@
+       )
+     }
  
-           override fun onMessage(webSocket: WebSocket, text: String) {
-@@ -411,10 +439,14 @@
+-    client.newWebSocket(
+-        request,
+-        object : WebSocketListener() {
+-          override fun onOpen(webSocket: WebSocket, response: Response) {
+-            webSocketConnections[id] = webSocket
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketHandshakeResponseReceived(
+-                  requestId,
+-                  response.code(),
+-                  NetworkEventUtil.okHttpHeadersToMap(response.headers()),
+-              )
+-            }
+-            val params = buildReadableMap {
+-              put("id", id)
+-              put("protocol", response.header("Sec-WebSocket-Protocol", ""))
+-            }
+-            sendEvent("websocketOpen", params)
+-          }
+-
+-          override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+-            webSocket.close(code, reason)
+-          }
+-
+-          override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketClosed(requestId)
+-            }
+-            inspectorRequestIds.remove(id)
+-            val params = buildReadableMap {
+-              put("id", id)
+-              put("code", code)
+-              put("reason", reason)
+-            }
+-            sendEvent("websocketClosed", params)
+-          }
+-
+-          override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketClosed(requestId)
+-            }
+-            inspectorRequestIds.remove(id)
+-            notifyWebSocketFailed(id, t.message)
+-          }
+-
+-          override fun onMessage(webSocket: WebSocket, text: String) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, text)
+-            }
+-            val params = Arguments.createMap()
+-            params.putInt("id", id)
+-            params.putString("type", "text")
+-
+-            val contentHandler = contentHandlers[id]
+-            if (contentHandler != null) {
+-              contentHandler.onMessage(text, params)
+-            } else {
+-              params.putString("data", text)
+-            }
+-            sendEvent("websocketMessage", params)
+-          }
+-
+-          override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+-            reportToInspector(id) { requestId ->
+-              InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, bytes)
+-            }
+-            val params = Arguments.createMap()
+-            params.putInt("id", id)
+-            params.putString("type", "binary")
+-
+-            val contentHandler = contentHandlers[id]
+-            if (contentHandler != null) {
+-              contentHandler.onMessage(bytes, params)
+-            } else {
+-              val text = bytes.base64()
+-
+-              params.putString("data", text)
+-            }
+-
+-            sendEvent("websocketMessage", params)
+-          }
+-        },
+-    )
++    val listener = object : WebSocketListener() {
++      override fun onOpen(webSocket: WebSocket, response: Response) {
++        if (directHomeCertificate != null && !directHomeCertificate.canIssue()) {
++          webSocket.cancel()
++          return
++        }
++        webSocketConnections[id] = webSocket
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketHandshakeResponseReceived(
++              requestId,
++              response.code(),
++              NetworkEventUtil.okHttpHeadersToMap(response.headers()),
++          )
++        }
++        val params = buildReadableMap {
++          put("id", id)
++          put("protocol", response.header("Sec-WebSocket-Protocol", ""))
++        }
++        sendEvent("websocketOpen", params)
++      }
++
++      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
++        webSocket.close(code, reason)
++      }
++
++      override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
++        directHomeCertificate?.closed(webSocket)
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketClosed(requestId)
++        }
++        inspectorRequestIds.remove(id)
++        val params = buildReadableMap {
++          put("id", id)
++          put("code", code)
++          put("reason", reason)
++        }
++        sendEvent("websocketClosed", params)
++      }
++
++      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
++        directHomeCertificate?.closed(webSocket)
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketClosed(requestId)
++        }
++        inspectorRequestIds.remove(id)
++        notifyWebSocketFailed(id, t.message, response?.code()?.takeIf { directHomeCertificate != null })
++      }
++
++      override fun onMessage(webSocket: WebSocket, text: String) {
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, text)
++        }
++        val params = Arguments.createMap()
++        params.putInt("id", id)
++        params.putString("type", "text")
++
++        val contentHandler = contentHandlers[id]
++        if (contentHandler != null) {
++          contentHandler.onMessage(text, params)
++        } else {
++          params.putString("data", text)
++        }
++        sendEvent("websocketMessage", params)
++      }
++
++      override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
++        reportToInspector(id) { requestId ->
++          InspectorNetworkReporter.reportWebSocketMessageReceived(requestId, bytes)
++        }
++        val params = Arguments.createMap()
++        params.putInt("id", id)
++        params.putString("type", "binary")
++
++        val contentHandler = contentHandlers[id]
++        if (contentHandler != null) {
++          contentHandler.onMessage(bytes, params)
++        } else {
++          val text = bytes.base64()
++
++          params.putString("data", text)
++        }
++
++        sendEvent("websocketMessage", params)
++      }
++    }
++    try {
++      if (directHomeCertificate == null) client.newWebSocket(request, listener)
++      else directHomeCertificate.openSocket(client, request, listener)
++    } catch (error: IOException) {
++      notifyWebSocketFailed(id, error.message)
++    }
+   }
+ 
+   override fun close(code: Double, reason: String?, socketID: Double) {
+@@ -411,10 +442,11 @@
      }
    }
  
 -  private fun notifyWebSocketFailed(id: Int, message: String?) {
-+  private fun notifyWebSocketFailed(id: Int, message: String?, localResponse: Response? = null) {
++  private fun notifyWebSocketFailed(id: Int, message: String?, scopedStatus: Int? = null) {
      val params = buildReadableMap {
        put("id", id)
        put("message", message)
-+      if (localResponse != null) {
-+        put("localStatus", localResponse.code())
-+        put("localFailureCode", localResponse.header("x-happier-home-client-certificate-failure"))
-+      }
++      if (scopedStatus != null) put("localStatus", scopedStatus)
      }
      sendEvent("websocketFailed", params)
    }
@@ -1051,35 +1207,51 @@ diff --git a/React/CoreModules/RCTWebSocketModule.mm b/React/CoreModules/RCTWebS
 diff --git a/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt b/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt
 --- a/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt
 +++ b/ReactAndroid/src/main/java/com/facebook/react/modules/network/OkHttpClientProvider.kt
-@@ -9,8 +9,11 @@
+@@ -9,15 +9,49 @@
  
  import android.content.Context
  import java.io.File
-+import java.net.Proxy
++import java.io.IOException
  import java.util.concurrent.TimeUnit
  import okhttp3.Cache
-+import okhttp3.CookieJar
 +import okhttp3.HttpUrl
  import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
  
  /**
-@@ -18,6 +21,21 @@
+  * Helper class that provides the same OkHttpClient instance that will be used for all networking
   * requests.
   */
  public object OkHttpClientProvider {
-+  public const val HOME_CERTIFICATE_ADMISSION_HEADER: String = "x-happier-home-client-certificate-admission"
++  public const val HOME_CERTIFICATE_ADMISSION_HEADER: String =
++      "x-happier-home-client-certificate-admission"
 +
-+  /** The protected upstream still consults the device's network policy. */
-+  @JvmStatic
-+  public fun isPrivateHomeCertificateLoopback(url: HttpUrl, admission: String?): Boolean =
-+      url.scheme == "http" && url.host == "127.0.0.1" && url.port > 0 &&
-+          url.encodedUsername.isEmpty() && url.encodedPassword.isEmpty() && url.fragment == null &&
-+          !admission.isNullOrEmpty()
++  public interface HomeCertificateDirectRoute {
++    public fun configure(builder: OkHttpClient.Builder, url: HttpUrl)
++    public fun canIssue(): Boolean
++    public fun openSocket(client: OkHttpClient, request: Request, listener: WebSocketListener)
++    public fun closed(socket: WebSocket)
++  }
++
++  @Volatile private var homeCertificateRoute: ((String) -> HomeCertificateDirectRoute?)? = null
 +
 +  @JvmStatic
-+  public fun configureHomeCertificateLoopback(builder: OkHttpClient.Builder) {
-+    builder.proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
-+    builder.cookieJar(CookieJar.NO_COOKIES).cache(null)
++  public fun setHomeCertificateDirectResolver(resolve: (String) -> HomeCertificateDirectRoute?) {
++    homeCertificateRoute = resolve
++  }
++
++  @JvmStatic
++  public fun useHomeCertificateDirect(
++      builder: OkHttpClient.Builder,
++      url: HttpUrl,
++      capability: String?,
++  ): HomeCertificateDirectRoute? {
++    if (capability == null) return null
++    val route = homeCertificateRoute?.invoke(capability) ?: throw IOException("Home certificate is unavailable")
++    route.configure(builder, url)
++    return route
 +  }
 +
    // Centralized OkHttpClient for all networking requests.
@@ -1101,16 +1273,16 @@ diff --git a/ReactAndroid/src/main/java/com/facebook/react/modules/network/Netwo
      }
      var contentType = requestHeaders[CONTENT_TYPE_HEADER_NAME]
      val contentEncoding = requestHeaders[CONTENT_ENCODING_HEADER_NAME]
-+    val privateHomeLoopback = OkHttpClientProvider.isPrivateHomeCertificateLoopback(
-+        requestBuilder.build().url(),
-+        requestHeaders[OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER],
++    val admissionHeader = OkHttpClientProvider.HOME_CERTIFICATE_ADMISSION_HEADER
++    val directHomeCertificate = OkHttpClientProvider.useHomeCertificateDirect(
++        clientBuilder, requestBuilder.build().url(), requestHeaders[admissionHeader],
 +    )
-+    if (privateHomeLoopback) {
-+      OkHttpClientProvider.configureHomeCertificateLoopback(clientBuilder)
-+    }
 +    val client = clientBuilder.build()
      requestBuilder.headers(requestHeaders)
-+    if (privateHomeLoopback) requestBuilder.removeHeader("Cookie")
++    if (directHomeCertificate != null) {
++      requestBuilder.removeHeader(admissionHeader)
++      requestBuilder.removeHeader("Cookie")
++    }
  
      // Check if a handler is registered
      var handler: RequestBodyHandler? = null

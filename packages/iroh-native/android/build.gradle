@@ -37,10 +37,4 @@ tasks.register("buildHappierIrohRustAndroid", Exec) {
   commandLine "bash", "scripts/build-rust-android.sh"
 }
 
-def rustlsVerifierClasses = files(layout.buildDirectory.file("generated/rustls-platform-verifier/classes.jar"))
-rustlsVerifierClasses.builtBy(tasks.named("buildHappierIrohRustAndroid"))
-dependencies {
-  implementation rustlsVerifierClasses
-}
-
 preBuild.dependsOn(tasks.named("buildHappierIrohRustAndroid"))
