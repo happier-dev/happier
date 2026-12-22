@@ -51,7 +51,7 @@ async function readGitlabResolveRefTarget(input: Readonly<{
     GITLAB_CONNECTED_ACCOUNT_PURPOSE,
     { signal: context.signal },
   );
-  if (binding === undefined) {
+  if (binding === null) {
     return {
       kind: 'unavailable' as const,
       failure: {

@@ -62,4 +62,22 @@ describe('GitLab resolved branch target', () => {
       await kit.dispose();
     }
   });
+
+  it('says that no GitLab account is connected when the requester has none', async () => {
+    const transport = createStubGitlabTransport({ origin: configuredBase, respond: () => undefined });
+    const { services } = transport.context;
+    const kit = await createPluginTestkit({
+      manifest: GITLAB_PLUGIN.manifest,
+      module: { activate, activateAccount },
+      services: { ...services, connectedAccounts: { ...services.connectedAccounts, getBinding: async () => null } },
+    });
+
+    try {
+      await expect(kit.invokeAction(GITLAB_RESOLVE_REF_ACTION_ID, { repository }, { surface: 'plugin' }))
+        .resolves.toMatchObject({ kind: 'unavailable', failure: { class: 'authentication', code: 'account-not-connected' } });
+      expect(transport.requests).toEqual([]);
+    } finally {
+      await kit.dispose();
+    }
+  });
 });

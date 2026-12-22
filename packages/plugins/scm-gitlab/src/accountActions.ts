@@ -37,7 +37,10 @@ function readGitlabAccountActionDeclaration(id:
 type GitlabAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> &
   Readonly<{ execution: typeof GITLAB_ACCOUNT_EXECUTION; run: PluginAccountActionHandler }>;
 
-export const GITLAB_ACCOUNT_ACTIONS = {
+export const GITLAB_ACCOUNT_ACTIONS: Readonly<Record<
+  Parameters<typeof readGitlabAccountActionDeclaration>[0] | keyof typeof GITLAB_RESOLVE_REF_ACTIONS_V1,
+  GitlabAccountAction
+>> = {
     ...GITLAB_RESOLVE_REF_ACTIONS_V1,
     [GITLAB_TRIAGE_ACTION_IDS.listScopeUnits]: {
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_ACTION_IDS.listScopeUnits),
@@ -152,4 +155,4 @@ export const GITLAB_ACCOUNT_ACTIONS = {
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueComment),
       run: publishGitlabIssueComment,
     }
-} satisfies Readonly<Record<string, GitlabAccountAction>>;
+};
