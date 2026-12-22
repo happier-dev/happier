@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
@@ -34,8 +35,10 @@ export function useActionSettingsContributions(enabled?: boolean) {
         enabled: executionTarget !== null,
         sections: ACTION_SETTINGS_PROJECTION_SECTIONS,
     });
+    const localize = usePluginLocalizedTextResolver({ projection: inputs?.pluginUiProjection, enabled: executionTarget !== null });
     const contributedActions = React.useMemo(() => executionTarget && inputs
-        ? buildActionSettingsContributedActions(inputs.pluginProjectionById) : NO_ACTIONS, [executionTarget, inputs]);
+        ? buildActionSettingsContributedActions(inputs.pluginProjectionById, localize) : NO_ACTIONS,
+        [executionTarget, inputs, localize]);
     const pluginTitles = React.useMemo(() => new Map(Object.values(inputs?.pluginProjectionById ?? {})
         .map((plugin) => [plugin.pluginId, plugin.title] as const)), [inputs]);
     // Every host of the Action picker draws a plugin category the same way (lab r5 `x-plugin`).

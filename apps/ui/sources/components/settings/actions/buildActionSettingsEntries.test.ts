@@ -1,4 +1,7 @@
 import { getPreferredLanguage, preloadTranslations, t } from '@/text';
+import { readFileSync } from 'node:fs';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { GITHUB_HOSTING_OPERATION_ACTION_IDS_V1 } from '../../../../../../packages/plugins/scm-github/src/actions/hostingActionIds';
 import { resolveActionDescription } from '@/text/actionTitles';
 import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import { describe, expect, it } from 'vitest';
@@ -15,6 +18,44 @@ import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../packages/pl
 import { buildActionSettingsContributedActions, buildActionSettingsEntries } from './buildActionSettingsEntries';
 
 describe('buildActionSettingsEntries', () => {
+    it('uses the plugin’s localized repository Action copy in the Settings list', async () => {
+        const { publishDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters');
+        const pluginId = githubManifest.id;
+        const { createRepository, getRepository } = GITHUB_HOSTING_OPERATION_ACTION_IDS_V1;
+        const declarations = githubManifest.contributes.actions?.filter(action =>
+            action.id === createRepository || action.id === getRepository) ?? [];
+        expect(declarations).toHaveLength(2);
+        const copy = JSON.parse(readFileSync(new URL(
+            '../../../../../../packages/plugins/scm-github/assets/i18n/de.json', import.meta.url,
+        ), 'utf8'));
+        const occurrenceId = 'github-occurrence';
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'GitHub', enabled: true,
+                source: { kind: 'bundled', locator: '@happier-dev/plugin-scm-github' } } },
+            actionsById: Object.fromEntries(declarations.map(declaration => {
+                const { hostAccess, connectedAccountPurposeBindings, inputSchema, resultSchema, ...action } = declaration;
+                return [`${pluginId}/${action.id}`, { ...action, pluginId, occurrenceId }];
+            })),
+            familiesById: { pluginUi: { family: 'pluginUi', entriesById: { [`translations:${pluginId}`]: {
+                id: `translations:${pluginId}`, pluginId, occurrenceId, contributionKind: 'translations', locales: ['de'], bundles: { de: copy },
+            } } } },
+        });
+        const inputs = publishDaemonMergedProjectionInputs({ projection });
+        const localize = createPluginLocalizedTextResolver({ projection: inputs.pluginUiProjection, locale: 'de' });
+        const entries = buildActionSettingsEntries({
+            query: '', settings: DEFAULT_ACTIONS_SETTINGS_V1,
+            contributedActions: buildActionSettingsContributedActions(inputs.pluginProjectionById, localize),
+            availability: { executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
+                sessionHandoffEnabled: true, voiceShareDeviceInventory: true },
+        });
+        for (const [id, title] of [
+            [createRepository, 'GitHub-Repository erstellen'],
+            [getRepository, 'GitHub-Repository abrufen'],
+        ]) {
+            expect(entries.find(row => row.actionId === `${pluginId}/actions/${id}`)).toMatchObject({ title });
+        }
+    });
+
     it('follows a committed language change in the Settings Action rows', async () => {
         await Promise.all([preloadTranslations('en'), preloadTranslations('de')]);
         const original = getPreferredLanguage();

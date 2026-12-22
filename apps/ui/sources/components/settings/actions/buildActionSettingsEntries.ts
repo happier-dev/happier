@@ -23,6 +23,8 @@ import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContri
 import type { TranslationKey } from '@/text';
 import { memoizeForLanguage } from '@/text/memoizeForLanguage';
 import { resolveActionDescription, resolveActionTitle } from '@/text/actionTitles';
+import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
+import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 import { isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
 import { isActionSettingsTargetSupportedInUiApp } from './actionSettingsTargetSupport';
@@ -268,33 +270,39 @@ export function contributionTargetSource(action: ActionSettingsContributedAction
     return { surfaces, placements, slash: action.slash, contributedAction: action.contributedAction };
 }
 
-/** The projection sections `buildActionSettingsContributedActions` reads (titles come from installed packages). */
-export const ACTION_SETTINGS_PROJECTION_SECTIONS = ['actionsById', 'resourcesById'] as const;
+/** Declaration sections used for the selected Machine’s Action and Resource rows. */
+export const ACTION_SETTINGS_PROJECTION_SECTIONS = ['actionsById', 'resourcesById', 'familiesById.pluginUi'] as const;
 
-/**
- * Extract current action declarations from one daemon projection. Projection provenance already
- * encodes built-in versus external plugins, so both receive the identical settings path here.
- */
+/** The selected Machine's legacy and current declarations use the same Settings path. */
 export function buildActionSettingsContributedActions(
     pluginProjectionById: Readonly<Record<string, PluginProjectionEntry>>,
+    localize?: PluginLocalizedTextResolver,
 ): readonly ActionSettingsContributedAction[] {
-    return Object.values(pluginProjectionById).flatMap((plugin) => [...plugin.actions.map((action) => ({
-        pluginId: plugin.pluginId,
-        localId: action.id,
-        title: action.title,
-        description: action.description,
-        icon: action.icon,
-        surfaces: action.surfaces,
-        placementBindings: action.placementBindings,
-        slash: action.slash,
-        contributedAction: {
-            dangerLevel: action.dangerLevel,
-            ...(action.readOnly === undefined ? {} : { readOnly: action.readOnly }),
-            ...(action.returnsContent === undefined ? {} : { returnsContent: action.returnsContent }),
-            ...(action.confirmation ? { confirmation: action.confirmation } : {}),
-            ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
-        },
-    })), ...plugin.resources.map(resource => ({
+    return Object.values(pluginProjectionById).flatMap((plugin) => [...plugin.actions.map((action) => {
+        const presentation = localize && action.localizedPresentation ? resolvePluginProjectedActionPresentation({
+            pluginId: plugin.pluginId,
+            presentation: { title: action.localizedPresentation.title, description: action.localizedPresentation.description },
+            projection: null,
+            localize,
+        }) : action;
+        return {
+            pluginId: plugin.pluginId,
+            localId: action.id,
+            title: presentation.title,
+            description: presentation.description,
+            icon: action.icon,
+            surfaces: action.surfaces,
+            placementBindings: action.placementBindings,
+            slash: action.slash,
+            contributedAction: {
+                dangerLevel: action.dangerLevel,
+                ...(action.readOnly === undefined ? {} : { readOnly: action.readOnly }),
+                ...(action.returnsContent === undefined ? {} : { returnsContent: action.returnsContent }),
+                ...(action.confirmation ? { confirmation: action.confirmation } : {}),
+                ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
+            },
+        };
+    }), ...plugin.resources.map(resource => ({
         pluginId: plugin.pluginId, localId: resource.id, title: resource.id,
         description: null, icon: null, surfaces: [], resource: true as const,
     }))]);

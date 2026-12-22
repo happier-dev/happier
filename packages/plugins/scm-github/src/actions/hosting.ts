@@ -25,12 +25,12 @@ export const GITHUB_HOSTING_OPERATION_ACTIONS_V1: Readonly<Record<
   ...hostingActions,
   [createRepository]: {
     ...hostingActions[createRepository],
-    title: 'Create a GitHub repository',
-    description: 'Create a repository on GitHub with the selected owner, name, and visibility.',
+    title: { key: 'plugins.github.hosting.repository.create.title', fallback: 'Create a GitHub repository' },
+    description: { key: 'plugins.github.hosting.repository.create.description', fallback: 'Create a repository on GitHub with the selected owner, name, and visibility.' },
   },
   [getRepository]: {
     ...hostingActions[getRepository],
-    title: 'Get a GitHub repository',
-    description: 'Read details for a GitHub repository by owner and name.',
+    title: { key: 'plugins.github.hosting.repository.get.title', fallback: 'Get a GitHub repository' },
+    description: { key: 'plugins.github.hosting.repository.get.description', fallback: 'Read details for a GitHub repository by owner and name.' },
   },
 };
