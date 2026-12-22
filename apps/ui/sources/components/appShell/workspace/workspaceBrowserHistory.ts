@@ -15,6 +15,8 @@ export type WorkspaceBrowserHistoryBinding = Readonly<{
 }>;
 
 let workspaceHistoryBinding: WorkspaceBrowserHistoryBinding | null = null;
+type WizardBrowserBack = (from: number | undefined, to: number | undefined) => boolean;
+let acceptWizardBrowserBack: WizardBrowserBack | null = null;
 
 export function readWorkspaceBrowserEntryKey(state: unknown): string | null {
     if (!state || typeof state !== 'object') return null;
@@ -56,9 +58,11 @@ function onWorkspacePopState(event: PopStateEvent): void {
         window.history.go(currentBrowserPosition - position);
         return;
     }
+    const previousPosition = currentBrowserPosition;
     currentBrowserPosition = position;
     admittedEntryHref = null;
-    if (workspaceHistoryBinding?.acceptPopState?.(event.state, event)) {
+    if (acceptWizardBrowserBack?.(previousPosition, position)
+        || workspaceHistoryBinding?.acceptPopState?.(event.state, event)) {
         event.stopImmediatePropagation();
         return;
     }
@@ -119,4 +123,11 @@ export function bindWorkspaceBrowserHistory(binding: WorkspaceBrowserHistoryBind
     installWorkspaceBrowserHistory();
     workspaceHistoryBinding = binding;
     return () => { if (workspaceHistoryBinding === binding) workspaceHistoryBinding = null; };
+}
+
+/** A presented signed-out wizard consumes only native traversals that it armed. */
+export function bindWizardBrowserBack(accept: WizardBrowserBack): () => void {
+    installWorkspaceBrowserHistory();
+    acceptWizardBrowserBack = accept;
+    return () => { if (acceptWizardBrowserBack === accept) acceptWizardBrowserBack = null; };
 }

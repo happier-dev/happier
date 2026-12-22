@@ -132,7 +132,7 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
                                     <WelcomeArrivalFadeContext.Provider value>
                                         <HorizontalSafeAreaRoot>
                                             <React.Suspense fallback={null}>
-                                                <LazyPreAuthOnboardingWizardEntry recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
+                                                <LazyPreAuthOnboardingWizardEntry presented={!inert} recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
                                             </React.Suspense>
                                         </HorizontalSafeAreaRoot>
                                     </WelcomeArrivalFadeContext.Provider>

@@ -45,6 +45,7 @@ import {
 import { readWebServerEntry } from '@/sync/domains/server/serverProfiles';
 import { consumeWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { beginHomeArrival, cancelHomeArrival, failHomeArrival, whenHomeArrivalEnds } from '@/components/hub/homeArrival';
+import { useWizardBrowserBack } from './useWizardBrowserBack';
 
 export type PreAuthOnboardingWizardEntryProps = Readonly<{
     testID?: string;
@@ -79,6 +80,7 @@ function readDebugWebQueryParam(name: string): string {
 export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardingWizardEntry(props: PreAuthOnboardingWizardEntryProps & Readonly<{
     recovery?: React.ReactNode;
     onRecoveryBack?: () => void;
+    presented?: boolean;
 }>) {
     const auth = useAuth();
     const router = useRouter();
@@ -317,6 +319,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     };
 
     const controller = useOnboardingWizardController(wizardSurfaceProps);
+    useWizardBrowserBack(!auth.isAuthenticated && !props.recovery && props.presented !== false,
+        controller.stepId, controller.onBack ?? undefined);
     const wizardFallback = (
         <OnboardingWizardSurfacePresentation
             {...wizardSurfaceProps}

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -668,6 +669,31 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         expect(authMock.loginWithCredentials).not.toHaveBeenCalled();
         expect(generatedAsyncBytes).toHaveLength(1);
         expect([...generatedAsyncBytes[0]!]).toEqual(new Array(32).fill(0));
+    });
+
+    it('uses the real browser Back entry to leave Restore and return to Welcome', async () => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/previous' });
+        try {
+            browser.window.history.pushState({ id: 'welcome' }, '', '/');
+            const traversed = new Promise<void>(resolve => browser.window.addEventListener('popstate', () => resolve(),
+                { capture: true, once: true }));
+            const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+            const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+
+            await screen.pressByTestIdAsync('welcome-scan-existing-home');
+            await vi.waitFor(() => expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy());
+
+            await act(async () => {
+                browser.window.history.back();
+                await traversed;
+            });
+
+            expect(browser.window.location.pathname).toBe('/');
+            expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy();
+            expect(screen.findByTestId('unauth-shell-route-restore')).toBeNull();
+        } finally {
+            browser.restore();
+        }
     });
 
     it('keeps returning mobile users in workflow and navigates restore and relay through the shell', async () => {
