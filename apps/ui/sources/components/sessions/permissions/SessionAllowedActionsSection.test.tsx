@@ -2,12 +2,15 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SESSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { getPreferredLanguage, preloadTranslations } from '@/text';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import type { SessionApprovalConsentsState } from '@/hooks/approvals/useSessionApprovalConsents';
 
 // Portal positioning is a browser boundary; the menu and its catalog stay real.
@@ -116,6 +119,22 @@ describe('Session › Allowed › Actions', () => {
       screen.findByTestId(`session-allowed-action:${machineKey}:mode:ask_first`)
         ?.props.accessibilityState.checked,
     ).toBe(true);
+  });
+
+  it('updates the displayed Action title in the retained Session Allowed panel when the language changes', async () => {
+    await Promise.all([preloadTranslations('en'), preloadTranslations('de')]);
+    const original = getPreferredLanguage();
+    try {
+      commitPreferredLanguage('en');
+      const screen = await renderScreen(group({ status: 'ready',
+        rows: [{ actionId: SESSION_LIST_ACTION_ID_V1, audience: 'agent', mode: 'allowed' }],
+      }));
+      expect(screen.getTextContent()).toContain(getActionSpec(SESSION_LIST_ACTION_ID_V1).title);
+      await act(async () => { commitPreferredLanguage('de'); });
+      expect(screen.getTextContent()).toContain('Sessions auflisten');
+    } finally {
+      commitPreferredLanguage(original);
+    }
   });
 
   it('changes and removes a row with one write each, keeping a removed row in place for this visit', async () => {
