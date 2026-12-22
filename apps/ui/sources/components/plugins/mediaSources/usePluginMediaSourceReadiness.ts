@@ -46,6 +46,7 @@ export function usePluginMediaSourceReadiness(
         target,
         accountLifetime: lifetime,
         fields: KLIPY_SETTINGS_FIELDS,
+        observe: 'values',
         perActiveServerIdentityId: null,
         enabled: target !== null && homeReadiness !== 'off',
         adapter: scopedPluginSettingsAdapter,
