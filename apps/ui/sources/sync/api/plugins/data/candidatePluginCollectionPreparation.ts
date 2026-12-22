@@ -337,6 +337,7 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                 const resourceKeys = await openCollectionResourceKeys(
                     page.page.rows.map(row => (row.alreadyStaged ? null : row.encryptedDataKey)),
                     operation,
+                    { currentDataKeyOnly: true },
                 );
                 const afterPageKeys = currentness(operation);
                 if (afterPageKeys) return unavailable(afterPageKeys);

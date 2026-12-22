@@ -1,4 +1,4 @@
-import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { snapshotIntentRead, type AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
@@ -79,7 +79,7 @@ import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/a
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
-import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import {
     getActiveAccountSettingsSnapshot,
@@ -731,12 +731,8 @@ async function openCollectionRowResourceDataKey(row: PluginCollectionRowV1, cred
 }
 
 async function openCollectionResourceDataKey(envelope: string | null, credentials: StoredCredentials): Promise<Uint8Array> {
-    try {
-        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
-        if (opened.mode === 'e2ee') return opened.dataKey;
-    } catch {
-        // A marked row never falls back to the Account content key.
-    }
+    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
+    if (opened.mode === 'e2ee') return opened.dataKey;
     throw collectionDecodeFailureError('content-mode-mismatch');
 }
 
@@ -1059,13 +1055,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account encryption currentness request failed', true);
             }
         };
-        const createStoredCollectionRowReader = (
+        const readStoredCollectionHistory = (
             encryption: Awaited<ReturnType<typeof currentEncryption>>,
             credentials: StoredCredentials,
             operationSignal?: AbortSignal,
         ) => {
             const { readPredecessorHistory } = encryption;
-            return readPredecessorHistory && createPluginCollectionLogicalRowReaderV1(async () => {
+            return readPredecessorHistory && (async () => {
                 try {
                     return await readPredecessorHistory(signalFor(operationSignal));
                 } catch (error) {
@@ -1463,7 +1459,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             signalFor,
             currentCredentials,
             currentEncryption,
-            createStoredCollectionRowReader,
+            readStoredCollectionHistory,
             ensureWriterClaim,
             prepareCollectionWriterClaim,
             post,
@@ -1997,7 +1993,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         value: PluginAccountCollectionValue<PluginAccountCollectionDefinition>;
                         resourceDataKey?: Uint8Array;
                     }>> = [];
-                    const reader = requestContext.createStoredCollectionRowReader(sourceEncryption, credentials);
+                    const readHistory = requestContext.readStoredCollectionHistory(sourceEncryption, credentials);
+                    const reader = readHistory && createPluginCollectionLogicalRowReaderV1(readHistory);
                     try {
                         for (const sourceRow of sourceRows) {
                             await assertBoundCurrent(lifecycle);
@@ -2210,7 +2207,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 signalFor,
                 currentCredentials,
                 currentEncryption,
-                createStoredCollectionRowReader,
+                readStoredCollectionHistory,
                 ensureWriterClaim,
                 post,
                 request,
@@ -2865,6 +2862,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     material: AccountScopedContentCryptoMaterial | null,
                     credentials: StoredCredentials,
                     reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>,
+                    history?: ResourceDataKeyHistory,
                 ): Promise<PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>> => {
                     // Transport and current Account admission still run for every
                     // read. Only the stored logical value is retained by this
@@ -2905,10 +2903,16 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     if (retained?.row.revision === row.revision) {
                         return Object.freeze({ ...retained.row, value: structuredClone(retained.row.value) }) as PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
                     }
-                    const decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({
-                        collection, row, encryptionMode: mode, material, reader,
-                        resourceDataKey: await openCollectionRowResourceDataKey(row, credentials),
-                    });
+                    const opened = row.content.t === 'encrypted' && row.content.k === 'collection'
+                        ? await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: row.encryptedDataKey ?? null,
+                            purpose: 'collection', history }) : null;
+                    let decoded: PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
+                    try {
+                        decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({ collection, row, encryptionMode: mode, material, reader,
+                            resourceDataKey: opened?.dataKey ?? undefined });
+                    } finally {
+                        if (opened?.mode === 'e2ee' && opened.historical) opened.dataKey.fill(0);
+                    }
                     // The server-issued revision identifies the retained logical row.
                     // Clone values on store and return to isolate callers from retention.
                     rows?.set(row.rowId, {
@@ -2921,13 +2925,16 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     encryption: Awaited<ReturnType<typeof currentEncryption>>,
                     credentials: StoredCredentials,
                     operationSignal: AbortSignal | undefined,
-                    read: (reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>) => Promise<T>,
+                    read: (reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>, history?: ResourceDataKeyHistory) => Promise<T>,
                 ): Promise<T> => {
-                    const reader = createStoredCollectionRowReader(encryption, credentials, operationSignal);
+                    const readHistory = readStoredCollectionHistory(encryption, credentials, operationSignal);
+                    if (!readHistory) return await read();
+                    const history = createRecoverySelectedResealHistoryReader(readHistory);
+                    const reader = createPluginCollectionLogicalRowReaderV1(history);
                     try {
-                        return await read(reader);
+                        return await read(reader, history);
                     } finally {
-                        reader?.dispose();
+                        history.dispose();
                     }
                 };
 
@@ -2960,14 +2967,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         }) }),
                         crypto: {
                             accountMaterial: encryption.material,
-                            readPredecessorHistory: encryption.readPredecessorHistory,
+                            readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, operationSignal),
                             readWritePolicy: async () => encryption.writePolicy,
                             randomBytes,
-                            openKey: async encryptedDataKey => {
-                                try {
-                                    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey, purpose: 'collection' });
-                                    return opened.mode === 'e2ee' ? opened.dataKey : null;
-                                } catch { return null; }
+                            openKey: async (encryptedDataKey, history) => {
+                                const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
+                                    purpose: 'collection', history });
+                                return opened.mode === 'e2ee' ? opened : null;
                             },
                         },
                         createError: (code, outcome) => dataError(
@@ -3039,8 +3045,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             return null;
                         }
                         const { row } = snapshot;
-                        const materialized = await withStoredRowReader(encryption, credentials, options?.signal, reader => (
-                            materialize(row, encryption.mode, encryption.material, credentials, reader)
+                        const materialized = await withStoredRowReader(encryption, credentials, options?.signal, (reader, history) => (
+                            materialize(row, encryption.mode, encryption.material, credentials, reader, history)
                         ));
                         await assertCurrentAccount(credentials, options?.signal);
                         return materialized;
@@ -3144,8 +3150,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         if (!parsed.success || (requestInput.includeWriterContractRef && !parsed.data.writerContractRef)) {
                             throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Collection query response is invalid');
                         }
-                        const rows = await withStoredRowReader(encryption, credentials, options?.signal, reader => Promise.all(
-                            parsed.data.rows.map(row => materialize(row, encryption.mode, encryption.material, credentials, reader)),
+                        const rows = await withStoredRowReader(encryption, credentials, options?.signal, (reader, history) => Promise.all(
+                            parsed.data.rows.map(row => materialize(row, encryption.mode, encryption.material, credentials, reader, history)),
                         ));
                         await assertCurrentAccount(credentials, options?.signal);
                         const accountScopeKey = resolveBoundScopeKey();

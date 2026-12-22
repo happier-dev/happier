@@ -1811,8 +1811,11 @@ describe("plugin collection UI query route", () => {
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 crypto: { accountMaterial: accountId === owner ? material : null,
                     readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
-                    openKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
-                        recipientSecretKeyOrSeed: secretByAccount.get(accountId)! }) },
+                    openKey: async (envelope: string) => {
+                        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
+                            recipientSecretKeyOrSeed: secretByAccount.get(accountId)! });
+                        return dataKey ? { dataKey } : null;
+                    } },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,
                         headers: { ...V3_HEADERS, "x-test-user-id": accountId, "content-type": "application/json" }, payload: JSON.stringify(body) });
@@ -1904,8 +1907,11 @@ describe("plugin collection UI query route", () => {
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 crypto: { accountMaterial: accountId === owner ? material : null,
                     readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
-                    openKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
-                        recipientSecretKeyOrSeed: secretByAccount.get(accountId)! }) },
+                    openKey: async (envelope: string) => {
+                        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
+                            recipientSecretKeyOrSeed: secretByAccount.get(accountId)! });
+                        return dataKey ? { dataKey } : null;
+                    } },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,
                         headers: { ...V3_HEADERS, "x-test-user-id": accountId, "content-type": "application/json" }, payload: JSON.stringify(body) });

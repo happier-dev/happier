@@ -16,7 +16,7 @@
  * pulling a JSON Schema compiler into this module graph.
  */
 import type { JsonValue } from '../../json/strictJsonValue.js';
-import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, AccountScopedPredecessorHistorySource } from '../../crypto/accountScopedCipher.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import {
@@ -402,7 +402,7 @@ export function decodePluginCollectionLogicalRowV1<TValue extends PluginCollecti
   return reconstructCollectionLogicalRow(input, readCurrentCollectionPrivatePayload(input, readCollectionLogicalEnvelope(input)));
 }
 
-export function createPluginCollectionLogicalRowReaderV1(readPredecessorHistory: ReadAccountScopedPredecessorHistory) {
+export function createPluginCollectionLogicalRowReaderV1(readPredecessorHistory: AccountScopedPredecessorHistorySource) {
   const reader = createPluginCollectionPrivatePayloadReaderV1(readPredecessorHistory);
   return {
     async decode<TValue extends PluginCollectionLogicalValueV1 = PluginCollectionLogicalValueV1>(input: DecodePluginCollectionLogicalRowInputV1<TValue>) {

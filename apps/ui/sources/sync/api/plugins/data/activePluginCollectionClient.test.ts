@@ -16,6 +16,8 @@ import { admitAccountWritePolicy,
     createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -25,6 +27,11 @@ import {
 import {
     measurePluginCollectionMutationRequestEncodedBytesV1,
     normalizePluginAccountCollectionContractV1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
     PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     PluginCollectionMutationRequestV1Schema,
     sealPluginCollectionPrivatePayloadV1,
@@ -314,7 +321,8 @@ async function loadCrossAccountLifetimeHarness() {
             ? accountALifetime
             : accountBLifetime,
     }));
-    vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+    vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+        ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
         getActiveServerSnapshot: () => ({
             serverId: 'server-a',
             serverUrl: 'https://server.example',
@@ -1099,7 +1107,7 @@ describe('active Account Collection direct client', () => {
         });
     });
 
-    it.for(['current', 'timeout', 'cancelled', 'retired', 'sharing-owner'] as const)(
+    it.for(['current', 'timeout', 'cancelled', 'retired', 'sharing-owner', 'sharing-resource'] as const)(
         'opens one private Collection page across two replacements or preserves its read failure (%s)', async (result, { onTestFinished }) => {
             const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
             const accountId = 'account-a';
@@ -1134,17 +1142,57 @@ describe('active Account Collection direct client', () => {
             const current = row('current', currentRoot);
             const retained = row('original', deriveAccountContentRootV2(originalSecret));
             const rows = [current, row('intermediate', intermediateRoot), retained];
+            const shared = result === 'sharing-resource' ? await (async () => {
+                const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(intermediateRoot));
+                recipient.secretKey.fill(0);
+                const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+                const dataKey = randomBytes(32);
+                const row = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (value): value is typeof value => true,
+                    value: { id: retained.rowId, ...retained.projection, privateNote: retained.rowId }, encryptionMode: 'e2ee',
+                    material: null, writePolicy: null, resourceDataKey: dataKey, randomBytes });
+                if (row.status !== 'encoded') throw new Error('Expected the sharing row writer to encode the fixture');
+                const { encryptedDataKey } = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey, randomBytes,
+                    recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({
+                        ...rotated.historyResponse.binding, xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
+                    }) } });
+                dataKey.fill(0);
+                return { ownerAccountId: accountId, pluginId: contract.pluginId, collectionId: contract.collectionId,
+                    rowId: row.rowId, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey,
+                    row: { rowId: row.rowId, revision: retained.revision, content: row.content, projection: row.projection } };
+            })() : undefined;
             const harness = await loadClient({
                 homeIdentityId: homeId,
                 credentials,
                 currentness: { ...rotated.currentness, accountScopedWriteV2At: 13 },
-                responseForDataPath: (path) => {
-                    if (path === '/v1/plugins/data/get') return Response.json({ row: current, absenceEpoch: 0 });
+                responseForDataPath: (path, init) => {
+                    if (path === PLUGIN_COLLECTION_GET_HTTP_PATH_V1) {
+                        const rowId = JSON.parse(String(init?.body)).rowId;
+                        const stored = shared && rowId === shared.rowId ? { ...shared.row, encryptedDataKey: shared.encryptedDataKey } : current;
+                        return Response.json({ row: stored, absenceEpoch: 0 });
+                    }
                     if (path === '/v1/plugins/data/query') return Response.json({ rows, changeCursor: 13 });
-                    if (path === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get) return Response.json({
+                    if (path === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get) return Response.json(shared ?? {
                         ownerAccountId: accountId, pluginId: contract.pluginId, collectionId: contract.collectionId,
                         rowId: retained.rowId, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null, row: retained,
                     });
+                    if (shared && path === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.census) return Response.json({
+                        ownerAccountId: shared.ownerAccountId, pluginId: shared.pluginId, collectionId: shared.collectionId,
+                        rowId: shared.rowId, encryptionMode: shared.encryptionMode, access: shared.access, recipients: [],
+                        dataEncryptionKey: shared.encryptedDataKey, callerDataEncryptionKey: shared.encryptedDataKey,
+                    });
+                    if (shared && path === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.put) return Response.json(shared);
+                    if (shared && path === PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1) return Response.json({
+                        status: 'updated', changeCursor: 14, results: [{ rowId: shared.rowId, revision: 2, deleted: false }],
+                    });
+                    if (shared && path === PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1) return Response.json({
+                        rows: [{ ...shared.row, encryptedDataKey: shared.encryptedDataKey, alreadyStaged: false }],
+                    });
+                    if (shared && path === PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1) {
+                        return Response.json({ results: [{ status: 'staged' }] });
+                    }
+                    if (shared && path === PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1) {
+                        return Response.json({ status: 'retired' });
+                    }
                     throw new Error(`Unexpected Collection request ${path}`);
                 },
             });
@@ -1157,7 +1205,7 @@ describe('active Account Collection direct client', () => {
                 expect(JSON.parse(String(init?.body))).toEqual({ homeId, accountId, locator: rotated.recoveryLocator });
                 if (result === 'cancelled') cancellation.abort();
                 if (result === 'retired') harness.retireScope();
-                if (result !== 'current' && result !== 'sharing-owner') throw timeout;
+                if (result !== 'current' && result !== 'sharing-owner' && result !== 'sharing-resource') throw timeout;
                 return Response.json(rotated.historyResponse);
             });
             setRuntimeFetch(async (input, init) => {
@@ -1183,6 +1231,41 @@ describe('active Account Collection direct client', () => {
                 return;
             }
 
+            if (shared) {
+                const address = { ownerAccountId: accountId, rowId: retained.rowId };
+                const value = { id: retained.rowId, ...retained.projection, privateNote: retained.rowId };
+                await expect(collection.sharing.get(address)).resolves.toEqual({ ...address, access: 'owner', revision: 1, value });
+                await expect.soft(collection.sharing.put({ ownerAccountId: accountId, value, expectedRevision: 1 }))
+                    .rejects.toMatchObject({ code: 'collection_content_unavailable' });
+                const sharingRequests = harness.transport.mock.calls.map(([path]) => path).filter(path => path.includes('/sharing/'));
+                expect.soft(sharingRequests).toEqual([PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get]);
+                await expect.soft(collection.mutate([{ kind: 'put', value, expectedRevision: 1 }]))
+                    .resolves.toMatchObject({ status: 'unavailable', reason: 'account-content-mismatch' });
+                const migration = { id: 'retain-private-note', fromSchemaVersion: 1, toSchemaVersion: 2 };
+                const targetContract = normalizePluginAccountCollectionContractV1({ pluginId: contract.pluginId, contribution: {
+                    id: contract.collectionId, schemaVersion: 2, rowIdField: contract.rowIdField, schema: contract.schema,
+                    identityFields: contract.identityFields, serverReadable: contract.serverReadable, indexes: contract.indexes,
+                    uiQueries: [], relations: [], migrations: [migration], readableSchemaVersions: [1],
+                } });
+                const reference = ({ pluginId, collectionId, schemaVersion, contractDigest }: typeof contract) => ({
+                    pluginId, collectionId, schemaVersion, contractDigest,
+                });
+                const { createActivePluginCollectionCandidatePreparation } = await import('./candidatePluginCollectionPreparation');
+                const candidate = createActivePluginCollectionCandidatePreparation({ candidate: {
+                    accountLifetime: harness.accountLifetime, sourceContract: contract, targetContract, isCurrent: () => true,
+                    collectionMigrations: { [contract.collectionId]: [{ ...migration, migrate: value => value }] },
+                    binding: { source: reference(contract), target: reference(targetContract),
+                        candidate: { releaseVersion: '2.0.0', artifactDigest: `sha256:${'a'.repeat(64)}` } },
+                } });
+                onTestFinished(async () => { await candidate.retire(); });
+                await expect(candidate.prepare()).resolves.toMatchObject({ kind: 'rejected', code: 'collection_candidate_preparation_source_invalid' });
+                const paths = harness.transport.mock.calls.map(([path]) => path);
+                expect(paths).toContain(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1);
+                expect(paths).not.toContain(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1);
+                expect(paths).not.toContain(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1);
+                expect(fetchHistory).toHaveBeenCalledTimes(1);
+                return;
+            }
             const page = collection.query({ indexId: 'by-status', prefix: ['enabled'], limit: rows.length, order: 'asc' },
                 { signal: cancellation.signal });
             if (result === 'current') {

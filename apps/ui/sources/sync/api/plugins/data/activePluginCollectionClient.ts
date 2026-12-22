@@ -655,7 +655,7 @@ export async function encodePluginCollectionLogicalValue<TValue extends PluginAc
     const resourceDataKey = input.preopenedResourceDataKey !== undefined
         ? input.preopenedResourceDataKey.key
         : input.sourceRow?.encryptedDataKey
-            ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation) : null;
+            ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation, { currentDataKeyOnly: true }) : null;
     if (input.sourceRow?.content.t === 'encrypted' && input.sourceRow.content.k === 'collection' && !resourceDataKey) return null;
     const encoded = encodePluginCollectionLogicalValueV1({
         contract: input.contract,
@@ -718,10 +718,16 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
         : null;
 }
 
+type CollectionResourceKeyOpeningOptions = Readonly<{
+    currentDataKeyOnly?: true;
+    preserveFailure?: true;
+}>;
+
 /** Resource wraps use the Account's existing recipient identity and envelope codec. */
 export async function openCollectionResourceKeys(
     envelopes: readonly (string | null | undefined)[],
     operation: PreparedCollectionOperation,
+    options?: CollectionResourceKeyOpeningOptions,
 ): Promise<Array<Uint8Array | null>> {
     const results: Array<Uint8Array | null> = new Array(envelopes.length).fill(null);
     if (envelopes.length === 0) return results;
@@ -762,6 +768,7 @@ export async function openCollectionResourceKeys(
                             signal: operation.signal,
                             workClass: 'interactive',
                             dataKeyPurpose: 'collection',
+                            currentDataKeyOnly: options?.currentDataKeyOnly,
                             shouldContinue: () => !getPreparedCollectionOperationCurrentness(operation),
                         },
                     );
@@ -769,8 +776,9 @@ export async function openCollectionResourceKeys(
                         results[entry.index] = opened[offset] ?? null;
                     });
                 }
-            } catch {
-                // Preserve exact null fallback on scoped encryption resolution/decryption error.
+            } catch (error) {
+                if (options?.preserveFailure) throw error;
+                // Batch materialization preserves other opens when scoped resolution fails.
             }
         }
     }
@@ -792,8 +800,9 @@ export async function openCollectionResourceKeys(
     return results;
 }
 
-async function openCollectionResourceKey(envelope: string, operation: PreparedCollectionOperation): Promise<Uint8Array | null> {
-    const [opened] = await openCollectionResourceKeys([envelope], operation);
+async function openCollectionResourceKey(envelope: string, operation: PreparedCollectionOperation,
+    options?: CollectionResourceKeyOpeningOptions): Promise<Uint8Array | null> {
+    const [opened] = await openCollectionResourceKeys([envelope], operation, options);
     return opened ?? null;
 }
 
@@ -1142,7 +1151,8 @@ export function createActivePluginCollectionClient<
             }
         }
         if (pendingKeys.length > 0) {
-            const openedKeys = await openCollectionResourceKeys(pendingKeys.map(entry => entry.envelope), operation);
+            const openedKeys = await openCollectionResourceKeys(pendingKeys.map(entry => entry.envelope), operation,
+                { currentDataKeyOnly: true });
             const currentness = getPreparedCollectionOperationCurrentness(operation);
             if (currentness) return unavailable(currentness);
             for (let index = 0; index < pendingKeys.length; index += 1) {
@@ -1401,7 +1411,13 @@ export function createActivePluginCollectionClient<
                 },
                 crypto: { accountMaterial: operation.material, readPredecessorHistory: operation.readPredecessorHistory,
                     readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
-                    openKey: envelope => openCollectionResourceKey(envelope, operation) },
+                    openKey: async (envelope, history) => {
+                        const current = await openCollectionResourceKey(envelope, operation, { currentDataKeyOnly: true, preserveFailure: true });
+                        if (current) return { dataKey: current };
+                        if (!history) return null;
+                        const retained = await openCollectionResourceKey(envelope, operation, { preserveFailure: true });
+                        return retained ? { dataKey: retained, historical: true } : null;
+                    } },
                 createError: (code, outcome, details) => new PluginError({ code, message: 'Collection sharing operation failed', details: { ...details, outcome } }),
                 isTypedError: isPluginError,
             });

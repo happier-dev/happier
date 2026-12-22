@@ -226,7 +226,8 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                         readWritePolicy: async () => policy, randomBytes, openKey: async encryptedDataKey => {
                             const envelope = decodeBase64(encryptedDataKey);
                             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: account.retiredContent.secretKey })).toBeNull();
-                            return openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
+                            const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
+                            return dataKey ? { dataKey } : null;
                         } },
                 });
             };

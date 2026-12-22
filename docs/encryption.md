@@ -1718,8 +1718,10 @@ content, owner and recipient key envelopes, and grant commit together. The serve
 receives neither the data key nor private logical fields.
 
 The shared Collection codec requires the opened row key for marked content; it
-never falls back to Account material. Ordinary owner reads and writes, UI query
-materialization and candidate migration retain that layout and key. The existing
+never falls back to Account material. Authorized reads can open an older wrap
+with the admitted Account's recovery history. That key is available to decode
+the row for the read. Edits to shared rows, additional grants, and recipient-key
+repair require the current recipient wrap. The existing
 Account encryption transition carries recipient wraps when converting shared rows
 to E2EE and removes them when converting to Plain. Recipient key readiness uses
 the same signed Account content-key binding as other shared resources. An E2EE

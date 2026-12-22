@@ -1,7 +1,7 @@
 import { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
 export { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
-import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
+import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
@@ -18,6 +18,7 @@ import {
   type PluginCollectionSharingSetGrantRequestV1, type PluginCollectionSharingListRequestV1,
 } from './collectionSharingV1.js';
 
+type ResourceKeyHistory = Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
 type OperationKind = 'read' | 'mutation';
 type OperationOutcome = 'refused' | 'failed' | 'uncertain';
 type OperationRefusal = ReturnType<typeof PluginCollectionSharingErrorV1Schema.parse>;
@@ -45,7 +46,8 @@ export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollecti
     readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
     readWritePolicy: () => Promise<AdmittedAccountWritePolicy>;
     randomBytes: (length: number) => Uint8Array;
-    openKey: (envelope: string) => Promise<Uint8Array | null>;
+    /** Only ordinary resource reads receive history. The caller must report predecessor custody. */
+    openKey: (envelope: string, history?: ResourceKeyHistory) => Promise<Readonly<{ dataKey: Uint8Array; historical?: true }> | null>;
   }>;
   createError?: (code: string, outcome: OperationOutcome, details?: OperationRefusal) => Error;
   /** A realm error already classified by its canonical transport is not reinterpreted. */
@@ -110,18 +112,35 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       return parsed.success ? [parsed.data] : [];
     }) };
   };
-  const open = async (resource: PluginCollectionSharingResourceV1, checkCurrent = true) => {
+  const withResourceHistory = async <T>(use: (history?: ResourceKeyHistory) => Promise<T>): Promise<T> => {
+    const { readPredecessorHistory } = options.crypto;
+    if (!readPredecessorHistory) return use();
+    const history = createRecoverySelectedResealHistoryReader(readPredecessorHistory);
+    try { return await use(history); }
+    finally { history.dispose(); }
+  };
+  const open = async (resource: PluginCollectionSharingResourceV1, resourceHistory?: ResourceKeyHistory, checkCurrent = true) => {
     validateIdentity(resource);
     if (resource.row.rowId !== resource.rowId) throw error('collection_content_unavailable', 'failed');
     let dataKey: Uint8Array | null = null;
+    let historical = false;
     if (resource.encryptionMode === 'plain') {
       if (resource.row.content.t !== 'plain' || resource.encryptedDataKey !== null) throw error('collection_content_mode_mismatch');
     } else if (resource.row.content.t !== 'encrypted') throw error('collection_content_mode_mismatch');
     else if (resource.row.content.k === 'collection') {
       if (!resource.encryptedDataKey) throw error('collection_content_unavailable');
-      try { dataKey = await options.crypto.openKey(resource.encryptedDataKey); }
-      catch { throw error('collection_content_unavailable'); }
-      if (dataKey?.length !== ENCRYPTED_DATA_KEY_V1_BYTES) throw error('collection_content_unavailable');
+      let opened: Awaited<ReturnType<typeof options.crypto.openKey>>;
+      try { opened = await options.crypto.openKey(resource.encryptedDataKey, resourceHistory); }
+      catch (cause) {
+        if (checkCurrent) await options.requireCurrent();
+        throw cause;
+      }
+      if (!opened || opened.dataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES || (opened.historical && !resourceHistory)) {
+        if (opened?.historical) opened.dataKey.fill(0);
+        throw error('collection_content_unavailable');
+      }
+      dataKey = opened.dataKey;
+      historical = opened.historical === true;
     } else if (resource.ownerAccountId !== options.accountId || resource.encryptedDataKey !== null) {
       throw error('collection_content_mode_mismatch');
     }
@@ -141,9 +160,12 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       const decoded = reader ? await reader.decode(input) : decodePluginCollectionLogicalRowV1(input);
       if (decoded.status !== 'decoded') throw error('collection_content_unavailable');
       if (checkCurrent) await options.requireCurrent();
-      return { resource, dataKey, logical: { ownerAccountId: resource.ownerAccountId, access: resource.access,
+      return { resource, dataKey: historical ? null : dataKey, logical: { ownerAccountId: resource.ownerAccountId, access: resource.access,
         rowId: decoded.rowId, revision: decoded.revision, value: decoded.value } };
-    } finally { reader?.dispose(); }
+    } finally {
+      reader?.dispose();
+      if (historical) dataKey?.fill(0);
+    }
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
     'dataKey' | 'recipients' | 'replaceExisting'>) => {
@@ -186,11 +208,11 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       }
     }
   };
-  const read = async (input: Readonly<{ ownerAccountId: string; rowId: string }>) => {
+  const read = async (input: Readonly<{ ownerAccountId: string; rowId: string }>, history?: ResourceKeyHistory) => {
     const resource = parse(PluginCollectionSharingResourceV1Schema,
       await request(paths.get, { ...address(input.ownerAccountId, input.rowId), readerContext: contractRef }));
     validateIdentity(resource, input);
-    return open(resource);
+    return open(resource, history);
   };
   const encode = async (value: TValue, current: Readonly<{ resource: PluginCollectionSharingResourceV1; dataKey: Uint8Array | null }>) => {
     const writePolicy = current.resource.encryptionMode === 'e2ee' && !current.dataKey
@@ -203,11 +225,11 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     return encoded;
   };
   return {
-    get: async (input: Readonly<{ ownerAccountId: string; rowId: string }>) => {
-      const opened = await read(input);
+    get: (input: Readonly<{ ownerAccountId: string; rowId: string }>) => withResourceHistory(async history => {
+      const opened = await read(input, history);
       await prepareRecipients(opened, async target => parse(PluginCollectionSharingCensusResponseV1Schema, await request(paths.census, target)));
       return opened.logical;
-    },
+    }),
     put: async (input: Readonly<{ ownerAccountId: string; value: TValue; expectedRevision: number }>) => {
       const rowId = parse(PluginCollectionRowIdV1Schema, input.value[contract.rowIdField]);
       const target = address(input.ownerAccountId, rowId);
@@ -216,14 +238,14 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       const resource = parse(PluginCollectionSharingResourceV1Schema, await request(paths.put, { ...target,
         writerContext: contractRef, expectedRevision: input.expectedRevision, content: encoded.content, projection: encoded.projection }, 'mutation'), 'mutation');
       validateIdentity(resource, target);
-      return (await open(resource, false)).logical;
+      return (await open(resource, undefined, false)).logical;
     },
-    sharedWithMe: async (input: ListOptions = {}) => {
+    sharedWithMe: (input: ListOptions = {}) => withResourceHistory(async history => {
       const result = await list(input);
       const recipientCensuses = new Map((result.recipientKeyCensuses ?? []).map(census =>
         [JSON.stringify([census.ownerAccountId, census.rowId]), census] as const));
       const rows = await Promise.all(result.resources.map(async resource => {
-        const opened = await open(resource);
+        const opened = await open(resource, history);
         const census = recipientCensuses.get(JSON.stringify([resource.ownerAccountId, resource.rowId]));
         if (census) await prepareRecipients(opened, async () => census);
         return {
@@ -236,7 +258,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
         ...(result.nextCursor === null ? {} : { nextCursor: result.nextCursor }),
         ...(result.changeCursor === undefined ? {} : { changeCursor: result.changeCursor }),
       };
-    },
+    }),
     sharedIdentities: async (input: ListOptions) => {
       const result = await list(input, 'identity');
       if (result.identities === undefined || result.resources.length > 0) throw error('collection_content_unavailable', 'failed');
