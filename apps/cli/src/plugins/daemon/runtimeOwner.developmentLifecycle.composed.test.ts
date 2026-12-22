@@ -11,6 +11,7 @@ import {
   PluginAvailabilityActionHttpPathsV1,
   PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
   PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+  PluginAvailabilityIntentReadActionOutputV1Schema,
 } from '@happier-dev/protocol/plugins/availability/actions';
 
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -39,7 +40,7 @@ afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTes
 function createRuntime(happyHomeDir: string, pluginId: string,
   reconcileConnectedAccountPurposePublication?: Parameters<typeof createDaemonPluginRuntimeOwner>[0]['reconcileConnectedAccountPurposePublication'],
   invalidateProjection?: () => void,
-  runtimeOptions: Pick<Parameters<typeof createDaemonPluginRuntimeOwner>[0], 'accountStorageDependencies' | 'awaitInitialRuntimeActivation'> = {}) {
+  runtimeOptions: Pick<Parameters<typeof createDaemonPluginRuntimeOwner>[0], 'accountStorageDependencies' | 'awaitInitialRuntimeActivation' | 'managedResourcePreflight'> = {}) {
   const reloadController = createPluginReloadController({
     happyHomeDir,
     resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({
@@ -156,6 +157,74 @@ it('publishes a daemon projection revision for a process-local development repla
     await expect(invoke()).resolves.toMatchObject({ status: 'executed', value: { revision: 2 } });
     expect(projection.readRevision()).toBe(revisionBeforeReload + 1);
     expect(publications).toHaveLength(publicationsBeforeReload + 1);
+  } finally {
+    await runtime.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('reports an observing author root after uninstall and removes it only on explicit unregister', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-uninstall-')));
+  const entryPath = join(root, 'plugin.ts');
+  const pluginId = 'acme.development-uninstall';
+  const serverUrl = 'https://plugin-uninstall.example.test';
+  // The Home's resource census is the only external service consulted by removal.
+  vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+    expect(url).toBe(`${serverUrl}${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']}`);
+    return { data: PluginAvailabilityIntentReadActionOutputV1Schema.parse({
+      availabilityCursor: 0, hostingCapability: { enabled: false },
+      intent: null, release: null, uiArtifacts: [], packageAssets: [],
+      managedResources: [], managedResourcesReviewed: true,
+    }) };
+  });
+  const runtime = createRuntime(root, pluginId, undefined, undefined, {
+    managedResourcePreflight: {
+      credentials: { token: 'plugin-uninstall-fixture', encryption: null },
+      serverUrl, homeId: 'plugin-uninstall-home',
+      controller: { machineId: 'machine-development-lifecycle', installationId: 'plugin-uninstall-installation' },
+    },
+  });
+  const changes = runtime.owner.changeService;
+  const readStatus = () => changes.controlPluginDevelopment!({ kind: 'status' });
+  const invoke = () => executeAppliedDaemonPluginActionWithController({
+    actionId: `${pluginId}/identity`, input: {}, surface: 'cli',
+  }, runtime.reloadController);
+  try {
+    const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: undefined,
+      contributes: { actions: [{ id: 'identity', title: 'Identity', scopes: ['global'], surfaces: ['cli'],
+        execution: { target: 'daemon' }, dangerLevel: 'safe' }] },
+    });
+    await writeFile(entryPath, [
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      'export function activate(api) { api.actions.register("identity", () => ({ installed: true })); }',
+    ].join('\n'));
+    await runtime.owner.initialize();
+    await changes.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: entryPath });
+    const [pending] = (await changes.listPendingPluginChanges()).changes;
+    await expect(changes.decidePluginChange({
+      pendingChangeId: pending!.pendingChangeId, decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    expect((await readStatus()).status.plugins.find(entry => entry.pluginId === pluginId)).toMatchObject({
+      sourceRootPath: entryPath, phase: 'active', occurrenceId: expect.any(String),
+    });
+    await expect(invoke()).resolves.toMatchObject({ matched: true, result: { ok: true } });
+
+    await expect(changes.requestPluginChange({ kind: 'uninstall', pluginId })).resolves.toMatchObject({
+      kind: 'committed', pluginId,
+    });
+    await expect(invoke()).resolves.toEqual({ matched: false });
+    const afterUninstall = (await readStatus()).status;
+    expect(afterUninstall.roots).toEqual(expect.arrayContaining([expect.objectContaining({ rootPath: entryPath })]));
+    expect(afterUninstall.plugins.find(entry => entry.pluginId === pluginId)).toEqual({
+      sourceRootPath: entryPath, pluginId, phase: 'observing',
+    });
+
+    await expect(changes.controlPluginDevelopment!({ kind: 'unregisterExplicit', rootPath: entryPath }))
+      .resolves.toMatchObject({ kind: 'status' });
+    const afterUnregister = (await readStatus()).status;
+    expect(afterUnregister.roots.some(entry => entry.rootPath === entryPath)).toBe(false);
+    expect(afterUnregister.plugins.some(entry => entry.pluginId === pluginId)).toBe(false);
+    await expect(invoke()).resolves.toEqual({ matched: false });
   } finally {
     await runtime.dispose();
     await rm(root, { recursive: true, force: true });

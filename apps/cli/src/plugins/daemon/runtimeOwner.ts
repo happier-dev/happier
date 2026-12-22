@@ -434,7 +434,10 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       return params.reloadController.getState().activeRegistry?.contributes.pluginDeclarations
         ?.find((declaration) => declaration.pluginId === pluginId)?.manifest ?? null;
     },
-    onRegistryApplied,
+    onRegistryApplied(record, uninstalledPluginId) {
+      if (uninstalledPluginId) developmentRoots?.recordSourceUninstalled(uninstalledPluginId);
+      onRegistryApplied(record);
+    },
     ...(params.managedResourcePreflight ? { readManagedResources: (pluginId, dispositions) =>
       readServerPluginManagedResources(params.managedResourcePreflight!, pluginId, dispositions) } : {}),
     ...(params.generationCustodyRetirement

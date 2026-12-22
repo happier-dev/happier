@@ -144,7 +144,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
   readGitPluginPointer?: Parameters<typeof withResolvedGitPluginSource>[1]['readCatalogPointer'];
   /** Already-admitted runtime declarations include bundled incumbents with no install record. */
   readActivePluginManifest?: (pluginId: string) => CanonicalPluginManifest | null;
-  onRegistryApplied?: (record: PluginRegistryCommitRecord) => void;
+  onRegistryApplied?: (record: PluginRegistryCommitRecord, uninstalledPluginId: string | null) => void;
   runManagedPluginPnpm?: RunManagedPluginPnpmBoundary;
   runPluginUiArtifactBuild?: RunPluginUiArtifactBuildBoundary;
   removePluginDataDirectory?: (directoryPath: string) => Promise<void>;
@@ -553,10 +553,12 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
               pluginId: stateRequest.pluginId, resources: dependencies.resources };
           }
           const store = createMutationStore((record) => {
+            const uninstalledPluginId = stateRequest.kind === 'uninstall' || stateRequest.kind === 'uninstallAndDeleteData'
+              ? stateRequest.pluginId : null;
             // Ordinary registry changes may release after the serving swap.
             // Destructive uninstall keeps exclusion through both owned-directory steps.
             if (stateRequest.kind !== 'uninstallAndDeleteData') control?.onApplied();
-            params.onRegistryApplied?.(record);
+            params.onRegistryApplied?.(record, uninstalledPluginId);
           });
           const generationBeforeMutation = (
             await readCurrentCommittedPluginGenerations(resolvePluginStorePaths({
@@ -861,7 +863,7 @@ export function createDaemonPathPluginChangePreparer(params: Readonly<{
           };
           const store = createMutationStore((record) => {
             control?.onApplied();
-            params.onRegistryApplied?.(record);
+            params.onRegistryApplied?.(record, null);
           });
           const transaction = await store.install({
             pluginId: manifest.id,
