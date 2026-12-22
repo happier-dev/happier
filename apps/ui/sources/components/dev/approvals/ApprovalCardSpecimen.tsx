@@ -155,7 +155,9 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
   } as const;
   if (scene in fieldScenes) {
     const fields = fieldScenes[scene as keyof typeof fieldScenes];
-    return { ...base, ...fields, summary: buildApprovalPreviewSummary(getActionSpec(fields.actionId), fields.actionArgs), status: 'open', executionOriginV1: origin(fields.actionId) } as ApprovalRequest;
+    return { ...base, ...fields, summary: buildApprovalPreviewSummary(getActionSpec(fields.actionId), fields.actionArgs), status: 'open',
+      // An agent Session's request carries the Machine it runs on, as the real producer records it.
+      executionOriginV1: { ...origin(fields.actionId), ...(scene === 'spawnHere' || scene === 'spawnNoAgent' ? { machineId: SCRIPT_MACHINE.id } : {}) } } as ApprovalRequest;
   }
   const open = {
     ...base,
