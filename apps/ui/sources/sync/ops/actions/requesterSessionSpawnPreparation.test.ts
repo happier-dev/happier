@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ActionExecuteFailureSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { buildRequesterSessionCreationContext, readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -57,6 +58,18 @@ describe('requester Session spawn credential disposition', () => {
         const sent = buildRequesterSessionCreationContext('e2ee', { token: 'bob-token', rotatedContent },
             { requesterAccountId: 'bob', destinationOwnerAccountId }).credentials;
         expect(sent).toEqual(carriesRoot ? { token: 'bob-token', rotatedContent } : { token: 'bob-token' });
+    });
+
+    it('preserves a grant read refusal and its typed cause instead of treating it as malformed access', async () => {
+        const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'access_denied', error: 'access_denied',
+            requestId: 'grant-read-request', effectAttempted: false, details: { reason: 'access_denied' },
+            failureCause: { phase: 'machine.access', errorClass: 'RpcError', errorCode: 'access_denied', httpStatus: 403 } });
+        let thrown: unknown;
+        try {
+            await readRequesterSessionSpawnDisposition({ accountId: 'bob', machineId: 'alice-machine', publishedAccess: undefined,
+                readAccess: async () => failure });
+        } catch (error) { thrown = error; }
+        expect(parseActionExecuteFailure(thrown)).toEqual(failure);
     });
 
     it('uses ready published custody for an owned Machine without reopening the grant list', async () => {
