@@ -11,6 +11,8 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
@@ -560,6 +562,11 @@ export function createCliActionInventoryDeps(params: Readonly<{
       // CLI home's profile id, which another Machine on the same Home spells differently.
       const serverId = params.serverIdentityId ?? args.serverId ?? params.serverId ?? configuration.activeServerId;
       const authorization = context?.externalActionExecutionAuthorization;
+      if (authorization?.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        && !('authentication' in authorization.binding) && isAcceptedWorkflowRunAuthorization(authorization)) {
+        return { ok: false, errorCode: 'requester_account_context_unavailable',
+          error: 'requester_account_context_unavailable', effectAttempted: false } satisfies ActionExecuteFailure;
+      }
       const credentials = authorization ? readRequesterAccountActionContext(authorization)?.credentials : params.credentials;
       const items = (await listCurrentAccountMachines({ token: params.token, credentials, authorization,
         effectActionId: authorization?.binding.actionId ?? 'machines.list', signal: context?.signal,

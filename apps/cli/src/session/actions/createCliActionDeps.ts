@@ -2332,9 +2332,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? homeAccountId;
       if (!accountId) return executionRunActionFailure('not_authenticated');
       const { readDeploymentActivityPageV1, projectDeploymentReceiptHistoryPageV1 } = await import('@happier-dev/deployments');
-      const machineIds = query.kind === 'receipt' || query.machineId ? [] : (
-        await inventoryDeps.machinesList!({ serverId }, context)
-      ).items.map(machine => machine.id);
+      const inventory = query.kind === 'receipt' || query.machineId
+        ? undefined : await inventoryDeps.machinesList({ serverId }, context);
+      if (inventory?.ok === false) return inventory;
+      const machineIds = inventory?.items.map(machine => machine.id) ?? [];
       const failure = (code: string) => createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
       const openReceiptPage = async (page: Readonly<{
         items: readonly DeploymentReceiptHeaderV1[];
