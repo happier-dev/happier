@@ -424,6 +424,8 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     mountedSelectionSignal?: AbortSignal;
     /** The installed web bridge admitted this finite request from the active guest. */
     activeHostedWebUi?: true;
+    /** Decided once by the first pass. Action review resumes this request under the plugin's own context. */
+    admittedDirectMountedUi?: boolean;
     /** Host-owned dynamic Resource identity, never a mounted surface or Action. */
     resourceCaller?: Readonly<{
         pluginId: string;
@@ -1226,6 +1228,7 @@ function isDirectActiveMountedUi(
     input: DispatchPluginSurfaceActionInput,
     context: ActionExecutorContext | undefined,
 ): boolean {
+    if (input.admittedDirectMountedUi !== undefined) return input.admittedDirectMountedUi;
     return (input.activeMountedUi === true || input.activeHostedWebUi === true)
         && (input.invocationSurface ?? 'ui') === 'ui'
         && readActionOriginSurface(input) === 'ui'
@@ -1693,6 +1696,7 @@ async function prepareContributedActionInvocation(
     if (!context) return failure('unavailable', 'action_scope_restricted');
     const invocationSurface = input.invocationSurface ?? 'ui';
     if (!originSurface) return clientActionFailure('plugin_action_origin_unavailable');
+    const admittedDirectMountedUi = isDirectActiveMountedUi(input, input.hostAction?.context);
     const actionContext: PluginSurfaceActionExecutorContext = {
         ...context, surface: invocationSurface, authority: invocationAuthority,
         ...(localAccountSessionReadSet ? { localAccountSessionReadSet: true as const } : {}),
@@ -1724,6 +1728,7 @@ async function prepareContributedActionInvocation(
                     ? { ...hostAction, context: { ...hostAction.context, defaultSessionId: selectedSession.sessionId } }
                     : hostAction;
                 const outcome = await dispatchPluginSurfaceAction({ ...input, input: parsed.data, hostAction: resumedHostAction,
+                    admittedDirectMountedUi,
                     expectedContributorOccurrenceId: projectedAction.occurrenceId });
                 if (outcome.ok) return withActionAutomationNoticesV1({ ok: true, result: outcome.result }, outcome.automationNotices);
                 const errorCode = outcome.reason === 'plugin_ui_action_outcome_unknown'

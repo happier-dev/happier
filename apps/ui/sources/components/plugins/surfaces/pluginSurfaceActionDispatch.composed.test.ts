@@ -1695,6 +1695,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         { name: 'executes the exact approved mutation once without another approval Artifact', change: 'none' },
         { name: 'executes the exact bundled approved mutation once', change: 'bundled' },
         { name: 'honors the hosted UI confirmation default through the Account relay', change: 'hosted-web' },
+        { name: 'keeps the person who pressed a hosted card control as the requester of its Session Action', change: 'hosted-session' },
         { name: 'honors the mounted React Native UI confirmation default through the Account relay', change: 'react-native' },
         { name: 'prompts for a contributed control whose Action does not declare a mounted review', change: 'contributed-control' },
         { name: 'runs a contributed Action with its declared exact mounted review and no second prompt', change: 'reviewed-control' },
@@ -1737,7 +1738,9 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const usesInlineReview = mountedReview || change === 'contributed-control';
         const pluginId = 'acme.reviewed-picker';
         const localId = 'assign';
-        const input = { issue: 'ISSUE-42', assignee: 'alice' };
+        const hostedSession = change === 'hosted-session';
+        const sessionTarget = hostedSession ? { field: 'sessionId', cardinality: 'one' as const } : undefined;
+        const input = { issue: 'ISSUE-42', assignee: 'alice', ...(hostedSession ? { sessionId: 'linked-session' } : {}) };
         const carriedReview = addressed || change === 'ask-control' || change === 'ask-cancel' || change === 'ask-retired' || askStop;
         const isControl = change === 'contributed-control' || (carriedReview && !addressed) || mountedReview;
         const previous = getStorage().getState();
@@ -1749,11 +1752,13 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         let stored: StoredApproval | null = null;
         let receivedCaller: unknown;
         let receivedAuthority: unknown;
+        let receivedRequester: unknown;
+        let receivedMountedPress: unknown;
         const carriedRequests: { requestId: string; reviewDigest: string | undefined; result: unknown }[] = [];
         let boundaryFailure: unknown;
         let dispatches = 0;
         let retireMount: (() => void) | undefined;
-        const accountSource = change === 'bundled' || machineExecution
+        const accountSource = change === 'bundled' || hostedSession || machineExecution
             ? { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'fixture-cli-root' } }
             : { kind: 'account_release' as const, pluginId, version: '1.2.3', archiveDigestSha256: `sha256:${'a'.repeat(64)}` };
         const runtimeOptions = { localId, surfaces: ['ui', 'plugin'] as const, placementBindings: ['detailsPanel'] as const,
@@ -1763,8 +1768,11 @@ describe('mounted picker approval through the Account relay to the daemon', () =
             ...(askStop ? { operation: { version: 1 as const, cancellation: 'supported' as const, visibility: 'activity' as const,
                     progress: 'indeterminate' as const, presentation: { onStart: 'activity' as const } } } : {}),
             ...(change === 'addressed-default' ? { confirmation: { title: 'Assign reviewer?' } } : {}),
-            ...((carriedReview && change !== 'addressed-default') || change === 'hosted-web' || change === 'react-native' || programmaticAsk
+            ...((carriedReview && change !== 'addressed-default') || change === 'hosted-web' || hostedSession || change === 'react-native' || programmaticAsk
                 ? { confirmationWhen: { presentUserUi: false } } : {}),
+            ...(sessionTarget ? { sessionTarget, inputSchema: { type: 'object', additionalProperties: false,
+                properties: { issue: { type: 'string' }, assignee: { type: 'string' }, sessionId: { type: 'string' } },
+                required: ['issue', 'assignee', 'sessionId'] } } : {}),
         };
         const stop = new AbortController();
         const nativeCompletion = new AbortController();
@@ -1837,11 +1845,20 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const askSettings = normalizeActionsSettingsV1({ v: 1, actions: {
             'action.invoke': { approvalRequiredSurfaces: ['ui'] },
         } });
-        const executor = createActionExecutor(createActionExecutorBoundaryFixture({ invokeContributedAction: invoke,
+        const { createSessionMembershipReadFixture } = await import('../../../../../../packages/protocol/src/sessions/read/sessionReadBatchV1.testkit');
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            invokeContributedAction: request => {
+                receivedRequester = request.context.actionRequestAttributionV1?.requester;
+                return invoke(request);
+            },
+            ...(hostedSession ? {
+                resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: home.id, sessionId: sessionId! } }),
+                sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds),
+            } : {}),
             // Trigger the receiving executor's real carried review. This models
             // an Ask discovered after the originating UI has dispatched.
             ...(carriedReview && change !== 'addressed-default' ? { readActionsSettings: () => askSettings } : {}),
-            ...(addressed ? { listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
+            ...(addressed || hostedSession ? { listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
                 tryAcquireRuntimeRegistryLease: () => ({ registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {} }),
             }) } : {}),
         }));
@@ -1855,6 +1872,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 if (changedRuntime !== runtime) await published?.adopt(changedRuntime, change === 'source' ? `sha256:${'b'.repeat(64)}` : undefined);
                 receivedCaller = context.invocation.caller;
                 receivedAuthority = context.invocation.authority;
+                receivedMountedPress = context.invocation.mountedHostedUiAction;
                 if (carriedReview || programmaticAsk) {
                     // The Home fixture opened the actual requester box. Use the
                     // receiving executor with the test host's signing boundary.
@@ -1900,7 +1918,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                     externalActionMachineRequestPrivateKey: boundary.installationPrivateKey,
                     executionAuthorization: context.authorization, verifyExecutionAuthorization: async () => true,
                     prepareRequesterAccountContext: async () => ({ authorization: context.authorization, executor,
-                        invocation: context.invocation, resolveEncryption: async () => null, dispose: async () => {} }),
+                        invocation: context.invocation, resolveTarget: async ({ target }) => target ?? null,
+                        resolveEncryption: async () => null, dispose: async () => {} }),
                     resolveTarget: async ({ target }) => target ?? null, executor,
                 });
                 if (result.kind !== 'response' || !('execution' in result.response)) throw new Error(JSON.stringify(result));
@@ -1924,9 +1943,18 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const visible = createHydratedPlainMachineFixture({ id: machine.id, accountId: lifetime.scope.accountId,
             machine: { activeAt: Date.now(), access: machine.access } });
         getStorage().getState().applyMachines([visible], true, { sourceServerId: home.id });
+        if (hostedSession) await import('@/sync/syncEngine');
+        const { createSessionFixture, createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionReadBatchFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const linkedSession = createSessionFixture({ id: 'linked-session', encryptionMode: 'plain',
+            metadata: { machineId: machine.id, path: '/example/repository' } });
+        const readSession = createSessionReadBatchFetchBoundary(async (url, init) => new URL(String(url)).pathname === '/v2/sessions/linked-session'
+            ? Response.json(createPlainSessionByIdResponseFixture(linkedSession))
+            : createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init));
         network.setHttpResponder(async (url, init) => {
             try {
                 const route = new URL(String(url));
+                if (hostedSession && route.pathname.startsWith('/v2/sessions')) return await readSession(url, init);
                 return await boundary.handle(route, init) ?? await cancelBoundary?.handle(route, init)
                     ?? createEmptyAccountBootstrapHttpResponse(route.pathname, init);
             } catch (error) {
@@ -1946,7 +1974,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         });
         const activation = machineExecution ? null : createClientActionActivation({ pluginId, localId, accountPlacement: true, accountLifetime: lifetime,
             dangerLevel: 'writesRemote', surfaces: ['ui', 'plugin'], accountActionDeclaration: declaration,
-            confirmationWhen: runtimeOptions.confirmationWhen,
+            confirmationWhen: runtimeOptions.confirmationWhen, sessionTarget,
+            ...(sessionTarget ? { inputSchema: runtimeOptions.inputSchema } : {}),
             omitProjectedAccountDeclaration: change === 'cold-declaration', occurrenceId: selectedColdOccurrence ?? published!.selection.custodyId,
             accountSourceCustody: accountSource, artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({
                 ...CLIENT_ACTION_ARTIFACT_GRAPH, artifactId: 'portable', executable: { exports: ['activate'] },
@@ -2057,7 +2086,10 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         }
         const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
             pluginId, contributionId: 'issue-assignee-picker', surfaceId: 'approved-picker', placement: 'appSurface', platform: 'web', channel: 'internal',
-            machineId: machine.id, serverId: home.id, occurrenceId: runtime.readPluginOccurrenceId!(pluginId)!, executionOrigin: callerOrigin,
+            machineId: machine.id, serverId: home.id, occurrenceId: runtime.readPluginOccurrenceId!(pluginId)!,
+            // A bundled plugin's card names its packaged source, not a materialization.
+            executionOrigin: hostedSession ? { serverIdentityId: callerOrigin.serverIdentityId,
+                sourceRef: { pluginId, machineId: machine.id, sourceCustody: accountSource } } : callerOrigin,
             accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true,
             actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: pluginId }),
             pluginUiProjection: projection, resolveContributedAction: resolveExactClientAction(action),
@@ -2065,8 +2097,13 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const { Action, PropertyList, useExecutePluginAction } = await import('@happier-dev/plugin-ui');
         const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
         const controller = hook.getCurrent();
-        if (change === 'hosted-web' || change === 'react-native' || programmaticAsk) {
-            const carrier = await physicalHostApiCarrier(programmaticAsk ? 'react-native' : change, controller.hostApi, lifetime.isCurrent,
+        if (change === 'hosted-web' || hostedSession || change === 'react-native' || programmaticAsk) {
+            const unregisterSessionPort = hostedSession
+                ? registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+                    invocationSurface, hostAction, readProjection: () => projection, readNavigationBinding: () => null,
+                    reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+                })) : () => {};
+            const carrier = await physicalHostApiCarrier(programmaticAsk ? 'react-native' : hostedSession ? 'hosted-web' : change, controller.hostApi, lifetime.isCurrent,
                 'plain', controller.surfaceContext, true);
             try {
                 if (programmaticAsk) {
@@ -2094,13 +2131,16 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                     }
                     return;
                 }
-                await carrier.api.executeAction({ pluginId, localId }, input);
-                expect({ confirmations, effects, dispatches, secondArtifacts }).toEqual({
-                    confirmations: 0, effects: 1, dispatches: 1, secondArtifacts: 0,
+                const settled = await settleComposed(carrier.api.executeAction({ pluginId, localId }, input));
+                if (hostedSession) expect(receivedRequester, JSON.stringify({ settled, boundaryFailure, dispatches, receivedMountedPress, receivedCaller })).toEqual({
+                    serverId: 'srv_client_action', accountId: lifetime.scope.accountId,
                 });
+                expect({ effects, dispatches, secondArtifacts }).toEqual({ effects: 1, dispatches: 1, secondArtifacts: 0 });
+                if (!hostedSession) expect(confirmations).toBe(0);
                 expect(receivedAuthority).toBe('account_automation');
             } finally {
                 await carrier.dispose();
+                unregisterSessionPort();
                 accountBrowserRelay.enabled = false;
                 nestedActionConfirmation.onShow = null;
                 await hook.unmount();
