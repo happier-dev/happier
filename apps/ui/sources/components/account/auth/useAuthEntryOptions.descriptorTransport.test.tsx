@@ -14,12 +14,46 @@ import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/r
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetServerRetentionPolicyClientForTests } from '@/sync/api/capabilities/serverRetentionPolicyClient';
+import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import type { HomeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/types';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ Platform: { OS: 'ios', select: (values: Record<string, unknown>) => values.ios ?? values.default } });
 });
 const boundary = vi.hoisted(() => ({ fetch: vi.fn() }));
+const device = vi.hoisted(() => ({
+    policy: null as string | null,
+    policyChanged: undefined as (() => void) | undefined,
+    granted: false,
+    nextEndpoint: 0,
+}));
+vi.mock('expo-device', async (importOriginal) => ({ ...await importOriginal<typeof import('expo-device')>(), isDevice: true }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: null,
+    homeClientCertificateNative: {
+        async readManagedOrganizationPolicy() { return device.policy; },
+        async prepareManagedBinding(origin, reference, locked, policy, scope) {
+            return device.granted && origin === 'https://managed-welcome.example.test:8443'
+                && reference === 'managed-B' && locked && policy === device.policy && scope === 'home' ? { status: 'ready', bindingId: 'managed-B' }
+                : { status: 'failed', code: 'client_certificate_unavailable' };
+        },
+        async prepareBinding() { return { status: 'unbound' }; },
+        async readBinding() { return null; },
+        async choose() { return { status: 'cancelled' }; },
+        async cancel() {},
+        async commitTrial() { return { status: 'failed', code: 'client_certificate_unavailable' }; },
+        async removeBinding() { return { status: 'removed', previousBindingId: null }; },
+        async startEndpoint() { return { handle: `managed-${++device.nextEndpoint}`, capability: 'managed-B', port: 49189 }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+        addListener(event: string, listener: (...args: never[]) => void) {
+            if (event === 'managedOrganizationPolicyChanged') device.policyChanged = listener;
+            return { remove() {} };
+        },
+    } satisfies HomeClientCertificateNative,
+}));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 function signedOut({ children }: React.PropsWithChildren) {
@@ -38,8 +72,8 @@ function lease(home: HomeConnectionDescriptorV1) {
         leaseId: home.homeServerIdentityId, runtimeOrigin: 'http://127.0.0.1:43123', carrier: 'iroh' as const,
         observedPath: 'relay' as const, startedAtMs: 1 };
 }
-async function focus(home: HomeConnectionDescriptorV1) {
-    const profile = await adoptHomeProfile({ descriptor: home, source: 'qr', descriptorAuthority: 'advisory' });
+async function focus(home: HomeConnectionDescriptorV1, descriptorAuthority: 'advisory' | 'current_connection_observation' = 'advisory') {
+    const profile = await adoptHomeProfile({ descriptor: home, source: 'qr', descriptorAuthority });
     await setActiveServer({ serverId: profile.id, scope: 'device' });
 }
 function network(home: HomeConnectionDescriptorV1, origin: string) {
@@ -64,9 +98,88 @@ afterEach(async () => {
     await disposeIrohHomeTunnelRuntime();
     vi.useRealTimers();
     standardCleanup();
+    if (device.policy !== null) {
+        device.policy = null;
+        device.granted = false;
+        device.policyChanged?.();
+        await initializeMobileOrganizationPolicy();
+    }
     resetServerProfilesRuntimeForTests();
+    resetServerRetentionPolicyClientForTests();
     boundary.fetch.mockReset();
     resetRuntimeFetch();
+});
+
+it.each(['direct address', 'saved descriptor'] as const)('uses the managed grant for Welcome on Retry and launch via %s', async (entry) => {
+    const origin = 'https://managed-welcome.example.test:8443';
+    device.policy = JSON.stringify({
+        schemaVersion: 4,
+        organization: 'Harbor',
+        home: { url: origin, locked: true, clientCertificate: { reference: 'managed-B', locked: true } },
+    });
+    device.policyChanged?.();
+    await initializeMobileOrganizationPolicy();
+    const homeServerIdentityId = 'srv_managed_welcome';
+    if (entry === 'saved descriptor') {
+        await focus(homeConnectionDescriptorFixture({
+            homeServerIdentityId, canonicalServerUrl: origin, endpoints: [{ kind: 'https', url: origin }],
+        }), 'current_connection_observation');
+        // The managed policy already lists this Home: only an established observation saves its descriptor.
+        expect(getActiveServerSnapshot().connectionDescriptorRevision).toBe(1);
+    } else {
+        await upsertAndActivateServer({ serverUrl: origin, name: 'Harbor' });
+    }
+    const authenticatedPaths = new Set<string>();
+    boundary.fetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+        const target = new URL(String(url));
+        if (target.origin !== 'http://127.0.0.1:49189'
+            || new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== 'managed-B') {
+            return new Response(null, { status: 400 });
+        }
+        authenticatedPaths.add(target.pathname);
+        if (target.pathname === '/v1/features') {
+            return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                server: { canonicalServerUrl: origin },
+                serverIdentity: { serverIdentityId: homeServerIdentityId },
+                auth: { methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }] },
+            } }));
+        }
+        if (target.pathname === '/v2/retention-policy') {
+            return Response.json({ version: 2, enabled: true, complete: true,
+                domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] });
+        }
+        return new Response(null, { status: 404 });
+    });
+    function Welcome() {
+        return <WelcomeDecisionPanel authEntryOptions={useAuthEntryOptions()}
+            onOpenRestore={() => {}} onChangeRelay={() => {}} onConnectHomeDirectly={() => {}} />;
+    }
+    const screen = await renderScreen(<Welcome />, { wrapper: signedOut });
+    const expectDiscovery = () => vi.waitFor(() => {
+        expect(authenticatedPaths).toContain('/v1/auth/entry');
+        expect(authenticatedPaths).toContain('/v1/features');
+    });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('welcome-auth-blocked-retry')).not.toBeNull());
+        expect(authenticatedPaths.size).toBe(0);
+        device.granted = true;
+        await screen.pressByTestIdAsync('welcome-auth-blocked-retry');
+        await expectDiscovery();
+        await vi.waitFor(() => {
+            expect(screen.findHostByTestId('welcome-auth-blocked')).toBeNull();
+            expect(authenticatedPaths).toContain('/v2/retention-policy');
+        });
+    } finally {
+        await screen.unmount();
+    }
+    authenticatedPaths.clear();
+    const freshMount = await renderScreen(<Welcome />, { wrapper: signedOut });
+    try {
+        await expectDiscovery();
+        await vi.waitFor(() => expect(freshMount.findHostByTestId('welcome-auth-blocked')).toBeNull());
+    } finally {
+        await freshMount.unmount();
+    }
 });
 
 it('keeps one Welcome discovery in flight until it can present actions or a failure', async () => {

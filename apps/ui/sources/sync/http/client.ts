@@ -1353,6 +1353,10 @@ export function createServerFetchForActiveServer(
     });
 }
 
+export function resolvePublicDiscoveryRuntimeOrigin(snapshot: ActiveServerSnapshot): string {
+    return snapshot.runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(snapshot.serverUrl) ?? snapshot.serverUrl;
+}
+
 /**
  * Capture the current Home for its anonymous discovery reads. A saved direct address
  * can answer before sign-in publishes a carrier. A Home with a descriptor still uses
@@ -1367,7 +1371,7 @@ export function createServerFetchForPublicDiscovery(
     const request = admittedRequest ?? (unpublishedProfile && !unpublishedProfile.homeConnectionDescriptor
         ? createServerFetchAtEndpoint({
             endpointUrl: snapshot.serverUrl,
-            runtimeOrigin: resolveSavedHomeRuntimeOrigin(snapshot.serverUrl) ?? undefined,
+            runtimeOrigin: resolvePublicDiscoveryRuntimeOrigin(snapshot),
             serverId,
             credentials: null,
             isCurrent: () => {

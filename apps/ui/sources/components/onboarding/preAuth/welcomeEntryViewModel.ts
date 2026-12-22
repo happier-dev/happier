@@ -1,3 +1,4 @@
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
@@ -49,7 +50,7 @@ type Notice = Readonly<{
 /** Display-only payload shared by live Welcome and the opening window. */
 /** The facts about the Home a welcome is for: the focused Home's entry options, or one exact Home's catalog. */
 export type WelcomeHomeFacts = Pick<AuthEntryOptions, 'homeLabel' | 'homeName' | 'serverAvailability' | 'showAuthActions'
-    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal'>;
+    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure'>;
 
 export type WelcomeEntryViewModel = Readonly<{
     /** The one quiet line naming the Home this welcome belongs to, above its heading (a Home reached by address). */
@@ -286,13 +287,15 @@ export function projectWelcomeEntryViewModel(
     } else if (status === 'unavailable' || status === 'incompatible') {
         const incompatible = status === 'incompatible';
         const refusal = options.authEntryRefusal ? describeHomeAuthEntryRefusal(options.authEntryRefusal) : undefined;
+        const certificate = options.certificateFailure;
+        const certificateProblem = certificate ? describeHomeCertificateFailure(certificate.failure.code, certificate.locked) : null;
         const homeName = options.homeName ?? input.homeAddress ?? home;
         const unreachable = describeUnreachableHome(homeName);
         // One Home's own welcome (reached by address) keeps its notice: choosing another Home is the step before it.
         if (!input.place) {
             homeBlocked = {
-                title: refusal?.title ?? (incompatible ? t('welcome.homeIncompatibleTitle', { home: homeName }) : unreachable.title),
-                reason: refusal ? refusal.reason : incompatible ? t('welcome.homeIncompatibleReason') : undefined,
+                title: refusal?.title ?? certificateProblem?.title ?? (incompatible ? t('welcome.homeIncompatibleTitle', { home: homeName }) : unreachable.title),
+                reason: refusal?.reason ?? certificateProblem?.body ?? (incompatible ? t('welcome.homeIncompatibleReason') : undefined),
                 retry: refusal ? undefined : { label: unreachable.retryLabel, busy: input.retrying === true },
                 chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,
                 othersLead: t('welcome.startDifferently'),
@@ -304,8 +307,8 @@ export function projectWelcomeEntryViewModel(
         } else notices.push({
             slot: 'home',
             testID: 'welcome-auth-blocked', kind: 'unavailable',
-            title: refusal?.title ?? t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
-            reason: refusal ? refusal.reason : t(incompatible ? 'welcome.serverIncompatibleBody' : 'welcome.serverUnavailableBody', { serverUrl: home }),
+            title: refusal?.title ?? certificateProblem?.title ?? t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
+            reason: refusal?.reason ?? certificateProblem?.body ?? t(incompatible ? 'welcome.serverIncompatibleBody' : 'welcome.serverUnavailableBody', { serverUrl: home }),
             action: refusal ? undefined : retry('welcome-auth-blocked-retry'),
         });
     } else if (status && options.authEntryUnavailable) {

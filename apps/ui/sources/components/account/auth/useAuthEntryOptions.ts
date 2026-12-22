@@ -5,7 +5,7 @@ import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import type { acquireHomeAuthenticationTransport, HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
@@ -21,7 +21,7 @@ import {
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { t } from '@/text';
 import { getServerRetentionPolicy, type PublicRetentionPolicyEndpoint } from '@/sync/api/capabilities/serverRetentionPolicyClient';
-import { createServerFetchForPublicDiscovery } from '@/sync/http/client';
+import { createServerFetchAtEndpoint, createServerFetchForPublicDiscovery, resolvePublicDiscoveryRuntimeOrigin } from '@/sync/http/client';
 import { formatServerRetentionDisclosure } from '@/sync/domains/server/retention/formatServerRetentionPolicy';
 import type { RelayRetentionDisclosureState } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import {
@@ -30,6 +30,8 @@ import {
     isServerProfilePersonalHomeBootstrapCompleted,
 } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { isManagedHomeClientCertificateLocked } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import {
     projectAuthEntryMethodCapabilities,
     projectAuthenticationMethodCapabilities,
@@ -73,6 +75,7 @@ export type AuthEntryOptions = Readonly<{
      */
     authEntryUnavailable: boolean;
     authEntryRefusal?: HomeAuthEntryRefusal;
+    certificateFailure?: Readonly<{ failure: HomeClientCertificateFailure; locked: boolean }>;
     /** Why an `incompatible` Home could not be used. Diagnostic only; `update_required` carries its refusal instead. */
     incompatibleCause?: IncompatibleHomeCause;
     /** The Home's canonical address: its identity and signed audience, never what the person is shown. */
@@ -120,6 +123,7 @@ type ObservedAuthEntryOptions = Pick<
     | 'showAuthActions'
     | 'authEntryUnavailable'
     | 'authEntryRefusal'
+    | 'certificateFailure'
     | 'incompatibleCause'
     | 'authenticationCatalog'
     | 'authenticationActions'
@@ -343,12 +347,18 @@ export function useAuthEntryOptions(): AuthEntryOptions {
         let authEntryController: AbortController | null = null;
         const enrollmentPolicyController = new AbortController();
         let enrollmentTransport: HomeEnrollmentTransport | null = null;
-        const releaseEnrollmentTransport = () => {
-            const transport = enrollmentTransport;
-            enrollmentTransport = null;
-            if (!transport) return;
-            enrollmentPolicyController.abort();
-            fireAndForget(transport.close(), { tag: 'useAuthEntryOptions.releaseEnrollmentTransport' });
+        let directAdmission: Awaited<ReturnType<typeof acquireHomeAuthenticationTransport>> | null = null;
+        const directRuntimeOrigin = resolvePublicDiscoveryRuntimeOrigin(activeServerSnapshot);
+        const releaseDiscoveryTransport = () => {
+            if (enrollmentTransport || directAdmission) enrollmentPolicyController.abort();
+            if (enrollmentTransport) {
+                fireAndForget(enrollmentTransport.close(), { tag: 'useAuthEntryOptions.releaseEnrollmentTransport' });
+                enrollmentTransport = null;
+            }
+            if (directAdmission) {
+                fireAndForget(directAdmission.close(), { tag: 'useAuthEntryOptions.releaseDiscoveryTransport' });
+                directAdmission = null;
+            }
         };
         setEnrollmentRead(null);
         setVerifiedServerFeatures(null);
@@ -374,15 +384,20 @@ export function useAuthEntryOptions(): AuthEntryOptions {
             availability: Extract<AuthEntryServerAvailability, 'unavailable' | 'incompatible'>,
             authEntryRefusal?: HomeAuthEntryRefusal,
             incompatibleCause?: IncompatibleHomeCause,
+            certificateFailure?: AuthEntryOptions['certificateFailure'],
         ) => {
             if (!mounted) return;
             // A closed code only: never the address, a body or an id.
             if (incompatibleCause) log.log(`[auth-entry] Home incompatible: ${incompatibleCause}`);
             lastUsableObservationRef.current = null;
             setVerifiedServerFeatures(null);
-            setOptions({ ...createUnobservedAuthEntryOptions(), authEntryRefusal, incompatibleCause });
+            setOptions({ ...createUnobservedAuthEntryOptions(), authEntryRefusal, incompatibleCause, certificateFailure });
             setServerAvailability(availability);
         };
+        const commitCertificateFailure = (failure: HomeClientCertificateFailure, address = directRuntimeOrigin) => commitTerminalUnavailable(
+            'unavailable', undefined, undefined,
+            { failure, locked: isManagedHomeClientCertificateLocked(address) },
+        );
         const forceServerCheck = serverCheckNonce > consumedForcedServerCheckNonceRef.current;
         if (forceServerCheck) {
             consumedForcedServerCheckNonceRef.current = serverCheckNonce;
@@ -405,38 +420,55 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                     // It does not publish or replace the authenticated active lease.
                     if (enrollmentDescriptor) {
                         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
-                        const resolved = await resolveHomeEnrollmentTransport(enrollmentDescriptor);
+                        const resolved = await resolveHomeEnrollmentTransport(enrollmentDescriptor, {
+                            certificate: { signal: controller.signal },
+                        });
                         if (!resolved.ok) {
-                            commitTerminalUnavailable('unavailable');
+                            if (resolved.certificateRepair) {
+                                commitCertificateFailure(resolved.certificateRepair.failure, resolved.certificateRepair.address);
+                            } else {
+                                commitTerminalUnavailable('unavailable');
+                            }
                             return;
                         }
                         enrollmentTransport = resolved.transport;
                         if (!mounted) {
-                            releaseEnrollmentTransport();
+                            releaseDiscoveryTransport();
                             return;
                         }
+                    } else if (!activeHomeCarrier && activeServerSnapshot.carrier !== 'iroh') {
+                        // Both anonymous probes and the follow-on policy read use the same admitted HTTPS identity.
+                        const { acquireHomeAuthenticationTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
+                        const acquired = await acquireHomeAuthenticationTransport({
+                            runtimeOrigin: directRuntimeOrigin, certificateScope: 'home', signal: controller.signal,
+                        });
+                        if (!mounted || controller.signal.aborted) {
+                            await acquired.close();
+                            return;
+                        }
+                        directAdmission = acquired;
                     }
                 }
 
+                const directCertificate = directAdmission?.transport.certificateEndpoint;
                 const homeEndpoint = enrollmentTransport ? {
                     endpointUrl: enrollmentTransport.canonicalServerUrl,
                     runtimeOrigin: enrollmentTransport.runtimeOrigin ?? undefined,
                     ...(enrollmentTransport.homeCarrier ? { homeCarrier: enrollmentTransport.homeCarrier } : {}),
+                    ...(enrollmentTransport.certificateEndpoint ? { certificateEndpoint: enrollmentTransport.certificateEndpoint } : {}),
                     serverId: enrollmentTransport.homeServerIdentityId,
                 } : {
                     endpointUrl: activeServerSnapshot.serverUrl,
-                    runtimeOrigin: activeServerSnapshot.runtimeOrigin,
+                    runtimeOrigin: directCertificate ? directRuntimeOrigin : activeServerSnapshot.runtimeOrigin,
                     ...(activeHomeCarrier ? { homeCarrier: activeHomeCarrier } : {}),
+                    ...(directCertificate ? { certificateEndpoint: directCertificate } : {}),
                     serverId: activeServerSnapshot.serverId,
                 };
 
                 // Independent observations share the mount/target cancellation lifetime.
                 const [featuresSnapshot, authEntry] = await Promise.all([
-                        verifiedFeatures ?? (enrollmentTransport ? probeServerFeaturesAtUrl({
-                            endpointUrl: enrollmentTransport.canonicalServerUrl,
-                            runtimeOrigin: enrollmentTransport.runtimeOrigin,
-                            ...(enrollmentTransport.homeCarrier ? { homeCarrier: enrollmentTransport.homeCarrier } : {}),
-                            serverId: enrollmentTransport.homeServerIdentityId,
+                        verifiedFeatures ?? (enrollmentTransport || directCertificate ? probeServerFeaturesAtUrl({
+                            ...homeEndpoint,
                             force: forceServerCheck,
                             signal: controller.signal,
                         }) : getServerFeaturesSnapshot({
@@ -462,28 +494,33 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 retryAuthEntry.current = null;
 
                 if (featuresSnapshot.status === 'error') {
-                    releaseEnrollmentTransport();
-                    if (retainedObservation) commitRetainedUnavailable(retainedObservation);
-                    else commitTerminalUnavailable('unavailable');
+                    releaseDiscoveryTransport();
+                    if (featuresSnapshot.certificateFailure) {
+                        commitCertificateFailure(featuresSnapshot.certificateFailure, homeEndpoint.runtimeOrigin ?? directRuntimeOrigin);
+                    } else if (retainedObservation) {
+                        commitRetainedUnavailable(retainedObservation);
+                    } else {
+                        commitTerminalUnavailable('unavailable');
+                    }
                     return;
                 }
 
                 if (featuresSnapshot.status === 'unsupported' && featuresSnapshot.reason === 'invalid_payload') {
-                    releaseEnrollmentTransport();
+                    releaseDiscoveryTransport();
                     commitTerminalUnavailable('incompatible', undefined, featuresSnapshot.cause);
                     return;
                 }
 
                 if (enrollmentTransport && (featuresSnapshot.status !== 'ready'
                     || featuresSnapshot.features.capabilities.serverIdentity.serverIdentityId !== enrollmentTransport.homeServerIdentityId)) {
-                    releaseEnrollmentTransport();
+                    releaseDiscoveryTransport();
                     commitTerminalUnavailable('incompatible', undefined, 'enrollment_identity_mismatch');
                     return;
                 }
 
                 if (authEntry.kind === 'incompatible'
                     || (authEntry.kind === 'ready' && authEntry.projection.state === 'update_required')) {
-                    releaseEnrollmentTransport();
+                    releaseDiscoveryTransport();
                     commitTerminalUnavailable(
                         'incompatible',
                         readHomeAuthEntryRefusal(authEntry),
@@ -492,7 +529,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                     return;
                 }
                 if (authEntry.kind === 'ready' && authEntry.projection.state !== 'ready') {
-                    releaseEnrollmentTransport();
+                    releaseDiscoveryTransport();
                     // The Home answered and refused entry. That is its decision,
                     // not an outage to paper over with the feature catalog.
                     commitTerminalUnavailable('unavailable', readHomeAuthEntryRefusal(authEntry));
@@ -533,14 +570,8 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                         key: activeObservationKey,
                         observation: {
                             snapshot: featuresSnapshot,
-                            endpointUrl: enrollmentTransport
-                                ? enrollmentTransport.canonicalServerUrl
-                                : activeServerSnapshot.serverUrl,
-                            ...(enrollmentTransport?.runtimeOrigin
-                                ? { runtimeOrigin: enrollmentTransport.runtimeOrigin }
-                                : activeServerSnapshot.runtimeOrigin
-                                    ? { runtimeOrigin: activeServerSnapshot.runtimeOrigin }
-                                    : {}),
+                            endpointUrl: homeEndpoint.endpointUrl,
+                            ...(homeEndpoint.runtimeOrigin ? { runtimeOrigin: homeEndpoint.runtimeOrigin } : {}),
                             ...(enrollmentTransport?.homeCarrier
                                 ? { homeCarrierEndpointId: enrollmentTransport.homeCarrier.endpointId }
                                 : activeHomeCarrier
@@ -550,7 +581,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                                 ? enrollmentTransport.homeServerIdentityId
                                 : activeServerSnapshot.serverId,
                             ...(observedIdentity ? { serverIdentityId: observedIdentity } : {}),
-                            source: enrollmentTransport ? 'endpoint_probe' : 'active_snapshot',
+                            source: enrollmentTransport || directCertificate ? 'endpoint_probe' : 'active_snapshot',
                         },
                     });
                 } else {
@@ -570,9 +601,9 @@ export function useAuthEntryOptions(): AuthEntryOptions {
 
                     // Auth-entry Retry retires one attempt. The policy belongs to the admitted Home.
                     const isPolicyTargetCurrent = () => mounted && !enrollmentPolicyController.signal.aborted;
-                    const requestPolicy = createServerFetchForPublicDiscovery(
-                        policySnapshot, enrollmentTransport?.createRequest({ credentials: null }),
-                    );
+                    const admittedDiscovery = enrollmentTransport?.createRequest({ credentials: null })
+                        ?? (directCertificate ? createServerFetchAtEndpoint({ ...homeEndpoint, credentials: null }) : undefined);
+                    const requestPolicy = createServerFetchForPublicDiscovery(policySnapshot, admittedDiscovery);
                     readRetentionDisclosure({
                         publicEndpoint: {
                             serverId: enrollmentTransport?.homeServerIdentityId ?? policySnapshot.serverId,
@@ -590,11 +621,13 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                         )),
                     });
                 }
-            } catch {
+            } catch (error) {
                 if (!mounted || controller.signal.aborted) return;
                 retryAuthEntry.current = null;
-                releaseEnrollmentTransport();
-                if (retainedObservation) commitRetainedUnavailable(retainedObservation);
+                releaseDiscoveryTransport();
+                const failure = readHomeClientCertificateFailure(error);
+                if (failure) commitCertificateFailure(failure);
+                else if (retainedObservation) commitRetainedUnavailable(retainedObservation);
                 else commitTerminalUnavailable('unavailable');
             }
         }
@@ -604,7 +637,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
             mounted = false;
             retryAuthEntry.current = null;
             authEntryController?.abort('welcome-auth-entry-unmounted');
-            releaseEnrollmentTransport();
+            releaseDiscoveryTransport();
         };
     // Metadata/identity publication does not retire an anonymous Home observation.
     // Real target/transport changes do; recovery is signaled by the feature cache owner.

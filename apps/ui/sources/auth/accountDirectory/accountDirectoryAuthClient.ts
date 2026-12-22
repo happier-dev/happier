@@ -51,11 +51,9 @@ import {
     projectAuthenticationMethodCapabilities,
     type HomeAuthenticationAction,
 } from '@/auth/capabilities/authMethodCapabilities';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { prepareHomeClientCertificateEndpoint, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { prepareHomeClientCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
-import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { acquireHomeAuthenticationTransport, type HomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
     selectAccountServiceAuthenticationMethod,
     type AccountServiceRequestedAuthenticationMethod,
@@ -200,11 +198,7 @@ export type VerifiedAccountServiceAuthority = Pick<
     'endpointUrl' | 'serverIdentityId' | 'canonicalServerUrl' | 'capability' | 'snapshot'
 >;
 
-export type AccountDirectoryAuthTransport = Readonly<{
-    runtimeOrigin?: string | null;
-    homeCarrier?: HomeCarrier;
-    certificateEndpoint?: PreparedHomeCertificateEndpoint;
-}>;
+export type AccountDirectoryAuthTransport = HomeAuthenticationTransport;
 
 export function createVerifiedAccountServiceAuthority(
     discovery: AccountDirectoryAuthMethodDiscovery,
@@ -456,45 +450,7 @@ export async function acquireAccountServiceAuthTransport(
     }>,
     transport?: AccountDirectoryAuthTransport,
 ): Promise<Readonly<{ transport: AccountDirectoryAuthTransport; close: () => Promise<void> }>> {
-    target.signal?.throwIfAborted();
-    const certificateScope = target.certificateScope ?? 'accountService';
-    if (transport?.homeCarrier || transport?.certificateEndpoint) {
-        return { transport, close: async () => {} };
-    }
-    if (transport?.runtimeOrigin) {
-        const certificateEndpoint = await prepareHomeClientCertificateEndpoint(transport.runtimeOrigin, null, target.signal, certificateScope);
-        return {
-            transport: { ...transport, ...(certificateEndpoint ? { certificateEndpoint } : {}) },
-            close: certificateEndpoint?.endpoint.release ?? (async () => {}),
-        };
-    }
-    const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
-    const descriptor = profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null;
-    const resolved = descriptor
-        && normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) === normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)
-        ? await resolveHomeEnrollmentTransport(descriptor, { certificateScope })
-        : null;
-    if (resolved?.ok === false) throw new HappyError('Account Service transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
-        kind: resolved.reason === 'iroh_transport_unavailable' ? 'network' : 'config',
-        code: resolved.reason,
-    });
-    const route = resolved?.transport;
-    if (target.signal?.aborted) {
-        await route?.close();
-        target.signal.throwIfAborted();
-    }
-    const runtimeOrigin = route ? route.runtimeOrigin : getSavedHomeConnectionAddress(target);
-    const certificateEndpoint = runtimeOrigin && (!route || route.carrier === 'https')
-        ? await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, target.signal, certificateScope)
-        : null;
-    return {
-        transport: {
-            ...(runtimeOrigin && (route || runtimeOrigin !== target.canonicalServerUrl) ? { runtimeOrigin } : {}),
-            ...(route?.homeCarrier ? { homeCarrier: route.homeCarrier } : {}),
-            ...(certificateEndpoint ? { certificateEndpoint } : {}),
-        },
-        close: certificateEndpoint?.endpoint.release ?? route?.close ?? (async () => {}),
-    };
+    return acquireHomeAuthenticationTransport({ ...target, certificateScope: target.certificateScope ?? 'accountService' }, transport);
 }
 
 async function withAccountServiceContactTransport<T>(

@@ -5,13 +5,15 @@ import {
     type HomeCredentialDestinationSelectionV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
+import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility, type HomeCarrierAcquisitionInput } from '@/sync/runtime/homeCarrierPolicy';
 import type { IrohHomeTunnelVerification } from '@/sync/runtime/nativeIrohTunnels/types';
 import { HappyError } from '@/utils/errors/errors';
 import { prepareHomeClientCertificateEndpoint, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { readHomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
+import { HomeClientCertificateTransportError, readHomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 
 const HOME_ENROLLMENT_TRANSPORT_FAILURE_REASONS = [
     'no_approved_application_origin',
@@ -254,4 +256,70 @@ export async function resolveHomeEnrollmentTransport(
         close: certificateEndpoint ? certificateEndpoint.endpoint.release : close,
     };
     return { ok: true, transport };
+}
+
+export type HomeAuthenticationTransport = Readonly<{
+    runtimeOrigin?: string | null;
+    homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+}>;
+
+type HomeAuthenticationTarget = (
+    | Readonly<{ serverIdentityId: string; canonicalServerUrl: string }>
+    | Readonly<{ runtimeOrigin: string }>
+) & Readonly<{
+    certificateScope: 'home' | 'accountService';
+    signal?: AbortSignal;
+}>;
+
+/** Admit the exact carrier for one authentication operation. A supplied carrier or certificate
+ * endpoint is borrowed. The caller owns the returned lease through response reads and cleanup.
+ */
+export async function acquireHomeAuthenticationTransport(
+    target: HomeAuthenticationTarget,
+    transport?: HomeAuthenticationTransport,
+): Promise<Readonly<{ transport: HomeAuthenticationTransport; close: () => Promise<void> }>> {
+    const { certificateScope, signal } = target;
+    signal?.throwIfAborted();
+    if (transport?.homeCarrier || transport?.certificateEndpoint) {
+        return { transport, close: async () => {} };
+    }
+    let address = 'runtimeOrigin' in target ? target.runtimeOrigin : transport?.runtimeOrigin;
+    if ('canonicalServerUrl' in target && !address) {
+        const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
+        const descriptor = profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null;
+        if (descriptor && normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) === normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)) {
+            const resolved = await resolveHomeEnrollmentTransport(descriptor, { certificateScope, certificate: { signal } });
+            if (!resolved.ok) {
+                if (resolved.certificateRepair) throw new HomeClientCertificateTransportError(resolved.certificateRepair.failure.code);
+                throw new HappyError('Authentication transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
+                    kind: resolved.reason === 'iroh_transport_unavailable' ? 'network' : 'config',
+                    code: resolved.reason,
+                });
+            }
+            const route = resolved.transport;
+            if (signal?.aborted) {
+                await route.close();
+                signal.throwIfAborted();
+            }
+            return {
+                transport: {
+                    ...(route.runtimeOrigin ? { runtimeOrigin: route.runtimeOrigin } : {}),
+                    ...(route.homeCarrier ? { homeCarrier: route.homeCarrier } : {}),
+                    ...(route.certificateEndpoint ? { certificateEndpoint: route.certificateEndpoint } : {}),
+                },
+                close: route.close,
+            };
+        }
+        address = getSavedHomeConnectionAddress(target);
+    }
+    if (!address) throw new TypeError('An exact Home address is required');
+    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, null, signal, certificateScope);
+    return {
+        transport: {
+            ...('runtimeOrigin' in target || transport?.runtimeOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
+        },
+        close: certificateEndpoint?.endpoint.release ?? (async () => {}),
+    };
 }
