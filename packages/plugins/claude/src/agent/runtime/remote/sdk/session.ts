@@ -443,6 +443,22 @@ function readSdkFailureUsageLimit(
     return { ...rejectedAllowance, retryAfterMs: terminal.retryAfterMs ?? rejectedAllowance.retryAfterMs };
 }
 
+const GATEWAY_NO_PROVIDERS_AVAILABLE = 'no_providers_available';
+
+/** A structured gateway refusal can be carried inside Claude's generic authentication wrapper. */
+function readTypedGatewayRefusal(record: Readonly<Record<string, unknown>>): ClaudeProviderFailureEvidence | null {
+    const providerErrorCode = record.api_error_type ?? record.apiErrorType;
+    const httpStatus = record.api_error_status ?? record.apiErrorStatus;
+    if (providerErrorCode !== GATEWAY_NO_PROVIDERS_AVAILABLE || httpStatus !== 403) return null;
+    return {
+        code: normalizeProviderErrorCode(providerErrorCode),
+        occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
+        source: 'agent_session_error',
+        preview: null,
+        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
+    };
+}
+
 function readProviderFailureEvidence(
     message: SDKMessage,
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null,
@@ -451,8 +467,10 @@ function readProviderFailureEvidence(
     const record = message as Readonly<Record<string, unknown>>;
     const providerErrorCode = readString(record.error);
     const isApiErrorMessage = record.isApiErrorMessage === true;
-    if (!providerErrorCode && !isApiErrorMessage) return null;
+    const gatewayRefusal = readTypedGatewayRefusal(record);
+    if (!providerErrorCode && !isApiErrorMessage && !gatewayRefusal) return null;
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
+    if (gatewayRefusal) return gatewayRefusal;
     const preview = sanitizeProviderErrorPreview(readAssistantText(message));
     const code = normalizeProviderErrorCode(providerErrorCode ?? 'provider_error');
     const status = record.api_error_status ?? record.apiErrorStatus;
@@ -476,6 +494,8 @@ function buildResultFailureEvidence(
     message: SDKResultMessage,
     rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
 ): ClaudeProviderFailureEvidence {
+    const gatewayRefusal = readTypedGatewayRefusal(message as Readonly<Record<string, unknown>>);
+    if (gatewayRefusal) return gatewayRefusal;
     const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
     const code = normalizeProviderErrorCode(readString(message.subtype) ?? 'result_error');
     return {
@@ -2258,6 +2278,7 @@ export function createClaudeAgentSdkTurnOperations(
                     })
                     : null;
                 if (nextProviderFailure?.failureCause?.phase !== 'authentication'
+                    && nextProviderFailure?.failureCause?.providerErrorCode !== GATEWAY_NO_PROVIDERS_AVAILABLE
                     && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
                     && toolRuntimeEvents?.projectedTaskResult !== true) {
                     const transcriptEvent = mapSdkTranscriptEvent({

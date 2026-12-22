@@ -105,6 +105,55 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await native.dispose(); }
     });
 
+    it.each(['assistant', 'result'] as const)('preserves the Vercel gateway refusal carried by the native %s', async ending => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: 'vercel-diagnostics', permissionMode: 'default',
+            initialModelId: 'claude-haiku-4-5', providerModel: { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
+            publishTranscriptMessages: true,
+        });
+        const issues: unknown[] = [];
+        const transcriptMessages: unknown[] = [];
+        const unsubscribe = operations.subscribeProviderEvents(event => {
+            if (event.kind === 'turn-failed') issues.push(event.issue);
+            if (event.kind === 'transcript-agent-message-committed') transcriptMessages.push(event.body);
+        });
+        const sessionId = 'a4d429e6-cfda-4a80-aa12-d68028f27817';
+        const providerText = 'API Error: 403 fixture-private-provider-detail';
+        const gatewayRefusal = { api_error_type: 'no_providers_available', api_error_status: 403, session_id: sessionId };
+        try {
+            operations.beginProviderTurn('vercel-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            await exec.emit({ type: 'system', subtype: 'init', session_id: sessionId });
+            // Claude Code 2.1.353 provides the vendor type independently from its wrapper error.
+            if (ending === 'assistant') {
+                await exec.emit({
+                    ...gatewayRefusal, type: 'assistant', error: 'authentication_failed', is_api_error_message: true,
+                    parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: providerText }] },
+                });
+            }
+            await exec.emit({
+                ...gatewayRefusal, type: 'result', subtype: 'success', is_error: true, result: providerText,
+            });
+            await completion;
+
+            expect(issues).toEqual([expect.objectContaining({
+                code: 'claude_no_providers_available',
+                source: 'agent_session_error',
+                failureCause: {
+                    phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 403,
+                    providerErrorCode: 'no_providers_available',
+                },
+            })]);
+            expect(JSON.stringify({ issues, transcriptMessages })).not.toContain('fixture-private-provider-detail');
+        } finally {
+            unsubscribe();
+            await operations.disposeProviderSession();
+        }
+    });
+
     it.each(['assistant', 'result'] as const)('carries the recorded Claude SDK allowance into a terminal %s failure', async terminal => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
