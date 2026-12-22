@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import tweetnacl from 'tweetnacl';
 
 import * as liveUsage from './usageLiveAccount.mjs';
@@ -68,6 +69,22 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
             { step: 'fixture_cli_sign_in_failed', code: 'fixture_cli_sign_in_failed', accountMatched: false },
             { step: 'fixture_cli_sign_in_failed', code: 'fixture_cli_sign_in_failed', accountMatched: true },
         ]);
+    });
+
+    test('reports the signed Session launch cause without emitting the result', () => {
+        const outcomes = [];
+        const emit = (step, facts) => outcomes.push({ step, ...facts });
+        const success = { type: 'success' };
+        assert.equal(liveUsage.unwrapLiveUsageSignedAction({ ok: true, data: { result: {
+            ok: true, data: success,
+        } } }, SESSION_SPAWN_NEW_ACTION_ID_V1, emit), success);
+        assert.throws(() => liveUsage.unwrapLiveUsageSignedAction({ ok: true, data: { result: {
+            ok: false, errorCode: 'spawn_failed', error: 'private launch output', details: { body: 'private details' },
+            failureCause: { phase: 'session_spawn.scope_readiness', errorClass: 'Error',
+                errorCode: 'session_scope_exit_helper_unavailable', httpStatus: null, requestId: 'private request identity' },
+        } } }, SESSION_SPAWN_NEW_ACTION_ID_V1, emit), { message: 'signed_action_refused' });
+        assert.deepEqual(outcomes, [{ step: 'signed_action_refused', id: SESSION_SPAWN_NEW_ACTION_ID_V1, code: 'spawn_failed',
+            phase: 'session_spawn.scope_readiness', causeCode: 'session_scope_exit_helper_unavailable', httpStatus: null }]);
     });
 
     for (const { name, hasRequest, available, sameAccount } of [
