@@ -625,7 +625,8 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         columnGap: theme.space.s8,
-        paddingTop: theme.space.s8,
+        // The list ends a clear step above its count, so its last row never reads as cut against it (lab p150).
+        paddingTop: theme.space.s24,
     },
     summaryText: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
 }));
