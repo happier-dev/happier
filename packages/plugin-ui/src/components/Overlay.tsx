@@ -91,7 +91,10 @@ export type PopoverProps = Readonly<{
    * or value): its words, after `triggerIcon` when given, with no caret; the hover and open fill mark it as a trigger.
    */
   triggerAppearance?: 'text' | 'control' | 'primary' | 'well' | 'status' | 'composerStatus' | 'segment';
-  /** A primary trigger's button size, and an icon-only trigger's glyph size; the default is the page's. */
+  /**
+   * A primary or icon-only trigger's size, the page's by default. A `control` trigger is small by default; `normal`
+   * lines it up with the page-size Buttons beside it.
+   */
   triggerSize?: 'normal' | 'small';
   /** The side a primary trigger shares with its Button in a split button (Fix | ⌄). */
   triggerJoinedEdge?: 'start' | 'end';
@@ -238,7 +241,7 @@ function PopoverPresentation({
   triggerTextVariant = 'meta',
   triggerTextTone = 'neutral',
   triggerAppearance = 'text',
-  triggerSize = 'normal',
+  triggerSize: requestedTriggerSize,
   triggerJoinedEdge,
   triggerComposerStatus,
   triggerDisclosure = false,
@@ -273,6 +276,7 @@ function PopoverPresentation({
   if (typeof trigger !== 'string') {
     throw new TypeError('Popover requires a plain text trigger because it owns the trigger interaction.');
   }
+  const triggerSize = requestedTriggerSize ?? 'normal';
   const theme = usePluginTheme();
   const host = useOptionalPluginUiPresentationHost();
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
@@ -309,10 +313,11 @@ function PopoverPresentation({
   // A plain icon trigger in a row of one control size (a column header) takes that row's square and glyph.
   const titleRowControl = useContext(HappierTitleRowControlContext);
   const rowControl = iconOnly && !well && triggerSize !== 'small' ? titleRowControl : null;
-  // A labelled trigger is a Button's face, glyph and all: the view's primary, or the small secondary
-  // of a toolbar's control row. Both hooks run on every render, whichever appearance draws.
+  // A labelled trigger is a Button's face, glyph and all: the view's primary, or the secondary of a toolbar's
+  // control row, small unless it stands among page-size Buttons (`triggerSize: 'normal'`). Both hooks
+  // run on every render, whichever appearance draws.
   const primaryFace = useButtonFace('primary', triggerSize, disabled === true, triggerJoinedEdge);
-  const controlFace = useButtonFace('secondary', 'small', disabled === true, triggerJoinedEdge);
+  const controlFace = useButtonFace('secondary', requestedTriggerSize ?? 'small', disabled === true, triggerJoinedEdge);
   const statusFace = useButtonFace('plain', 'small', disabled === true);
   const statusTrigger = !fieldTrigger && !iconOnly && triggerAppearance === 'status';
   const segmentTrigger = !fieldTrigger && triggerAppearance === 'segment';

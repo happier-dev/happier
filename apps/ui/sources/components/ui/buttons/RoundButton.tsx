@@ -43,7 +43,7 @@ import { useDeclareItemCompactAccessory } from '@/components/ui/lists/itemCompac
 export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini' | 'sheet';
 const RoundButtonDefaultSizeContext = React.createContext<Readonly<{
     size: RoundButtonSize;
-    presentation: 'contextual' | 'uniform';
+    presentation: 'contextual' | 'uniform' | 'inline';
     hitReach?: HappierHitReach;
     /** The group's height wins over a member's own `size` (a flow footer's actions stand at one height). */
     fixed?: boolean;
@@ -51,8 +51,11 @@ const RoundButtonDefaultSizeContext = React.createContext<Readonly<{
 
 export function RoundButtonSizeScope(props: Readonly<{
     size: RoundButtonSize;
-    /** `uniform` gives an action group one geometry across primary, secondary and destructive fills. */
-    presentation?: 'contextual' | 'uniform';
+    /**
+     * `uniform` gives an action group one geometry across primary, secondary and destructive fills. `inline` does the
+     * same at the inline action's label and padding: a primary among a page's inline actions reads as one of them.
+     */
+    presentation?: 'contextual' | 'uniform' | 'inline';
     /**
      * How far the group's hit areas may reach past their drawn pills: a group inside a pressable row keeps
      * to the row's gaps (`{ top: 0, bottom: 0 }`). A nested scope keeps the enclosing group's bound.
@@ -371,8 +374,8 @@ export const RoundButton = React.memo((props: {
     // Contextual inline actions keep their compact presentation. A uniform action group owns one
     // geometry regardless of fill. Phone sheet footers own their touch height; elsewhere an explicit
     // size still overrides the group's default size.
-    const compactInlineDisplay = scopedSizing.presentation !== 'uniform'
-        && (props.display === 'secondary' || props.display === 'destructive');
+    const compactInlineDisplay = scopedSizing.presentation === 'inline'
+        || (scopedSizing.presentation !== 'uniform' && (props.display === 'secondary' || props.display === 'destructive'));
     const textTypography = Typography.variant(resolveRoundButtonTextRole(size.role, compactInlineDisplay), 'semiBold');
     // The pill draws at its design size under every pointer. Under a finger the shared Pressable reaches
     // the touch target with its hit area (native hitSlop, the web's invisible frame), never by growing

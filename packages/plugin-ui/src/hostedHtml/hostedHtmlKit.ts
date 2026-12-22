@@ -177,7 +177,7 @@ export const HAPPIER_HTML_KIT_CSS = [
   // Buttons: bordered secondary by default (field box inside and outline), filled with variant="primary".
   `happier-button{display:inline-flex;width:fit-content;flex-wrap:wrap;gap:${px(HAPPIER_PAGE_METRICS.actionGapPx)}}`,
   `happier-button>button{-webkit-appearance:none;appearance:none;box-sizing:border-box;min-height:${px(HAPPIER_PAGE_METRICS.controlHeightPx)};margin:0;` +
-    `padding:${px(HAPPIER_BUTTON_METRICS.paddingVerticalPx)} calc(${spacingLarge} + ${px(HAPPIER_BUTTON_METRICS.edgeWidthPx - 1)});font:inherit;font-size:${label.size};line-height:${label.lineHeight};font-weight:${label.weight};` +
+    `padding:${px(HAPPIER_BUTTON_METRICS.paddingVerticalPx)} calc(${spacingLarge} + ${px(HAPPIER_BUTTON_METRICS.edgeWidthPx - 1)});font:inherit;font-size:${body.size};line-height:${body.lineHeight};font-weight:${HAPPIER_TYPE_WEIGHT.semiBold};` +
     `color:${colors.text};background:${palette.fieldBackground};border:1px solid ${palette.controlBorder};border-radius:${radiusControl};cursor:pointer;` +
     `transition:background-color ${ms(HAPPIER_MOTION_V1.hoverMs)} ${ease}}`,
   `happier-button[variant=primary]>button{padding:${px(HAPPIER_BUTTON_METRICS.paddingVerticalPx - (HAPPIER_BUTTON_METRICS.edgeWidthPx - 1))} ${spacingLarge};` +

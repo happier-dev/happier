@@ -167,7 +167,6 @@ function StatementDetailBody(props: StatementDetailProps) {
             lead={openConsole ? (
               <Button
                 variant="primary"
-                size="small"
                 title={translate('plugins.database.insights.openConsole', 'Open in Console')}
                 onPress={openConsole}
               />

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { PluginUiActionControlPresentationV1, PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { useUnistyles } from 'react-native-unistyles';
-import { RoundButton, type RoundButtonDisplay } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope, type RoundButtonDisplay } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { readActionControlKeyboardCommandId } from '@/keyboard/commands';
@@ -58,7 +58,8 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
                 loading={busy}
                 {...testID}
                 onPress={onPress} />
-            : <RoundButton size="normal" title={presentation.title}
+            // `inline`: one label across primary and secondary, the same the author's own Buttons beside it draw.
+            : <RoundButtonSizeScope size="normal" presentation="inline"><RoundButton title={presentation.title}
                 accessibilityLabel={presentation.accessibilityLabel}
                 display={DISPLAY[presentation.variant ?? 'secondary']}
                 leading={presentation.icon
@@ -67,7 +68,7 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
                 disabled={disabled}
                 loading={busy}
                 {...testID}
-                onPress={onPress} />}
+                onPress={onPress} /></RoundButtonSizeScope>}
     </>;
 }
 
