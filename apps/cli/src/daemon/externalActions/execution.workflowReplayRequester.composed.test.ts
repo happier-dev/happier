@@ -55,6 +55,14 @@ const custodyCases = [
   { custody: 'this Run', signedStart: true, normalizedAsk: 'recorded' },
   { custody: 'this Run', signedStart: true, normalizedAsk: 'different' },
   { custody: 'a Run owned by another Account', signedStart: true, normalizedAsk: 'recorded' },
+  // An unsigned Start leaves the Ask without a signed root or input signature, so the
+  // step's recorded receipt is the only link from that Ask to its Run.
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'different' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'missing' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded by another step' },
+  { custody: 'another Run', signedStart: false, normalizedAsk: 'recorded' },
+  { custody: 'a Run owned by another Account', signedStart: false, normalizedAsk: 'recorded' },
 ] as const;
 
 it.each(custodyCases)(
@@ -102,10 +110,11 @@ it.each(custodyCases)(
       const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: 'owner' } };
       const authoredInput = { sessionId: null, intent: 'delegate',
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-        instructions: 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'resumable',
+        instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'resumable',
         runClass: 'bounded', ioMode: 'request_response' };
       const spec = await loadActionSpecAsync(EXECUTION_RUN_START_ACTION_ID_V1);
-      const input = normalizedAsk ? spec.inputSchema?.parse(authoredInput) : authoredInput;
+      const input = normalizedAsk
+        ? spec.inputSchema?.parse({ ...authoredInput, instructions: 'Review the pinned change' }) : authoredInput;
       if (normalizedAsk) {
         expect(authoredInput.permissionMode).toBe('read-only');
         expect(input).toMatchObject({ permissionMode: 'read_only' });
@@ -131,7 +140,8 @@ it.each(custodyCases)(
           parentRecordId: 'root', memberOrdinal: '0', attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
           blockKind: 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
           logicalInvocationRecordId: 'review', execution: { kind: 'action', actionId: 'execution.run.start',
-            actionRequestId: requestId, localInputId: 'local', input: authoredInput,
+            actionRequestId: normalizedAsk === 'recorded by another step' ? `${runId}/other/0` : requestId,
+            localInputId: 'local', input: authoredInput,
             ...(approvalArtifactId ? { output: { kind: 'approval_request_created', artifactId: approvalArtifactId,
               actionId: EXECUTION_RUN_START_ACTION_ID_V1 } } : {}) } } }));
       await runStorage.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: runStorage.run().revision,
@@ -189,7 +199,8 @@ it.each(custodyCases)(
         // differ from the approved, normalized input produced by the Action owner.
         await runStorage.execute({ operation: 'invocations.fact', runId, invocationId: 'review', invocationAttempt: '0',
           expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'waiting_for_approval',
-          contentEnvelope: progressEnvelope(normalizedAsk === 'different' ? 'different-approval-artifact' : artifactId) });
+          contentEnvelope: progressEnvelope(normalizedAsk === 'different' ? 'different-approval-artifact'
+            : normalizedAsk === 'missing' ? undefined : artifactId) });
 
         // The real currentness owner reads Home (features, Account, Workflow Run storage) over HTTP.
         const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
@@ -201,13 +212,13 @@ it.each(custodyCases)(
         const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
           checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
           buildContext: async () => { throw new Error('No capability probes during start'); } });
-        const machineCalls: Array<{ method: string; rpcContext?: Record<string, unknown> }> = [];
+        const machineCalls: Array<{ method: string; request: unknown; rpcContext?: Record<string, unknown> }> = [];
         // The installed ApiMachine's local Machine RPC dispatch is the Machine boundary. The receiving
         // start handler refuses without requester custody (rpcHandlers.ts:677-679 →
         // dispatchExecutionRunRpcAction.ts project_requester_credentials_unavailable).
-        const invokeLocalMachineAction = vi.fn(async (method: string, _request: unknown,
+        const invokeLocalMachineAction = vi.fn(async (method: string, request: unknown,
           options?: Readonly<{ rpcContext?: Record<string, unknown> }>) => {
-          machineCalls.push({ method, ...(options?.rpcContext ? { rpcContext: options.rpcContext } : {}) });
+          machineCalls.push({ method, request, ...(options?.rpcContext ? { rpcContext: options.rpcContext } : {}) });
           if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();
           if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return null;
           if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START) throw new Error(`Unexpected Machine method ${method}`);
@@ -282,8 +293,11 @@ it.each(custodyCases)(
         // The installed custodian credential never stands in for the Run's requester.
         expect(JSON.stringify(starts.map(call => call.rpcContext?.requesterSessionBootstrap ?? null)), evidence)
           .not.toContain(installed.token);
-        if (custody === 'this Run' && normalizedAsk !== 'different') {
+        if (custody === 'this Run' && (!normalizedAsk || normalizedAsk === 'recorded')) {
           expect(starts, evidence).toHaveLength(1);
+          // The approved Ask's own input executes, never the Workflow's stored presentation.
+          expect(JSON.stringify(starts[0]?.request)).toContain('Review the pinned change');
+          expect(JSON.stringify(starts[0]?.request)).not.toContain('Presented to the Workflow');
           expect(starts[0]?.rpcContext, evidence).toMatchObject({
             callerAuthority: 'account_automation',
             machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', role: 'use', machineId,
@@ -298,7 +312,7 @@ it.each(custodyCases)(
         }
         // Custody retained for another person or another Run, or a Run Home reports for another
         // Account, or a different Ask, is never reopened for this replay.
-        if (signedStart) expect(starts, evidence).toHaveLength(0);
+        if (signedStart || normalizedAsk === 'different') expect(starts, evidence).toHaveLength(0);
         expect(starts.every(call => call.rpcContext?.requesterSessionBootstrap === undefined), evidence).toBe(true);
         expect(JSON.stringify(starts.map(call => call.rpcContext ?? null)), evidence).not.toContain(runRequester.token);
         if (normalizedAsk === 'different' || (signedStart && custody === 'a Run owned by another Account')) {
@@ -308,7 +322,7 @@ it.each(custodyCases)(
           expect(settled.execution, evidence).toBeUndefined();
         } else {
           expect(settled.execution, evidence).toMatchObject({ ok: false,
-            ...(signedStart ? { errorCode: 'project_requester_credentials_unavailable' } : {}) });
+            errorCode: 'project_requester_credentials_unavailable' });
         }
         // The foreign-Account refusal came from Home's Run read, not from a skipped read.
         if (custody === 'a Run owned by another Account') expect(runStorage.operations(), evidence).toContain('get');

@@ -176,9 +176,14 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       const approved = readWorkflowActionInvocationEffect({ kind: 'action', actionId,
         input: request?.v === 2 ? request.actionArgs : actionInput });
       if (!effect || !approved || effect.actionId !== approved.actionId) return null;
-      const matchesApprovedEffect = sameStrictJsonValue(effect.input, approved.input);
+      // The step can retain a presentation input while its Ask holds the Action's prepared
+      // input, which the approval owner never changes. The step's own receipt links the two.
+      const recordedAsk = replayArtifactId ? ActionApprovalRequestCreatedResultSchema.safeParse(execution.output) : undefined;
+      const recordsAnotherAsk = recordedAsk?.success === true && recordedAsk.data.artifactId !== replayArtifactId;
+      const matchesApprovedEffect = !recordsAnotherAsk
+        && (recordedAsk?.success === true || sameStrictJsonValue(effect.input, approved.input));
       const requester = matchesApprovedEffect ? readAdmittedWorkflowApprovalRequester(origin, admission) : null;
-      return { admission, execution, requester, matchesApprovedEffect };
+      return { admission, execution, requester, matchesApprovedEffect, recordsAnotherAsk };
     };
     const bindCanvasDiscussionReplay = (resolved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
       const creation = resolved.execution.canvasDiscussionCreation;
@@ -198,18 +203,19 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       if (admission) onWorkflowStepAdmission(admission);
     };
     // Any admitted Run principal replays with its Run's requester custody, as
-    // its live steps do, whether or not its Start was signed.
+    // its live steps do, whether or not its Start was signed. False refuses the replay.
     const admitApprovedWorkflow = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>,
-      runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>,
-      hasExactRecordedAsk = false) => {
-      if (approved.matchesApprovedEffect) carryApprovedAutomation(approved);
-      if ((approved.matchesApprovedEffect || hasExactRecordedAsk) && runCaller
-        && origin.accountId && origin.machineId && origin.serverIdentityId
+      runCaller?: Extract<ApprovalExecutionOriginV1['caller'], { kind: 'workflowRun' }>): boolean => {
+      if (approved.recordsAnotherAsk || !bindCanvasDiscussionReplay(approved)) return false;
+      if (!approved.matchesApprovedEffect) return true;
+      carryApprovedAutomation(approved);
+      if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
         && approved.admission.run.machineId === origin.machineId) {
         onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
           accountId: origin.accountId, machineId: origin.machineId, runId: runCaller.runId, requestId: origin.requestId,
           principal: runCaller.authorization.principal.kind === 'host' ? 'host' : 'requester' });
       }
+      return true;
     };
     try {
       // Descriptive PAT ids from legacy API approvals are never sufficient to
@@ -344,16 +350,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             // only its accepted ceiling, never fresh authority over its operands.
             if (origin.callerPermissionMode === undefined || !doesCurrentPermissionModeAdmitApprovedMode(origin,
               approved.admission.accepted.authorization.admittedPermissionCeiling)) return stale('permission_changed');
-            if (!bindCanvasDiscussionReplay(approved)) return stale('workflow_authorization_changed');
-            // Workflow progress can retain a presentation operand while the
-            // installation signs the Action's prepared operand. The Run's own
-            // receipt links this replay to that admitted Ask across normalization.
-            const recordedAsk = retainedCaller && replayArtifactId
-              ? ActionApprovalRequestCreatedResultSchema.safeParse(approved.execution.output) : undefined;
-            if (recordedAsk?.success && recordedAsk.data.artifactId !== replayArtifactId) {
-              return stale('workflow_authorization_changed');
-            }
-            admitApprovedWorkflow(approved, retainedCaller, recordedAsk?.success === true);
+            if (!admitApprovedWorkflow(approved, retainedCaller)) return stale('workflow_authorization_changed');
           }
           return current();
         }
@@ -467,10 +464,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved) {
-          if (!bindCanvasDiscussionReplay(approved)) return stale('workflow_authorization_changed');
-          admitApprovedWorkflow(approved, origin.caller);
-        }
+        if (approved && !admitApprovedWorkflow(approved, origin.caller)) return stale('workflow_authorization_changed');
       }
       return current();
     } catch (error) {
