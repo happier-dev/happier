@@ -12,9 +12,11 @@ import {
   type NodeIrohHomeTunnelSession,
 } from '@happier-dev/iroh-native/node';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { readHomeEnrollmentCarrierFailure, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { borrowServerHttpRuntimeHomeTunnel } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
 
@@ -43,15 +45,18 @@ const DEFAULT_DEPS: TerminalAuthEnrollmentRuntimeDeps = {
 };
 
 /**
- * Every credential-bearing caller receives its origin here, so a declared HTTPS
+ * Every credential-bearing caller receives its origin here, so an application
  * origin proves the descriptor's Home from public features before one can be sent.
  * An Iroh carrier needs no such read: its pinned EndpointId already proved the Home.
  */
-async function observeDeclaredHttpsHome(
+async function observeHttpsHome(
   runtimeOrigin: string,
   descriptor: HomeConnectionDescriptorV1,
   signal?: AbortSignal,
 ): Promise<HomeCarrierPolicyError | CliServerFeaturesSnapshot> {
+  if (!HomeApplicationOriginV1Schema.safeParse(runtimeOrigin).success) {
+    return new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable');
+  }
   const snapshot = await observeServerFeaturesSnapshot({
     serverUrl: runtimeOrigin,
     ...(signal ? { signal } : {}),
@@ -69,6 +74,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   descriptorOrTarget: HomeConnectionDescriptorV1 | ResolvedHomeTarget,
   preferredTransportOrDeps: HomeCarrierPreferredTransport | TerminalAuthEnrollmentRuntimeDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
+  routeProfile?: Parameters<typeof resolveServerProfileApiUrl>[0],
 ): Promise<AcquiredTerminalAuthEnrollmentRuntime> {
   if ('descriptor' in descriptorOrTarget && !descriptorOrTarget.descriptor) {
     // Released URL-only profiles retain their explicitly selected HTTPS or
@@ -138,7 +144,11 @@ export async function acquireTerminalAuthEnrollmentRuntime(
 
   if (result.kind === 'https') {
     const irohAttempt = irohFailureReason ? { outcome: 'unavailable' as const, reason: irohFailureReason } : undefined;
-    const observation = await observeDeclaredHttpsHome(result.runtimeOrigin, descriptor, signal).catch(async (error: unknown) => {
+    const runtimeOrigin = routeProfile ? resolveServerProfileApiUrl(routeProfile, {
+      canonicalAuthUrl: descriptor.canonicalServerUrl,
+      applicationUrl: result.runtimeOrigin,
+    }) : result.runtimeOrigin;
+    const observation = await observeHttpsHome(runtimeOrigin, descriptor, signal).catch(async (error: unknown) => {
       await shutdownCreatedSession().catch(() => undefined);
       throw error;
     });
@@ -155,12 +165,12 @@ export async function acquireTerminalAuthEnrollmentRuntime(
       ok: true,
       publicFeaturesSnapshot: observation,
       runtime: {
-        runtimeOrigin: result.runtimeOrigin,
+        runtimeOrigin,
         carrier: 'https',
         ...(irohAttempt ? { irohAttempt } : {}),
         authenticatedCredentialDestination: {
           kind: 'https',
-          applicationUrl: result.runtimeOrigin,
+          applicationUrl: runtimeOrigin,
         },
       },
       close: shutdownCreatedSession,

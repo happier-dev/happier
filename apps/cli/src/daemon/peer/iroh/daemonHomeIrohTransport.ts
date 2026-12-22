@@ -22,7 +22,7 @@ import { readProtectedHomeReadinessFailure } from '@/api/connection/classifyTran
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
-import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
+import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
 import { assertManagedClientCertificateAvailable, fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
@@ -65,18 +65,6 @@ const noRelease = async (): Promise<void> => undefined;
 
 type DaemonHomeProfile = Pick<ServerProfile, 'serverUrl' | 'localServerUrl' | 'homeConnectionDescriptor' | 'homeConnectionDescriptorAuthority'> & Readonly<{ id?: string }>;
 
-function withInvocationEndpoints(profile: ServerProfile): ServerProfile {
-  // Configuration owns environment precedence. Retain the saved identity and
-  // re-read ordinary endpoint edits on reconnect when no override was supplied.
-  if (profile.id !== configuration.activeServerId
-    || createServerUrlComparableKey(profile.serverUrl) !== createServerUrlComparableKey(configuration.serverUrl)) return profile;
-  return {
-    ...profile,
-    ...(process.env.HAPPIER_LOCAL_SERVER_URL?.trim() ? { localServerUrl: configuration.apiServerUrl } : {}),
-    ...(process.env.HAPPIER_WEBAPP_URL?.trim() ? { webappUrl: configuration.webappUrl } : {}),
-  };
-}
-
 /**
  * Returns the Home's advertised `machineRelayUrls` only when the saved profile
  * holds an exact (authenticated/verified) descriptor. Advisory descriptors are
@@ -94,7 +82,7 @@ export function readExactProfileHomeMachineRelayUrls(
  * Only authenticated publication may subsequently establish Home authority. */
 export async function resolveCurrentDaemonHomeProfile(): Promise<ServerProfile> {
   const { target, profile } = await resolveCurrentCliHomeTargetWithProfile();
-  if (profile) return withInvocationEndpoints(profile);
+  if (profile) return withCliInvocationHomeEndpoints(profile);
   return await setServerProfileEndpointsById({
     id: configuration.activeServerId,
     serverUrl: target.canonicalAuthUrl,
@@ -200,7 +188,7 @@ function withReacquisition(
     reacquireInFlight = (async (): Promise<ReadinessProbeResult> => {
       try {
         const currentProfile = await (input.readProfile ?? (async () => input.profile.id
-          ? withInvocationEndpoints(await getServerProfile(input.profile.id))
+          ? withCliInvocationHomeEndpoints(await getServerProfile(input.profile.id))
           : input.profile))().catch((error: unknown) => {
           // A removed saved profile retires the target, rather than representing
           // an optional carrier outage that the reconnect supervisor can retry.

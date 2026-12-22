@@ -3,9 +3,22 @@ import {
   type HomeTargetInput,
   type ResolvedHomeTarget,
 } from '@happier-dev/cli-common/homeTarget';
+import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 
 import { configuration } from '@/configuration';
 import { getServerProfile, type ServerProfile } from '@/server/serverProfiles';
+
+export function withCliInvocationHomeEndpoints(profile: ServerProfile): ServerProfile {
+  // Configuration owns environment precedence. Retain the saved identity and
+  // re-read ordinary endpoint edits when no invocation override was supplied.
+  if (profile.id !== configuration.activeServerId
+    || createServerUrlComparableKey(profile.serverUrl) !== createServerUrlComparableKey(configuration.serverUrl)) return profile;
+  return {
+    ...profile,
+    ...(process.env.HAPPIER_LOCAL_SERVER_URL?.trim() ? { localServerUrl: configuration.apiServerUrl } : {}),
+    ...(process.env.HAPPIER_WEBAPP_URL?.trim() ? { webappUrl: configuration.webappUrl } : {}),
+  };
+}
 
 export async function readSavedCliHomeProfile(profileRef: string): Promise<ServerProfile | null> {
   try {

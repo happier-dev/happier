@@ -267,6 +267,51 @@ describe('runWithRunnerHomeTransport', () => {
     expect(boundary.endpoints.size).toBe(0);
   });
 
+  it('proves the selected Home on the configured application route before using it', async () => {
+    const observations: string[] = [];
+    const listen = async (label: string, homeId: string) => {
+      const server = createServer((request, response) => {
+        observations.push(`${label} ${request.url}`);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected HTTP test address');
+      return { server, origin: `http://127.0.0.1:${address.port}` };
+    };
+    const advertised = await listen('advertised', 'srv_other_home');
+    const configured = await listen('configured', DESCRIPTOR.homeServerIdentityId);
+    const wrong = await listen('wrong', 'srv_other_home');
+    try {
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR,
+        canonicalServerUrl: advertised.origin, endpoints: [{ kind: 'https', url: advertised.origin }] });
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+        ...settings.servers![SERVER_ID], serverUrl: advertised.origin, homeConnectionDescriptor: descriptor,
+      } } }));
+      const select = (origin: string) => {
+        env.patch({ HAPPIER_SERVER_URL: advertised.origin, HAPPIER_PUBLIC_SERVER_URL: advertised.origin,
+          HAPPIER_LOCAL_SERVER_URL: origin });
+        reloadConfiguration();
+      };
+      select(configured.origin);
+      await expect(runWithRunnerHomeTransport(async () => resolveServerHttpBaseUrl())).resolves.toBe(configured.origin);
+      select(wrong.origin);
+      const run = vi.fn(async () => 'must-not-run');
+      await expect(runWithRunnerHomeTransport(run)).rejects.toMatchObject({ code: 'identity_mismatch' });
+      expect(run).not.toHaveBeenCalled();
+      expect(observations).toEqual(['configured /v1/features', 'wrong /v1/features']);
+    } finally {
+      for (const { server } of [advertised, configured, wrong]) {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => { server.close(() => resolve()); });
+      }
+    }
+  });
+
   it('preserves a released URL-only profile without acquiring a native endpoint or probing features', async () => {
     await updateSettings(settings => {
       const { homeConnectionDescriptor: _descriptor, homeConnectionDescriptorAuthority: _authority,
