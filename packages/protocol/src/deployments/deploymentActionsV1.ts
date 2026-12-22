@@ -123,7 +123,7 @@ export * from './deploymentDomainV1.js';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainAddInputV1Schema, DeploymentDomainRemoveInputV1Schema,
   DeploymentDomainVerifyInputV1Schema, DeploymentDomainDnsPreviewResultV1Schema, DeploymentDomainGetInputV1Schema,
   DeploymentDomainListInputV1Schema, DeploymentDomainAddressOfferResultV1Schema, DeploymentDomainTemporaryOfferResultV1Schema,
-  DeploymentDomainDnsComparisonV1Schema } from './deploymentDomainV1.js';
+  DeploymentDomainDnsComparisonV1Schema, DeploymentDomainCertificateRenewalObservationV1Schema } from './deploymentDomainV1.js';
 import { DeploymentPendingAdmissionV1Schema } from './deploymentPendingAdmissionV1.js';
 export { DeploymentPendingAdmissionV1Schema, type DeploymentPendingAdmissionV1 } from './deploymentPendingAdmissionV1.js';
 export { DeploymentAcceptedExecutionV1Schema, type DeploymentAcceptedExecutionV1 } from './deploymentAcceptedExecutionV1.js';
@@ -531,7 +531,8 @@ export const DeploymentDomainMutationResultV1Schema = lazyZodSchema(() => z.unio
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentDomainAttachedVerifyResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...domainMutationSuccess(), dnsComparison: z.optional(DeploymentDomainDnsComparisonV1Schema) }),
+  z.strictObject({ ...domainMutationSuccess(), dnsComparison: z.optional(DeploymentDomainDnsComparisonV1Schema),
+    certificateRenewal: z.optional(DeploymentDomainCertificateRenewalObservationV1Schema) }),
   DeploymentDomainIdInUseFailureV1Schema, DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentDomainListResultV1Schema = lazyZodSchema(() => z.union([

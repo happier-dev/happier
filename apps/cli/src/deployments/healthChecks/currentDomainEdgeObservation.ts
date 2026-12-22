@@ -66,8 +66,12 @@ export function createCurrentDomainEdgeObservation() {
     const sameDomain = (before: Entry | undefined, after: Entry) => {
         const semantic = (entry: Entry | undefined) => {
             if (!entry?.domainObservation) return null;
-            const { observedAt: _observedAt, latencyMs: _latencyMs, ...result } = entry.domainObservation.result;
-            return { ...entry.domainObservation, result, tlsKind: entry.tlsKind };
+            const { observedAt: _observedAt, latencyMs: _latencyMs, certificateRenewal, ...result } = entry.domainObservation.result;
+            const renewal = certificateRenewal?.kind === 'observed' ? {
+                kind: certificateRenewal.kind, lastAttemptAt: certificateRenewal.lastAttemptAt,
+                failureCode: certificateRenewal.failureCode, currentLeaf: certificateRenewal.currentLeaf,
+            } : certificateRenewal;
+            return { ...entry.domainObservation, result: { ...result, certificateRenewal: renewal }, tlsKind: entry.tlsKind };
         };
         return isDeepStrictEqual(semantic(before), semantic(after));
     };

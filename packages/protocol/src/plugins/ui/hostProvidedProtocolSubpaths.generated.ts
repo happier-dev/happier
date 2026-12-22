@@ -1241,6 +1241,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/deployments/deploymentControllerAvailabilityV1',
     '@happier-dev/protocol/deployments/deploymentDeployIntentV1',
     '@happier-dev/protocol/deployments/deploymentDomainCaddyFailureV1',
+    '@happier-dev/protocol/deployments/deploymentDomainCertificateRenewalV1',
     '@happier-dev/protocol/deployments/deploymentDomainContentV1',
     '@happier-dev/protocol/deployments/deploymentDomainDnsV1',
     '@happier-dev/protocol/deployments/deploymentDomainFailureV1',

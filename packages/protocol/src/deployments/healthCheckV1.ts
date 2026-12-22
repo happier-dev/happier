@@ -3,6 +3,10 @@ import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionInputForgeEvidenceV1Schema } from '../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentDomainCertificateRenewalObservationV1Schema,
+  type DeploymentDomainCertificateRenewalObservationV1 } from './deploymentDomainCertificateRenewalV1.js';
+export { DeploymentDomainCertificateRenewalObservationV1Schema,
+  type DeploymentDomainCertificateRenewalObservationV1 };
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '../actions/specs/storageActionIdsV1.js';
 import { MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION } from '../storage/storageV1.js';
@@ -164,6 +168,7 @@ export const HealthCheckResultV1Schema = lazyZodSchema(() => z.strictObject({
     latencyMs: z.optional(z.number().check(z.nonnegative())),
     cause: z.optional(finiteCause),
     measurements: z.optional(measured),
+    certificateRenewal: z.optional(DeploymentDomainCertificateRenewalObservationV1Schema),
     evidence: asProtocolZod(SessionInputForgeEvidenceV1Schema),
 }));
 export type HealthCheckResultV1 = z.infer<typeof HealthCheckResultV1Schema>;

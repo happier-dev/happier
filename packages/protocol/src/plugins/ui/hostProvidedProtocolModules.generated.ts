@@ -1243,6 +1243,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/deployments/deploymentControllerAvailabilityV1': () => import('../../deployments/deploymentControllerAvailabilityV1.js'),
     '@happier-dev/protocol/deployments/deploymentDeployIntentV1': () => import('../../deployments/deploymentDeployIntentV1.js'),
     '@happier-dev/protocol/deployments/deploymentDomainCaddyFailureV1': () => import('../../deployments/deploymentDomainCaddyFailureV1.js'),
+    '@happier-dev/protocol/deployments/deploymentDomainCertificateRenewalV1': () => import('../../deployments/deploymentDomainCertificateRenewalV1.js'),
     '@happier-dev/protocol/deployments/deploymentDomainContentV1': () => import('../../deployments/deploymentDomainContentV1.js'),
     '@happier-dev/protocol/deployments/deploymentDomainDnsV1': () => import('../../deployments/deploymentDomainDnsV1.js'),
     '@happier-dev/protocol/deployments/deploymentDomainFailureV1': () => import('../../deployments/deploymentDomainFailureV1.js'),

@@ -23,8 +23,9 @@ import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
-import { DeploymentDomainListResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentUpdateResultV1Schema,
-    type DeploymentDomainHeaderV1, type DeploymentEnvironmentHeaderV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentDomainListResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentUpdateResultV1Schema,
+    type DeploymentDomainCertificateRenewalObservationV1, type DeploymentDomainHeaderV1, type DeploymentEnvironmentHeaderV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { HEALTH_CHECK_KINDS_V1, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HealthCheckResultV1Schema, HealthCheckDomainHttpConfigV1Schema,
@@ -605,6 +606,27 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                     });
                                 }
                             };
+                            const readRenewal = async (): Promise<DeploymentDomainCertificateRenewalObservationV1 | undefined> => {
+                                const { content, domain } = item.current;
+                                if (kind !== 'certificate' || content.tls?.kind === 'custom'
+                                    || !domain.placements?.some(placement => placement.desired && placement.listener === 'public')) return;
+                                try {
+                                    const verified = DeploymentDomainAttachedVerifyResultV1Schema.parse(await services.actions.execute(
+                                        DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1, {
+                                            serverId: environment.environment.serverId, environmentId: domain.environmentId,
+                                            domainId: domain.id, expectedRevision: environment.environment.revision,
+                                            expectedDomainRevision: domain.revision, requestKey: randomUUID(), projection: 'certificateRenewal',
+                                        }, { signal }));
+                                    signal.throwIfAborted();
+                                    return verified.ok ? verified.certificateRenewal : { kind: 'unknown' };
+                                } catch (error) {
+                                    signal.throwIfAborted();
+                                    if (error instanceof Error && error.name === 'AbortError') throw error;
+                                    logger.warnLocalFile('[Deployment health] Certificate renewal observation unavailable',
+                                        readUnexpectedActionErrorDiagnosticV1(error));
+                                    return { kind: 'unknown' };
+                                }
+                            };
                             const observation = { sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
                                 caller, occurrenceId: seed.occurrenceId, check: item.check, checkId: item.check.checkId,
                                 kind, subject, environment: environment.environment, targetLink: item.current.targetLink,
@@ -652,8 +674,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                 }
                             }
                             try {
-                                const result = await readOutside();
+                                const [served, certificateRenewal] = await Promise.all([readOutside(), readRenewal()]);
                                 signal.throwIfAborted();
+                                const result = certificateRenewal ? { ...served, certificateRenewal } : served;
                                 await publish({ result }, signal);
                                 publicResult = result;
                                 return { checkId: item.check.checkId, result };
