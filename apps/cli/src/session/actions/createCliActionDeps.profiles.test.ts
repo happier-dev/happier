@@ -9,6 +9,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { listBuiltInSessionPresets } from '@happier-dev/protocol/profiles/visibilityV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { reloadConfiguration } from '@/configuration';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -115,7 +116,7 @@ describe('CLI Profile entity Action front door', () => {
     expect(revision).toBe(acknowledgedRevision);
     expect(memoryPost).toHaveBeenCalledTimes(2);
   });
-  it('reports unavailable coverage instead of a successful empty list when the Profile catalog is incomplete', async () => {
+  it('returns built-ins with unavailable coverage when the private Profile catalog is incomplete', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
@@ -136,7 +137,8 @@ describe('CLI Profile entity Action front door', () => {
     const result = await executor.execute('sessions.spawn.profiles.list', {},
       { serverId: 'profile-home', surface: 'cli', bypassApprovals: true });
     expect(result.ok ? true : result).toBe(true);
-    expect(result).toMatchObject({ ok: true, result: { items: [], coverage: 'unavailable', truncated: false } });
+    const builtIns = listBuiltInSessionPresets().map(({ id }) => ({ id, isBuiltIn: true }));
+    expect(result).toMatchObject({ ok: true, result: { items: builtIns, coverage: 'unavailable', truncated: false } });
     expect(post).not.toHaveBeenCalled();
   });
   it('changes only the desired favorite preference against the admitted current Settings winner', async () => {
@@ -144,6 +146,8 @@ describe('CLI Profile entity Action front door', () => {
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, version: 6 } });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+        contentKeyFingerprint: null, signingKeyFingerprint: null, updatedAt: 0 } };
       if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { version: 5,
         content: { t: 'plain', v: { favoriteProfiles: ['kept'], profileEnabledById: { kept: false }, futurePreference: { keep: true } } } } };
       throw new Error(`unexpected_favorite_get:${url}`);
