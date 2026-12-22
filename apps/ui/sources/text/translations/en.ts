@@ -3661,11 +3661,11 @@ const enConnect = {
   pairingLinkSecurityWarning:
     'Anyone with this temporary link can add a device before it expires. Share it only with your own device.',
   pairingLinkFieldLabel: 'Pairing link',
-  signInPairingLinkHelp: "On a device that's already signed in, open Settings → Add your phone and copy its pairing link. It works once and expires after a few minutes.",
-  signInPairingLinkHelpScan: "On a device that's already signed in, open Settings → Add your phone, then scan its code with Use camera or paste its pairing link.",
+  signInPairingLinkHelp: "Copy it from Add your phone on a signed-in device.",
   signInPairingLinkNeedsHttps: "To show a QR code here, this Home needs a secure address that your other device can reach.",
   signInShowQr: "Show a QR code here for that device to scan",
   pairingLinkPlaceholder: "Paste a pairing link",
+  pairingLinkShapePlaceholder: ({ scheme }: { scheme: string }) => `${scheme}://…`,
   pairingLinkRequired: 'Paste the pairing link shown on the other device.',
   pairingQrTooLargeTitle: 'Too large for a QR code',
   pairingQrTooLargeBody:

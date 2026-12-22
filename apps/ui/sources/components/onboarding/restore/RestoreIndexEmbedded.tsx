@@ -133,7 +133,8 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
 
     const firstOpenEntry = firstRun && props.entryIntent === 'enter_home';
     const renderPasteEntry = (submit: (link: string) => Promise<boolean>) => {
-        const help = t(phone && openScanner ? 'connect.signInPairingLinkHelpScan' : 'connect.signInPairingLinkHelp');
+        // What to paste, in one line (lab CN_PASTE); the ways under the form name the other ways in themselves.
+        const help = t('connect.signInPairingLinkHelp');
         const subtitle = firstOpenEntry && !openQr ? `${help}\n\n${t('connect.signInPairingLinkNeedsHttps')}` : help;
         return (
             <View style={VIEW_STYLE}>

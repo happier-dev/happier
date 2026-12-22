@@ -98,7 +98,8 @@ describe('PairingLinkEntryForm', () => {
             defaults = renderer.create(<PairingLinkEntryForm onBack={vi.fn()} onSubmit={vi.fn(async () => true)} />);
         });
         const defaultField = defaults.root.findByProps({ testID: 'restore-pairing-link-input' });
-        expect(defaultField.props.placeholder).toBe('connect.pairingLinkPlaceholder');
+        // The default shows the link's shape, not the step's title again.
+        expect(defaultField.props.placeholder).toMatch(/^connect\.pairingLinkShapePlaceholder/);
         // The field is focused on entry and named by its own label for assistive tech.
         expect(defaultField.props.autoFocus).toBe(true);
         expect(defaultField.props.accessibilityLabel).toBe('connect.pairingLinkFieldLabel');
