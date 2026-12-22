@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Vorschau-Bereinigung angehalten",
   "plugins.triage.preview.badge.removed": "Vorschau entfernt",
   "plugins.triage.preview.badge.outdated": "Vorschau veraltet",
-  "plugins.triage.preview.badge.unavailable": "Vorschau nicht verfügbar"
+  "plugins.triage.preview.badge.unavailable": "Vorschau nicht verfügbar",
+  "plugins.triage.surface.detail.taskDeleted": "Diese Aufgabe wurde gelöscht."
 }
-  "plugins.triage.surface.detail.taskDeleted": "Diese Aufgabe wurde gelöscht.",

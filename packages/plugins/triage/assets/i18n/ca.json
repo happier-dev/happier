@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Neteja de la previsualització aturada",
   "plugins.triage.preview.badge.removed": "Previsualització eliminada",
   "plugins.triage.preview.badge.outdated": "Previsualització endarrerida",
-  "plugins.triage.preview.badge.unavailable": "Previsualització no disponible"
+  "plugins.triage.preview.badge.unavailable": "Previsualització no disponible",
+  "plugins.triage.surface.detail.taskDeleted": "Aquesta tasca s’ha suprimit."
 }
-  "plugins.triage.surface.detail.taskDeleted": "Aquesta tasca s’ha suprimit.",

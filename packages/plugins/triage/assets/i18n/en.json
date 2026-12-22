@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Preview cleanup stopped",
   "plugins.triage.preview.badge.removed": "Preview removed",
   "plugins.triage.preview.badge.outdated": "Preview behind",
-  "plugins.triage.preview.badge.unavailable": "Preview unavailable"
+  "plugins.triage.preview.badge.unavailable": "Preview unavailable",
+  "plugins.triage.surface.detail.taskDeleted": "This task was deleted."
 }
-  "plugins.triage.surface.detail.taskDeleted": "This task was deleted.",

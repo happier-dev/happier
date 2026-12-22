@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "プレビューのクリーンアップが停止",
   "plugins.triage.preview.badge.removed": "プレビュー削除済み",
   "plugins.triage.preview.badge.outdated": "プレビューが古い",
-  "plugins.triage.preview.badge.unavailable": "プレビュー利用不可"
+  "plugins.triage.preview.badge.unavailable": "プレビュー利用不可",
+  "plugins.triage.surface.detail.taskDeleted": "このタスクは削除されました。"
 }
-  "plugins.triage.surface.detail.taskDeleted": "このタスクは削除されました。",

@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Czyszczenie podglądu zatrzymane",
   "plugins.triage.preview.badge.removed": "Podgląd usunięty",
   "plugins.triage.preview.badge.outdated": "Podgląd nieaktualny",
-  "plugins.triage.preview.badge.unavailable": "Podgląd niedostępny"
+  "plugins.triage.preview.badge.unavailable": "Podgląd niedostępny",
+  "plugins.triage.surface.detail.taskDeleted": "To zadanie zostało usunięte."
 }
-  "plugins.triage.surface.detail.taskDeleted": "To zadanie zostało usunięte.",

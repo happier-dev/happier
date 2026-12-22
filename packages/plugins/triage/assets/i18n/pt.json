@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Limpeza da pré-visualização parada",
   "plugins.triage.preview.badge.removed": "Pré-visualização removida",
   "plugins.triage.preview.badge.outdated": "Pré-visualização desatualizada",
-  "plugins.triage.preview.badge.unavailable": "Pré-visualização indisponível"
+  "plugins.triage.preview.badge.unavailable": "Pré-visualização indisponível",
+  "plugins.triage.surface.detail.taskDeleted": "Esta tarefa foi excluída."
 }
-  "plugins.triage.surface.detail.taskDeleted": "Esta tarefa foi excluída.",

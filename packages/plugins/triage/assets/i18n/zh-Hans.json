@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "预览清理已停止",
   "plugins.triage.preview.badge.removed": "预览已移除",
   "plugins.triage.preview.badge.outdated": "预览已落后",
-  "plugins.triage.preview.badge.unavailable": "预览不可用"
+  "plugins.triage.preview.badge.unavailable": "预览不可用",
+  "plugins.triage.surface.detail.taskDeleted": "此任务已删除。"
 }
-  "plugins.triage.surface.detail.taskDeleted": "此任务已删除。",

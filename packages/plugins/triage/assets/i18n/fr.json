@@ -1101,6 +1101,6 @@
   "plugins.triage.preview.badge.cleanupStopped": "Nettoyage de l’aperçu arrêté",
   "plugins.triage.preview.badge.removed": "Aperçu supprimé",
   "plugins.triage.preview.badge.outdated": "Aperçu en retard",
-  "plugins.triage.preview.badge.unavailable": "Aperçu indisponible"
+  "plugins.triage.preview.badge.unavailable": "Aperçu indisponible",
+  "plugins.triage.surface.detail.taskDeleted": "Cette tâche a été supprimée."
 }
-  "plugins.triage.surface.detail.taskDeleted": "Cette tâche a été supprimée.",
