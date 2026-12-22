@@ -2936,6 +2936,11 @@ export const ca: TranslationStructure = {
         clearsField: ({ field }: { field: string }) => `Esborra ${field}`,
         confidentialSupplied: 'Proporcionat i mantingut ocult',
         linkRemoved: 'Aquest enllaç ja no existeix',
+        usageReview: {
+          deletesAll: "Tot el que s’ha recollit d’aquesta font",
+          deletesDates: "Només l’ús d’aquestes dates",
+          collectionStops: "S’atura fins que ho tornis a permetre",
+        },
         unsafeDetailsTitle: 'Aquests detalls no es poden mostrar amb seguretat',
         referenceNameUnavailable: "No es pot mostrar el seu nom. Potser s’ha eliminat o no s’ha compartit amb tu.",
         permissionNotSpecified: "Sense especificar",

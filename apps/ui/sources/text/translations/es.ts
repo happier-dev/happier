@@ -3102,6 +3102,11 @@ export const es: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Borra ${field}`,
     confidentialSupplied: "Proporcionado y mantenido oculto",
     linkRemoved: "Este vínculo ya no existe",
+    usageReview: {
+      deletesAll: "Todo lo recopilado de esta fuente",
+      deletesDates: "Solo el uso de estas fechas",
+      collectionStops: "Se detiene hasta que vuelvas a permitirla",
+    },
     unsafeDetailsTitle: "Estos detalles no se pueden mostrar de forma segura",
     referenceNameUnavailable: "No se puede mostrar su nombre. Puede que se haya eliminado o que no se haya compartido contigo.",
     permissionNotSpecified: "Sin especificar",

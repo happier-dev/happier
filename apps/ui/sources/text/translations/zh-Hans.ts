@@ -2913,6 +2913,11 @@ export const zhHans: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `清除${field}`,
     confidentialSupplied: "已提供，内容保持隐藏",
     linkRemoved: "此链接已不存在",
+    usageReview: {
+      deletesAll: "从此来源收集的所有内容",
+      deletesDates: "仅这些日期的用量",
+      collectionStops: "停止，直到你再次允许",
+    },
     unsafeDetailsTitle: "这些详情无法安全显示",
     referenceNameUnavailable: "无法显示名称。它可能已被移除，或未与你共享。",
     permissionNotSpecified: "未指定",

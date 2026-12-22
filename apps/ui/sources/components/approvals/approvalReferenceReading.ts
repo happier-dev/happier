@@ -93,6 +93,7 @@ import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
 import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
+import { isApprovalUsageReference, readApprovalUsageText } from './approvalUsageReading';
 type ApprovalReference = ApprovalActionReference;
 
 export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; subject?: 'managedMachine';
@@ -192,6 +193,11 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         } catch {
             // Missing display metadata does not change what may be approved.
         }
+        account.assertCurrent();
+    }
+    if (isApprovalUsageReference(reference)) {
+        sources.usageText = await readApprovalUsageText(reference, account, readUsageSourceHomeDir(reference, account.serverId), signal)
+            .catch(() => null);
         account.assertCurrent();
     }
     if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
@@ -593,13 +599,15 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const machineCatalogReference = reference?.kind === 'machinePreset' || reference?.kind === 'machinePool' ? reference : null;
     const teamReference = isTeamDomainReference(reference) ? reference : null;
     const privateLabel = reference?.kind === 'privateLabel' ? reference : null;
-    const lookupKey = privateLabel ? JSON.stringify(privateLabel) : machineCatalogReference ? JSON.stringify([machineCatalogReference.kind,
+    const usageReference = isApprovalUsageReference(reference) ? reference : null;
+    const lookupKey = usageReference ? JSON.stringify(usageReference) : privateLabel ? JSON.stringify(privateLabel) : machineCatalogReference ? JSON.stringify([machineCatalogReference.kind,
         machineCatalogReference.id, machineCatalogReference.kind === 'machinePreset' && machineCatalogReference.homeId])
         : teamReference ? JSON.stringify(teamReference) : profileId === null ? null : JSON.stringify(['approvalProfile', profileId]);
     const lookup = useScopedSharingRead(lookupKey, approvalServerId, async (scope, signal) => {
         const account = await captureLazyActionAccountContext(scope.serverId, signal);
         try {
             if (account.accountId !== scope.accountId) return null;
+            if (usageReference) return await readApprovalUsageText(usageReference, account, readUsageSourceHomeDir(usageReference, scope.serverId), signal);
             if (privateLabel) return await readApprovalPrivateLabel(privateLabel, account, signal);
             if (teamReference) return await readTeamDomainReference(teamReference, account, signal);
             return machineCatalogReference ? await readMachineCatalogReferenceName(machineCatalogReference, account, signal)
@@ -648,6 +656,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         privateLabelResolving: privateLabel !== null && lookup.resolving,
         teamDomainName: teamReference ? lookup.value : null,
         teamDomainResolving: teamReference !== null && lookup.resolving,
+        usageText: usageReference ? lookup.value : null,
+        usageResolving: usageReference !== null && lookup.resolving,
         homeSetupStepName: reference?.kind === 'homeSetupStep' ? readSetupStepName(reference.id, ownHome ? viewer : null) : null,
         homeLayoutItemResolving: reference?.kind === 'homeLayoutItem' && homeLayout.resolving,
         machineCatalogName: machineCatalogReference ? lookup.value : null,
@@ -816,6 +826,8 @@ type ApprovalReferenceSources = {
     teamDomainName?: string | null;
     teamDomainResolving?: boolean;
     homeSetupStepName?: string | null;
+    usageText?: string | null;
+    usageResolving?: boolean;
     teamInvitationName?: string | null;
     homeLayoutItemName?: string | null;
     homeLayoutItemResolving?: boolean;
@@ -862,6 +874,11 @@ type ApprovalReferenceSources = {
     workflowRunResolving?: boolean;
 };
 
+function readUsageSourceHomeDir(reference: ApprovalReference, serverId: string): string | undefined {
+    return reference.kind === 'usageSource'
+        ? resolveServerScopedMachine(storage.getState(), serverId, reference.machineId)?.metadata?.homeDir : undefined;
+}
+
 function readSessionTagName(state: ReturnType<typeof storage.getState>, reference: ApprovalReference | undefined, serverId: string | null): string | null {
     if (reference?.kind !== 'sessionTag' || !serverId) return null;
     const tag = state.sessionOrganizationTagsByTagKey[buildSessionOrganizationServerKey(serverId, reference.id)];
@@ -900,6 +917,11 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (isTeamDomainReference(reference)) {
         return { text: sources.teamDomainName ?? t(sources.teamDomainResolving ? 'common.loading' : 'common.unavailable'),
             named: sources.teamDomainName != null, ...(sources.teamDomainResolving ? { resolving: true } : {}) };
+    }
+    if (reference?.kind === 'usageSource') {
+        if (sources.usageText) return { text: sources.usageText, named: true };
+        if (sources.usageResolving) return { text: t('common.loading'), named: false, resolving: true };
+        return { text: t('common.unavailable'), named: false };
     }
     if (reference?.kind === 'homeSetupStep') {
         return { text: sources.homeSetupStepName ?? t('common.unavailable'), named: sources.homeSetupStepName != null };

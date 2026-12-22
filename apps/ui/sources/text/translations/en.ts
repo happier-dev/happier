@@ -1918,6 +1918,11 @@ const enApprovals = {
   clearsField: ({ field }: { field: string }) => `Clears ${field}`,
   confidentialSupplied: 'Supplied and kept hidden',
   linkRemoved: 'This link no longer exists',
+  usageReview: {
+    deletesAll: "Everything collected from this source",
+    deletesDates: "Only usage from these dates",
+    collectionStops: "Stops until you allow it again",
+  },
   unsafeDetailsTitle: 'These details cannot be shown safely',
   referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or it isn’t shared with you.",
   permissionNotSpecified: "Not specified",

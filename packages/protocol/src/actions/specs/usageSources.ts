@@ -1,4 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../../usage/usageSourcesActionIdsV1.js';
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS as inputs, USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS as outputs,
@@ -7,11 +9,40 @@ import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS as inputs, USAGE_SOURCE_ACTION_OUTPUT
 type SourceSpec<K extends UsageSourceActionId> = PreNormalizedActionSpec & Readonly<{
   id: K; inputSchema: (typeof inputs)[K]; outputSchema: (typeof outputs)[K];
 }>;
+const deletion = inputs[USAGE_SOURCE_HISTORY_DELETE_ACTION_ID];
+/** What the admitted deletion removes. The collector withdraws consent for every deletion, a dated one included. */
+const deletionReviewSchema = lazyZodSchema(() => z.strictObject({
+  serverId: deletion.shape.serverId, machineId: deletion.shape.machineId, sourceId: deletion.shape.sourceId,
+  scope: z.enum(['all', 'dates']), fromAtMs: z.optional(z.number()), untilAtMs: z.optional(z.number()), collection: z.literal('stops'),
+}));
+function projectDeletionReview(raw: unknown) {
+  const { dateRange, ...source } = deletion.parse(raw);
+  const dated = dateRange?.startMs !== undefined || dateRange?.endMs !== undefined;
+  return { ...source, scope: dated ? 'dates' as const : 'all' as const, collection: 'stops' as const,
+    ...(dateRange?.startMs === undefined ? {} : { fromAtMs: dateRange.startMs }),
+    ...(dateRange?.endMs === undefined ? {} : { untilAtMs: dateRange.endMs }) };
+}
+const deletionReview = {
+  technicalInputPaths: ['serverId'], inputSchema: deletionReviewSchema, projectInput: projectDeletionReview, retainInputOnSettlement: true,
+  referenceForField: (path, value, input) => path === 'sourceId' && typeof value === 'string'
+    ? { kind: 'usageSource', id: value, machineId: (input as z.infer<typeof deletionReviewSchema>).machineId } : undefined,
+  inputHints: { fields: [
+    { path: 'sourceId', title: 'Source', widget: 'text' },
+    { path: 'machineId', title: 'Machine', widget: 'text' },
+    { path: 'scope', title: 'Deletes', widget: 'select', options: [
+      { value: 'all', label: 'Everything collected from this source', labelKey: 'approvals.usageReview.deletesAll' }, { value: 'dates', label: 'Only usage from these dates', labelKey: 'approvals.usageReview.deletesDates' }] },
+    { path: 'fromAtMs', title: 'From', widget: 'number' },
+    { path: 'untilAtMs', title: 'Until', widget: 'number' },
+    { path: 'collection', title: 'Collection', widget: 'select', options: [
+      { value: 'stops', label: 'Stops until you allow it again', labelKey: 'approvals.usageReview.collectionStops' }] },
+    { path: 'serverId', title: 'Server', widget: 'text' },
+  ] },
+} satisfies NonNullable<PreNormalizedActionSpec['approvalPresentation']>;
 function spec<K extends UsageSourceActionId>(id: K, title: string, summary: string, personDescription: string, read = false): SourceSpec<K> {
   const dismiss = id === USAGE_SOURCE_DISMISS_ACTION_ID;
   return {
     id, approval: { result: 'required' }, title, description: summary,
-    ...(id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { irreversible: true as const } : {}),
+    ...(id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { irreversible: true as const, approvalPresentation: deletionReview } : {}),
     returnsContent: 'none',
     safety: read || dismiss ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
     ...(id === USAGE_SOURCE_STOP_ACTION_ID || id === USAGE_SOURCE_ROOT_SET_ACTION_ID

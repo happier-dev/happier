@@ -2933,6 +2933,11 @@ export const pl: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Czyści ${field}`,
     confidentialSupplied: "Podano i ukryto",
     linkRemoved: "To łącze już nie istnieje",
+    usageReview: {
+      deletesAll: "Wszystko zebrane z tego źródła",
+      deletesDates: "Tylko użycie z tych dat",
+      collectionStops: "Zatrzymuje się, dopóki ponownie na to nie zezwolisz",
+    },
     unsafeDetailsTitle: "Tych szczegółów nie można bezpiecznie wyświetlić",
     referenceNameUnavailable: "Nie można pokazać nazwy. Mogło zostać usunięte albo nie jest Ci udostępnione.",
     permissionNotSpecified: "Nie określono",

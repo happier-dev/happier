@@ -2711,6 +2711,11 @@ export const de: TranslationStructure = {
         clearsField: ({ field }: { field: string }) => `Leert ${field}`,
         confidentialSupplied: 'Angegeben und verborgen gehalten',
         linkRemoved: 'Diese Verbindung existiert nicht mehr',
+        usageReview: {
+          deletesAll: "Alles, was aus dieser Quelle erfasst wurde",
+          deletesDates: "Nur die Nutzung aus diesem Zeitraum",
+          collectionStops: "Stoppt, bis du sie wieder erlaubst",
+        },
         unsafeDetailsTitle: 'Diese Details können nicht sicher angezeigt werden',
         referenceNameUnavailable: "Der Name kann nicht angezeigt werden. Möglicherweise wurde es entfernt oder nicht mit dir geteilt.",
         permissionNotSpecified: "Nicht angegeben",

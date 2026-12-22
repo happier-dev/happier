@@ -303,6 +303,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'machinePool'; id: string }>
   | Readonly<{ kind: 'artifact' | 'skill'; id: string; unavailableWithoutName?: true }>
   | Readonly<{ kind: 'mcpServer' | 'project' | 'agent' | 'registrySource' | 'builtinWidget'; id: string }>
+  /** A usage source, named live by its Machine. Its folder path never travels in the request. */
+  | Readonly<{ kind: 'usageSource'; id: string; machineId: string }>
   /** A saved, built-in or plugin Workflow (its canonical definition reference), read by its title. */
   | Readonly<{ kind: 'workflow'; id: string }>
   /** An existing Workflow Run, read by its Workflow's title and when it started. */

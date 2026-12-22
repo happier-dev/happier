@@ -2934,6 +2934,11 @@ export const ru: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Очищает ${field}`,
     confidentialSupplied: "Указано и скрыто",
     linkRemoved: "Эта связь больше не существует",
+    usageReview: {
+      deletesAll: "Всё, что собрано из этого источника",
+      deletesDates: "Только использование за эти даты",
+      collectionStops: "Остановится, пока вы снова его не разрешите",
+    },
     unsafeDetailsTitle: "Эти сведения нельзя показать безопасно",
     referenceNameUnavailable: "Название нельзя показать. Возможно, его удалили или не открыли вам доступ.",
     permissionNotSpecified: "Не указано",

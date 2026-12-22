@@ -3137,6 +3137,11 @@ export const pt: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Limpa ${field}`,
     confidentialSupplied: "Fornecido e mantido oculto",
     linkRemoved: "Esta ligação já não existe",
+    usageReview: {
+      deletesAll: "Tudo o que foi recolhido desta fonte",
+      deletesDates: "Apenas a utilização destas datas",
+      collectionStops: "Para até a permitires novamente",
+    },
     unsafeDetailsTitle: "Estes detalhes não podem ser mostrados com segurança",
     referenceNameUnavailable: "Não é possível mostrar o nome. Talvez tenha sido removido ou não esteja compartilhado com você.",
     permissionNotSpecified: "Não especificada",

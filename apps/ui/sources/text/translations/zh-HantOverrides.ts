@@ -2319,6 +2319,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     clearsField: ({ field }: { field: string }) => `清除${field}`,
     confidentialSupplied: '已提供，內容保持隱藏',
     linkRemoved: '此連結已不存在',
+    usageReview: {
+      deletesAll: "從此來源收集的所有內容",
+      deletesDates: "僅這些日期的用量",
+      collectionStops: "停止，直到你再次允許",
+    },
     unsafeDetailsTitle: '這些詳細資料無法安全顯示',
     referenceNameUnavailable: "無法顯示名稱。它可能已被移除，或未與你共用。",
     permissionNotSpecified: "未指定",

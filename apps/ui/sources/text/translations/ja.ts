@@ -3082,6 +3082,11 @@ export const ja: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `${field}をクリア`,
     confidentialSupplied: "指定済み（非表示）",
     linkRemoved: "このリンクはもう存在しません",
+    usageReview: {
+      deletesAll: "このソースから収集したすべて",
+      deletesDates: "この期間の使用量のみ",
+      collectionStops: "再び許可するまで停止します",
+    },
     unsafeDetailsTitle: "この内容は安全に表示できません",
     referenceNameUnavailable: "名前を表示できません。削除されたか、あなたと共有されていない可能性があります。",
     permissionNotSpecified: "指定なし",

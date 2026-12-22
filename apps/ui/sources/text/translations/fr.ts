@@ -2929,6 +2929,11 @@ export const fr: TranslationStructure = {
     clearsField: ({ field }: { field: string }) => `Efface ${field}`,
     confidentialSupplied: "Fournie et gardée masquée",
     linkRemoved: "Ce lien n’existe plus",
+    usageReview: {
+      deletesAll: "Tout ce qui a été collecté depuis cette source",
+      deletesDates: "Uniquement l’utilisation de ces dates",
+      collectionStops: "S’arrête jusqu’à ce que vous l’autorisiez de nouveau",
+    },
     unsafeDetailsTitle: "Ces détails ne peuvent pas être affichés en toute sécurité",
     referenceNameUnavailable: "Son nom ne peut pas être affiché. Il a peut-être été supprimé, ou il n’est pas partagé avec vous.",
     permissionNotSpecified: "Non précisée",
