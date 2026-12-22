@@ -3652,6 +3652,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1': () => import('../../workspaces/workspaceExecutionConfigClientV1.js'),
     '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1': () => import('../../workspaces/workspaceExecutionConfigRowV1.js'),
     '@happier-dev/protocol/workspaces/workspacePathSpellingV1': () => import('../../workspaces/workspacePathSpellingV1.js'),
+    '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1': () => import('../../workspaces/workspaceRefMaterializationV1.js'),
     '@happier-dev/protocol/workspaces/workspaceRefResolutionV1': () => import('../../workspaces/workspaceRefResolutionV1.js'),
     '@happier-dev/protocol/workspaces/workspaceRefV1': () => import('../../workspaces/workspaceRefV1.js'),
     '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1': () => import('../../workspaces/workspaceSyncAdmissionV1.js'),

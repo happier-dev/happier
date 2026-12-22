@@ -3650,6 +3650,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1',
     '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1',
     '@happier-dev/protocol/workspaces/workspacePathSpellingV1',
+    '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1',
     '@happier-dev/protocol/workspaces/workspaceRefResolutionV1',
     '@happier-dev/protocol/workspaces/workspaceRefV1',
     '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1',

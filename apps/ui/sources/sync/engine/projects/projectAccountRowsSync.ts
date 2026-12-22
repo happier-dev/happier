@@ -14,6 +14,8 @@ import type { ProjectRepositoryObservationV1 } from '@happier-dev/protocol/works
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById, resolveWorkspaceRefByScope, resolveWorkspaceRefRemoval, upsertWorkspaceRefByScope,
     workspaceRefResolutionContextV1, type WorkspaceRefAccountMutation, type WorkspaceRefAccountMutationResult } from '@/sync/domains/workspaces/workspaceRefs';
 import { projectWorkspaceRefV1, resolveWorkspaceGroupingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { materializeWorkspaceSyncEndpointsV1, type WorkspaceSyncEndpointSelectionV1 } from '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1';
+import { randomUUID } from '@/platform/randomUUID';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import type { ProjectAccountRowsSnapshot, ProjectAccountRowsMaterialization } from '@/sync/store/domains/projectAccountRows';
 import { NO_PINNED_ENVIRONMENTS } from '@/sync/domains/workspaces/projectAccountRows';
@@ -31,6 +33,8 @@ export type ProjectAccountRowsTransport = Readonly<{
     >;
     mutate(input: ProjectAccountRowMutationRequestV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectAccountRowMutationResponseV1>;
 }>;
+type HandoffWorkspaceEndpointSelection = Required<Pick<WorkspaceSyncEndpointSelectionV1,
+    'serverId' | 'sourceMachineId' | 'sourceRootPath' | 'sourceWorkspaceRefId' | 'targetMachineId' | 'targetRootPath' | 'targetWorkspaceRefId'>>;
 type OpenedRow = Readonly<{ row: ProjectAccountRowV1; payload: ProjectAccountRowPayloadV1 | null }>;
 function failure(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 function isOrganizationPayload(payload: ProjectAccountRowPayloadV1): payload is Extract<ProjectAccountRowPayloadV1, { key: { kind: 'project-organization' } }> {
@@ -553,6 +557,39 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             isManagedWorkspaceRefV2(ref) && ref.managedId === input.managedId
             && areServerProfileIdentifiersEquivalent(ref.serverId, input.serverId)) }), signal);
     }
+    async function commitHandoffWorkspaceEndpoints(selection: HandoffWorkspaceEndpointSelection, signal?: AbortSignal) {
+        if (!areServerProfileIdentifiersEquivalent(selection.serverId, options.scope.serverId)) throw failure('project_account_scope_mismatch');
+        while (true) {
+            signal?.throwIfAborted();
+            const before = await refresh(signal);
+            const pair = materializeWorkspaceSyncEndpointsV1(before.workspaceRefs, selection, { nowMs: Date.now, createId: randomUUID });
+            assertProjectAccountSnapshotTransition(before, { workspaceRefs: pair.workspaceRefs, relationships: before.relationships });
+            const priorById = new Map(before.workspaceRefs.filter(ref => ref.serverId === selection.serverId).map(ref => [ref.id, ref]));
+            const selectedById = new Map([pair.source, pair.target].map(ref => [ref.id, ref]));
+            const request: OpenedRequest = { mutations: [], expectedRefs: [], topologyChange: false };
+            const structural = ({ lastOpenedAtMs: _recency, ...ref }: WorkspaceRefV1) => ProjectAccountWorkspaceRefV1Schema.parse(ref);
+            for (const ref of selectedById.values()) {
+                const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
+                const prior = priorById.get(ref.id);
+                const value = structural(ref);
+                const intent = mutation({ key, value }, key);
+                if (prior && areAccountSettingsJsonValuesEqual(structural(prior), value)) {
+                    request.expectedRefs.push({ key, expectedRevision: intent.expectedRevision });
+                    continue;
+                }
+                request.mutations.push(intent);
+                if (!prior) request.topologyChange = true;
+            }
+            if (request.topologyChange) {
+                const key = { kind: 'relationship-graph' as const };
+                request.mutations.push(mutation({ key, value: { relationships: [...before.relationships] } }, key));
+            }
+            if (request.mutations.length === 0 || await commit(request, signal) === 'updated') {
+                return { source: pair.source, target: pair.target };
+            }
+        }
+    }
+
     async function mutateRef(intent: WorkspaceRefAccountMutation, signal?: AbortSignal): Promise<WorkspaceRefAccountMutationResult> {
         const home = intent.kind === 'upsert' || intent.kind === 'migrate_label' ? intent.scope.serverId : intent.serverId;
         if (!areServerProfileIdentifiersEquivalent(home, options.scope.serverId)) throw failure('project_account_scope_mismatch');
@@ -606,7 +643,7 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             return { ok: true, workspaceRefId: ref.id };
         }
     }
-    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, readKeywordLists, mutateKeywordLists, waitForWorkspaceRef, mutateRef, mutateWorkspaceMetadata, forgetManagedAttachment,
+    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, readKeywordLists, mutateKeywordLists, waitForWorkspaceRef, mutateRef, commitHandoffWorkspaceEndpoints, mutateWorkspaceMetadata, forgetManagedAttachment,
         recordWorkspaceSource: (address: WorkspaceAddressV2, source: NonNullable<WorkspaceRefV1['source']>, signal?: AbortSignal) =>
             recordWorkspaceFacts(address, { source }, signal),
         recordWorkspaceRepositoryIdentity: (address: WorkspaceAddressV2, repositoryIdentity: NonNullable<WorkspaceRefV1['repositoryIdentity']>, signal?: AbortSignal) =>
