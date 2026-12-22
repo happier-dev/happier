@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { LaunchProfileArtifactReferenceV1Schema, readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
+import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 
@@ -35,7 +35,7 @@ import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibil
 import { hasRequiredSecret } from '@/sync/domains/profiles/profileSecrets';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
@@ -44,6 +44,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
+import { publishLaunchProfileForShare } from './publishLaunchProfileForShare';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -64,44 +65,28 @@ type MigrationView = 'review' | 'conflict' | null;
 
 let executeAction: ReturnType<typeof createFrontDoorActionExecute> | null = null;
 
-/**
- * A saved inline profile becomes shareable by moving it, value-free, into its own Artifact
- * (`launch_profiles.publish`, a person's Action on this exact Home). Returns the Artifact id, or null
- * when publishing was refused (a secret value says how to fix it) or waits for an approval.
- */
-async function publishLaunchProfileForShare(
+/** Publishes an inline profile for sharing, and says why when there is nothing to share yet. */
+async function publishProfileOrExplain(
     profileId: string,
-    serverId: string | null,
+    scope: ServerAccountScope | null,
     openApproval: (artifactId: string) => void,
 ): Promise<string | null> {
-    executeAction ??= createFrontDoorActionExecute();
-    const result = await executeAction('launch_profiles.publish', { profileId }, {
-        surface: 'ui',
-        authority: 'present_user',
-        ...(serverId ? { serverId } : {}),
-    });
-    if (!result.ok) {
-        const secretValues = result.errorCode === 'profile_contains_secret_values' || result.error === 'profile_contains_secret_values';
-        if (secretValues) Modal.alert(t('roles.profiles.shareFailedTitle'), t('roles.profiles.shareNeedsSavedSecrets'));
-        else Modal.alert(t('roles.profiles.shareFailedTitle'));
-        return null;
+    const publication = await publishLaunchProfileForShare(profileId, scope);
+    switch (publication.kind) {
+        case 'published': return publication.artifactId;
+        case 'secretValues':
+            Modal.alert(t('roles.profiles.shareFailedTitle'), t('roles.profiles.shareNeedsSavedSecrets'));
+            return null;
+        case 'awaitingApproval':
+            Modal.alert(t('approvals.title'), t('roles.profiles.shareAwaitingApproval'), [
+                { text: t('approvals.details'), onPress: () => openApproval(publication.approvalArtifactId) },
+                { text: t('common.ok') },
+            ]);
+            return null;
+        case 'failed':
+            Modal.alert(t('roles.profiles.shareFailedTitle'));
+            return null;
     }
-    // An Action setting can ask for approval first: the profile is published once it is approved,
-    // and Share… then opens the sheet directly.
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
-    if (approval.success) {
-        Modal.alert(t('approvals.title'), t('roles.profiles.shareAwaitingApproval'), [
-            { text: t('approvals.details'), onPress: () => openApproval(approval.data.artifactId) },
-            { text: t('common.ok') },
-        ]);
-        return null;
-    }
-    const published = LaunchProfileArtifactReferenceV1Schema.safeParse(result.result);
-    if (!published.success) {
-        Modal.alert(t('roles.profiles.shareFailedTitle'));
-        return null;
-    }
-    return published.data.artifactId;
 }
 
 /**
@@ -363,9 +348,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 discardEditorDraft();
             }
         }
-        const artifactId = profile.artifactId ?? await publishLaunchProfileForShare(
+        const artifactId = profile.artifactId ?? await publishProfileOrExplain(
             profile.id,
-            accountScope?.serverId ?? null,
+            accountScope,
             (approvalId) => router.push(`/inbox/approvals/${encodeURIComponent(approvalId)}${accountScope ? `?serverId=${encodeURIComponent(accountScope.serverId)}` : ''}` as never),
         );
         if (!artifactId) return;

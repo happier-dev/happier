@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 
+import { resolveHappierTreeConnector } from '../collection/treeConnector.js';
 import { WorkMapItem } from './WorkMapItem.js';
 import { createMapSelection } from './mapSelection.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
@@ -219,8 +220,6 @@ const LANE_GAP = 8;
 /** The width of the dashed rule and its word between two alternatives. */
 const ALTERNATIVE_RULE_WIDTH = 20;
 const CARD_BORDER_WIDTH = 1;
-/** Where a connector turns a corner (a rail into its last tick, a bus into its last lane) it bends, never kinks. */
-const ELBOW_RADIUS = 6;
 /** A header or lane caption's glyph slot, at least; an ordinal before the glyph widens it. */
 const GLYPH_MIN_WIDTH = 18;
 
@@ -229,11 +228,7 @@ const DEFAULT_PRESENTATION: HappierWorkMapNodePresentation = Object.freeze({});
 /** The node and connector styles one density draws with, from the Work theme. */
 function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]) {
   const compact = density === 'compact';
-  const hairline = StyleSheet.hairlineWidth;
-  const connector = { position: 'absolute', backgroundColor: theme.colors.border } satisfies ViewStyle;
-  // A corner is one bordered box, so the turn is a rounded hairline rather than two lines meeting.
-  const elbow = { position: 'absolute', borderColor: theme.colors.border } satisfies ViewStyle;
-  const elbowRadius = Math.min(ELBOW_RADIUS, g.connectorGap);
+  const { stroke: hairline, line: connector, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border, g.connectorGap);
   return StyleSheet.create({
     container: { gap: g.stepGap },
     item: { gap: g.itemGap, minWidth: 0 },

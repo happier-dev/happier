@@ -7,6 +7,7 @@ import {
     readHappierActionExecuteActionId,
     readHappierActionId,
 } from '@/components/sessions/transcript/references/happierActionToolResult';
+import { selectSessionPlanItems } from '@/sync/domains/session/workState/selectSessionPlanItems';
 import type {
     SessionWorkStateSnapshot,
     SessionWorkStateStatus,
@@ -42,7 +43,7 @@ export function projectTranscriptPlanSteps(
     previous?: TranscriptPlanSteps | null,
 ): TranscriptPlanSteps | null {
     if (!snapshot) return null;
-    const planItems = snapshot.items.filter((item) => item.kind === 'task' || item.kind === 'todo');
+    const planItems = selectSessionPlanItems(snapshot);
     const steps: TranscriptPlanStep[] = [];
     planItems.forEach((item, index) => {
         if (typeof item.startedSeq !== 'number') return;

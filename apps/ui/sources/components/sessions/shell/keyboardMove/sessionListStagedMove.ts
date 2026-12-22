@@ -1,4 +1,9 @@
 import type { HappierStagedMoveKeyIntent } from '@happier-dev/plugin-ui/presentation';
+import {
+    beginTreeStagedMove, stepTreeStagedMove, treeStagedPlace,
+    type TreeStagedMoveState as SessionListStagedMoveState, type TreeStagedPlace as SessionListStagedPlace,
+} from '@/components/ui/treeDragDrop/treeStagedMove';
+export type { SessionListStagedMoveState, SessionListStagedPlace };
 import type { SessionListFolderAssignmentDestination } from '../drag/_types';
 
 import type {
@@ -15,20 +20,6 @@ import type {
  * the same domain resolver that admits a pointer drop admits or refuses it, and the docked release
  * preview says which.
  */
-export type SessionListStagedMoveState = Readonly<{
-    /** Gap index among the candidate rows: gap i sits before candidate i; the last gap after them all. */
-    slot: number;
-    originSlot: number;
-    mode: 'line' | 'under' | 'top-level';
-}>;
-
-export type SessionListStagedPlace =
-    | Readonly<{ kind: 'origin' }>
-    | Readonly<{ kind: 'line'; slot: number }>
-    | Readonly<{ kind: 'under'; rowId: string }>
-    | Readonly<{ kind: 'blocked'; reason: 'no-row-above' }>
-    | Readonly<{ kind: 'top-level' }>;
-
 type Input = Readonly<{ tree: SessionListTreeModel; source: SessionListTreeDragSource }>;
 
 function candidateRows(input: Input): SessionListTreeRowMetadata[] {
@@ -43,47 +34,16 @@ function candidateRows(input: Input): SessionListTreeRowMetadata[] {
         .sort((a, b) => a.itemIndex - b.itemIndex);
 }
 
-function placeOf(input: Input, state: SessionListStagedMoveState): SessionListStagedPlace {
-    if (state.mode === 'top-level') return { kind: 'top-level' };
-    if (state.mode === 'under') {
-        const above = candidateRows(input)[state.slot - 1];
-        return above ? { kind: 'under', rowId: above.rowId } : { kind: 'blocked', reason: 'no-row-above' };
-    }
-    return state.slot === state.originSlot ? { kind: 'origin' } : { kind: 'line', slot: state.slot };
-}
-
-export function beginSessionListStagedMove(input: Input): SessionListStagedMoveState & Readonly<{ place: SessionListStagedPlace }> {
-    const sourceIndex = (input.source.metadata as SessionListTreeRowMetadata).itemIndex;
-    const rows = candidateRows(input);
-    const after = rows.findIndex((row) => row.itemIndex > sourceIndex);
-    const originSlot = after < 0 ? rows.length : after;
-    const state: SessionListStagedMoveState = { slot: originSlot, originSlot, mode: 'line' };
-    return { ...state, place: placeOf(input, state) };
+export function beginSessionListStagedMove(input: Input) {
+    return beginTreeStagedMove(candidateRows(input), (input.source.metadata as SessionListTreeRowMetadata).itemIndex);
 }
 
 export function stepSessionListStagedMove(input: Input & Readonly<{
     state: SessionListStagedMoveState;
     intent: Extract<HappierStagedMoveKeyIntent, 'previous' | 'next' | 'in' | 'out'>;
-}>): SessionListStagedMoveState & Readonly<{ place: SessionListStagedPlace }> {
-    const { state } = input;
-    const rows = candidateRows(input);
-    let next: SessionListStagedMoveState = state;
-    switch (input.intent) {
-        case 'previous':
-        case 'next': {
-            const slot = Math.max(0, Math.min(rows.length, state.slot + (input.intent === 'next' ? 1 : -1)));
-            next = { ...state, slot, mode: 'line' };
-            break;
-        }
-        case 'in':
-            if (state.mode === 'line') next = { ...state, mode: 'under' };
-            break;
-        case 'out':
-            if (state.mode === 'under') next = { ...state, mode: 'line' };
-            else if (state.mode === 'line' && (input.source.metadata.kind === 'session' || rootContainer(input))) next = { ...state, mode: 'top-level' };
-            break;
-    }
-    return { ...next, place: placeOf(input, next) };
+}>) {
+    return stepTreeStagedMove(candidateRows(input), input.state, input.intent,
+        input.source.metadata.kind === 'session' || rootContainer(input) !== null);
 }
 
 function rootContainer(input: Input) {
@@ -93,8 +53,8 @@ function rootContainer(input: Input) {
 
 /** The tree instruction for the staged place, or `null` while it is where it started. */
 export function resolveSessionListStagedMoveResult(input: Input & Readonly<{ state: SessionListStagedMoveState }>): SessionListTreeDropResult | SessionListFolderAssignmentDestination | null {
-    const place = placeOf(input, input.state);
     const rows = candidateRows(input);
+    const place = treeStagedPlace(rows, input.state);
     switch (place.kind) {
         case 'origin':
             return null;
