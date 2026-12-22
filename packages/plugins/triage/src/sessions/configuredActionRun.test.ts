@@ -329,7 +329,7 @@ describe('configured action execution through the shared Session owner', () => {
         } finally { owner.dispose(); }
     });
 
-    it.each(['ready', 'expired', 'capture'] as const)('uses the admitted database brief for configured Investigate (%s)', async status => {
+    it.each(['ready', 'expired', 'capture', 'visibility_restricted', 'extension_missing'] as const)('uses the admitted database brief for configured Investigate (%s)', async status => {
         const workspace = acceptedWorkspace.checkout;
         const captureWorkspace = { ...workspace, machineId: 'database-machine', workspaceId: 'database-worktree' };
         const source = DatabaseInsightBriefBuildInputV1ProtocolSchema.parse(status === 'capture' ? {
@@ -369,7 +369,8 @@ describe('configured action execution through the shared Session owner', () => {
                     if (status === 'capture') throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' });
                     reads.push(input);
                     return status === 'ready' ? { ok: true, brief: { text: ownerText, evidence: ownerEvidence } }
-                        : { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' };
+                        : status === 'expired' ? { ok: false, status: 'unavailable', code: 'database_finding_expired', reason: 'row_evicted' }
+                            : { ok: false, status: 'unavailable', code: 'database_stats_unavailable', reason: status };
                 }
                 throw new Error('Unexpected host Action ' + JSON.stringify(id));
             },
@@ -392,6 +393,13 @@ describe('configured action execution through the shared Session owner', () => {
         if (status === 'expired') {
             expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
                 failure: { codes: ['database_finding_expired'] } });
+            expect(drafts).toEqual([]);
+            expect(reads).toEqual([source]);
+            return;
+        }
+        if (status === 'visibility_restricted' || status === 'extension_missing') {
+            expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'evidenceInvalid' },
+                failure: { codes: ['database_stats_unavailable', status] } });
             expect(drafts).toEqual([]);
             expect(reads).toEqual([source]);
             return;

@@ -120,10 +120,10 @@ export function FindingBrief(props: FindingBriefProps & FindingBriefControls) {
   const [moreOpen, setMoreOpen] = React.useState(false);
   const closeMore = React.useCallback(() => setMoreOpen(false), []);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
-  const findingFailure = (code: string, details = code): BriefError =>
+  const findingFailure = (code: string, reason?: string): BriefError =>
     code === 'database_finding_expired' || code === 'capture_read_expired'
       ? { title: t('plugins.database.insights.findingExpired', 'This finding has expired. Select a current finding in Insights.') }
-      : { title: missing, details };
+      : { title: missing, details: reason ? `${code} (${reason})` : code };
   const prepareInput = async (baseline?: DatabaseFindingBriefBuildInputV1['baseline'], useMountedConnection = true) => {
     if (props.captureSelection !== undefined) return projectNativeJsonValueForTransport({ captureSelection: props.captureSelection });
     const { recordKey, sourceSelection, selectedAdvice } = props;
@@ -157,8 +157,7 @@ export function FindingBrief(props: FindingBriefProps & FindingBriefControls) {
     if (!prepared.success) { setError({ title: missing }); return null; }
     if (!prepared.data.ok) {
       const failure = prepared.data;
-      const details = 'reason' in failure && failure.reason ? `${failure.code} (${failure.reason})` : failure.code;
-      setError(findingFailure(failure.code, details));
+      setError(findingFailure(failure.code, 'reason' in failure ? failure.reason : undefined));
       return null;
     }
     return prepared.data.brief;
@@ -206,12 +205,12 @@ export function FindingBrief(props: FindingBriefProps & FindingBriefControls) {
         return;
       }
       const failure = 'failure' in configured ? configured.failure : undefined;
-      const failureCode = failure && typeof failure === 'object' && 'codes' in failure && Array.isArray(failure.codes)
-        ? failure.codes[0] : undefined;
+      const [failureCode, failureReason] = failure && typeof failure === 'object' && 'codes' in failure && Array.isArray(failure.codes)
+        ? failure.codes : [];
       const unavailable = handoff.success && handoff.data.kind === 'unavailable' ? handoff.data : undefined;
       const code = typeof failureCode === 'string' ? failureCode : unavailable?.detail?.cause
         ?? unavailable?.detail?.reason ?? unavailable?.reason;
-      setError(typeof code === 'string' ? findingFailure(code) : { title: missing });
+      setError(typeof code === 'string' ? findingFailure(code, typeof failureReason === 'string' ? failureReason : undefined) : { title: missing });
       return;
     }
     setError({ title: message });
