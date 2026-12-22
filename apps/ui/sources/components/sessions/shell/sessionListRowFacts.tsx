@@ -17,8 +17,8 @@ import {
 } from './SessionListRowViewModelBoundary';
 import {
     selectSessionListRowContextInput,
-    selectSessionListRowTagStandingFacts,
-    type SessionListRowTagStandingFacts,
+    selectSessionListRowOrganizationFacts,
+    type SessionListRowOrganizationFacts,
     type SessionListRowContextInput,
     type SessionListSelectedRowContextInput,
     type SessionReachableDisplay,
@@ -43,6 +43,7 @@ export type SessionListRowFacts = Readonly<{
      */
     selection: SessionListRowSelection;
     agentSwitchingByServerId: Readonly<Record<string, boolean | null>>;
+    pinnedSessionKeys: ReadonlySet<string>;
     sessionTags: Readonly<Record<string, string[]>>;
     attentionStandingPolicy: SessionAttentionStandingPolicy;
 }>;
@@ -133,7 +134,7 @@ export type SessionListRowContextChoices = Omit<SessionListRowContextInput, 'pro
 /** A Session row that reads its own reachable display and Project context from the row facts. */
 export const SessionListSessionRowWithFacts = React.memo(function SessionListSessionRowWithFacts(props: Readonly<
     Omit<SessionListRowViewModelBoundaryProps, 'agentSwitchingEnabled' | 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
-        | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput | keyof SessionListRowTagStandingFacts> & {
+        | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput | keyof SessionListRowOrganizationFacts> & {
         item: SessionRowItem;
         rowContextChoices: SessionListRowContextChoices;
     }
@@ -154,7 +155,7 @@ export const SessionListSessionRowWithFacts = React.memo(function SessionListSes
             selectedSessionId: own ? facts.selection.sessionId : null,
             selectedSessionServerId: own ? facts.selection.serverId : null,
             unscopedSelectionIsUnique: own && facts.selection.unscopedSelectionIsUnique,
-            ...selectSessionListRowTagStandingFacts(facts, sessionKey),
+            ...selectSessionListRowOrganizationFacts(facts, sessionKey),
             ...selectSessionListRowContextInput(item, { ...rowContextChoices, projectDisplayByKey, groupProjectByGroupKey }),
             reachableSessionDisplay: (item.serverId ? facts.reachableSessionDisplayByKey.get(
                 sessionAddressKey({ serverId: item.serverId, sessionId: item.sessionId }),

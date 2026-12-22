@@ -70,7 +70,6 @@ const { createModelBackedSessionItemTestComponent } = await import('./sessionIte
 
 const SERVER_ID = 'srv_sidebar_storm';
 const EMPTY_ARRAY: string[] = [];
-const EMPTY_SET = new Set<string>();
 const NOOP = () => {};
 const RESOLVE_DROP = () => ({ kind: 'none' } as unknown as ReturnType<React.ComponentProps<typeof SessionListRowViewModelBoundary>['resolveDropResult']>);
 const STATIC_VIEWPORT = {
@@ -180,7 +179,7 @@ describe('Session sidebar selector isolation cost contract', () => {
                         onTogglePinnedSessionKey={null}
                         onUnregisterTreeRowBounds={NOOP}
                         overlayShared={STATIC_OVERLAY}
-                        pinnedSessionKeys={EMPTY_SET}
+                        pinnedByKey={false}
                         reachableSessionDisplay={undefined}
                         resolveDropResult={RESOLVE_DROP}
                         rowHeight={64}

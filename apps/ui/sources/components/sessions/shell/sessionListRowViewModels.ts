@@ -293,22 +293,25 @@ const SESSION_LIST_ROW_VIEW_MODEL_CACHE = new LruMap<string, RowViewModelCacheEn
     maxEntries: readSessionListShellCacheMaxEntriesFromEnv(),
 });
 
-export type SessionListRowTagStandingFacts = Readonly<{
+export type SessionListRowOrganizationFacts = Readonly<{
+    pinnedByKey: boolean;
     rowTags: string[];
     defaultStanding: boolean;
     standingOverride: boolean | SessionAttentionIntentRecord | undefined;
 }>;
 
-type SessionListTagStandingSource = Readonly<{
+type SessionListOrganizationSource = Readonly<{
+    pinnedSessionKeys: ReadonlySet<string>;
     sessionTags: Readonly<Record<string, string[]>>;
     attentionStandingPolicy?: SessionAttentionStandingPolicy;
 }>;
 
-export function selectSessionListRowTagStandingFacts(
-    source: SessionListTagStandingSource,
+export function selectSessionListRowOrganizationFacts(
+    source: SessionListOrganizationSource,
     sessionKey: string | null,
-): SessionListRowTagStandingFacts {
+): SessionListRowOrganizationFacts {
     return {
+        pinnedByKey: sessionKey !== null && source.pinnedSessionKeys.has(sessionKey),
         rowTags: getTagsForSession(source.sessionTags, sessionKey ?? ''),
         defaultStanding: source.attentionStandingPolicy?.defaultStanding === true,
         standingOverride: sessionKey === null ? undefined : source.attentionStandingPolicy?.overridesBySessionKey[sessionKey],
@@ -330,7 +333,6 @@ type SharedBuildSessionListRowViewModelInput = Readonly<{
     identityDisplay?: SessionListIdentityDisplay;
     activeColorMode?: 'activityAndAttention' | 'attentionOnly' | 'allActive';
     hideInactiveSessions?: boolean;
-    pinnedSessionKeys: ReadonlySet<string>;
     selectedSessionId: string | null;
     selectedSessionServerId?: string | null;
     showServerBadge: boolean;
@@ -342,11 +344,11 @@ type SharedBuildSessionListRowViewModelInput = Readonly<{
     pluginMark?: string | null;
 }>;
 
-type SessionListRowTagStandingInput = SessionListTagStandingSource | Readonly<{
-    rowTagStandingFacts: SessionListRowTagStandingFacts;
+type SessionListRowOrganizationInput = SessionListOrganizationSource | Readonly<{
+    rowOrganizationFacts: SessionListRowOrganizationFacts;
 }>;
 
-export type BuildSessionListRowViewModelInput = SharedBuildSessionListRowViewModelInput & SessionListRowTagStandingInput & Readonly<{
+export type BuildSessionListRowViewModelInput = SharedBuildSessionListRowViewModelInput & SessionListRowOrganizationInput & Readonly<{
     item: Extract<SessionListIndexItem, { type: 'session' }>;
     unscopedSelectionIsUnique: boolean;
     rowContext?: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'>;
@@ -476,7 +478,7 @@ export function readSessionListRowRefreshAtMs(input: Readonly<{
 }
 
 function buildSessionListRowViewModelCore(
-    input: SharedBuildSessionListRowViewModelInput & SessionListRowTagStandingInput,
+    input: SharedBuildSessionListRowViewModelInput & SessionListRowOrganizationInput,
     item: Extract<SessionListIndexItem, { type: 'session' }>,
     unscopedSelectionIsUnique: boolean,
     rowContext: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'> | undefined,
@@ -489,7 +491,9 @@ function buildSessionListRowViewModelCore(
     const serverId = typeof item.serverId === 'string' ? item.serverId.trim() : '';
     const sessionKey = serverId && sessionId ? sessionTagKey(serverId, sessionId, item.keyParts) : null;
     const rowKey = sessionKey;
-    const pinned = item.pinned === true || (sessionKey ? input.pinnedSessionKeys.has(sessionKey) : false);
+    const { pinnedByKey, rowTags, defaultStanding, standingOverride } = 'rowOrganizationFacts' in input
+        ? input.rowOrganizationFacts : selectSessionListRowOrganizationFacts(input, sessionKey);
+    const pinned = item.pinned === true || pinnedByKey;
     const reachableDisplay = input.reachableSessionDisplay
         ?? (sessionKey ? input.reachableSessionDisplayByKey?.get(sessionKey) : undefined)
         ?? input.reachableSessionDisplayById?.get(sessionId);
@@ -536,8 +540,6 @@ function buildSessionListRowViewModelCore(
             nowMs: relativeNowMs,
         })).contextLine ?? ''
         : workspaceLabel;
-    const { rowTags, defaultStanding, standingOverride } = 'rowTagStandingFacts' in input
-        ? input.rowTagStandingFacts : selectSessionListRowTagStandingFacts(input, sessionKey);
     const reminder = resolveSessionReminderPresentation(standingOverride, runtimeNowMs);
     const reminderWakeAtMs = reminder?.state === 'scheduled' ? reminder.remindAt : null;
 

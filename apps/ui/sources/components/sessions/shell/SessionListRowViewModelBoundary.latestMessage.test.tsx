@@ -84,7 +84,6 @@ function makeListItem(sessionId: string): Extract<SessionListIndexItem, { type: 
 }
 
 const NOOP = () => {};
-const EMPTY_SET = new Set<string>();
 const EMPTY_ARRAY: string[] = [];
 const STATIC_VIEWPORT: SessionListRowViewport = {
     subscribe: () => NOOP,
@@ -158,7 +157,7 @@ describe('SessionListRowViewModelBoundary latestMessage gating (L5)', () => {
                             onTogglePinnedSessionKey={null}
                             onUnregisterTreeRowBounds={NOOP}
                             overlayShared={STATIC_OVERLAY}
-                            pinnedSessionKeys={EMPTY_SET}
+                            pinnedByKey={false}
                             reachableSessionDisplay={undefined}
                             resolveDropResult={RESOLVE_DROP}
                             rowViewport={STATIC_VIEWPORT}

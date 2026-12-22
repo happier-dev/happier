@@ -2338,7 +2338,6 @@ export function useSessionListViewStateFromPaneState(
                 rowLayout={sessionRowLayout}
                 sidebarRow={isSidebar}
                 rowContextChoices={rowContextChoices}
-                pinnedSessionKeys={orderingPersistenceState.pinnedKeySet}
                 rowViewport={rowViewport}
                 showPinnedServerBadge={shellFlags.showPinnedServerBadge}
                 showServerBadge={shellFlags.showServerBadge}
@@ -2373,7 +2372,6 @@ export function useSessionListViewStateFromPaneState(
         isFolderActionsEnabledForServerId,
         forkActionContext,
         hideInactiveSessions,
-        orderingPersistenceState.pinnedKeySet,
         homeObservations,
         renderModels.audience,
         rowInteractions.draggingSessionKey,
@@ -2600,9 +2598,10 @@ export function useSessionListViewStateFromPaneState(
         projectHeaderViewModelState: renderModels.projectHeaderViewModelState,
         selection: { sessionId: selectedSessionId, serverId: selectedSessionServerId, unscopedSelectionIsUnique },
         agentSwitchingByServerId,
+        pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
         sessionTags: normalizedShellState.sessionTags,
         attentionStandingPolicy: attentionStanding.policy,
-    }), [agentSwitchingByServerId, attentionStanding.policy, normalizedShellState.sessionTags,
+    }), [agentSwitchingByServerId, attentionStanding.policy, normalizedShellState.sessionTags, orderingPersistenceState.pinnedKeySet,
         renderModels.projectHeaderViewModelState, renderModels.reachableSessionDisplayById, renderModels.reachableSessionDisplayByKey,
         selectedSessionId, selectedSessionServerId, unscopedSelectionIsUnique]);
     const virtualizedRowExtraData = React.useMemo(() => ({
@@ -2623,7 +2622,6 @@ export function useSessionListViewStateFromPaneState(
         hasMultipleMachines: renderModels.hasMultipleMachines,
         homeObservations,
         nativeContextMenuSessionKey: rowInteractions.nativeContextMenuSessionKey,
-        pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
         rowHeight,
         sessionFoldersSignature,
         sessionListActiveColorMode: normalizeSessionListActiveColorMode(sessionListActiveColorMode),
@@ -2656,7 +2654,6 @@ export function useSessionListViewStateFromPaneState(
         forkActionContext,
         hideInactiveSessions,
         homeObservations,
-        orderingPersistenceState.pinnedKeySet,
         renderModels.audience,
         renderModels.hasMultipleMachines,
         rowInteractions.draggingSessionKey,

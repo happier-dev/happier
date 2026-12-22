@@ -23,7 +23,7 @@ import {
     readSessionListScmFacts,
     type SessionReachableDisplay,
     type SessionListRowViewModel,
-    type SessionListRowTagStandingFacts,
+    type SessionListRowOrganizationFacts,
     type SessionListSelectedRowContextInput,
 } from './sessionListRowViewModels';
 import {
@@ -91,7 +91,6 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     onTogglePinnedSessionKey: ((sessionKey: string) => void) | null;
     onUnregisterTreeRowBounds: UnregisterSessionListTreeRowBounds;
     overlayShared: TreeDropOverlaySharedValues;
-    pinnedSessionKeys: ReadonlySet<string>;
     reachableSessionDisplay: SessionReachableDisplay | undefined;
     resolveDropResult: (event: UseSessionInlineDragResolveDropResultEvent) => UseSessionInlineDragResolvedDrop;
     /** The list's row membership; the row reads whether it keeps its attention animation live. */
@@ -103,7 +102,7 @@ export type SessionListRowViewModelBoundaryProps = Readonly<{
     showServerBadge: boolean;
     tagsEnabled: boolean;
     treeRowId: string;
-}> & SessionListRowTagStandingFacts & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
+}> & SessionListRowOrganizationFacts & (SessionListSelectedRowContextInput | { [Key in keyof SessionListSelectedRowContextInput]?: undefined });
 
 export const SessionListRowViewModelBoundary = React.memo(function SessionListRowViewModelBoundary(
     props: SessionListRowViewModelBoundaryProps,
@@ -225,8 +224,8 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         identityDisplay: props.identityDisplay === 'agentLogo' || props.identityDisplay === 'none' ? props.identityDisplay : 'avatar',
         activeColorMode: normalizeSessionListActiveColorMode(props.activeColorMode),
         hideInactiveSessions: props.hideInactiveSessions === true,
-        pinnedSessionKeys: props.pinnedSessionKeys,
-        rowTagStandingFacts: {
+        rowOrganizationFacts: {
+            pinnedByKey: props.pinnedByKey,
             rowTags: props.rowTags,
             defaultStanding: props.defaultStanding,
             standingOverride: standing,
@@ -253,7 +252,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
         props.identityDisplay,
         draft,
         props.item,
-        props.pinnedSessionKeys,
+        props.pinnedByKey,
         props.reachableSessionDisplay,
         props.selectedSessionId,
         props.selectedSessionServerId,

@@ -95,6 +95,7 @@ function makeFacts(
             groupProjectByGroupKey: new Map(),
         } as any,
         agentSwitchingByServerId: {},
+        pinnedSessionKeys: new Set<string>(),
         sessionTags: {},
         attentionStandingPolicy: { defaultStanding: false, overridesBySessionKey: {} },
         selection: { sessionId: selectedSessionId, serverId: 's1', unscopedSelectionIsUnique: true },

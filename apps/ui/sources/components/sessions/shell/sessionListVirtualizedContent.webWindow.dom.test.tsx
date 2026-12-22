@@ -510,7 +510,7 @@ describe('session list web window while row and header heights change', () => {
     }
   });
 
-  it('reprojects only the updated Session after a tag assignment or standing changes in a 1,000-Session list', async () => {
+  it('keeps unchanged Session rows stable after pin, tag, or standing changes in a 1,000-Session list', async () => {
     vi.useRealTimers();
     const { storage } = await import('@/sync/domains/state/storage');
     const { SessionListVirtualizedContent } = await import('./sessionListVirtualizedContent');
@@ -617,6 +617,36 @@ describe('session list web window while row and header heights change', () => {
 
       const onlyTarget = { targetRenders: 1, siblingRenders: 0, rowProjections: 1 };
       expect({ tagAssignment, standing }).toEqual({ tagAssignment: onlyTarget, standing: onlyTarget });
+
+      // Pinning the first Session creates a Pinned section and changes its former neighbor's
+      // boundary. Count only the other sibling rows that keep the same mounted DOM identity.
+      const mountedByTestId = new Map(Array.from(container.querySelectorAll<HTMLElement>('[data-testid^="session-list-item-"]'))
+        .map(row => [row.dataset.testid, row] as const));
+      const mountedBeforePin = new Map(sessions.slice(2).flatMap(({ id }) => {
+        const nodeId = buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: id });
+        const element = mountedByTestId.get(`session-list-item-${nodeId}`);
+        return element ? [[id, element] as const] : [];
+      }));
+      projectRow.mockClear();
+      renderRow.mockClear();
+      await act(async () => { storage.getState().applySessionOrganizationSnapshot(serverId, {
+        ...tagged,
+        version: 4,
+        attentionStandings: [{ sessionId: target.id, standing: true, updatedAt: now }],
+        pins: [{ sessionId: target.id, pinnedAt: now, sortKey: null, listPinned: true, railPinned: false }],
+      }); });
+      const mountedAfterPin = new Set(container.querySelectorAll('[data-testid^="session-list-item-"]'));
+      const stableSiblingIds = new Set(Array.from(mountedBeforePin).flatMap(([id, element]) =>
+        mountedAfterPin.has(element) ? [id] : []));
+      const pinRows = projectRow.mock.results.flatMap(result => result.type === 'return' ? [result.value] : []);
+      const stableSiblingRenders = renderRow.mock.calls.filter(([home, id]) => home === serverId && stableSiblingIds.has(id)).length;
+      const stableSiblingProjections = pinRows.filter(row => row.session && stableSiblingIds.has(row.session.id)).length;
+      console.info('Session pin update cost', {
+        indexedSessions, mountedRows, stableSiblings: stableSiblingIds.size, ...readCounts(), stableSiblingRenders, stableSiblingProjections,
+      });
+      expect(stableSiblingIds.size).toBeGreaterThan(2);
+      expect(pinRows.find(row => row.session?.id === target.id)?.pinned).toBe(true);
+      expect({ stableSiblingRenders, stableSiblingProjections }).toEqual({ stableSiblingRenders: 0, stableSiblingProjections: 0 });
     } finally {
       await act(async () => root.render(null));
       const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
