@@ -228,8 +228,12 @@ export function unwrapLiveUsageSignedAction(result, id, emit) {
     return payload?.data ?? payload;
 }
 
-/** Enroll a disposable Account and own its signed CLI, daemon and Sessions. */
-export async function withLiveUsageAccount({ app, home, label, emit, prepareDaemon }, run) {
+/**
+ * Enroll a disposable Account and own its signed CLI, daemon and Sessions.
+ * `prepareAccount` runs on the provisioned Account before its Machine enrolls, e.g. to
+ * switch it to Plain through the App so the CLI and daemon start in the final mode.
+ */
+export async function withLiveUsageAccount({ app, home, label, emit, prepareDaemon, prepareAccount }, run) {
     return withLiveUsageAccountLifetime({ home, label, emit }, async (account, retire) => {
         const { auth, accountId, serverId, scratch, request } = account;
         const repo = repoRootDir();
@@ -249,6 +253,7 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
             HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK: '0', TSX_TSCONFIG_PATH: join(repo, 'apps/cli/tsconfig.runtime.json'),
             NODE_OPTIONS: `--conditions=happier-source --import=${sourceLoader}` };
         try {
+            if (prepareAccount) await prepareAccount(account);
             const prepared = await prepareDaemon({ scratch, env });
             const cliLaunchSpec = { command: process.execPath, cwd: scratch, args: ['--conditions=happier-source', cliEntry] };
             const launch = (args, stdin) => runCliJson({ testDir: scratch, cliHomeDir, serverUrl: home.origin,
