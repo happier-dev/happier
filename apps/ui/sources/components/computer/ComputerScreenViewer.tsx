@@ -32,6 +32,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { resolveComputerRecovery } from '@/sync/domains/computer/targets';
+import { SESSION_VIEWER_DEFAULT_ASPECT, SESSION_VIEWER_PERMISSION_MIN_BODY, SESSION_VIEWER_STATE_MIN_BODY } from '@/components/sessions/viewer/sessionViewerGeometry';
 import { SessionViewerMachineMark } from '@/components/sessions/viewer/SessionViewerMachineMark';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -89,7 +90,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     stage: {
         flex: 1,
         minHeight: 0,
+        overflow: 'hidden',
         backgroundColor: theme.colors.surface.inset,
+    },
+    inPage: {
+        flex: 0,
+        width: '100%',
     },
     fill: {
         ...StyleSheet.absoluteFill,
@@ -126,6 +132,8 @@ function ComputerStateStage(props: React.PropsWithChildren<Readonly<{ testID?: s
 }
 
 export type ComputerScreenViewerProps = Readonly<{
+    /** In a scrolling page the stage sets its own aspect; docked and floating viewers supply its size. */
+    inPage?: boolean;
     /** The Session's recorder for this source; a Machine's own page has none. */
     recording?: ComputerRecordingControl | null;
     agent: BrowserPresenceAgent;
@@ -443,6 +451,12 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const pausedAtMs = stream.pausedAtMs;
     const onRetryStream = stream.onRetry;
     const needsPermission = computerCaptureNeedsPermission(props);
+    const pagePictureAspect = pictureUp && !needsPermission && frameSize ? frameSize.width / frameSize.height : null;
+    const inPageStage = props.inPage ? {
+        aspectRatio: pagePictureAspect ?? SESSION_VIEWER_DEFAULT_ASPECT,
+        minHeight: pagePictureAspect !== null ? 0
+            : needsPermission ? SESSION_VIEWER_PERMISSION_MIN_BODY : SESSION_VIEWER_STATE_MIN_BODY,
+    } : undefined;
     const annotation = props.shared && !props.stopping && !hasRecovery && !needsPermission
         && streamSurfaceState !== 'ended' ? props.heldAnnotation : undefined;
     const stage = annotation ? (
@@ -581,7 +595,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
         // Its menus, capsules and lines float over the live picture: they take the picture-safe coat.
         <GlassLivePictureBackdropContext.Provider value>
         <RemoteViewerHandBackScope>
-        <View style={[stylesheet.root, props.chrome === 'none' ? null : { paddingBottom: bottomChromeHeight }]} testID={testID}>
+        <View style={[stylesheet.root, props.inPage && stylesheet.inPage, props.chrome === 'none' ? null : { paddingBottom: bottomChromeHeight }]} testID={testID}>
             {props.chrome === 'none' ? null : <View style={stylesheet.bar}>
                 {/* The pane's tab already says Computer, so the bar names only what isn't said yet:
                     the shared window, when there is one, and the Machine as its identity chip
@@ -666,7 +680,11 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                         : `${t('computerUse.presentation.unconfirmedWarning', { agent: agentName, target: props.appName ?? target, machine: machineWords || target })} ${t('computerUse.presentation.unconfirmedStuckHint', { machine: machineWords || target })}`}
                 />
             ) : null}
-            <View style={stylesheet.stage} onLayout={onLayout}>
+            <View
+                testID={`${testID}-stage`}
+                style={[stylesheet.stage, props.inPage && stylesheet.inPage, inPageStage]}
+                onLayout={onLayout}
+            >
                 {props.onPictureChange ? <ComputerPictureChanges up={pictureUp} width={frameSize?.width}
                     live={surfaceState === 'live' && !hasRecovery && !props.stopping && !needsPermission}
                     height={frameSize?.height} onChange={props.onPictureChange} /> : null}

@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { SESSION_VIEWER_DEFAULT_ASPECT, SESSION_VIEWER_PERMISSION_MIN_BODY } from '@/components/sessions/viewer/sessionViewerGeometry';
+import { SESSION_VIEWER_DEFAULT_ASPECT, SESSION_VIEWER_STATE_MIN_BODY } from '@/components/sessions/viewer/sessionViewerGeometry';
 import type { ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -21,7 +21,7 @@ import { useMachineComputerVoiceShare } from './useMachineComputerVoiceShare';
 import { useSessionComputerRecording } from './useSessionComputerRecording';
 
 const styles = StyleSheet.create(() => ({
-    picture: { width: '100%', aspectRatio: SESSION_VIEWER_DEFAULT_ASPECT, minHeight: SESSION_VIEWER_PERMISSION_MIN_BODY },
+    unavailable: { width: '100%', aspectRatio: SESSION_VIEWER_DEFAULT_ASPECT, minHeight: SESSION_VIEWER_STATE_MIN_BODY },
 }));
 
 /** The Machine page binds the same Computer owner to its signed-in person, without an agent Session. */
@@ -35,7 +35,7 @@ export function MachineComputerScreen(props: Readonly<{ serverId: string; machin
         <ItemGroup surface="none">
             {scope && binding ? <MachineComputerScreenBody key={serverAccountScopedResourceKey(binding.scope, scope.machineId)}
                 scope={scope} accountLifetime={binding} autoPickForVoice={props.autoPickForVoice === true} /> : (
-                <View style={styles.picture}>
+                <View style={styles.unavailable}>
                     <SurfaceStateCard testID="machine-computer-screen-binding" kind={resolution.kind === 'resolving' ? 'loading' : 'unavailable'}
                         title={t(resolution.kind === 'resolving' ? 'common.loading' : 'computerUse.presentation.tabFallback')} />
                 </View>
@@ -83,13 +83,11 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
     });
     return (
         <>
-            <View style={styles.picture}>
-                <ComputerScreenViewer {...model} compact={compact} testID="machine-computer-screen"
-                    heldAnnotation={voice.heldAnnotation}
-                    onPictureChange={voice.onPictureChange}
-                    onStopSharing={() => { voice.stopVoiceSharing(); return model.onStopSharing(); }}
-                    recording={visualReady || recording?.recording ? recording : null} />
-            </View>
+            <ComputerScreenViewer {...model} inPage compact={compact} testID="machine-computer-screen"
+                heldAnnotation={voice.heldAnnotation}
+                onPictureChange={voice.onPictureChange}
+                onStopSharing={() => { voice.stopVoiceSharing(); return model.onStopSharing(); }}
+                recording={visualReady || recording?.recording ? recording : null} />
             {voice.controls}
             {registration && recording?.finishedCapture && recording.onDiscardCapture ? (
                 <MachineComputerRecordingReview key={recording.finishedCapture.recordingId}
