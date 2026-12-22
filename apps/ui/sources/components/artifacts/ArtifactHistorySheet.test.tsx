@@ -415,6 +415,26 @@ describe('Artifact History continuity', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { error: 'unavailable', reason: 'errors.serverError', code: 'service_unavailable' },
+        { error: 'artifact_content_unavailable', reason: 'common.unavailable', code: 'artifact_content_unavailable' },
+    ])('reports a $error refusal and reopens owned history on Retry', async ({ error, reason, code }) => {
+        let homeAvailable = false;
+        const { screen } = await setup(request => request.path.endsWith('/revisions')
+            ? homeAvailable ? Response.json(revisions) : Response.json({ error }, { status: 503 })
+            : undefined);
+        expect(screen.findByType(SurfaceStateCard).props).toMatchObject({
+            kind: 'error',
+            reason,
+            diagnosticCode: code,
+        });
+        homeAvailable = true;
+        await screen.pressByTestIdAsync('artifact-history:failed-action');
+        await flushHookEffects();
+        expect(screen.findByTestId('artifact-history:preview')).not.toBeNull();
+        await screen.unmount();
+    });
+
     it('shows a canonical initial loading state and retains the selected preview during refresh, failure and retry', async () => {
         const first = createDeferred<Response>();
         let response = first.promise;

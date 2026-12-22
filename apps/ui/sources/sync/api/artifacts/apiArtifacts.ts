@@ -304,6 +304,9 @@ async function artifactHttpReadError(response: Response, fallback: string, code?
             { ok: false as const, errorCode: transient.code, error: transient.code }, response.status, payload);
         return new HappyError(refusal.error, true, { ...refusal, code: refusal.errorCode, status: response.status });
     }
+    if (response.status === 503 && errorCode === 'artifact_content_unavailable') {
+        return new HappyError(errorCode, true, { status: response.status, code: errorCode });
+    }
     if (response.status === 403) {
         const refusal = ArtifactAccessErrorCodeV1Schema.safeParse(payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined);
         return new HappyError(refusal.success ? refusal.data : fallback, false,
@@ -320,7 +323,10 @@ async function artifactHttpReadError(response: Response, fallback: string, code?
         return new HappyError(message, false, { status: response.status,
             ...(code ? { code } : response.status === 401 || response.status === 403 ? { code: 'content_unavailable' } : {}) });
     }
-    return new HappyError(`${fallback}: ${response.status}`, true, { status: response.status, ...(code ? { code } : {}) });
+    return new HappyError(`${fallback}: ${response.status}`, true, {
+        status: response.status,
+        code: code && response.status >= 500 ? 'service_unavailable' : code,
+    });
 }
 
 /** Selected headers and details share one acquisition owner, with separate projection demand. */
@@ -761,12 +767,6 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                 if (!response.ok) {
                     if (conditional && (response.status === 401 || response.status === 403 || response.status === 404)) {
                         deleteConditionalHttpCacheEntry(conditional.cacheKey);
-                    }
-                    if (response.status === 503) {
-                        const payload: unknown = await response.clone().json().catch(() => null);
-                        if (payload && typeof payload === 'object' && Reflect.get(payload, 'error') === 'artifact_content_unavailable') {
-                            throw await artifactHttpReadError(response, 'Failed to fetch artifacts', 'artifact_content_unavailable');
-                        }
                     }
                     if (response.status === 400 || response.status === 404) {
                         let message = 'Failed to fetch artifacts';

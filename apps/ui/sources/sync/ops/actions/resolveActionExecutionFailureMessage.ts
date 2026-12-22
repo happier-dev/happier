@@ -425,7 +425,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
-    if (code === 'artifact_content_unavailable') return t('artifacts.contentUnavailable');
+    if (code === 'artifact_content_unavailable') return t('common.unavailable');
     if (code === 'public_share_not_found') return t('shareSheet.publicLink.gone');
     if (typeof code === 'string' && code.startsWith('project_account_')) return t('widgetAdd.refusals.areaUnavailable');
     if (code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline'
