@@ -2144,14 +2144,15 @@ describe('createAccountArtifactStore', () => {
       const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
       mockGet.mockResolvedValue({ status: 200, data: {
         id: 'document', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
-        header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: 'document',
-          revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Workflow' } }),
-        body: encodePlainArtifactStoredContent({ body: 'definition' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ title: 'Document' }),
+        body: encodePlainArtifactStoredContent({ body: 'Document content' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
       } });
       mockPost.mockResolvedValue({ status: 503, data: { error: 'public_share_isolation_unavailable' } });
+      const onPublicLinkIssued = vi.fn();
       const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
-        artifactAction: createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null }),
+        artifactAction: createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store),
+          resolvePublishCaller: async () => null, onPublicLinkIssued }),
       });
       expect(await executor.execute('artifact.public_link.create', { artifactId: 'document',
         ...(commentMode === undefined ? {} : { commentMode }) },
@@ -2161,6 +2162,7 @@ describe('createAccountArtifactStore', () => {
       expect(mockPost).toHaveBeenCalledWith(expect.stringContaining('/v1/public-shares'),
         expect.objectContaining({ subject: { kind: 'artifact', id: 'document' }, commentMode: commentMode ?? 'off' }),
         expect.objectContaining({ validateStatus: expect.any(Function) }));
+      expect(onPublicLinkIssued).not.toHaveBeenCalled();
     });
 
   it.each([
@@ -2174,20 +2176,22 @@ describe('createAccountArtifactStore', () => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     mockGet.mockResolvedValue({ status: 200, data: {
       id: 'document', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
-      header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: 'document',
-        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Workflow' } }),
-      body: encodePlainArtifactStoredContent({ body: 'definition' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      header: encodePlainArtifactStoredContent({ title: 'Document' }),
+      body: encodePlainArtifactStoredContent({ body: 'Document content' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     } });
     mockPost.mockResolvedValue({ status: 503, data });
+    const onPublicLinkIssued = vi.fn();
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
-      artifactAction: createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null }),
+      artifactAction: createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store),
+        resolvePublishCaller: async () => null, onPublicLinkIssued }),
     });
     expect(await executor.execute('artifact.public_link.create', { artifactId: 'document' },
       { surface: 'cli', serverId: 'home', authority: 'present_user',
         presentUserConfirmation: { actionId: 'artifact.public_link.create' } })).toMatchObject({ ok: false, error: expected.errorCode, ...expected });
     expect(mockPost).toHaveBeenCalledWith(expect.stringContaining('/v1/public-shares'),
       expect.objectContaining({ subject: { kind: 'artifact', id: 'document' } }), expect.objectContaining({ validateStatus: expect.any(Function) }));
+    expect(onPublicLinkIssued).not.toHaveBeenCalled();
   });
 
   it('preserves the Home-confirmed rollback from an Artifact read in the CLI Action', async () => {
