@@ -186,7 +186,7 @@ describe('hosted-web surface context over the real bridge and public client (§3
         await expect(client.executeAction(action, { projectKey })).resolves.toEqual({ action, input: { projectKey } });
     });
 
-    it('negotiates exact render readiness through an installed guest and retires it with the bridge', async () => {
+    it.each(['installed SDK', 'generated hosted document'] as const)('negotiates exact render readiness and retires it with the %s', async entry => {
         const listeners = new Set<(event: { data: unknown }) => void>();
         const dispatch = (data: unknown) => { for (const listener of listeners) listener({ data }); };
         const surface = createHostSurface({ themeProfileIndex: 0, locale: 'en' });
@@ -216,7 +216,7 @@ describe('hosted-web surface context over the real bridge and public client (§3
             },
             postToFrame: dispatch,
         });
-        vi.stubGlobal('window', {
+        const guestWindow = {
             addEventListener: (_type: string, listener: (event: { data: unknown }) => void) => listeners.add(listener),
             removeEventListener: (_type: string, listener: (event: { data: unknown }) => void) => listeners.delete(listener),
             __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' },
@@ -224,10 +224,20 @@ describe('hosted-web surface context over the real bridge and public client (§3
                 const envelope = PluginHostedWebBridgeEnvelopeV1Schema.parse(JSON.parse(raw));
                 void handler(envelope).then(dispatch);
             } },
-        });
+        };
         onTestFinished(() => { handler.dispose(); vi.unstubAllGlobals(); });
+        if (entry === 'generated hosted document') {
+            const realm = createContext({ ...guestWindow, TextEncoder, TextDecoder, AbortController, URL });
+            runInContext(`globalThis.window = globalThis;
+${HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT}`, realm);
+            vi.stubGlobal('window', runInContext('window', realm));
+        } else {
+            vi.stubGlobal('window', guestWindow);
+        }
         const context = await createPluginUiRenderContext();
-        const transport: MountedRenderGuestTransport = Reflect.get(context, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY);
+        const transport: MountedRenderGuestTransport | undefined = Reflect.get(context, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY);
+        expect(transport).toBeDefined();
+        if (!transport) throw new Error('The hosted guest has no mounted render transport');
         const request: MountedRenderRequestV1 = { v: 1, requesterAccountId: 'requester', target: {
             ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 2 },
             frameId: 'hero', frameRevision: 3, viewportId: 'phone', modeId: 'light',

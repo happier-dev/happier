@@ -1087,7 +1087,11 @@ function createHostedWebBootstrapController(
         identity: config.identity,
         sequence,
         kind: 'ready',
-        payload: options.callerPresentation ? { ready: true, bootstrapContext: true } : { ready: true, mountedRenderV1: true },
+        payload: {
+            ready: true,
+            ...(options.callerPresentation ? { bootstrapContext: true } : {}),
+            mountedRenderV1: true,
+        },
     };
     if (typeof nativePostMessage !== 'function' && config.frameOrigin === 'null') {
         const MessageChannel = realm.MessageChannel;
