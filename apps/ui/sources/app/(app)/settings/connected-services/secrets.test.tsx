@@ -344,7 +344,7 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         expect(repair).toEqual({ resourceId: 'resource-a', expectedRevision: 3,
             keyEnvelopes: [{ recipientAccountId: 'account-b', encryptedDataKey: expect.any(String),
                 recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.contentDataKey) }] });
-        expect(await recipient.decryptEncryptionKey(repair.keyEnvelopes[0].encryptedDataKey, account.scope)).toEqual(resourceDataKey);
+        expect(await recipient.decryptEncryptionKey(repair.keyEnvelopes[0].encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined })).toEqual(resourceDataKey);
         expect(JSON.stringify(repair)).not.toContain(encodeBase64(resourceDataKey, 'base64'));
         expect(account.updates).toEqual([]);
     });

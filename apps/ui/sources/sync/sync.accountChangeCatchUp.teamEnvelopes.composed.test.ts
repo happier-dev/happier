@@ -28,7 +28,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         });
         const binding = { entity, field, id: 'label-before-join' } as TeamLabelEnvelopeBindingV1;
         const labelClient = createPrivateLabelClientForAccountContext({ accountId: ACCOUNT_ID, isCurrent: () => true,
-            resolveContentEncryptionMode: async () => 'e2ee', decryptEncryptionKey: key => owner.decryptEncryptionKey(key),
+            resolveContentEncryptionMode: async () => 'e2ee', decryptEncryptionKey: key => owner.decryptEncryptionKey(key, { dataKeyPurpose: undefined }),
             request: async () => ({ ok: true, body: { contentEncryptionMode: 'e2ee', recipients: [recipient(ACCOUNT_ID, owner.contentDataKey)] } }),
         });
         const stored = await labelClient.seal({ owner: { kind: 'team', teamId: 'team-before-join' }, binding, value: 'Saved before join' });
@@ -60,7 +60,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         const newEnvelope = published.recipients.find(row => row.accountId === 'new');
         const reader = createPrivateLabelClientForAccountContext({ accountId: 'new', isCurrent: () => true,
             resolveContentEncryptionMode: async () => 'e2ee', request: async () => null,
-            decryptEncryptionKey: key => newcomer.decryptEncryptionKey(key) });
+            decryptEncryptionKey: key => newcomer.decryptEncryptionKey(key, { dataKeyPurpose: undefined }) });
         expect(await reader.open({ binding, label: { content: published.content,
             recipientEnvelope: newEnvelope?.envelope ?? null }, readPolicy: { kind: 'team-resource' } })).toBe('Saved before join');
     });

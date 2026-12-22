@@ -446,7 +446,7 @@ describe('createHostedSystemSessionEnsurer', () => {
             expect(body.encryptionMode).toBe('e2ee');
             expect(body.dataEncryptionKey).toEqual(expect.any(String));
             const openedDataKey = await restoredEncryption.decryptEncryptionKey(
-                body.dataEncryptionKey,
+                body.dataEncryptionKey, { dataKeyPurpose: undefined },
             );
             expect(openedDataKey).toBeInstanceOf(Uint8Array);
             expect(openedDataKey).toHaveLength(32);
@@ -787,7 +787,7 @@ it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee',
             if (recipientReady) {
                 const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.initialAccess.grants[0].accountEnvelopeInput.encryptedDataKey, 'base64'),
                     recipientSecretKeyOrSeed: recipient.secretKey });
-                expect(key).toEqual(await encryption!.decryptEncryptionKey(body.dataEncryptionKey));
+                expect(key).toEqual(await encryption!.decryptEncryptionKey(body.dataEncryptionKey, { dataKeyPurpose: undefined }));
                 const codec = await encryption!.openEncryption(key);
                 const [shared] = await codec.decrypt([decodeBase64(body.sharedMetadata.ciphertext, 'base64')]);
                 expect(shared).toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team'] } });

@@ -229,7 +229,7 @@ it('issues a cold scoped cancel ahead of held bulk openings and never reopens it
             const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'e2ee', cipher }, packet.params, packet.method);
             ack({ ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'e2ee', cipher }, { cancelled: true }, decoded.callId) });
         }));
-    const bulk = bulkOwner.decryptEncryptionKeys(bulkEnvelopes);
+    const bulk = bulkOwner.decryptEncryptionKeys(bulkEnvelopes, { dataKeyPurpose: undefined });
     let bulkFinished = false;
     void bulk.then(() => { bulkFinished = true; }, () => { bulkFinished = true; });
     try {

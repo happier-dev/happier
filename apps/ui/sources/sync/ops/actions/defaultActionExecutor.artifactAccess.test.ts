@@ -733,7 +733,7 @@ describe('UI Artifact sharing Action front door', () => {
                 expect(f.requests.some((path) => path.endsWith('/recipients'))).toBe(false);
             } else {
                 const encryption = (await f.account.resolveAccountEncryption()).encryption!;
-                const [documentKey] = await encryption.decryptEncryptionKeys([f.stored().dataEncryptionKey]);
+                const [documentKey] = await encryption.decryptEncryptionKeys([f.stored().dataEncryptionKey], { dataKeyPurpose: undefined });
                 expect(f.envelopes.length).toBeGreaterThan(0);
                 for (const input of f.envelopes) {
                     expect(input.expectedDataEncryptionKey).toBe(f.stored().dataEncryptionKey);

@@ -92,7 +92,7 @@ describe('resolveServerAccountRequestContext', () => {
     if (!encryption) throw new Error('Expected genuine E2EE material');
     const key = new Uint8Array(32).fill(87);
     const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
-    expect((await encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
+    expect((await encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index])).toBe(true);
     setRuntimeFetch(async (url, init) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
       ? Response.json({ error: 'unavailable' }, { status: 503 }) : homes.fetch(url, init));
     const request = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials: encryptedCredentials });
@@ -104,7 +104,7 @@ describe('resolveServerAccountRequestContext', () => {
         credentials: encryptedCredentials, accountEncryptionObservation: observation.binding });
       await expect(fetchAccountEncryptionMode(encryptedCredentials, { request: observedRequest, usage: 'identity' }))
         .rejects.toMatchObject({ code: 'account-encryption-currentness-unavailable' });
-      expect((await encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
+      expect((await encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index])).toBe(true);
       expect(await resolveScopedAccountEncryption(input) === encryption).toBe(true);
     } finally { observation.dispose('scope-reset'); }
   });
@@ -137,7 +137,7 @@ describe('resolveServerAccountRequestContext', () => {
     } }, routing: { mode: 'require', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(89);
     const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
-    const opens = async () => (await encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index]) === true;
+    const opens = async () => (await encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index]) === true;
     const captured = encryption.getCurrentEncryptionGenerationScope();
     expect(await opens()).toBe(true);
     invalidateAccountEncryptionModeCache({ serverId: home.id });
@@ -172,7 +172,7 @@ describe('resolveServerAccountRequestContext', () => {
     original.encryption.configureNativeCryptoWorker({ worker: countedWorker, routing: { mode: 'require', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(86);
     const envelope = encodeBase64(await original.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
-    expect((await original.encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
+    expect((await original.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index])).toBe(true);
     // The same admitted Account feed invalidation Sync uses after a conversion.
     encryptedAccountMode = 'plain';
     invalidateAccountEncryptionModeCacheForChanges([
@@ -185,7 +185,7 @@ describe('resolveServerAccountRequestContext', () => {
     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id },
       withAccountE2eeCustody(encryptedCredentials, 'historical'));
     const plain = await resolve({ serverId: home.id, preferScoped: true });
-    await expect(original.encryption.decryptEncryptionKey(envelope)).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+    await expect(original.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
     expect(plain.scope === 'scoped' && plain.encryption === null).toBe(true);
     expect(openings).toBe(1);
     encryptedAccountMode = 'e2ee';
@@ -197,7 +197,7 @@ describe('resolveServerAccountRequestContext', () => {
     if (next.scope !== 'scoped' || !next.encryption) throw new Error('Expected fresh E2EE material');
     expect(next.encryption === original.encryption).toBe(false);
     next.encryption.configureNativeCryptoWorker({ worker: countedWorker, routing: { mode: 'require', minPayloadBytes: 0 } });
-    expect((await next.encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
+    expect((await next.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index])).toBe(true);
     expect(openings).toBe(2);
   });
   it('opens the same envelope afresh after keyless credential adoption and return to E2EE material', async () => {
@@ -213,17 +213,17 @@ describe('resolveServerAccountRequestContext', () => {
     first.encryption.configureNativeCryptoWorker({ worker: countedWorker, routing: { mode: 'require', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(85);
     const envelope = encodeBase64(await first.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
-    expect((await first.encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
+    expect((await first.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index])).toBe(true);
     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: encryptedCredentials.token });
     const plain = await resolve({ serverId: home.id, preferScoped: true });
     expect(plain.scope === 'scoped' && plain.encryption).toBeNull();
-    await expect(first.encryption.decryptEncryptionKey(envelope)).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+    await expect(first.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
     expect(openings).toBe(1);
     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, encryptedCredentials);
     const next = await resolve({ serverId: home.id, preferScoped: true });
     if (next.scope !== 'scoped' || !next.encryption) throw new Error('Expected newly adopted material');
     next.encryption.configureNativeCryptoWorker({ worker: countedWorker, routing: { mode: 'require', minPayloadBytes: 0 } });
-    expect((await next.encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
+    expect((await next.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index])).toBe(true);
     expect(openings).toBe(2);
   });
   it('reuses opened material across both scoped readers with recaptured equal credentials', async () => {
@@ -240,7 +240,7 @@ describe('resolveServerAccountRequestContext', () => {
     }, routing: { mode: 'auto', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(47);
     const envelope = encodeBase64(await context.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
-    expect(await context.encryption.decryptEncryptionKey(envelope)).toEqual(key);
+    expect(await context.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).toEqual(key);
     for (let index = 0; index < 8; index += 1) {
       const next = index % 2 === 0
         ? await resolve({ serverId: home.id, preferScoped: true })
@@ -257,7 +257,7 @@ describe('resolveServerAccountRequestContext', () => {
               return worker.decryptDataKeyEnvelopeV1(request);
             },
           }, routing: { mode: 'auto', minPayloadBytes: 0 } });
-        expect(await next.encryption.decryptEncryptionKey(envelope)).toEqual(key);
+        expect(await next.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).toEqual(key);
       } finally { if (next.scope === 'scoped') await next.release?.(); }
     }
     expect(openings).toBe(1);
@@ -272,7 +272,7 @@ describe('resolveServerAccountRequestContext', () => {
       }
       const key = new Uint8Array(32).fill(49);
       const envelope = encodeBase64(await original.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
-      expect(await original.encryption.decryptEncryptionKey(envelope)).toEqual(key);
+      expect(await original.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).toEqual(key);
       const captured = original.encryption.getCurrentEncryptionGenerationScope();
       if (change === 'replacement') {
         encryptedAccountSecret = new Uint8Array(32).fill(51);
@@ -296,10 +296,10 @@ describe('resolveServerAccountRequestContext', () => {
       } else if (change !== 'sign out' && change !== 'original-only mutation') {
         const next = await resolve({ serverId: home.id, preferScoped: true });
         if (next.scope !== 'scoped' || !next.encryption) throw new Error('Expected replacement owner');
-        expect(await next.encryption.decryptEncryptionKey(envelope)).toEqual(change === 'replacement' ? null : key);
+        expect(await next.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).toEqual(change === 'replacement' ? null : key);
       }
       expect(original.encryption.isCurrentEncryptionGenerationScope(captured)).toBe(false);
-      await expect(original.encryption.decryptEncryptionKey(envelope)).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
+      await expect(original.encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined })).rejects.toBeInstanceOf(DataKeyOpeningCancelledError);
     },
   );
 

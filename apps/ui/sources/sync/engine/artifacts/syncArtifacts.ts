@@ -229,7 +229,7 @@ async function resolveArtifactDataKeys(params: {
         // Runtime/worker failures must reach InvalidateSync. Only a completed
         // cryptographic refusal establishes a locked row.
         const keys = encryption ? await encryption.decryptEncryptionKeys(batch.map(entry => entry.envelope), {
-            workClass: params.workClass, ...(purpose === 'legacy' ? {} : { dataKeyPurpose: purpose }),
+            workClass: params.workClass, dataKeyPurpose: purpose === 'legacy' ? undefined : purpose,
         }) : [];
         batch.forEach((entry, index) => entry.publish(keys[index] ?? null));
     }
@@ -286,7 +286,7 @@ export async function resolveArtifactProvenanceDataKey(params: Readonly<{
     if (!envelope) return null;
     if (cached?.provenanceEnvelope === envelope && cached.provenanceDataKey) return cached.provenanceDataKey;
     const dataKey = params.encryption ? await params.encryption.decryptEncryptionKey(envelope, { workClass: params.workClass,
-        ...(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG ? { dataKeyPurpose: 'artifact-provenance' as const } : {}),
+        dataKeyPurpose: readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG ? 'artifact-provenance' : undefined,
     }) : null;
     if (cached) params.artifactDataKeys.set(params.artifact.id, { ...cached, provenanceEnvelope: envelope,
         provenanceDataKey: dataKey ?? undefined });

@@ -653,7 +653,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             if (path.endsWith('/envelopes/repair')) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
             const input = SharedSavedSecretCreateInputV1Schema.parse(body);
             createdId = input.resourceId;
-            const createdKey = await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope);
+            const createdKey = await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined });
             account.materialRow(input.resourceId, 'e2ee', input.storedContent, 1, createdKey ?? undefined);
             return Response.json({ resourceId: input.resourceId, revision: 1 });
         });
@@ -963,7 +963,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             for (const resource of [input, ...(input.additionalSavedSecretResources ?? [])]) {
                 const encryption = getSyncSingleton().encryption;
                 const envelope = resource.keyEnvelopes?.[0];
-                const key = envelope && encryption ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, account.scope) : undefined;
+                const key = envelope && encryption ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : undefined;
                 let content;
                 if (mode === 'plain') {
                     content = openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode,
@@ -1534,7 +1534,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 expect(input.encryptionMode === mode && input.storedContent.t === (mode === 'plain' ? 'plain' : 'encrypted')).toBe(true);
                 const envelope = input.keyEnvelopes?.[0];
                 const encryption = getSyncSingleton().encryption;
-                const key = envelope && encryption ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, account.scope) : undefined;
+                const key = envelope && encryption ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : undefined;
                 account.materialRow(input.resourceId, mode, input.storedContent, 1, key ?? undefined);
                 return Response.json({ resourceId: input.resourceId, revision: 1 });
             }
@@ -2028,7 +2028,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             if (input.expectedSettingsVersion !== account.settingsVersion) return Response.json({ error: 'settings_conflict' }, { status: 409 });
             const envelope = input.keyEnvelopes?.find(value => value.recipientAccountId === account.scope.accountId);
             const key = envelope && capturedCrypto.encryption
-                ? await capturedCrypto.encryption.decryptEncryptionKey(envelope.encryptedDataKey, account.scope) : null;
+                ? await capturedCrypto.encryption.decryptEncryptionKey(envelope.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : null;
             if (mode === 'e2ee' && !key) throw new Error('Expected an authenticated owner resource envelope');
             account.materialRow(input.resourceId, mode, input.storedContent, 1, key ?? undefined);
             account.catalogRows.set(NOTIFICATION_CHANNELS_ROUTE_V1, { status: 'present', revision: 13, content: notification.content });
@@ -2305,7 +2305,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 expect(openNotificationChannelCatalogContentV1({ mode: accountMode, material, content: notification.content }))
                     .toMatchObject({ status: 'opened', record: prepared.record });
                 const envelope = packet.keyEnvelopes?.find(row => row.recipientAccountId === account.scope.accountId);
-                const key = envelope ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, account.scope) : null;
+                const key = envelope ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : null;
                 if (!key) throw new Error('Expected the genuine owner Resource envelope');
                 expect(openSavedSecretResourceStoredContentV1({ resourceId: packet.resourceId, mode: 'e2ee',
                     storedContent: packet.storedContent, resourceDataKey: key })).toMatchObject({ v: 1, value: exactValue });
@@ -2420,7 +2420,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 || currentRow.revision !== remoteHost.expectedRevision) return Response.json({ error: 'references_conflict' }, { status: 409 });
             const envelope = input.keyEnvelopes?.find(value => value.recipientAccountId === account.scope.accountId);
             const key = envelope && capturedCrypto.encryption
-                ? await capturedCrypto.encryption.decryptEncryptionKey(envelope.encryptedDataKey, account.scope) : null;
+                ? await capturedCrypto.encryption.decryptEncryptionKey(envelope.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : null;
             if (mode === 'e2ee' && !key) throw new Error('Expected authenticated owner resource envelope');
             account.materialRow(input.resourceId, mode, input.storedContent, 1, key ?? undefined);
             account.catalogRows.set(REMOTE_HOST_ROWS_ROUTE_V1, { status: 'present', revision: 15, content: remoteHost.content });
@@ -2617,7 +2617,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             account.catalogRows.set(REMOTE_HOST_ROWS_ROUTE_V1, { status: 'present', revision: 15,
                 content: RemoteHostCatalogRowMutationV1Schema.parse(input.remoteHostMutation).content });
             const envelope = input.keyEnvelopes?.[0];
-            const key = envelope ? await crypto.encryption!.decryptEncryptionKey(envelope.encryptedDataKey, account.scope) : null;
+            const key = envelope ? await crypto.encryption!.decryptEncryptionKey(envelope.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : null;
             const resource = account.materialRow(input.resourceId, mode, input.storedContent, 1, key ?? undefined);
             if (!('resourceId' in resource)) throw new Error('Expected complete authoritative resource material');
             account.resources.set(input.resourceId, { ...resource,
@@ -2680,7 +2680,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             for (const created of [input, ...(input.additionalSavedSecretResources ?? [])]) {
                 const envelope = created.keyEnvelopes?.[0];
                 const key = envelope ? await getSyncSingleton().encryption!.decryptEncryptionKey(envelope.encryptedDataKey,
-                    { serverId: account.scope.serverId, accountId: account.scope.accountId }) : null;
+                    { dataKeyPurpose: undefined, serverId: account.scope.serverId, accountId: account.scope.accountId }) : null;
                 const resource = account.materialRow(created.resourceId, mode, created.storedContent, 1, key ?? undefined);
                 if ((observation !== 'incomplete-audience' || created.resourceId !== second.id) && 'resourceId' in resource) {
                     account.resources.set(resource.resourceId, { ...resource,
@@ -4024,7 +4024,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 revision: 1, recipients: [], nextCursor: null });
             const input = SharedSavedSecretCreateInputV1Schema.parse(body);
             const key = mode === 'e2ee'
-                ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope)
+                ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined })
                 : null;
             account.materialRow(input.resourceId, mode, input.storedContent, 1, key ?? undefined);
             return Response.json({ resourceId: input.resourceId, revision: 1 });
@@ -4120,7 +4120,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(result).toMatchObject({ secretId: expect.any(String), secretRef: expect.any(String) });
         expect(account.writes).toHaveLength(1);
         const input = SharedSavedSecretCreateInputV1Schema.parse(account.writes[0]!.body);
-        const key = mode === 'e2ee' ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope) : null;
+        const key = mode === 'e2ee' ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : null;
         const opened = mode === 'plain'
             ? openSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode, storedContent: input.storedContent })
             : key ? openSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode, storedContent: input.storedContent, resourceDataKey: key }) : null;
@@ -4139,7 +4139,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(shared).toMatchObject({ ok: true });
         expect(account.writes).toHaveLength(1);
         const input = SharedSavedSecretCreateInputV1Schema.parse(account.writes[0]!.body);
-        const key = mode === 'e2ee' ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope) : null;
+        const key = mode === 'e2ee' ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : null;
         const opened = mode === 'plain'
             ? openSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode, storedContent: input.storedContent })
             : key ? openSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode, storedContent: input.storedContent, resourceDataKey: key }) : null;
@@ -4338,7 +4338,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.writes.filter(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'])).toHaveLength(1);
         const input = SharedSavedSecretCreateInputV1Schema.parse(account.writes[0]!.body);
         expect(input).toMatchObject({ encryptionMode: mode, accountGrants: ['account-b'], teamGrants: ['team-a'], groupGrants: ['group-a'] });
-        const key = mode === 'e2ee' ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope) : null;
+        const key = mode === 'e2ee' ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined }) : null;
         const opened = mode === 'plain'
             ? openSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode, storedContent: input.storedContent })
             : key ? openSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode, storedContent: input.storedContent, resourceDataKey: key }) : null;
@@ -4525,7 +4525,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(input).not.toHaveProperty('teamGrants');
         expect(input).not.toHaveProperty('groupGrants');
         expect(JSON.stringify(input)).not.toContain('rotated-value');
-        const sealingKey = await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope);
+        const sealingKey = await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined });
         expect(openSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'e2ee', storedContent: input.storedContent, resourceDataKey: sealingKey! }))
             .toMatchObject({ value: 'rotated-value' });
     });
@@ -4562,7 +4562,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const input = SharedSavedSecretUpdateInputV1Schema.parse(account.writes[0]!.body);
         const mode = transition === 'to-plain' ? 'plain' : 'e2ee';
         const sealingKey = transition === 'to-e2ee'
-            ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, account.scope)
+            ? await getSyncSingleton().encryption!.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined })
             : new Uint8Array(32).fill(9);
         const opened = mode === 'plain'
             ? openSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode, storedContent: input.storedContent })

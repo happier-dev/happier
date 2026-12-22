@@ -91,7 +91,7 @@ describe('buildAccountEncryptionPrivateLabelsDirective', () => {
             const envelope = item.label.recipients[0]?.envelope;
             if (!envelope) return null;
             {
-                expect(await targetEncryption.decryptEncryptionKey(envelope.encryptedDataKey)).toBeNull();
+                expect(await targetEncryption.decryptEncryptionKey(envelope.encryptedDataKey, { dataKeyPurpose: undefined })).toBeNull();
             }
             const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope.encryptedDataKey),
                     recipient: currentRecipient, purpose: 'private-label', kem });

@@ -194,7 +194,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     // recipient-census route projections; real writer/openers and crypto run below it.
     const request = async (path: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? 'GET'} ${path}`);
-      if (path === '/v1/account/encryption/currentness' && recipient) {
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && recipient) {
         return Response.json({ mode, version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, ...recipient.projection });
       }
       if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
@@ -262,8 +262,10 @@ describe('createArtifactWithHeaderViaApi', () => {
     // Public links wrap this exact content key; exercise the real codec a recipient can use.
     const publicCodec = new ArtifactEncryption(artifactDataKeys.get(id)!.dataKey);
     expect(await publicCodec.decryptBody(saved.body)).toEqual({ body: 'Shared text' });
-    expect(saved.provenanceDataEncryptionKey).toBeTruthy();
-    const privateKey = await owner.encryption.decryptEncryptionKey(saved.provenanceDataEncryptionKey!, {
+    const provenanceEnvelope = saved.provenanceDataEncryptionKey;
+    if (!provenanceEnvelope) throw new Error('Missing private attribution envelope');
+    expect(readEncryptedDataKeyEnvelopeV1Base64Tag(provenanceEnvelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    const privateKey = await owner.encryption.decryptEncryptionKey(provenanceEnvelope, {
       serverId: owner.serverId, accountId: 'owner', dataKeyPurpose: 'artifact-provenance',
     });
     expect(privateKey).not.toEqual(artifactDataKeys.get(id)!.dataKey);

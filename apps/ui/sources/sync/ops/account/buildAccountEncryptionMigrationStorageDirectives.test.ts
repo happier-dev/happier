@@ -428,7 +428,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(replacement.recipientKeyEnvelopes).toEqual([{ recipientAccountId: 'account-a',
             recipientContentPublicKeyFingerprint: bindingFingerprint, encryptedDataKey: expect.any(String) }]);
         const envelope = replacement.recipientKeyEnvelopes![0]!.encryptedDataKey;
-        expect(await targetEncryption.decryptEncryptionKey(envelope)).toBeNull();
+        expect(await targetEncryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'task' })).toBeNull();
         const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(envelope, 'base64'),
             recipient: target, purpose: 'task', kem: await loadXWingDraft11() });
         if (!dataKey) throw new Error('Expected the admitted target to open the Task data key');
@@ -498,7 +498,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         if (encrypted.machines.action !== 'migrate') throw new Error('Missing Machine conversion');
         const item = encrypted.machines.items[0]!;
         expect(item).toMatchObject({ expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
-        const dataKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey!);
+        const dataKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey!, { dataKeyPurpose: 'machine' });
         if (!dataKey) throw new Error('Missing Machine key');
         const codec = new AES256Encryption(dataKey);
         expect((await codec.decrypt([Buffer.from(item.metadata, 'base64')]))[0]).toEqual(metadata);

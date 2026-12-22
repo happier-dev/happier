@@ -250,7 +250,7 @@ describe('Saved Secret native responsibility review through its real delete owne
             const write = writes.find(value => value.path.endsWith('/update'));
             expect(write).toBeDefined();
             const mutation = SharedSavedSecretUpdateInputV1Schema.parse(write!.body);
-            const key = await targetEncryption.decryptEncryptionKey(mutation.keyEnvelopes![0]!.encryptedDataKey, scope);
+            const key = await targetEncryption.decryptEncryptionKey(mutation.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: undefined });
             expect(key).not.toBeNull();
             expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: key!, storedContent: mutation.storedContent })).toMatchObject({ value: 'target-private' });
         } else {
@@ -267,7 +267,7 @@ describe('Saved Secret native responsibility review through its real delete owne
             const promotions = writes.filter(value => value.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']);
             expect(promotions).toHaveLength(1);
             const promotion = SharedSavedSecretPromoteInputV1Schema.parse(promotions[0]!.body);
-            const key = await targetEncryption.decryptEncryptionKey(promotion.keyEnvelopes![0]!.encryptedDataKey, scope);
+            const key = await targetEncryption.decryptEncryptionKey(promotion.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: undefined });
             expect(key).not.toBeNull();
             expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: key!,
                 storedContent: promotion.storedContent })).toMatchObject({ value: 'target-private' });

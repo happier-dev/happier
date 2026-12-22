@@ -183,7 +183,7 @@ describe('resolveScopedSessionDataKey', () => {
       const params = {
         serverId: 's-id', serverUrl: 'https://server.example.test',
         token: 'token', sessionId: 'session-1',
-        decryptEncryptionKey: (value: string) => encryption.decryptEncryptionKey(value),
+        decryptEncryptionKey: (value: string) => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
       };
 
       await expect(resolveScopedSessionDataKey(params)).resolves.toBeNull();

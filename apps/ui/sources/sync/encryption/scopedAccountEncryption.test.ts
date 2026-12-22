@@ -930,7 +930,7 @@ describe('Home Account encryption material lifetime', () => {
             const key = new Uint8Array(32).fill(92);
             const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
             // Retired material cancels the opening; it never yields the key.
-            const opens = async () => (await encryption.decryptEncryptionKey(envelope).catch((error: unknown) => {
+            const opens = async () => (await encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }).catch((error: unknown) => {
                 if (error instanceof DataKeyOpeningCancelledError) return null;
                 throw error;
             }))?.every((byte, index) => byte === key[index]) === true;
@@ -978,7 +978,7 @@ describe('Home Account encryption material lifetime', () => {
             const key = new Uint8Array(32).fill(91);
             const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
             // Retired material cancels the opening; it never yields the key.
-            const opens = async () => (await encryption.decryptEncryptionKey(envelope).catch((error: unknown) => {
+            const opens = async () => (await encryption.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }).catch((error: unknown) => {
                 if (error instanceof DataKeyOpeningCancelledError) return null;
                 throw error;
             }))?.every((byte, index) => byte === key[index]) === true;
@@ -1041,7 +1041,7 @@ describe('Home Account encryption material lifetime', () => {
             const fresh = await resolve();
             if (!fresh) throw new Error('Expected fresh E2EE material');
             expect(fresh === encryption).toBe(false);
-            expect((await fresh.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
+            expect((await fresh.decryptEncryptionKey(envelope, { dataKeyPurpose: undefined }))?.every((byte, index) => byte === key[index])).toBe(true);
             const freshContext = fresh.captureMachineEncryptionContext('controller', { dataEncryptionKey: null, expectedDataEncryptionKey: null });
             mode = 'plain';
             invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self',

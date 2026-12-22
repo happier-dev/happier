@@ -847,7 +847,7 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { proposalRef,
                 docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { headerVersion: 1, bodyVersion: 2 } } } });
             if (!stored) throw new Error('Expected committed Doc');
-            const dataKey = mode === 'e2ee' && encryption ? await encryption.decryptEncryptionKey(stored.dataEncryptionKey) : null;
+            const dataKey = mode === 'e2ee' && encryption ? await encryption.decryptEncryptionKey(stored.dataEncryptionKey, { dataKeyPurpose: undefined }) : null;
             const opened = mode === 'plain' ? decodePlainArtifactStoredContent(stored.body!) : await new ArtifactEncryption(dataKey!).decryptBody(stored.body!);
             expect(opened).toEqual({ body: 'Before reviewed replacement after' });
             expect(recipientRequests).toEqual([]);
@@ -1887,14 +1887,14 @@ describe('scoped Account workflow Artifact operations', () => {
                 if (mode === 'plain') return decodePlainArtifactStoredContent(row.body!);
                 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
                 const encryption = await createEncryptionFromAuthCredentials((await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!);
-                const key = await encryption!.decryptEncryptionKey(row.dataEncryptionKey);
+                const key = await encryption!.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined });
                 return new ArtifactEncryption(key!).decryptBody(row.body!);
             };
             const openedProvenance = async () => {
                 const row = stored!;
                 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
                 const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials((await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!) : null;
-                const dataKey = row.provenanceDataEncryptionKey ? await encryption!.decryptEncryptionKey(row.provenanceDataEncryptionKey) : null;
+                const dataKey = row.provenanceDataEncryptionKey ? await encryption!.decryptEncryptionKey(row.provenanceDataEncryptionKey, { dataKeyPurpose: undefined }) : null;
                 return openArtifactPrivateRevisionMetadata({ mode, artifactId: row.id, bodyVersion: row.bodyVersion!, provenance: row.provenance, dataKey });
             };
             const openedPublicHeader = async () => {
@@ -1902,7 +1902,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 if (mode === 'plain') return decodePlainArtifactStoredContent(row.header);
                 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
                 const encryption = await createEncryptionFromAuthCredentials((await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!);
-                const key = await encryption!.decryptEncryptionKey(row.dataEncryptionKey);
+                const key = await encryption!.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined });
                 return new ArtifactEncryption(key!).decryptHeaderRaw(row.header);
             };
             expect(await openedEnvelope()).toEqual({ body: 'initial' });
@@ -2315,7 +2315,7 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(stored?.id).toBe(artifactId);
             expect(stored?.dataEncryptionKey === ARTIFACT_PLAIN_DATA_KEY_MARKER).toBe(mode === 'plain');
             const encryption = (await context.resolveAccountEncryption()).encryption;
-            const key = encryption ? await encryption.decryptEncryptionKey(stored!.dataEncryptionKey) : null;
+            const key = encryption ? await encryption.decryptEncryptionKey(stored!.dataEncryptionKey, { dataKeyPurpose: undefined }) : null;
             const storedHeader = mode === 'plain' ? decodePlainArtifactStoredContent(stored!.header)
                 : await new ArtifactEncryption(key!).decryptHeaderRaw(stored!.header);
             const expectedHeader = withArtifactExcerptV1({ ...header, previewSteps: ['Review'],
@@ -2399,7 +2399,7 @@ describe('scoped Account workflow Artifact operations', () => {
             // Headers written before `previewSteps` (0.2-era data) carry no step labels, so listing opens their bodies.
             const encryption = (await context.resolveAccountEncryption()).encryption!;
             for (const row of rows.values()) {
-                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey))!);
+                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined }))!);
                 const { previewSteps: _previewSteps, ...legacyHeader } = (await cipher.decryptHeaderRaw(row.header))!;
                 rows.set(row.id, { ...row, header: await cipher.encryptHeader(legacyHeader) });
             }
@@ -2544,7 +2544,7 @@ describe('scoped Account workflow Artifact operations', () => {
             }
             const encryption = (await context.resolveAccountEncryption()).encryption!;
             for (const row of rows.values()) {
-                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey))!);
+                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined }))!);
                 const { previewSteps: _previewSteps, ...legacyHeader } = (await cipher.decryptHeaderRaw(row.header))!;
                 rows.set(row.id, { ...row, header: await cipher.encryptHeader(legacyHeader) });
             }

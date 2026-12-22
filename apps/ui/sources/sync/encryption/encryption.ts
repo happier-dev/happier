@@ -96,7 +96,6 @@ export type EncryptionScopeInput = Readonly<{
      * removal also ends the captured scope. Openings and native work ignore it.
      */
     sessionId?: string;
-    dataKeyPurpose?: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
     /** New key delivery may use only the current Account binding. */
     currentDataKeyOnly?: boolean;
     recoveryHistory?: SessionRecoveryHistoryRead;
@@ -104,6 +103,11 @@ export type EncryptionScopeInput = Readonly<{
     shouldContinue?: () => boolean;
     /** Explicit control demand must not wait for inventory envelope hydration. */
     workClass?: CryptoWorkerWorkClass;
+}>;
+
+export type DataKeyOpeningScopeInput = EncryptionScopeInput & Readonly<{
+    /** Undefined explicitly restricts the opener to predecessor envelopes. */
+    dataKeyPurpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> | undefined;
 }>;
 
 export type SessionEncryptionScopeInput = EncryptionScopeInput & Readonly<{
@@ -975,7 +979,7 @@ export class Encryption {
     //
 
     /** Same outcomes as `decryptEncryptionKeys`: null is a refusal, cancellation rejects. */
-    async decryptEncryptionKey(encrypted: string, scope: EncryptionScopeInput = {}) {
+    async decryptEncryptionKey(encrypted: string, scope: DataKeyOpeningScopeInput) {
         if (scope.dataKeyPurpose && scope.workClass === 'interactive' && this.useDataKeyFallback && !this.pairedContentRoot
             && readEncryptedDataKeyEnvelopeV1Base64Tag(encrypted) === ENCRYPTED_DATA_KEY_SELF_TAG) {
             if (this.accountMaterialLifetime.signal.aborted || scope.signal?.aborted || scope.shouldContinue?.() === false) {
@@ -1105,13 +1109,13 @@ export class Encryption {
      * change) rejects with `DataKeyOpeningCancelledError`, so it is never read as a
      * refusal; any other rejection is a runtime failure.
      */
-    async decryptEncryptionKeys(encryptedValues: readonly string[], scopeInput: EncryptionScopeInput = {}): Promise<Array<Uint8Array | null>> {
+    async decryptEncryptionKeys(encryptedValues: readonly string[], scopeInput: DataKeyOpeningScopeInput): Promise<Array<Uint8Array | null>> {
         return await this.borrowDataKeyOpenings(encryptedValues, scopeInput);
     }
 
     private async borrowDataKeyOpenings(
         encryptedValues: readonly string[],
-        scopeInput: EncryptionScopeInput,
+        scopeInput: DataKeyOpeningScopeInput,
     ): Promise<Array<Uint8Array | null>> {
         if (encryptedValues.length === 0) return [];
         const currentRecipient = this.contentKeyPair?.privateKey;
@@ -1139,7 +1143,7 @@ export class Encryption {
 
     private async openDataKeyEnvelopes(
         encryptedValues: readonly string[],
-        scopeInput: EncryptionScopeInput,
+        scopeInput: DataKeyOpeningScopeInput,
     ): Promise<Array<Uint8Array | null>> {
         const purpose = scopeInput.dataKeyPurpose;
         const entries = encryptedValues.flatMap((encoded, index) => {
@@ -1346,10 +1350,10 @@ export class Encryption {
 
     private async runDataKeyEnvelopeBatch(
         encryptedValues: readonly string[],
-        scopeInput: EncryptionScopeInput,
+        scopeInput: DataKeyOpeningScopeInput,
         batch: Readonly<{ kind: 'classic'; hasSelf: boolean }> | Readonly<{
             kind: 'other';
-            purpose: NonNullable<EncryptionScopeInput['dataKeyPurpose']>;
+            purpose: NonNullable<DataKeyOpeningScopeInput['dataKeyPurpose']>;
             history?: Readonly<{ root: Uint8Array; index: number }>;
         }>,
     ): Promise<Array<Uint8Array | null>> {

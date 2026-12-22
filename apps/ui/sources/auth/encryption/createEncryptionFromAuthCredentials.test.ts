@@ -47,7 +47,7 @@ describe('createEncryptionFromAuthCredentials', () => {
             await expect(encryption.decryptEncryptionKey(envelope, { ...demand, dataKeyPurpose: 'session' })).resolves.toBeNull();
             await expect(rootless.decryptEncryptionKey(envelope, demand)).rejects.toMatchObject({ code: 're_link_required' });
             await expect(encryption.decryptEncryptionKeys([envelope], demand)).resolves.toEqual([dataKey]);
-            await expect(encryption.decryptEncryptionKeys([envelope])).resolves.toEqual([null]);
+            await expect(encryption.decryptEncryptionKeys([envelope], { dataKeyPurpose: undefined })).resolves.toEqual([null]);
         } finally {
             encryption.retireAccountMaterial();
             rootless.retireAccountMaterial();
@@ -70,7 +70,7 @@ describe('createEncryptionFromAuthCredentials', () => {
 
         const dataKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
         const encrypted = await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' });
-        const decrypted = await encryption.decryptEncryptionKey(encodeBase64(encrypted, 'base64'));
+        const decrypted = await encryption.decryptEncryptionKey(encodeBase64(encrypted, 'base64'), { dataKeyPurpose: undefined });
 
         expect(decrypted).not.toBeNull();
         expect(Array.from(decrypted!)).toEqual(Array.from(dataKey));
@@ -94,7 +94,7 @@ describe('createEncryptionFromAuthCredentials', () => {
 
         const dataKey = Uint8Array.from({ length: 32 }, (_, index) => 64 - index);
         const encrypted = await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' });
-        const decrypted = await encryption.decryptEncryptionKey(encodeBase64(encrypted, 'base64'));
+        const decrypted = await encryption.decryptEncryptionKey(encodeBase64(encrypted, 'base64'), { dataKeyPurpose: undefined });
 
         expect(decrypted).not.toBeNull();
         expect(Array.from(decrypted!)).toEqual(Array.from(dataKey));

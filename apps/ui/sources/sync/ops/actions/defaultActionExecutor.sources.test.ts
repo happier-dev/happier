@@ -298,7 +298,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         effects.push('secret-copy');
         expect(effects).toContain('machine-team');
         expect(input).toMatchObject({ teamGrants: ['team'], accountGrants: [], groupGrants: [] });
-        const createdKey = encryption ? await encryption.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, scope) : null;
+        const createdKey = encryption ? await encryption.decryptEncryptionKey(input.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: undefined }) : null;
         materials.set(input.resourceId, material(input.resourceId, input.storedContent, 1, createdKey ?? undefined));
         return { body: { resourceId: input.resourceId, revision: 1 } };
     } });
@@ -317,7 +317,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
             const input = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(raw);
             const stored = materials.get(input.resourceId)!;
             if (!('recipientEnvelope' in stored) || !stored.recipientEnvelope) throw new Error('Expected ready E2EE Secret material');
-            const ownerKey = await encryption!.decryptEncryptionKey(stored.recipientEnvelope.encryptedDataKey, scope);
+            const ownerKey = await encryption!.decryptEncryptionKey(stored.recipientEnvelope.encryptedDataKey, { ...scope, dataKeyPurpose: undefined });
             expect(input.keyEnvelopes).toHaveLength(1);
             expect(input.keyEnvelopes[0]!.recipientAccountId).toBe('team-member');
             expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.keyEnvelopes[0]!.encryptedDataKey),

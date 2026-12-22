@@ -132,10 +132,7 @@ export type ScopedRpcSessionEncryptionContext = Readonly<{
      * Account encryption owner, which owns native-worker routing and cooperative opening, so a
      * consumer working a whole page asks for it instead of fanning the singular call out itself.
      */
-    decryptEncryptionKeys: (
-        values: readonly string[],
-        scope?: EncryptionScopeInput,
-    ) => Promise<Array<Uint8Array | null>>;
+    decryptEncryptionKeys: Encryption['decryptEncryptionKeys'];
     initializeSessions: (
         keys: Map<string, Uint8Array | null>,
         scope?: EncryptionScopeInput,

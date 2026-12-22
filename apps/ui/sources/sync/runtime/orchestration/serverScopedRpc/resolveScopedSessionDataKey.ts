@@ -20,7 +20,7 @@ import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/ses
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
-import type { EncryptionScopeInput } from '@/sync/encryption/encryption';
+import type { Encryption } from '@/sync/encryption/encryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
 
@@ -47,7 +47,7 @@ export type ScopedSessionCryptoContext =
   | Readonly<{ encryptionMode: 'legacy_fallback'; sessionDataKey: null }>
   | Readonly<{ encryptionMode: 'unknown'; sessionDataKey: null; httpStatus?: 404; hydrationState?: SessionDataKeyHydrationState }>;
 
-type ScopedSessionEnvelopeOpener = (value: string, scope: EncryptionScopeInput) => Promise<Uint8Array | null>;
+type ScopedSessionEnvelopeOpener = Encryption['decryptEncryptionKey'];
 
 async function hydrateScopedSessionCryptoContext(params: Readonly<{
   sessionId: string;
