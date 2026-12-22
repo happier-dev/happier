@@ -332,6 +332,8 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.monitorId'
     | 'machineServices.healthSetup.more'
     | 'machineServices.healthSetup.moreSettings'
+    | 'machineServices.healthSetup.previewRetry'
+    | 'machineServices.healthSetup.previewTimedOut'
     | 'machineServices.healthSetup.requiredFields'
     | 'machineServices.healthSetup.saveChanges'
     | 'machineServices.healthSetup.saved.heartbeat.current'
@@ -6331,6 +6333,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.monitorId",
   "machineServices.healthSetup.more",
   "machineServices.healthSetup.moreSettings",
+  "machineServices.healthSetup.previewRetry",
+  "machineServices.healthSetup.previewTimedOut",
   "machineServices.healthSetup.requiredFields",
   "machineServices.healthSetup.saveChanges",
   "machineServices.healthSetup.saved.heartbeat.current",

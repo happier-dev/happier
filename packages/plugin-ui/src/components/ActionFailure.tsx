@@ -10,21 +10,26 @@ import { ErrorState, type ErrorStateProps } from './State.js';
 type Failure = Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }>;
 
 /** Show the reason and disclose the safe technical details of a settled Action failure. */
-export function ActionFailure({ execution, kind, onRetry, retryLabel }: Readonly<{
+export function ActionFailure({ execution, kind, onRetry, retryLabel, readTimeoutMessage }: Readonly<{
   execution: PluginActionExecution;
+  /** The load-failure copy for this surface when the Action owner marks a timeout as a retryable read. */
+  readTimeoutMessage?: string;
 }> & Pick<ErrorStateProps, 'kind' | 'onRetry' | 'retryLabel'>) {
   const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : null;
-  const envelope = useMemo(() => failure ? actionFailureEnvelope(failure) : null, [failure]);
+  const envelope = useMemo(() => failure ? actionFailureEnvelope(failure, readTimeoutMessage) : null, [failure, readTimeoutMessage]);
   if (!envelope) return null;
   return <ActionFailureState failure={envelope} kind={kind} onRetry={onRetry} retryLabel={retryLabel} />;
 }
 
-function actionFailureEnvelope(failure: Failure): PluginUiActionFailureV1 {
+function actionFailureEnvelope(failure: Failure, readTimeoutMessage: string | undefined): PluginUiActionFailureV1 {
+  // The host dispatch sets retryable on an unknown Action timeout when its admitted effect is read-only.
+  const readTimedOut = failure.status === 'outcomeUnknown' && failure.code === 'timeout' && failure.retryable === true;
+  const message = (readTimedOut ? readTimeoutMessage : undefined) ?? failure.authoredMessage;
   return {
     ok: false,
     errorCode: failure.code,
     error: failure.message,
-    ...(failure.authoredMessage === undefined ? {} : { message: failure.authoredMessage }),
+    ...(message === undefined ? {} : { message }),
     ...(failure.details === undefined ? {} : { details: failure.details }),
     ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
     ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),

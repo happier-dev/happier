@@ -190,6 +190,38 @@ it('states why Add check is disabled when a required field is missing', async ()
   expect(await page.queryByText('Fill in the required fields to add this check.')).toBeUndefined();
 });
 
+it('keeps the German required-field hint when the alert defaults time out and lets the person retry', async () => {
+  let attempts = 0;
+  await act(async () => {
+    mounted = await createPluginUiTestkit({
+      identity: { instanceId: 'health-setup', mountNonce: 'health-setup-german-preview' },
+      authorPlugin: { id: MACHINE_SERVICES_PLUGIN_ID, version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createSurfaceContextFixture({ locale: 'de', translations: german }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      launchInput: { initialInput: { v: 1, subject } },
+      handlers: { executeAction: async () => {
+        if (++attempts === 1) throw new PluginError({
+          code: 'timeout', retryable: true,
+          message: 'Es kam nicht rechtzeitig eine Antwort, der Vorgang läuft möglicherweise noch.',
+        });
+        return { mode: 'preview', destinationSelectionContext,
+          sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } };
+      } },
+    });
+  });
+  const page = mounted!;
+  await expect(page.getByText('Fülle die Pflichtfelder aus, um diese Prüfung hinzuzufügen.')).resolves.toBeDefined();
+  await expect(page.getByText('Die Standardeinstellungen für Warnmeldungen konnten nicht geladen werden.')).resolves.toBeDefined();
+  expect((await page.getByRole('button', { name: 'Prüfung hinzufügen' })).state?.disabled).toBe(true);
+  await act(async () => {
+    await page.press(await page.getByRole('button', { name: 'Standardeinstellungen für Warnmeldungen erneut laden' }));
+  });
+  await expect(page.getByText('Aus')).resolves.toBeDefined();
+  await expect(page.getByText('Fülle die Pflichtfelder aus, um diese Prüfung hinzuzufügen.')).resolves.toBeDefined();
+  expect((await page.getByRole('button', { name: 'Prüfung hinzufügen' })).state?.disabled).toBe(true);
+});
+
 it('explains why Environment alert defaults failed and retries without losing the check', async () => {
   const environment = { kind: 'environment', environmentId: 'production' } as const;
   const failureCause = { phase: 'home.database.transaction', errorClass: 'HttpStatusError' as const,

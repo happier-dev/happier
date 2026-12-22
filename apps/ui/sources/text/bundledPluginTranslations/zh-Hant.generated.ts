@@ -334,6 +334,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.monitorId": "Monitor ID",
   "machineServices.healthSetup.more": "更多檢查",
   "machineServices.healthSetup.moreSettings": "更多設定",
+  "machineServices.healthSetup.previewRetry": "重新載入提醒的預設設定",
+  "machineServices.healthSetup.previewTimedOut": "無法載入提醒的預設設定。",
   "machineServices.healthSetup.requiredFields": "請填寫必填欄位以新增此檢查。",
   "machineServices.healthSetup.saveChanges": "儲存變更",
   "machineServices.healthSetup.saved.heartbeat.current": "正在接收心跳",

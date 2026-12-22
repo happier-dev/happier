@@ -334,6 +334,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.monitorId": "Monitor ID",
   "machineServices.healthSetup.more": "その他のチェック",
   "machineServices.healthSetup.moreSettings": "その他の設定",
+  "machineServices.healthSetup.previewRetry": "アラートの既定値を再読み込み",
+  "machineServices.healthSetup.previewTimedOut": "アラートの既定値を読み込めませんでした。",
   "machineServices.healthSetup.requiredFields": "このチェックを追加するには、必須項目を入力してください。",
   "machineServices.healthSetup.saveChanges": "変更を保存",
   "machineServices.healthSetup.saved.heartbeat.current": "ping を受信中",

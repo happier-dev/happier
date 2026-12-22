@@ -334,6 +334,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.monitorId": "Monitor ID",
   "machineServices.healthSetup.more": "Więcej kontroli",
   "machineServices.healthSetup.moreSettings": "Więcej ustawień",
+  "machineServices.healthSetup.previewRetry": "Wczytaj ponownie domyślne ustawienia alertów",
+  "machineServices.healthSetup.previewTimedOut": "Nie udało się wczytać domyślnych ustawień alertów.",
   "machineServices.healthSetup.requiredFields": "Wypełnij wymagane pola, aby dodać tę kontrolę.",
   "machineServices.healthSetup.saveChanges": "Zapisz zmiany",
   "machineServices.healthSetup.saved.heartbeat.current": "Odbieranie sygnałów",

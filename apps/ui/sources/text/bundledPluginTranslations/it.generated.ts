@@ -334,6 +334,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.monitorId": "Monitor ID",
   "machineServices.healthSetup.more": "Altri controlli",
   "machineServices.healthSetup.moreSettings": "Altre impostazioni",
+  "machineServices.healthSetup.previewRetry": "Riprova a caricare le impostazioni predefinite degli avvisi",
+  "machineServices.healthSetup.previewTimedOut": "Impossibile caricare le impostazioni predefinite degli avvisi.",
   "machineServices.healthSetup.requiredFields": "Compila i campi obbligatori per aggiungere questo controllo.",
   "machineServices.healthSetup.saveChanges": "Salva modifiche",
   "machineServices.healthSetup.saved.heartbeat.current": "Ricezione dei ping",

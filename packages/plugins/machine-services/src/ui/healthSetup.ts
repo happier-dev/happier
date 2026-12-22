@@ -606,7 +606,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
             onPress: async () => { if (savedCandidate.success && savedEditValid) await submit(savedCandidate.data); } });
     const primaryStatus = saving ? t(`${K}.saving`, 'Saving check…')
         : defaultsPending ? t(`${K}.alerts.loadingDefaults`, 'Loading alert defaults…')
-        : alerts !== undefined && !(savesChanges ? savedCandidate.success && savedEditValid : validAddition)
+        : !(savesChanges ? savedCandidate.success && savedEditValid : validAddition)
             && loopback?.refused !== true ? t(`${K}.requiredFields`, 'Fill in the required fields to add this check.')
         : null;
     const primary = savesChanges ? saveChanges('primary')
@@ -662,6 +662,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
                 title: t(`${K}.monitor.addressTitle.${kind}`, `Where ${monitorDefinitions[kind].title} sends its updates`) })];
         }),
         previewRefusal ? h(Action.Failure, { execution: previewRefusal, retryLabel: t(`${K}.previewRetry`, 'Retry alert defaults'),
+            readTimeoutMessage: t(`${K}.previewTimedOut`, 'Could not load the alert defaults.'),
             onRetry: () => setPreviewAttempt(value => value + 1) }) : null,
         h(SavedHealthAlertControls, {
             alerts,

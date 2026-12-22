@@ -334,6 +334,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineServices.healthSetup.monitorId": "Monitor ID",
   "machineServices.healthSetup.more": "Другие проверки",
   "machineServices.healthSetup.moreSettings": "Дополнительные настройки",
+  "machineServices.healthSetup.previewRetry": "Повторить загрузку настроек оповещений",
+  "machineServices.healthSetup.previewTimedOut": "Не удалось загрузить настройки оповещений по умолчанию.",
   "machineServices.healthSetup.requiredFields": "Заполните обязательные поля, чтобы добавить эту проверку.",
   "machineServices.healthSetup.saveChanges": "Сохранить изменения",
   "machineServices.healthSetup.saved.heartbeat.current": "Сигналы поступают",

@@ -700,6 +700,33 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
     } finally { mount.unmount(); }
   });
 
+  it.each([
+    { retryable: true, reason: 'Could not load the defaults.' },
+    { retryable: false, reason: 'No answer came back in time, so it may still finish.' },
+  ])('presents the host-settled timeout for a retryable read ($retryable)', async ({ retryable, reason }) => {
+    const context = createSurfaceContext();
+    const executeAction = vi.fn(async () => {
+      throw new PluginError({ code: 'timeout', message: 'No answer came back in time, so it may still finish.', retryable });
+    });
+    const host = createHostApiStub(context, {
+      executeAction,
+      version: () => ({ apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, wireVersion: 1, methods: ['presentActionFailure'] }),
+      presentActionFailure: async failure => ({ reason: failure.message ?? '', nextStep: null, technicalDetails: [] }),
+    });
+    const loadCopy = { readTimeoutMessage: 'Could not load the defaults.' };
+    function Surface() {
+      const { execution, execute } = useExecutePluginAction('review.refresh');
+      return <><button onClick={() => void execute()}>Run review</button>
+        <Action.Failure execution={execution} {...loadCopy} /></>;
+    }
+    const mount = mountSurface(<Surface />, host, context);
+    try {
+      await press(mount.container.querySelector('button')!);
+      expect(mount.container.textContent).toContain(reason);
+      expect(executeAction).toHaveBeenCalledOnce();
+    } finally { mount.unmount(); }
+  });
+
   it.each(['invalid_response_method', 'transport_unavailable'])('keeps a code-only %s rejection outcome-neutral without replay', async (code) => {
     const executeAction = vi.fn(async () => { throw { code }; });
     const onSettled = vi.fn();
