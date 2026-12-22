@@ -21,6 +21,7 @@ import { useAutomations, useStorage } from '@/sync/domains/state/storage';
 import { retainAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 export type ConfiguredCheckDefinitionFacts =
     | Readonly<{ kind: 'loading' | 'unavailable' }>
@@ -56,7 +57,7 @@ export function configuredCheckDefinitionKey(automationId: string, triggerId: st
  * material, E2EE Accounts with their current material, and an Account whose material is unavailable gets null.
  */
 export async function openConfiguredCheckContentAccess(lifetime: ServerAccountScopeLifetime,
-    signal: AbortSignal, captured?: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext')['captureLazyActionAccountContext']>>): Promise<PluginEventAutomationStoredContentAccess | null> {
+    signal: AbortSignal, captured?: LazyActionAccountContext): Promise<PluginEventAutomationStoredContentAccess | null> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     if (!lifetime.isCurrent()) return null;
     const account = captured ?? await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
@@ -187,18 +188,29 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
             if (selectedInput) refreshRequested.current = false;
             setSnapshot(previous => retainDeep(previous, next));
         };
-        void import('@/sync/ops/actions/actionAccountContext').then(async ({ captureLazyActionAccountContext }) => {
-            const account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
+        void (async () => {
+            let account: LazyActionAccountContext | undefined;
+            const openAccount = async () => {
+                if (!account) {
+                    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                    account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
+                }
+                return account;
+            };
             try {
-                const readAccess = () => openConfiguredCheckContentAccess(lifetime, controller.signal, account);
-                const definitions = automationId !== undefined
-                    ? [!forceRefresh && selectedCached?.detail.kind === 'available' ? selectedCached
-                        : createAutomationDefinitionFromDetail(await getAutomationDefinition(account.credentials, automationId, account))]
-                    : catalogAutomations;
+                const readAccess = async () => openConfiguredCheckContentAccess(lifetime, controller.signal, await openAccount());
+                let definitions = catalogAutomations;
+                if (automationId !== undefined) {
+                    if (!forceRefresh && selectedCached?.detail.kind === 'available') definitions = [selectedCached];
+                    else {
+                        const opened = await openAccount();
+                        definitions = [createAutomationDefinitionFromDetail(await getAutomationDefinition(opened.credentials, automationId, opened))];
+                    }
+                }
                 const privateDetails = await readConfiguredCheckPrivateDetails(definitions, readAccess, triggerId);
                 publish({ lifetime, automationId, triggerId, automations: definitions, privateDetails, read: { kind: 'available' }, selectedInput });
-            } finally { account.dispose(); }
-        }).catch((error: unknown) => {
+            } finally { account?.dispose(); }
+        })().catch((error: unknown) => {
             const missing = automationId !== undefined && error instanceof AutomationApiError && error.status === 404;
             const read: DefinitionRead = missing ? { kind: 'missing' } : definitionReadFailure(error);
             publish({ lifetime, automationId, triggerId, automations: missing ? [] : prior?.automations ?? [], privateDetails: missing ? {} : prior?.privateDetails ?? {},

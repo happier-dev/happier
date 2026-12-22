@@ -146,6 +146,40 @@ async function savedCheck(
   });
 }
 
+it('opens private Check definitions only when the cached selection has a matching trigger', async () => {
+  const { useConfiguredCheckDefinitions } = await import('./useConfiguredCheckDefinitions');
+  const { createAutomationDefinitionFromDetail } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const { getServerProfileById, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+  const definition = await savedCheck('1', 'Billing availability', {
+    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+    config: { endpoint: 'https://billing.acme.dev/health', expectStatus: 200 },
+  });
+  await account.restore({ serverIdentityId: 'srv_selected_check_demand', machines: [] });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const profile = getServerProfileById(resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId))!;
+  storage.getState().applyAutomations([createAutomationDefinitionFromDetail(definition)]);
+  // Observe the real credential storage port without replacing its result.
+  const credentialReads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+  const privateReads = () => credentialReads.mock.calls.filter(([url, options]) =>
+    url === profile.serverUrl && options?.storageReadFailure === 'surface').length;
+  const read = await renderHook((triggerId: string) => useConfiguredCheckDefinitions(lifetime, true,
+    { automationId: definition.id, triggerId }), { initialProps: definition.triggers[0]!.id });
+  try {
+    await expect.poll(() => [...read.getCurrent().byTrigger.values()][0]?.kind).toBe('available');
+    expect(privateReads()).toBeGreaterThan(0);
+
+    const before = privateReads();
+    await read.rerender('removed-trigger');
+    await expect.poll(() => read.getCurrent().read?.kind).toBe('available');
+    expect(read.getCurrent().byTrigger.size).toBe(0);
+    expect(privateReads() - before).toBe(0);
+  } finally {
+    await read.unmount();
+    credentialReads.mockRestore();
+  }
+});
+
 it.each([true, false])('reopens a selected Check without a read and reads its next revision once (cached=%s)', async cached => {
   const { useConfiguredCheckDefinitions } = await import('./useConfiguredCheckDefinitions');
   const { createAutomationDefinitionFromDetail, createAutomationDefinitionSummary } =
