@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { TextInput as WebTextInput } from 'react-native-web';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -7,6 +9,11 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ View: 'View' });
 });
+
+/** The native host stub preserves props; the real web input turns them into what assistive technology reads. */
+function inputAttribute(props: Record<string, unknown>, name: string): string | undefined {
+    return new RegExp(`${name}="([^"]*)"`).exec(renderToStaticMarkup(<WebTextInput {...props} />))?.[1];
+}
 
 describe('MachineEnrollTextField', () => {
     it('associates labels and validation text with the input', async () => {
@@ -20,9 +27,9 @@ describe('MachineEnrollTextField', () => {
         />);
 
         const input = screen.findByType('TextInput');
-        expect(input.props.accessibilityLabel).toBe('Endpoint');
-        expect(input.props.accessibilityState).toEqual(expect.objectContaining({ invalid: true }));
-        expect(input.props.accessibilityDescribedBy).toBe('endpoint-support');
+        expect(inputAttribute(input.props, 'aria-label')).toBe('Endpoint');
+        expect(inputAttribute(input.props, 'aria-invalid')).toBe('true');
+        expect(inputAttribute(input.props, 'aria-describedby')).toBe('endpoint-support');
         expect(screen.findByProps({ nativeID: 'endpoint-support' }).props.children).toBe('Enter a valid endpoint');
     });
 
@@ -34,11 +41,9 @@ describe('MachineEnrollTextField', () => {
             supportText="Enter one per line"
             onChangeText={() => {}}
         />);
-        const input = screen.findByType('TextInput');
-        expect(input.props.accessibilityDescribedBy).toEqual(expect.any(String));
-        expect(input.props.accessibilityDescribedBy.length).toBeGreaterThan(0);
-        expect(screen.findByProps({ nativeID: input.props.accessibilityDescribedBy }).props.children)
-            .toBe('Enter one per line');
+        const describedBy = inputAttribute(screen.findByType('TextInput').props, 'aria-describedby');
+        expect(describedBy).toBeTruthy();
+        expect(screen.findByProps({ nativeID: describedBy }).props.children).toBe('Enter one per line');
     });
 
     it('announces a refusal as the shared field alert and keeps the help line where it was', async () => {
