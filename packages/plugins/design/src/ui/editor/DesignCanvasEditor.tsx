@@ -99,6 +99,7 @@ import { designEffectStyleProperties, designProgressiveBlurOf } from './designEf
 import { DesignFillRow } from './designFillEditor.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
+import { DesignCheckoutFile, DesignCheckoutIdentity, DesignCheckoutStatus, designCheckoutLine, type DesignCheckoutChrome } from './DesignCheckoutChrome.js';
 import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
@@ -324,6 +325,8 @@ export type DesignCanvasEditorProps = Readonly<{
   /** How this Work can be shared: one choice shares at once; several open the Share menu. */
   share?: readonly DesignShareChoice[];
   onCommitCheckout?: () => void;
+  /** A repo-backed Work's checkout: its folder beside the title, its save state and Commit… in the band (phone: a strip). */
+  checkout?: DesignCheckoutChrome;
   checkoutRefresh?: Readonly<{ pending: boolean; onRefresh(): void }>;
   onImportFigma?: (file: File) => void;
   /** Library updates for placed blocks and Save to library; absent where blocks cannot be written (a checkout, a viewer). */
@@ -1597,7 +1600,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const shareNow: ((anchor?: PluginUiOpenResourceAnchorV1) => void) | undefined = share?.length === 1 ? share[0]!.onSelect
     : share ? () => setSheet('share') : undefined;
   const { checkoutRefresh } = props;
-  const studioMenuAvailable = Boolean(props.onImportFigma || props.history || props.onCommitCheckout || checkoutRefresh);
+  const studioMenuAvailable = Boolean(props.onImportFigma || props.history || (props.onCommitCheckout && !props.checkout) || checkoutRefresh);
   const checkoutRefreshButton = (close?: () => void, className = 'dce-btn ghost') => checkoutRefresh ? (
     <button type="button" className={className} disabled={checkoutRefresh.pending} onClick={() => {
       close?.();
@@ -1682,6 +1685,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const quickBar = selectedId && !sheet && !threadOpen && !inserting && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
+      || props.checkout?.onOpenFile
       ? () => setSheet('more') : undefined;
     function askAboutSelection(frameId: string, nodeId: string) {
       const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
@@ -1695,7 +1699,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
           onHistory={mainPageOpen && props.history ? () => setSheet('history') : undefined}
           {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} /> } : {})}
-          {...(!mainPageOpen && surfaceSwitch ? { center: surfaceSwitch } : {})} />
+          {...(!mainPageOpen && surfaceSwitch ? { center: surfaceSwitch } : {})}
+          {...(!mainPageOpen && props.checkout ? { subtitle: designCheckoutLine(props.checkout) } : {})} />
+        {!mainPageOpen && props.checkout ? <div className="dce-checkout-strip">
+          <DesignCheckoutStatus checkout={props.checkout} />
+          <span className="sp" />
+          {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
+        </div> : null}
         {props.notice}
         {props.mainPage}
         {mainPageOpen && sheet === 'history' ? <div ref={setHistoryPreviewHost} /> : null}
@@ -1770,7 +1780,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>Edit with an agent</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>Export / Code</button> : null}
-          {props.onCommitCheckout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>Commit…</button> : null}
+          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>Commit…</button> : null}
+          {props.checkout?.onOpenFile ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}>Open file</button> : null}
           {checkoutRefreshButton(() => setSheet(null))}
           {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>Share</button> : null}
           {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>Import Figma</button> : null}
@@ -1826,6 +1837,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             <DesignIcon name="sidebar" />
           </button>}
           <DesignWorkTitle title={props.title} {...(!mainPageOpen && props.place ? { place: props.place } : {})} />
+          {!mainPageOpen && props.checkout ? <DesignCheckoutIdentity checkout={props.checkout} /> : null}
           {!mainPageOpen && editable && !filling && (props.onUndo || props.onRedo) ? (
             <span className="dce-undo" role="group" aria-label="Undo and redo">
               <button type="button" className="dce-ib" aria-label="Undo" title="Undo  ⌘Z" aria-keyshortcuts="Meta+Z Control+Z"
@@ -1840,6 +1852,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
           {mainPageOpen ? null : surfaceSwitch}
           <span className="sp" />
+          {!mainPageOpen && props.checkout ? <span className="dce-checkout-group">
+            <DesignCheckoutStatus checkout={props.checkout} />
+            <DesignCheckoutFile checkout={props.checkout} />
+            {props.onCommitCheckout ? <button type="button" className="dce-btn secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
+          </span> : null}
           {pageMachine && !mainPageOpen ? (
             <button type="button" className="dce-btn ghost dce-machine" title={`Plugin runs on ${pageMachine.label}`}
               aria-label={`Plugin runs on ${pageMachine.label}${pageMachine.note ? `, ${pageMachine.note}` : ''}`}
@@ -1883,7 +1900,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {duplicateButton('dce-btn secondary')}
           {figmaInput ? <button type="button" className="dce-btn secondary dce-band-secondary"
             onClick={() => importInput.current?.click()}>Import Figma</button> : null}
-          {props.onCommitCheckout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
+          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
           {checkoutRefreshButton(undefined, 'dce-btn ghost dce-band-secondary')}
           {studioMenuAvailable ? <button type="button" className="dce-ib dce-band-more"
             aria-label="More" popoverTarget={studioMenuId}><DesignIcon name="more" /></button> : null}
@@ -1913,7 +1930,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {studio && !focus && studioMenuAvailable ? (
         <div ref={studioMenu} id={studioMenuId} popover="auto" className="dce-flt dce-studio-more">
           {checkoutRefreshButton(() => studioMenu.current?.hidePopover())}
-          {props.onCommitCheckout ? <button type="button" className="dce-btn ghost" onClick={() => {
+          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => {
             studioMenu.current?.hidePopover();
             props.onCommitCheckout?.();
           }}>Commit…</button> : null}

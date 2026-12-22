@@ -36,7 +36,7 @@ import type { DesignLibraryContents, DesignLibraryDestination, DesignLibraryDest
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
-import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef } from '../actions/designRepoContracts.js';
+import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
@@ -180,6 +180,8 @@ export type DesignEditorMountInput = Readonly<{
   onStoreReplace?(): void;
   openWorkShare?(anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   openSourceControl?(): Promise<void>;
+  repoProjectName?: string;
+  openRepoFile?(): Promise<void>;
   copyToRepo?: Readonly<{ checkout: CopyRepoCheckout; onCopied(ref: DesignRepoRef): Promise<void> }>;
   /** The host's pushed room for this work (`hostApi.watchPresence`); absent where the host does not offer it. */
   watchPresence?: (
@@ -260,6 +262,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const repo = 'ref' in opened ? {
     ref: opened.ref,
     basis: opened.repoSaveBasis,
+    revision: undefined as string | undefined,
     diagnostics: opened.diagnostics,
     confirmedFiles: new Set<string>(),
     failure: undefined as DesignRepoEditorFailure | undefined,
@@ -1233,6 +1236,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { ref, expectedRevision: revision };
   }
 
+  function acceptRepoSave(basis: DesignRepoSaveBasis, workspaceFileWrite: unknown) {
+    if (!repo) return;
+    const receipt = DesignRepoSaveResultSchema.shape.workspaceFileWrite.safeParse(workspaceFileWrite).data;
+    if (receipt || basis.manifestHash !== repo.basis.manifestHash) repo.revision = receipt?.hash;
+    repo.basis = basis;
+  }
+
   function acceptMutation(result: unknown) {
     if (!repo) {
       artifactBasis().revision = readRevision(result);
@@ -1240,7 +1250,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (!isRecord(result)) throw new Error('The saved Design work could not be read.');
     const next = DesignWorkV1Schema.parse(result.work);
-    repo.basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
+    acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);
     committed = next;
   }
 
@@ -2182,6 +2192,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             comments={discussionProjection.comments}
             proposals={discussionProjection.proposals}
             {...(shareChoices.length && !repo?.failure ? { share: shareChoices } : {})}
+            {...(repo ? { checkout: {
+              ref: repo.ref, basis: repo.basis, revision: repo.revision, projectName: input.repoProjectName,
+              status: repo.failure ? 'unsaved' as const : writes > 0 ? 'saving' as const
+                : restoredCheckoutDraft() ? 'unsaved' as const : 'saved' as const,
+              onOpenFile: input.openRepoFile ? reportOperation(input.openRepoFile, 'Could not open this checkout file.') : undefined,
+            } } : {})}
             {...(repo && input.openSourceControl && canWrite() ? {
               onCommitCheckout: reportOperation(commitCheckout, 'Could not open Source Control for this checkout.'),
             } : {})}
@@ -2363,6 +2379,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     layerHistory.invalidate(entry => 'checkoutRefresh' in entry || Boolean(repo.failure) || designHistoryOverlaps(entry, committed, current.work, acceptedFrameId));
     committed = current.work;
     repo.basis = current.repoSaveBasis;
+    repo.revision = undefined;
     repo.diagnostics = current.diagnostics;
     repo.confirmedFiles.clear();
     repo.failure = undefined;
@@ -2456,7 +2473,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         throw new Error('The imported assets could not be read.');
       }
       if (repo) {
-        repo.basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
+        acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite);
         committed = includeDesignWorkAssetIds(snapshot, result.assetIds);
       } else await reopen();
       if (!root || input.signal.aborted) return;
@@ -2642,9 +2659,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The work could not be reopened.');
     }).finally(() => {
       writes--;
-      if (writes === 0 && repo?.failure) {
-        render();
-      } else if (writes === 0 && committed && !restoredCheckoutDraft()) {
+      if (writes > 0) return;
+      if (!repo?.failure && committed && !restoredCheckoutDraft()) {
         work = committed;
         observeLibraries();
         if (artifact && (projectedWork !== work || projectedBodyVersion !== artifact.revision.bodyVersion)) {
@@ -2653,8 +2669,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           for (const discussion of discussions.values()) projectDiscussion(discussion);
           projected = undefined;
         }
-        render();
       }
+      if (repo || committed) render();
     });
     const outcome = settled.then(() => failure);
     pending = outcome.then(async own => (ongoing ? await previous : undefined) ?? own);
@@ -2725,7 +2741,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           return [id, revision === frame.frameRevision ? frame : { ...frame, frameRevision: revision }];
         }));
         committed = { ...next, frames };
-        repo.basis = nextBasis;
+        acceptRepoSave(nextBasis, result.workspaceFileWrite);
       } else {
         if (!draft && pluginJsonValuesEqual(repo.basis, nextBasis)) return false;
         const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
@@ -2738,6 +2754,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           && Object.entries(sceneBasis.files).every(([file, hash]) => nextBasis.files[file] === hash);
         installRepoWork(matches ? { ...current, repoSaveBasis: nextBasis } : current, matches ? frameId : undefined);
         if (!matches) return false;
+        acceptRepoSave(nextBasis, result.workspaceFileWrite);
       }
     } else if (draft && result.rebased === false) {
       const nextRevision = readRevision(result);

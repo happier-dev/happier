@@ -267,7 +267,7 @@ export const DesignRepoFrameEditInputSchema = z.strictObject({
         operations: DesignLayerEditBatchV1Schema, allowLocked: z.boolean().optional() }),
 });
 
-export const DesignRepoFrameEditResultSchema = DesignRepoSaveResultSchema.pick({ repoSaveBasis: true, frameRevisions: true }).extend({
+export const DesignRepoFrameEditResultSchema = DesignRepoSaveResultSchema.extend({
     frameRevision, result: z.strictObject({ inverse: z.array(DesignLayerEditV1Schema) }),
     designCheck: z.strictObject({ action: z.literal(DESIGN_ACTION_IDS.lint), input: z.strictObject({
         ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, frameId: designId,

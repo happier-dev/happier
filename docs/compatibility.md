@@ -13840,7 +13840,11 @@ Inline image adds and frame edits of a repository Work use the private Design
 repository save Action on the selected Machine. An older daemon refuses the new
 inputs with `design_invalid_edit` before any repository write. Update that
 Machine’s daemon to a matching 0.3 build, then retry. An older App also needs
-a matching build to send a picked image with a frame edit.
+a matching build to send a picked image with a frame edit. The private
+frame-edit result carries the checkout writer's optional file revision receipt.
+An older development App may reject that receipt with a typed parse failure
+after the Machine saves the edit. Update the App and daemon to the same cut,
+then refresh the Work to see the saved edit.
 
 In unreleased 0.3, a plugin Agent's `runtime` declaration can identify an ACP
 `readOnlyPermissionModeConfigOptionId`. Draft catalogs and running Sessions

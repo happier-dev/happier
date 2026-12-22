@@ -954,8 +954,9 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it.each(['save the draft', 'delete after Undo'] as const)(
-  'FC1 and FC2: edits a checkout Work opened from its exact manifest and retains the draft on an external file change (%s)', async recovery => {
+it.each(['save the draft', 'delete after Undo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
+  const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -1024,7 +1025,13 @@ it.each(['save the draft', 'delete after Undo'] as const)(
     lateNotice.resolve(presentation);
     firstSaveReceipt.resolve();
   });
-  const openStudio = () => mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, width: 1440,
+  const openStudio = () => mountStudio({ width: 1440, ...(checkChrome ? {
+    subPath: REPO_PATH,
+    launchInput: { project: {
+      projectKey: 'checkout-design', name: 'Checkout Design',
+      checkout: { serverId: accountScope.serverId, workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: directory },
+    } },
+  } : { fileViewer: { owner: 'project', checkout: REPO } }),
     presentActionFailure: async cause => {
       presentations.push(cause);
       if (!cause.ok && cause.errorCode === 'source_unavailable') return offlinePresentation;
@@ -1061,6 +1068,18 @@ it.each(['save the draft', 'delete after Undo'] as const)(
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
   expect(repoHeadline(studio.root).textContent).toBe('From Git');
+  const checkoutStatus = () => studio.root.querySelector('.dce-checkout-group [role="status"]');
+  const openedHash = computeSha256HexDigest(Uint8Array.from(manifestBytes)).slice(0, 7);
+  if (checkChrome) {
+    const checkoutIdentity = studio.root.querySelector('.dce-band [role="note"]');
+    expect.soft(checkoutIdentity?.textContent ?? '', 'MATCHING_PROJECT_CHECKOUT_SHOWN').toContain('Checkout Design');
+    expect.soft(checkoutIdentity?.textContent ?? '', 'WORK_FOLDER_SHOWN').toContain('pricing');
+    expect.soft(checkoutStatus()?.textContent ?? '', 'OPENED_MANIFEST_REVISION_SHOWN').toContain(openedHash);
+    await act(async () => studio.root.querySelector<HTMLButtonElement>('button[aria-label="Open file"]')?.click());
+    expect.soft(studio.openResource, 'EXACT_MANIFEST_OPENS_AS_RAW_TEXT').toHaveBeenCalledWith({
+      kind: 'workspace_file', workspaceId: REPO.workspaceId, machineId: REPO.machineId, path: REPO.path, viewer: 'text',
+    }, expect.anything());
+  }
   await setRepoHeadline(studio.root, 'First edit');
   const firstSave = written;
   await expect(firstSave, 'First edit reached disk before its receipt is delivered').resolves.toMatchObject({
@@ -1076,6 +1095,12 @@ it.each(['save the draft', 'delete after Undo'] as const)(
   await act(async () => { await expect(written, 'Second edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   expect(await readFile(framePath, 'utf8')).toContain('Second edit');
   expect(await readFile(manifestPath)).toEqual(manifestBytes);
+  if (checkChrome) {
+    const savedHash = computeSha256HexDigest(Uint8Array.from(await readFile(framePath))).slice(0, 7);
+    expect(savedHash).not.toBe(openedHash);
+    expect.soft(checkoutStatus()?.textContent ?? '', 'ACKNOWLEDGED_FILE_REVISION_SHOWN').toContain(savedHash);
+    return;
+  }
   let external = (await readFile(framePath, 'utf8'))
     .replace('Second edit', 'External edit')
     .replace('In the checkout', 'Kept from the checkout');

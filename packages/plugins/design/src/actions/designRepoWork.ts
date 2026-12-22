@@ -465,7 +465,7 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     const frameRevision = saved.frameRevisions[frameId]!;
     updated.data.frames[frameId] = { ...updated.data.frames[frameId]!, frameRevision };
     const designCheck = checkAfterEdit({ ref, repoSaveBasis: saved.repoSaveBasis }, updated.data, frameId, opened.repoTokenModes);
-    return { repoSaveBasis: saved.repoSaveBasis, frameRevision, frameRevisions: saved.frameRevisions, result: { inverse: next.inverse },
+    return { ...saved, frameRevision, result: { inverse: next.inverse },
         ...(designCheck ? { designCheck } : {}) };
 }
 

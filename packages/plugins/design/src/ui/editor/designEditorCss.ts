@@ -94,6 +94,21 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-repo-notice-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dce-touch .dce-repo-notice{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 72px) 12px auto;z-index:3;max-height:45%;overflow:auto;border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
 .dce-touch[data-main-page] .dce-ttop{position:relative;inset:auto;flex:none;padding:12px calc(12px + var(--dce-ttop-end,0px)) 12px 12px;border-bottom:1px solid var(--dce-divider)}
+/* a repo-backed Work's checkout (lab design-studio-v2-1204 7 · Repo-backed): the folder beside the title, the
+   acknowledged save and Commit… in the band; on a phone the title's second line and a strip under the header */
+.dce-checkout-identity{display:inline-flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;max-width:440px;height:28px;padding:0 10px;border-radius:14px;background:var(--dce-field);color:var(--dce-text2);font-size:var(--dce-meta-size);white-space:nowrap;overflow:hidden}
+.dce-checkout-identity svg{flex:none}
+.dce-checkout-identity b{flex:none;max-width:160px;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text);font-weight:var(--dce-semi)}
+.dce-checkout-identity code{min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
+.dce-checkout-group{display:inline-flex;align-items:center;gap:4px;flex:none}
+.dce-checkout-status{display:inline-flex;align-items:center;gap:5px;margin-right:4px;color:var(--dce-text2);font-size:var(--dce-meta-size);white-space:nowrap}
+.dce-checkout-status code{color:var(--dce-text);font-family:var(--dce-mono);font-size:var(--dce-micro-size)}
+.dce-checkout-status[data-state=unsaved]{color:var(--dce-text);font-weight:var(--dce-semi)}
+.dce-checkout-strip{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 68px) 12px auto;z-index:3;display:flex;align-items:center;gap:8px;pointer-events:none}
+.dce-checkout-strip > *{pointer-events:auto}
+.dce-checkout-strip .sp{flex:1}
+.dce-checkout-strip .dce-checkout-status,.dce-checkout-strip .dce-btn{height:32px;margin:0;padding:0 12px;border-radius:16px;background:var(--dce-float);box-shadow:var(--dce-rim)}
+.dce-touch:has(.dce-checkout-strip) .dce-repo-notice{top:calc(env(safe-area-inset-top,0px) + 112px)}
 .dce-store-compare-page{flex:1;min-height:0;overflow:auto;padding:24px 16px}
 .dce-store-compare{max-width:1136px;margin-inline:auto;min-width:0;container-type:inline-size}
 .dce-store-compare h2{margin:0 0 20px;font-size:var(--dce-body-size);font-weight:var(--dce-semi)}
@@ -151,6 +166,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 /* Below the band's full width (title, Undo and redo, Edit with an agent, Share, More, Play, Export / Code: about 860px),
    a ghost action with a glyph keeps only the glyph; its words stay its accessible name. */
 @container (width < 880px){
+  .dce-band .dce-checkout-status code,.dce-band .dce-checkout-identity code{display:none}
   .dce-band .dce-btn.ghost:has(> svg){width:var(--dce-control-h);padding:0;gap:0;justify-content:center;font-size:0}
 }
 .dce input[type=file][hidden],.dce .dce-tools[hidden]{display:none}

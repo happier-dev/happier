@@ -358,10 +358,14 @@ export async function mountDesignPage(context: RenderContext) {
     }
 
     const checkoutUnavailable = 'Open this Project on the Machine with this checkout.';
-    function showRepoRecovery(ref: DesignRepoRef, recover: () => void) {
+    function projectForRepo(ref: DesignRepoRef) {
         const checkout = studioProject?.checkout;
-        const project = checkout?.serverId === serverId && checkout.workspaceId === ref.workspaceId && checkout.machineId === ref.machineId
+        return checkout?.serverId === serverId && checkout.workspaceId === ref.workspaceId && checkout.machineId === ref.machineId
             ? studioProject : undefined;
+    }
+
+    function showRepoRecovery(ref: DesignRepoRef, recover: () => void) {
+        const project = projectForRepo(ref);
         const panel = document.createElement('section');
         panel.setAttribute('aria-label', 'Repository checkout');
         const lifetime = new AbortController();
@@ -427,6 +431,10 @@ export async function mountDesignPage(context: RenderContext) {
             detachEditor = mountWorkEditor({
                 element: selected,
                 opened,
+                repoProjectName: projectForRepo(ref)?.name,
+                openRepoFile: () => hostApi.openResource({
+                    kind: 'workspace_file', workspaceId: ref.workspaceId, machineId: ref.machineId, path: ref.path, viewer: 'text',
+                }, options),
                 openWork: artifactId => hostApi.openResource({ kind: 'artifact', artifactId }, options),
                 openRepoShare: (source, anchor) => hostApi.openResource({ kind: 'design_repo_work', presentation: 'share', ...source },
                     anchor ? { ...options, anchor } : options),
@@ -449,7 +457,10 @@ export async function mountDesignPage(context: RenderContext) {
 
     async function openRepoLocation(ref: DesignRepoRef, backLocation: string, locationSignal = signal) {
         const subPath = designStudioRepoWorkPath(ref);
-        if (surfaceMount.kind === 'destination') return openDesignStudio(hostApi, subPath, undefined, locationSignal);
+        if (surfaceMount.kind === 'destination') {
+            const project = projectForRepo(ref);
+            return openDesignStudio(hostApi, subPath, project ? { project } : undefined, locationSignal);
+        }
         const location = await hostApi.replacePageLocation(subPath, { signal: locationSignal, backLocation });
         if (!locationSignal.aborted && location.subPath === subPath) await openRepo(ref);
     }

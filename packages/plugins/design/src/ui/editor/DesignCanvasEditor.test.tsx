@@ -437,6 +437,56 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
+  it('names a repo-backed Work\u2019s checkout by Project and folder, with its save and Commit, in the band and the phone strip', async () => {
+    const onCommitCheckout = vi.fn();
+    const onOpenFile = vi.fn();
+    const manifestHash = '0e41b77'.padEnd(64, '0');
+    const checkout = {
+      ref: { kind: 'repo' as const, workspaceId: 'ws_8f2c71', machineId: 'machine_d182', path: '.happier/designs/launch-carousel/work.json' },
+      // A frame edit acknowledges a new file revision while the manifest hash can stay the same.
+      basis: { manifestHash, files: {} }, status: 'saved' as const, revision: '3f9a2c1'.padEnd(64, '0'),
+      projectName: 'happier-web', machineName: 'Studio Mac', onOpenFile,
+    };
+    const desk = await mount({ work: createPricingWork(), chrome: 'studio', checkout, onCommitCheckout });
+    try {
+      const band = desk.container.querySelector<HTMLElement>('.dce-band')!;
+      const identity = band.querySelector<HTMLElement>('[role="note"]');
+      expect(identity, 'the band names the checkout').not.toBeNull();
+      expect(identity!.textContent).toContain('happier-web');
+      expect(identity.textContent).toContain('launch-carousel');
+      expect(identity.textContent).not.toContain('work.json');
+      // A person sees names, never the checkout's Workspace or Machine ids.
+      expect(band.textContent).not.toContain('ws_8f2c71');
+      expect(band.textContent).not.toContain('machine_d182');
+      expect(band.querySelector('[role="status"]')!.textContent).toContain('3f9a2c1');
+      expect(band.querySelector('[role="status"]')!.textContent).not.toContain('0e41b77');
+      await act(async () => band.querySelector<HTMLButtonElement>('button[aria-label="Open file"]')!.click());
+      expect(onOpenFile).toHaveBeenCalledOnce();
+      const commits = [...band.querySelectorAll<HTMLButtonElement>('button')].filter(button => button.textContent === 'Commit…');
+      expect(commits).toHaveLength(1);
+      await act(async () => commits[0]!.click());
+      expect(onCommitCheckout).toHaveBeenCalledOnce();
+    } finally {
+      await desk.unmount();
+    }
+    const phone = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, checkout: { ...checkout, status: 'unsaved' }, onCommitCheckout });
+    try {
+      expect(phone.container.querySelector('.dce-ttop')!.textContent).toContain('happier-web · launch-carousel');
+      const strip = phone.container.querySelector<HTMLElement>('.dce-checkout-strip')!;
+      expect(strip.querySelector('[role="status"]')!.getAttribute('data-state')).toBe('unsaved');
+      await act(async () => [...strip.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Commit…')!.click());
+      expect(onCommitCheckout).toHaveBeenCalledTimes(2);
+      // The phone's Open file is one press away in More; Commit is not repeated there.
+      await act(async () => phone.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="More"]')!.click());
+      const sheet = [...document.querySelectorAll<HTMLButtonElement>('button')];
+      expect(sheet.filter(button => button.textContent === 'Commit…')).toHaveLength(1);
+      await act(async () => sheet.find(button => button.textContent === 'Open file')!.click());
+      expect(onOpenFile).toHaveBeenCalledTimes(2);
+    } finally {
+      await phone.unmount();
+    }
+  });
+
   it('Phone: draws the pill Back only when there is a way back', async () => {
     const onBack = vi.fn();
     const withBack = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, onBack });
