@@ -3341,9 +3341,33 @@ async function executeActionBlock(
       : !persisted
         ? { kind: 'unpersisted_prepare', runId: context.runId }
         : undefined;
+    let nativeApprovalProjection: Promise<string | undefined> | undefined;
+    const nativeActionId = builtinActionId.success ? builtinActionId.data : undefined;
+    const approvalAwareContext: WorkflowActionApprovalContext = nativeActionId === undefined ? builtActionContext : {
+      ...builtActionContext,
+      operationOwnerUpdate: {
+        update(update) {
+          builtActionContext.operationOwnerUpdate?.update(update);
+          const approval = update.progress?.approval;
+          if (!nativeApprovalProjection && row?.lifecycle === 'admitting'
+            && update.progress?.phase === 'waiting_for_approval'
+            && approval?.actionId === nativeActionId) {
+            // The Action owner installs the blocking waiter and runs the effect.
+            // Retain its exact receipt on this invocation before publishing settlement.
+            nativeApprovalProjection = recordApprovalHold(approval).then(() => approval.artifactId).catch(error => {
+              logger.warn('[workflows] Native approval hold publication failed', {
+                runId: context.runId, invocationRecordId,
+                failureCause: projectActionFailureCauseV1(error, nativeActionId),
+              });
+              return undefined;
+            });
+          }
+        },
+      },
+    };
     const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false && !context.deps.resolveActionStepWitness
-      ? withWorkflowStepAdmissionWitness(builtActionContext, stepAdmissionWitness!)
-      : withWorkflowStepAdmissionWitness(builtActionContext, () => stepAdmissionWitness);
+      ? withWorkflowStepAdmissionWitness(approvalAwareContext, stepAdmissionWitness!)
+      : withWorkflowStepAdmissionWitness(approvalAwareContext, () => stepAdmissionWitness);
     const cause = context.automationCause;
     if (isSessionAttentionResponseActionId(actionId) && cause?.kind === 'trigger'
       && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired') {
@@ -3452,6 +3476,7 @@ async function executeActionBlock(
         stepAdmissionWitness = undefined;
       }
     });
+    const recordedNativeApprovalId = await nativeApprovalProjection;
     if (boardSourceReceipts.length) {
       paidSourceUsage = (await Promise.all(boardSourceReceipts)).filter(usage => usage !== undefined);
     }
@@ -3483,7 +3508,7 @@ async function executeActionBlock(
     if (approval?.success) {
       // The approval owner owns execution. Retain its exact correspondence before
       // observing settlement; reclaim joins the same receipt and never re-invokes.
-      await recordApprovalHold(approval.data);
+      if (approval.data.artifactId !== recordedNativeApprovalId) await recordApprovalHold(approval.data);
       pendingApproval = approval;
       approvalHold = true;
     } else {
