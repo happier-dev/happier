@@ -1599,6 +1599,7 @@ export type WorkflowsActionResultById = {
     readonly "workflow.definition.delete": {
         deleted: true;
         definitionId: string;
+        postWriteFailure?: ActionDtoShape_6f724bad23609afc;
     };
     readonly "workflow.definition.import": ActionDtoShape_f28f619e3219d89e | {
         ok: true;
