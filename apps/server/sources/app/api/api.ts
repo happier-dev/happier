@@ -64,6 +64,7 @@ import { feedRoutes } from "./routes/feed/feedRoutes";
 import { kvRoutes } from "./routes/kv/kvRoutes";
 import { taskRoutes } from './routes/todos/taskRoutes';
 import { publicShareRoutes } from "./routes/share/publicShareRoutes";
+import { PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } from './routes/share/publicShareMessageAccessGrant';
 import { featuresRoutes } from "./routes/features/featuresRoutes";
 import { sessionPendingRoutes } from "./routes/session/pendingRoutes";
 import { bugReportDiagnosticsRoutes } from "./routes/diagnostics/bugReportDiagnosticsRoutes";
@@ -126,6 +127,7 @@ import type { ResolveAuthEmailApplicationLinkTarget } from '@/app/auth/email/nat
 import { readHomeConnectionDescriptor, readPreparedHomeCredentialDestination } from '@/app/features/homeConnectionDescriptorPublication';
 
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 export function resolveApiListenHost(env: Record<string, string | undefined>): string {
     const host = (env.HAPPIER_SERVER_HOST ?? env.HAPPY_SERVER_HOST ?? '').toString().trim();
@@ -151,7 +153,9 @@ export const API_CORS_ALLOWED_HEADERS = [
     'idempotency-key',
     'if-none-match',
     V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER,
+    SESSION_LAUNCH_HEADER_V1,
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
+    PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER,
     TEAM_OAUTH_INVITATION_HEADER_V1,
     'mcp-protocol-version',
     'mcp-method',
