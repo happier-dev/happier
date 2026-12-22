@@ -329,13 +329,23 @@ describe('Linux machine vitals reader', () => {
         await f.put('/sys/fs/cgroup/parent/child/pids.current', '1');
         await f.put('/sys/fs/cgroup/parent/child/memory.pressure', 'some avg60=0\nfull avg60=0\n');
         await f.put('/sys/fs/cgroup/parent/child/memory.events', 'oom_kill 0\nhigh 0\n');
+        await f.put('/sys/fs/cgroup/parent/child/cpu.max', '100000 100000');
         await f.put('/sys/fs/cgroup/parent/child/cpu.stat', 'usage_usec 1000000\nuser_usec 600000\nsystem_usec 400000\nnr_throttled 0\n');
         const reader = createLinuxMachineVitalsReader({ root: f.root });
         await reader.read(input(0));
         await f.put('/sys/fs/cgroup/parent/child/cpu.stat', 'usage_usec 1500000\nuser_usec 900000\nsystem_usec 600000\nnr_throttled 0\n');
         await f.put('/sys/fs/cgroup/parent/cpu.stat', 'nr_throttled 1\n');
         await f.put('/sys/fs/cgroup/parent/memory.events', 'oom_kill 0\nhigh 1\n');
-        const result = await reader.read(input(2000));
+        const readFileSpy = vi.spyOn(filesystem, 'readFile');
+        let result;
+        try {
+            result = await reader.read(input(2000));
+            const paths = readFileSpy.mock.calls.map(([path]) => path);
+            expect(paths.filter(path => path === join(f.root, '/sys/fs/cgroup/parent/child/cpu.stat'))).toHaveLength(1);
+            expect(paths.filter(path => path === join(f.root, '/sys/fs/cgroup/parent/cpu.stat'))).toHaveLength(1);
+        } finally {
+            readFileSpy.mockRestore();
+        }
         expect(result.state).toBe('reporting');
         if (result.state !== 'reporting') return;
         expect(result.sample.memory).toMatchObject({ totalBytes: 40000000, usedBytes: 20000000, availableBytes: 20000000, limitSource: 'cgroup', pressure: { level: 'elevated' } });

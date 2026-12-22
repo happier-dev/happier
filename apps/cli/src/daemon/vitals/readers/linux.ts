@@ -138,6 +138,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             let quotaCores: number | undefined;
             let pids: Cgroup['pids'];
             const events: Record<string, number> = {}, throttles: Record<string, number> = {};
+            let leafCpuStats: ReturnType<typeof keyedNumbers> | undefined;
             for (let path = leaf; ; path = dirname(path)) {
                 const [max, high, cpuMax, pidMax, pidUsed] = await Promise.all([text(`${path}/memory.max`), text(`${path}/memory.high`), text(`${path}/cpu.max`), text(`${path}/pids.max`), text(`${path}/pids.current`)]);
                 const scopeLimit = Math.min(...[max, high].map((value) => value !== null && /^\d+\s*$/u.test(value) ? Number(value) : Infinity));
@@ -148,6 +149,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                     quotaCores = Math.min(quotaCores ?? Infinity, Number(quota[0]) / Number(quota[1]));
                     // CFS throttle counters are local: an ancestor quota can stop this leaf without changing its nr_throttled.
                     const stats = keyedNumbers(await text(`${path}/cpu.stat`));
+                    if (path === leaf) leafCpuStats = stats;
                     if (stats.nr_throttled !== undefined) throttles[`throttle:${path}`] = stats.nr_throttled;
                 }
                 if (path === leaf || scopeLimit < hostMemory) {
@@ -161,11 +163,10 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                 }
                 if (path === unifiedMount.mount || path === '/') break;
             }
-            const [cpu, pressure, swapMax, swapCurrent] = await Promise.all([
-                text(`${leaf}/cpu.stat`),
+            const [cpuStats, pressure, swapMax, swapCurrent] = await Promise.all([
+                leafCpuStats ?? text(`${leaf}/cpu.stat`).then(keyedNumbers),
                 text(`${leaf}/memory.pressure`), text(`${leaf}/memory.swap.max`), text(`${leaf}/memory.swap.current`),
             ]);
-            const cpuStats = keyedNumbers(cpu);
             return { version: 2, memoryPath: leaf, cpuPath: leaf, root: unifiedMount.mount, memoryLimit: memoryLimit < hostMemory ? memoryLimit : undefined,
                 quotaCores, memoryAvailable,
                 events, usageUsec: cpuStats.usage_usec, userUsec: cpuStats.user_usec, systemUsec: cpuStats.system_usec, throttles, pressure: pressure ?? undefined,
