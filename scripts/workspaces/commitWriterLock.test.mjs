@@ -123,6 +123,37 @@ test('a scoped repair with explicit priority takes the full render turn ahead of
   }
 });
 
+test('explicit priority takes the next quick turn after the existing head', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-quick-priority-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const holders = [];
+  const runs = [];
+  const order = [];
+  try {
+    for (;;) {
+      const release = await acquireCommitPreparation({ repo, render: false, wait: false });
+      if (!release) break;
+      holders.push(release);
+    }
+    for (const name of ['head', 'ordinary', 'repair']) {
+      const waiting = Promise.withResolvers();
+      const run = withCommitPreparation({
+        repo, render: false, queueFirst: name === 'repair', onWait: waiting.resolve,
+      }, async () => { order.push(name); });
+      runs.push(run);
+      await Promise.race([waiting.promise, run]);
+    }
+    assert.deepEqual(order, []);
+    holders.pop()();
+    await Promise.all(runs);
+    assert.deepEqual(order, ['head', 'repair', 'ordinary']);
+  } finally {
+    for (const release of holders) release();
+    await Promise.allSettled(runs);
+  }
+});
+
 test('the first corrected packet keeps its refused queue rank across an empty waiters queue', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-refusal-rank-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));

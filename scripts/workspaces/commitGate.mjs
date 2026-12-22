@@ -628,7 +628,7 @@ async function publishFrozenCommit({
           { input: delta, env });
       } catch (error) {
         if (error.status !== 1) throw error;
-        const conflicts = git(['diff', '--name-only', '--diff-filter=U', '-z'], { env })
+        const conflicts = git(['diff', '--cached', '--name-only', '--diff-filter=U', '-z'], { env })
           .split('\0').filter(Boolean);
         return stale(conflicts.length ? `Patch conflicts with HEAD in: ${conflicts.join(', ')}.` : 'Patch could not be applied to HEAD.');
       }

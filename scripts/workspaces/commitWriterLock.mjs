@@ -232,7 +232,7 @@ export async function withCommitPreparation(options, run, publication) {
     revision: packet.revision,
   };
   const admission = { dir, render: options.render, onWait: reportWait, queuePosition, onRetryRank: options.onRetryRank };
-  const queueFirst = options.render === true && !replay && options.queueFirst;
+  const queueFirst = !replay && options.queueFirst;
   // Full FIFO replays and explicitly prioritized renders get their turn in the full queue.
   if (options.scoped && !queueFirst && !(replay && pool === 'admission')) {
     const keepRenderRank = queuePosition && hasRetainedJsonOwnerFileLockPosition(preparationAdmission(dir, true), queuePosition);

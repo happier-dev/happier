@@ -1825,7 +1825,18 @@ test('the frozen commit gate carries a patch conflict rank into the corrected ca
   writeFileSync(join(repo, 'shared.txt'), 'corrected packet\n');
   git('add', 'shared.txt');
   const corrected = git('commit-tree', git('write-tree'), '-p', moved, '-m', message);
+  const nativeExec = childProcess.execFileSync;
+  const queries = [];
+  const trace = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    if (command === 'git' && args.includes('--diff-filter=U')) {
+      queries.push(Boolean(options.env?.GIT_INDEX_FILE && args.includes('--cached')));
+    }
+    return nativeExec(command, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { trace.mock.restore(); syncBuiltinESMExports(); });
   const refused = await finalizeFrozenCommit({ repo, candidate: original, ref });
+  assert.deepEqual(queries, [true], 'inspect conflict names only in the private index');
   assert.equal(refused.gate?.check, 'stale_base', JSON.stringify(refused));
   assert.match(refused.gate.findings[0], /Patch conflicts with HEAD in: shared\.txt/u);
 
