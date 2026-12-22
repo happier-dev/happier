@@ -9,6 +9,7 @@ import {
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 
 export type WidgetSummaryProps = Omit<HappierWidgetSummaryProps, 'theme'>;
 
@@ -26,7 +27,7 @@ export function WidgetSummary(props: WidgetSummaryProps) {
 export function useWidgetSummaryHeightPx(
   input: Omit<Parameters<typeof resolveHappierWidgetSummaryHeightPx>[0], 'textScale' | 'widthPx'> | null,
 ): number {
-  const { rt } = useUnistyles();
+  const textScale = useResolvedUiTextScale();
   const widthPx = useWidgetPresentation()?.geometry?.width;
-  return input === null ? 0 : resolveHappierWidgetSummaryHeightPx({ ...input, widthPx, textScale: rt.fontScale });
+  return input === null ? 0 : resolveHappierWidgetSummaryHeightPx({ ...input, widthPx, textScale });
 }

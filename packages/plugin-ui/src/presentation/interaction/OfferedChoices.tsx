@@ -82,7 +82,7 @@ export type OfferedChoicesProps = Readonly<{
 
 function DefaultFeedbackInput(props: OfferedChoiceFeedbackInputHostProps) {
   const text = useHappierTextPresentation({});
-  const style = scaleTextStyleMetrics(props.style, text.metricScale) as TextStyle;
+  const style = scaleTextStyleMetrics(props.style, text.styleScale) as TextStyle;
   return <NativeTextInput {...props} {...HAPPIER_TEXT_INPUT_WEB_MARKER}
     style={[style, HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE]} multiline allowFontScaling={text.allowHostFontScaling} />;
 }

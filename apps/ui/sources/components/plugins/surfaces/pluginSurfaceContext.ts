@@ -44,6 +44,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { HappyError } from '@/utils/errors/errors';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { PluginCompanionOpenedFromContext, PluginPageCanvasChromeContext, PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 
 function freezeOwnedContext<T>(value: T): T {
@@ -333,6 +334,7 @@ export function usePluginSurfaceEnvironment(
     const pageCanvas = React.useContext(PluginPageCanvasChromeContext);
     const openedFrom = React.useContext(PluginCompanionOpenedFromContext);
     const locale = usePreferredLanguage();
+    const textScale = useResolvedUiTextScale();
     const resolvedPlatform = normalizePluginSurfacePlatform(platform);
     const spinnerStyle = useLocalSetting('loadingIndicatorStyle');
     const spinnerSpeed = useLocalSetting('loadingIndicatorSpeed');
@@ -349,7 +351,7 @@ export function usePluginSurfaceEnvironment(
         direction: rt.rtl ? 'rtl' as const : 'ltr' as const,
         colorScheme: theme.dark ? 'dark' as const : 'light' as const,
         contrast: highContrast ? 'high' as const : 'normal' as const,
-        textScale: rt.fontScale,
+        textScale,
         reducedMotion,
         screenReaderEnabled,
         safeAreaInsets: Object.freeze({
@@ -375,7 +377,7 @@ export function usePluginSurfaceEnvironment(
         pluginTheme,
         reducedMotion,
         resolvedPlatform,
-        rt.fontScale,
+        textScale,
         rt.insets.bottom,
         rt.insets.left,
         rt.insets.right,

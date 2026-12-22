@@ -38,6 +38,7 @@ import { SurfaceStateCard, SurfaceStateContentContext, type SurfaceStateAction, 
 import { projectWidgetGroupCellContent } from '@happier-dev/plugin-ui/components';
 import { SurfaceStateSizeProvider, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { ItemRowActionsOverflowLabelContext } from '@/components/ui/lists/ItemRowActions';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -242,7 +243,8 @@ function readViewportRoom(node: unknown): WidgetBodyPresentation['geometry'] | n
 
 export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFrameProps) {
     const reducedMotion = useReducedMotionPreference();
-    const { theme, rt } = useUnistyles();
+    const { theme } = useUnistyles();
+    const resolvedTextScale = useResolvedUiTextScale();
     const styles = stylesheet;
     const phone = useDeviceType() === 'phone';
     const inheritedStateSize = useSurfaceStateCardSize();
@@ -298,9 +300,9 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             unit: Boolean(bodySummary.unit),
             sentence: Boolean(bodySummary.sentence),
             widthPx: summaryWidthPx,
-            textScale: rt.fontScale,
+            textScale: resolvedTextScale,
         }),
-        textScale: rt.fontScale,
+        textScale: resolvedTextScale,
         firstBodyLine: 'label',
         dividerColor: theme.colors.border.default,
     } satisfies HappierWidgetFrameSummary : undefined);

@@ -25,6 +25,7 @@ import { forwardWebOverlayTab } from '@/keyboard/webOverlayFocusContainment';
 import { forwardStoppedWebTextInputKeyDown } from '@/keyboard/webTextInputKeyDown';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { isUiTextScaleAppliedByStylesheet } from './uiTextScaleStylesheet';
 import { TextGrowthCapContext } from './textGrowthCap';
 import { scaleTextStyle } from './uiFontScale';
 
@@ -115,7 +116,7 @@ export const Text = React.memo(
         const backedInk = useGlassBackedInk();
         // Unistyles compiles all web styles, including plain numeric entries, into CSS.
         // useWebUiFontScale owns their scaling; pre-scaling would apply the preference twice.
-        const metricScale = Platform.OS === 'web' ? 1 : presentation.metricScale;
+        const metricScale = isUiTextScaleAppliedByStylesheet() ? 1 : presentation.metricScale;
         const scaledStyle = React.useMemo(
             () => scaleTextStyle(style, metricScale),
             [metricScale, style],
@@ -175,7 +176,7 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         const themeFontFamily = Platform.OS === 'web' ? null : theme.typography.fontFamily;
         const placeholderInk = placeholderTextColor ?? theme.colors.input.placeholder;
 
-        const metricScale = Platform.OS === 'web' ? 1 : uiFontScale;
+        const metricScale = isUiTextScaleAppliedByStylesheet() ? 1 : uiFontScale;
         const scaledStyle = React.useMemo(() => scaleTextStyle(style, metricScale), [style, metricScale]);
         const defaultStyle = React.useMemo(() => variant ? Typography.variant(variant, emphasis) : useDefaultTypography ? Typography.default(emphasis) : null, [variant, emphasis, useDefaultTypography]);
         const mergedStyle = React.useMemo(() => {

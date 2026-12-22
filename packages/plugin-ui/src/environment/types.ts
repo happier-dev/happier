@@ -76,6 +76,12 @@ export type HappierUiTypography = Readonly<Record<HappierTypeRole, HappierTypeRo
   weights?: Readonly<Record<'regular' | 'medium' | 'semiBold' | 'bold', HappierFontFace>>;
   /** The host's mono face, for titles that are identifiers (a host name, a path). Absent, the platform's monospace. */
   mono?: HappierFontFace;
+  /**
+   * The host's own stylesheet already draws text metrics at the person's text scale (Happier's web app scales its
+   * compiled text rules), so shared text adds no scale of its own to its styles. Layout still reads
+   * `accessibility.textScale`: the scale the text is drawn at.
+   */
+  stylesScaledByHost?: boolean;
 }>;
 
 /**

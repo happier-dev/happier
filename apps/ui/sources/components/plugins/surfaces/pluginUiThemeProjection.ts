@@ -23,6 +23,7 @@ import type { Theme } from '@/theme';
 import type { ThemeColorTokenId } from '@/theme/tokens/themeColorTokenDefinitions';
 import { getThemeStylesheetCss, subscribeThemeStylesheet } from '@/theme/css/themeStylesheet';
 import { projectPluginUiControlPalette } from './pluginUiControlPaint';
+import { isUiTextScaleAppliedByStylesheet } from '@/components/ui/text/uiTextScaleStylesheet';
 export { projectPluginUiControlPalette } from './pluginUiControlPaint';
 
 /**
@@ -162,6 +163,8 @@ export function readPluginUiHostTypography(theme?: Pick<Theme, 'typography'>): H
             bold: projectFontFace(Typography.default('bold', family)),
         }),
         mono: projectFontFace(Typography.mono('regular')),
+        // The app's stylesheet draws these at the person's text size on web; shared text adds none of its own there.
+        stylesScaledByHost: isUiTextScaleAppliedByStylesheet(),
     });
     hostTypography.set(typography, projected);
     return projected;
