@@ -1,3 +1,4 @@
+// @happier-test-required-tools docker
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

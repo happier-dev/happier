@@ -881,7 +881,8 @@ test('reserves host helpers when the effective core Vitest command launches the 
   const runner = ['node', 'scripts/run-vitest-with-heartbeat.mjs'];
   const source = ['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1'];
   const host = { requiredTools: 'go', preparationScope: 'host-native' };
-  assert.deepEqual(pickPreparation(input([...runner, '--config', 'vitest.core.slow.config.ts'])), host);
+  assert.deepEqual(pickPreparation(input([...runner, '--config', 'vitest.core.slow.config.ts'])),
+    { ...host, preparationScope: 'session-targets' });
   assert.deepEqual(pickPreparation(input([...runner, '--config', 'vitest.core.slow.config.ts', '--config=vitest.core.config.ts'])), {});
   assert.deepEqual(pickPreparation(input([...source, ...runner, '--config=vitest.core.config.ts'])), host);
   assert.deepEqual(pickPreparation(input([...source, 'HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD=1',
@@ -907,6 +908,26 @@ test('exact composed custody demand reads the submitted tree instead of the cont
   rmSync(join(repo, component, file));
   assert.deepEqual(pickPreparation(input('--patch', patch)), { requiredTools: 'go', preparationScope: 'host-native' });
   assert.deepEqual(pickPreparation(input('--red-patch', patch)), { requiredTools: 'go', preparationScope: 'host-native' });
+});
+
+test('exact heartbeat admission keeps captured prerequisites after the working test header changes', async t => {
+  const component = 'packages/tests';
+  const file = 'source-docker.test.ts';
+  const config = 'vitest.core.slow.config.ts';
+  const { repo, baseTree } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, component, config), '');
+    writeFileSync(join(root, component, file), '// @happier-test-required-tools docker\nexport {};\n');
+  } });
+  const args = ['--base', baseTree, '--component', component, '--', 'node', 'scripts/run-vitest-with-heartbeat.mjs',
+    '--config', config, file];
+  const project = ({ green, requiredTools, preparationScope, resourceClass }) => ({ green, requiredTools, preparationScope, resourceClass });
+  const expected = { green: baseTree, requiredTools: 'docker,go', preparationScope: 'host-native', resourceClass: 'validation' };
+  assert.deepEqual(project(await prepareExactTreeRequest(repo, args)), expected);
+
+  for (const header of ['docker,missing-executable', 'docker invalid']) {
+    writeFileSync(join(repo, component, file), `// @happier-test-required-tools ${header}\nexport {};\n`);
+    assert.deepEqual(project(await prepareExactTreeRequest(repo, args)), expected);
+  }
 });
 
 test('prepares host Session helpers for the browser journeys whose daemon launches Sessions', t => {
@@ -2044,11 +2065,15 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
 });
 
 async function assertPackagesTestsPreparation(t, mode) {
-  const raw = mode === 'raw core-slow';
+  const named = mode === 'named raw core-slow';
+  const raw = mode === 'raw core-slow' || named;
+  const requiredTools = raw && !named ? 'go' : 'docker,go';
+  const scope = raw && !named ? 'session-targets' : 'host-native';
+  const spec = 'probe.test.ts';
   const runner = raw ? 'scripts/run-vitest-with-heartbeat.mjs' : 'scripts/run-extended-db-docker.mjs';
   const selectedMode = mode === 'Docker e2e'
     ? ['e2e', '--e2e-file', 'suites/core-e2e/machines.scopedStartDeviceSignOut.slow.e2e.test.ts'] : ['ui'];
-  const inputCommand = raw ? ['--', process.execPath, runner, '--config=./vitest.core.slow.config.ts']
+  const inputCommand = raw ? ['--', process.execPath, runner, '--config=./vitest.core.slow.config.ts', ...(named ? [spec] : [])]
     : ['--required-tools=docker', '--', 'env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1',
       process.execPath, runner, '--db', 'postgres', '--mode', ...selectedMode];
   const bin = mkdtempSync(join(tmpdir(), 'happier-exact-db-preparation-'));
@@ -2062,19 +2087,22 @@ async function assertPackagesTestsPreparation(t, mode) {
     workerEnv: { BASH_ENV: login, EXACT_FIXTURE_TOOL_BIN: bin },
     setupSource(repo) {
       if (raw) writeFileSync(join(repo, 'packages/tests/vitest.core.slow.config.ts'), '');
+      if (named) writeFileSync(join(repo, 'packages/tests', spec), '// @happier-test-required-tools docker\nexport {};\n');
       prepareServerProviderFixture(repo);
       mkdirSync(join(repo, 'apps/cli'), { recursive: true });
       writeFileSync(join(repo, 'apps/cli/package.json'), JSON.stringify({ happierSourceTestTools: ['go'] }));
       mkdirSync(join(repo, 'packages/tests/scripts'));
       writeFileSync(join(repo, 'packages/tests', runner), `
         import { execFileSync } from 'node:child_process';
+        import assert from 'node:assert/strict';
         import { readFileSync, writeFileSync } from 'node:fs';
         import { renderBackdrop } from '../../../apps/ui/renderBackdrop.mjs';
+        if (${named}) assert.ok(process.argv.includes(${JSON.stringify(spec)}));
         console.log(renderBackdrop());
         console.log(execFileSync('../../apps/cli/session-exit-helper', { encoding: 'utf8' }).trim());
         process.exitCode = readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
         if (process.env.HAPPIER_EXACT_VITEST_REPORT) writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
-          testResults: [{ name: 'probe.test.ts', passed: 1 - process.exitCode,
+          testResults: [{ name: ${JSON.stringify(spec)}, passed: 1 - process.exitCode,
             failed: process.exitCode, assertionFailures: process.exitCode, executed: 1 }],
         }));
       `);
@@ -2088,7 +2116,7 @@ async function assertPackagesTestsPreparation(t, mode) {
         import { join } from 'node:path';
         export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir, validationKind, preparationScope, requiredTools, vitestConfig }) {
           assert.deepEqual([componentRelativeDir, validationKind, preparationScope, requiredTools, vitestConfig],
-            ['packages/tests', 'source-test', 'host-native', ${JSON.stringify(raw ? 'go' : 'docker,go')},
+            ['packages/tests', 'source-test', ${JSON.stringify(scope)}, ${JSON.stringify(requiredTools)},
               ${raw ? "'vitest.core.slow.config.ts'" : 'undefined'}]);
           writeFileSync(join(repoDir, 'apps/ui/backdropWorkletCore.generated.mjs'),
             "export const renderBackdrop = () => 'BACKDROP_IMPORTED';");
@@ -2102,12 +2130,12 @@ async function assertPackagesTestsPreparation(t, mode) {
   let output = '';
   const result = await start(request.command, undefined, data => { output += data; });
   assert.equal(result.status, 0, output);
-  assert.deepEqual(new Set(request.requiredTools.split(',')), new Set(raw ? ['go'] : ['docker', 'go']));
+  assert.deepEqual(new Set(request.requiredTools.split(',')), new Set(requiredTools.split(',')));
   assert.equal(output.match(/^BACKDROP_IMPORTED$/gmu)?.length, 2, output);
   assert.equal(output.match(/^SESSION_EXIT_HELPER_RAN$/gmu)?.length, 2, output);
 }
 
-for (const mode of ['raw core-slow', 'Docker e2e', 'Docker ui']) {
+for (const mode of ['raw core-slow', 'named raw core-slow', 'Docker e2e', 'Docker ui']) {
   workerTest(`prepares packages/tests before running an exact ${mode} command`, t => assertPackagesTestsPreparation(t, mode));
 }
 

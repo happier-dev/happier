@@ -4,6 +4,7 @@ import { posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveVitestForwardArgs } from '../../../../../scripts/testing/vitestForwardArgs.mjs';
 import { withDependencyConsumption } from '../proc/dependency_refresh.mjs';
+import { VITEST_HEARTBEAT_RUNNER } from './command_resources.mjs';
 
 // Evidence-backed compiler consumers shared by both command dispatchers.
 export const COMPILER_NATIVE_TEST_FILES = Object.freeze([
@@ -117,8 +118,9 @@ export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skip
   }
   // Owner ruling 2026-11-16 ("small suites local"): an explicit selection of
   // up to ten existing test files is focused in every package. Directories,
-  // missing files and larger selections keep the suite class.
+  // missing files, larger selections and the composed heartbeat runner keep their suite class.
   if (policy.kind === 'source-test' && policy.workerTool === 'vitest' && policy.heavyClass === 'validation'
+    && facts.entryRepositoryPath !== VITEST_HEARTBEAT_RUNNER
     && filters.length <= FOCUSED_TEST_FILE_LIMIT
     && filters.every(filter => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(filter)
       && existsSync(resolve(repoRoot, facts.component, filter)))) {

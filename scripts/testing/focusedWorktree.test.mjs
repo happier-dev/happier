@@ -6,6 +6,7 @@ import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { INSTALL_MARKER, basisTreesRoot, estimateBasisInstallDisk, revisionInstallDir } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
+import { projectExactAdmission } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { prepareExactGateWorktree } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeRequest } from './lib/exactTreeInput.mjs';
 import { runTest } from './runExactTree.mjs';
@@ -138,6 +139,43 @@ test('ordinary sparse routing uses the installed Vitest runner without choosing 
   }
   const installed = run('ui', file);
   assert.match(installed.stdout + installed.stderr, /HSTACK_FOCUSED_WORKTREE/u);
+});
+
+test('ordinary sparse heartbeat requests retain the wrapper, literal preflight and composed worker cost', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { lane, env, git, write } = fixture(t);
+  const component = 'packages/tests';
+  const config = 'vitest.core.slow.config.ts';
+  const file = 'suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts';
+  write(lane, 'apps/cli/package.json', '{"name":"fixture-cli","happierSourceTestTools":["go"]}');
+  git(lane, 'sparse-checkout', 'add', component);
+  write(lane, `${component}/package.json`, '{"name":"fixture-tests"}');
+  write(lane, `${component}/${config}`, 'export default {};');
+  const command = path => ['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', config, path, '-t', 'F4 selects'];
+  const run = path => spawnSync(launcher, [`--repo=${lane}`, `--cwd=${component}`, '--', ...command(path)],
+    { cwd: root, env, encoding: 'utf8' });
+
+  const missing = run(file);
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stderr, /result=exact-tree-test-file-missing [^\n]*stage=preflight/u);
+  assert.doesNotMatch(missing.stdout + missing.stderr, /phaseRequestedAt=|worker-unavailable|synchronization cycle/u);
+
+  write(lane, `${component}/${file}`, '// @happier-test-required-tools docker\nexport {};\n');
+  const submitted = run(file);
+  const output = submitted.stdout + submitted.stderr;
+  const tree = /HSTACK_FOCUSED_WORKTREE base=[a-f0-9]+ tree=([a-f0-9]+)/u.exec(output)?.[1];
+  assert.ok(tree, output);
+  assert.match(output, /class=validation .*result=worker-unavailable/u);
+  const request = await prepareExactTreeRequest(lane, ['--base', tree, '--component', component, '--', ...command(file)]);
+  assert.deepEqual(request.command, command(file));
+  assert.deepEqual(request.literalTests, [file]);
+  assert.equal(request.preparationScope, 'host-native');
+  const admission = await projectExactAdmission({ repoDir: lane, request, phase: 'GREEN' });
+  assert.equal(admission.className, 'validation');
+  assert.deepEqual(new Set(admission.requiredTools.split(',')), new Set(['docker', 'go']));
+  assert.equal(admission.finiteDirectVitest, false, 'the wrapper retains its writer until global setup finishes');
+  assert.equal(admission.focusedPair, undefined);
 });
 
 const vitest = join(root, 'node_modules/.bin/vitest');

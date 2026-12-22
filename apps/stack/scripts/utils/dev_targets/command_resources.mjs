@@ -9,6 +9,7 @@ export const isAdmissionOverdue = ({ arrivedAt }, now) => now - arrivedAt >= HEA
 export const PREPARATION_ADMISSION_CLASSES = new Set(['native-custody', 'package-dist', 'source-asset', 'dependency-install']);
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';
+export const VITEST_HEARTBEAT_RUNNER = 'packages/tests/scripts/run-vitest-with-heartbeat.mjs';
 export const PLAYWRIGHT_UI_ADMISSION_CLASS = 'playwright-ui';
 export const QA_BROWSER_ADMISSION_CLASS = 'qa-browser';
 const PLAYWRIGHT_UI_MEMORY_KIB = 8 * 1024 * 1024;

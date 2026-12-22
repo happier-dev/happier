@@ -95,6 +95,22 @@ line. Pass the suite's file path in the Vitest command after `--` in
 `hstack-exec` or the exact-tree runner. For a broader selection through `vitest.core.config.ts`,
 use `env HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1` when it runs source
 daemons.
+
+From the coordinating checkout, route a literal suite from a sparse lane with
+this command.
+
+```bash
+./apps/stack/bin/hstack-exec --repo="$lane_path" --cwd=packages/tests -- \
+  node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts \
+  suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts
+```
+
+The heartbeat wrapper retains its composed validation class and keeps the
+worker's writer through global setup. A suite that needs an additional host
+executable declares it on its first line, for example
+`// @happier-test-required-tools docker`. Put the tool declaration after the
+preparation declaration when the suite uses both.
+
 On POSIX, public source-test preparation (`prepareNativeCustody` in
 `apps/cli/src/test-setup.ts`) makes this Machine's Go process-custody helper and
 Rust Session holder current, each keyed on its recorded input identity and output

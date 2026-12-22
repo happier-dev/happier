@@ -13,7 +13,7 @@ import { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxHostAvailab
 import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT } from './admission_socket.mjs';
 import { resolveReleasedUserService } from './released_spawn.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, VITEST_HEARTBEAT_RUNNER, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveHeavyweightMemoryFloorKiB, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const localBrokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
@@ -1000,6 +1000,12 @@ function isFiniteDirectVitestPayload([executable, ...args], forDiskHandoff = fal
   return finiteVitestArgs(vitestArgs, forDiskHandoff);
 }
 
+function finiteVitestHeartbeat([program, entry, ...args], component) {
+  return ['node', 'nodejs'].includes(admissionExecutableName(program))
+    && posix.normalize(`${component}/${entry}`) === VITEST_HEARTBEAT_RUNNER
+    && finiteVitestArgs(['run', ...args], true);
+}
+
 export function isReadOnlyFiniteVitestCommand(command, component) {
   const payload = admissionPayloadArgv(command, {});
   const [runner, entry] = payload;
@@ -1008,6 +1014,10 @@ export function isReadOnlyFiniteVitestCommand(command, component) {
   return ['node', 'nodejs'].includes(runner) && entry && !posix.isAbsolute(entry)
     && posix.normalize(posix.join(component, entry)) === 'node_modules/vitest/vitest.mjs'
     && isFiniteDirectVitestPayload(payload, true);
+}
+
+export function isFiniteVitestHeartbeatCommand(command, component) {
+  return finiteVitestHeartbeat(admissionPayloadArgv(command, {}), component);
 }
 
 function finiteVitestArgs(vitestArgs, forDiskHandoff) {
@@ -1034,11 +1044,9 @@ export async function handOffPreparedVitestWriter(env, authoredArgs, prepared, l
   }
   const program = admissionExecutableName(payload[0]);
   const component = prepared.componentRelativeDir;
-  const heartbeat = component === 'packages/tests' && ['node', 'nodejs'].includes(program)
-    && payload[1] === 'scripts/run-vitest-with-heartbeat.mjs';
   const shards = component === 'apps/ui' && program === 'pnpm' && payload[1] === 'run'
     && payload[2] === '--silent' && payload[3] === 'test:unit:local';
-  if ((heartbeat || shards) && finiteVitestArgs(['run', ...payload.slice(shards ? 4 : 2)], true)) {
+  if (finiteVitestHeartbeat(payload, component) || (shards && finiteVitestArgs(['run', ...payload.slice(4)], true))) {
     env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
   }
 }

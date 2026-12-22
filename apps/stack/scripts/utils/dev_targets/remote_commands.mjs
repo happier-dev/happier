@@ -18,7 +18,7 @@ import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 import { collectWorkspacePackageJsonPaths, isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
 import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
 import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
-import { nativeTestPreparationDeclaration, readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
+import { nativeTestPreparationDeclaration, nativeTestRequiredToolsDeclaration, readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../../../../../packages/cli-common/workspaceChildBuildEnv.mjs';
 import { resolveCliPublicationBuildSteps } from '../../../../cli/scripts/buildPublication.mjs';
 import { isCliTestBuildSkipped } from '../../../../cli/scripts/vitestPreparation.mjs';
@@ -34,7 +34,7 @@ import { resolveRemoteValidationPlacementClass } from './validation_preparation_
 import { readShellCommandLines, readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection, sourceTestNativeScope } from './compiler_test_suites.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, VITEST_HEARTBEAT_RUNNER, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolvePlaywrightUiAdmissionClass, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
 export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS } from './command_resources.mjs';
 
 // Both dispatchers evaluate this policy. The native artifact is generated once,
@@ -835,15 +835,19 @@ export function resolveSessionTestPreparation(facts, policy, {
   if (policy.workerTool !== 'vitest' || policy.generatorCheck !== '0') return {};
   const sourceEnv = { ...env, ...facts.commandEnvironment };
   const coreSlow = config === `${root}/vitest.core.slow.config.ts`;
-  if (!coreSlow && policy.kind !== 'source-test') return {};
+  const heartbeat = facts.entryRepositoryPath === VITEST_HEARTBEAT_RUNNER;
+  if (!coreSlow && !heartbeat && policy.kind !== 'source-test') return {};
+  const selected = readSelectedVitestHostRequirements(facts.vitestArguments, packageDir, readTestSources);
+  const requiredTools = [...new Set([...policy.requiredTools.split(/\s+/u).filter(Boolean), ...selected.requiredTools])].join(' ');
+  // The composed runner still runs its shared setup and fixture processes, even for one spec.
+  const demand = { requiredTools, ...(heartbeat && { resourceClass: policy.heavyClass }) };
   if (coreSlow) Object.assign(sourceEnv, resolveCoreSlowSourceModeDefaults(sourceEnv));
   const sourceVitest = launchesCliFromSource ?? shouldUseCliSourceEntrypoint(sourceEnv);
   if (coreSlow && sourceVitest && !sourceTestNativeScope(root,
     namedTestPositionals(facts.vitestArguments), normalizeCommandPath(packageDir))) {
-    return cliSessionTestPreparation(toolsRepoRoot, policy.requiredTools, 'session-targets');
+    return { ...demand, ...cliSessionTestPreparation(toolsRepoRoot, requiredTools, 'session-targets') };
   }
-  const hostNative = sourceVitest || selectsHostNativeVitestFile(facts.vitestArguments, packageDir, readTestSources);
-  return hostNative ? cliSessionTestPreparation(toolsRepoRoot, policy.requiredTools) : {};
+  return sourceVitest || selected.hostNative ? { ...demand, ...cliSessionTestPreparation(toolsRepoRoot, requiredTools) } : demand;
 }
 
 function isDirectShellCommand(args) {
@@ -998,7 +1002,9 @@ export function resolveRemoteCommandPolicy(commandArgs, { cwd = '.', repoRoot = 
 
 // The synchronous classifier uses authored source only. Complete launcher
 // policy resolution refines test selections after dependency publication.
-function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAND_REPO_ROOT, env = process.env, packageDir } = {}) {
+function resolveCommandPolicyContext(commandArgs, {
+  cwd = '.', repoRoot = COMMAND_REPO_ROOT, env = process.env, packageDir, capturedVitestPreparation,
+} = {}) {
   cwd = packageDir ?? cwd;
   let facts = normalizeCommandArguments(commandArgs, cwd, repoRoot);
   if (['node', 'nodejs'].includes(facts.command) && facts.entryRepositoryPath === 'scripts/workspaces/buildTypeScriptPackageDist.mjs') {
@@ -1048,15 +1054,19 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
   }
   policy.requiredTools = [...new Set([...policy.requiredTools.split(/\s+/u).filter(Boolean),
     ...(facts.declaredRequiredTools ?? [])])].join(' ');
-  if ((policy.kind === 'source-test' || facts.component === 'apps/cli') && policy.workerTool === 'vitest' && policy.generatorCheck === '0') {
+  // Only the original argv can reuse its captured facts, even if this resolver
+  // forwards the same options into nested commands.
+  const capturedPreparation = capturedVitestPreparation?.command === commandArgs ? capturedVitestPreparation : undefined;
+  if (!capturedPreparation && (policy.kind === 'source-test' || facts.component === 'apps/cli')
+    && policy.workerTool === 'vitest' && policy.generatorCheck === '0') {
     policy.requiredTools = resolveSourceTestRequiredTools(repoRoot, facts.component, policy.requiredTools);
   }
-  const sessionPreparation = resolveSessionTestPreparation(facts, policy, {
+  const sessionPreparation = capturedPreparation ?? resolveSessionTestPreparation(facts, policy, {
     repoRoot, env, launchesCliFromSource: preparation?.launchesCliFromSource,
   });
+  if (sessionPreparation.requiredTools !== undefined) policy.requiredTools = sessionPreparation.requiredTools;
   if (sessionPreparation.preparationScope) {
     policy.preparationScope = sessionPreparation.preparationScope;
-    policy.requiredTools = sessionPreparation.requiredTools;
     if (sessionPreparation.sourceTest !== undefined) Object.assign(policy, {
       kind: sessionPreparation.sourceTest ? 'source-test' : 'runtime', runnerKnown: '1',
       testRunner: '1', browserRunner: '1', preparationBuildMode: 'qa-runtime',
@@ -1145,14 +1155,21 @@ function readTestFileSource(path) {
   }
 }
 
-function selectsHostNativeVitestFile(args, packageDir, readTestSources = readTestFileSource) {
-  return namedTestPositionals(args).some(filter => {
+function readSelectedVitestHostRequirements(args, packageDir, readTestSources = readTestFileSource) {
+  const requiredTools = new Set();
+  let hostNative = false;
+  for (const filter of namedTestPositionals(args)) {
     const path = resolve(packageDir, filter.replace(/:\d+(?::\d+)?$/u, ''));
     const fromPackage = relative(packageDir, path);
     if (fromPackage === '..' || fromPackage.startsWith(`..${sep}`) || isAbsolute(fromPackage)
-      || !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(fromPackage)) return false;
-    return readTestSources(path).some(source => nativeTestPreparationDeclaration(path, source) === 'host-native');
-  });
+      || !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(fromPackage)) continue;
+    for (const source of readTestSources(path)) {
+      hostNative ||= nativeTestPreparationDeclaration(path, source) === 'host-native';
+      const tools = nativeTestRequiredToolsDeclaration(source);
+      if (tools) for (const tool of parseRequiredToolsDeclaration(tools)) requiredTools.add(tool);
+    }
+  }
+  return { hostNative, requiredTools };
 }
 
 /** @returns {Promise<{ files: string[] } | { refusal: string }>} repo-relative files, or why the selection is not one. */

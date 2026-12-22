@@ -12,6 +12,10 @@ export function nativeTestPreparationDeclaration(path, source) {
     ? /^\/\/ @happier-test-preparation (source|source-condition)\r?\n/.exec(source)?.[1] : undefined;
 }
 
+export function nativeTestRequiredToolsDeclaration(source) {
+  return /^(?:\/\/ @happier-test-preparation [^\r\n]+\r?\n)?\/\/ @happier-test-required-tools ([^\r\n]+)/u.exec(source)?.[1];
+}
+
 /** Discover native test inputs before component-wide workspace preparation.
  * Installed third-party modules need dependency admission, not workspace dist.
  * An entry declaration can establish source preparation for suites whose graph

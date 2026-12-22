@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, statSync, utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isReadOnlyFiniteVitestCommand } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
+import { isFiniteVitestHeartbeatCommand, isReadOnlyFiniteVitestCommand } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { runCapture } from '../../../apps/stack/scripts/utils/proc/proc.mjs';
 import { directVitestSelection } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
@@ -16,7 +16,8 @@ function focusedGitEnvironment() {
 
 export function canPrepareFocusedWorktree(repo, component, command) {
   const { argv } = readExactTreeCommand(command);
-  if (!isReadOnlyFiniteVitestCommand(argv, component) || !exactLiteralTestPaths(directVitestSelection(command, component, { readOnly: true }))) return false;
+  const canRunOnPreparedSource = isReadOnlyFiniteVitestCommand(argv, component) || isFiniteVitestHeartbeatCommand(argv, component);
+  if (!canRunOnPreparedSource || !exactLiteralTestPaths(directVitestSelection(command, component, { readOnly: true }))) return false;
 
   try {
     return execFileSync('git', ['config', '--bool', 'core.sparseCheckout'], {

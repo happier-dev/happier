@@ -448,7 +448,14 @@ export async function prepareExactTreeRequest(cwd, argv) {
   const input = prepareExactTreeInput(cwd, argv);
   if (!input.windowsTarget) input.revisionInstalls = await exactRevisionInstalls(input);
   if (!input.requiredTools?.split(',').includes('docker')) return input;
-  const policy = await resolvePackageCommandPolicy(input.command, { repoRoot: input.repo, cwd: resolve(input.repo, input.component) });
+  const policy = await resolvePackageCommandPolicy(input.command, {
+    repoRoot: input.repo, cwd: resolve(input.repo, input.component),
+    // The literal command already got its prerequisites from the judged trees.
+    // Nested commands still use the ordinary package policy when they resolve.
+    ...(input.literalTests ? { capturedVitestPreparation: {
+      command: input.command, requiredTools: input.requiredTools.replaceAll(',', ' '), preparationScope: input.preparationScope,
+    } } : {}),
+  });
   if (policy.serverSource) input.serverSource = true;
   const preparationScope = policy.component === input.preparationComponent ? policy.preparationScope : undefined;
   if (!preparationScope && !policy.nestedWorkspaceCustody) return input;
