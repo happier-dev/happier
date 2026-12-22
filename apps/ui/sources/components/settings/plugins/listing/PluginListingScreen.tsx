@@ -29,7 +29,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useActivePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 
-import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry } from '../model/pluginMarketplaceModel';
+import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPluginIdsByCatalogEntry, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
 import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import { buildPluginDetailRoute, buildPluginsHomeRoute, readStoreProjectRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
@@ -111,12 +111,10 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     // columns all stand on that one column, so the title block starts on the crumbs' and the sheets' edge.
     const pageMaxWidth = useLayoutMaxWidth('wide');
     const maxWidthStyle = React.useMemo(() => ({ maxWidth: pageMaxWidth }), [pageMaxWidth]);
-    const noTarget = state.administrationTargetSelection.state.kind === 'unselected';
     // A machine that is chosen but cannot answer (offline, projection failed) is explained, with
-    // its recovery, instead of an endless loading row. "Refreshing" is transient and stays loading.
-    const notice = !noTarget && state.readOnlySnapshotNotice?.reason !== 'refreshing'
-        ? state.readOnlySnapshotNotice
-        : null;
+    // its recovery, instead of an endless loading row, and a Home with no Machine leads to adding one.
+    // "Refreshing" is transient and stays loading; a choice to make is the install row's own chooser.
+    const notice = resolvePluginChipPageNotice(state.readOnlySnapshotNotice);
     const listingRequested = pane || props.listingRequested === true;
 
     const entry = state.discoverEntries.find((candidate) => (
@@ -262,8 +260,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             {notice && !pane ? (
                 <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.listing.readOnlySnapshot"
-                    reason={notice.reason}
-                    targetSelection={state.administrationTargetSelection}
+                    notice={notice}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}

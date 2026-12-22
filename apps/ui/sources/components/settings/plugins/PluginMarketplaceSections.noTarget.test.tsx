@@ -53,7 +53,7 @@ describe('Plugins page without a chosen machine', () => {
     it('asks for a machine instead of saying the machine reported no development sources', async () => {
         const { DevelopmentPluginsSection } = await import('./PluginMarketplaceSections');
         const noop = () => {};
-        const screen = await renderScreen(<DevelopmentPluginsSection developmentPlugins={[]} noTarget
+        const screen = await renderScreen(<DevelopmentPluginsSection developmentPlugins={[]} targetNeed={{ kind: 'choose' }}
             createAvailable={false} sourceInstallAvailable={false} canRunActions={false} createdPlugin={null}
             operationSettlement={null} isPluginActionInFlight={() => false} onCreate={noop} onCreateWithAgent={noop}
             onStartCreatedDevelopment={noop} onCreateWithAgentFromCreated={noop} onDevelopSourceRoot={noop}

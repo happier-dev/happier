@@ -469,14 +469,14 @@ describe('installed marketplace catalog formatting', () => {
     expect(pickedForYou.selectedTarget).toBeNull();
     expect(resolvePluginReadOnlySnapshotNotice({ targetSelection: pickedForYou, daemonOperationsAvailable: false,
       daemonTransportOnline: false, projectionPhase: 'idle', hasCapabilitySnapshot: false, installedPluginCount: 0,
-      developmentPluginCount: 0 })).not.toEqual({ reason: 'noTarget' });
+      developmentPluginCount: 0 })?.reason).not.toBe('noTarget');
   });
 
   it('distinguishes no selected Machine from a selected disconnected Machine', () => {
     const input = { targetSelection: NO_MACHINE_CHOSEN, daemonOperationsAvailable: false, daemonTransportOnline: false,
       projectionPhase: 'idle' as const, hasCapabilitySnapshot: false, installedPluginCount: 0,
       developmentPluginCount: 0 };
-    expect(resolvePluginReadOnlySnapshotNotice(input)).toEqual({ reason: 'noTarget' });
+    expect(resolvePluginReadOnlySnapshotNotice(input)).toMatchObject({ reason: 'noTarget' });
     expect(resolvePluginReadOnlySnapshotNotice({ ...input, targetSelection: CHOSEN_MACHINE })).toEqual({ reason: 'disconnected' });
   });
 

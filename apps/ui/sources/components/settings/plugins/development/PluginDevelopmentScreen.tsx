@@ -19,6 +19,7 @@ import { resolveDevelopmentStartUnavailableReason } from './developmentStartAvai
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
 import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
+import { readPluginNoTargetNeed, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
 import {
     createPluginScaffoldUiModeOptions,
     DEFAULT_PLUGIN_SCAFFOLD_UI_MODE,
@@ -214,6 +215,8 @@ export const PluginDevelopmentScreen = React.memo(function PluginDevelopmentScre
         setSourceRootDraftOpen(true);
     }, [state.daemonOperationsAvailable, state.developmentSourceInstallAvailable]);
 
+    const pageNotice = resolvePluginChipPageNotice(state.readOnlySnapshotNotice);
+    const targetNeed = readPluginNoTargetNeed(state.readOnlySnapshotNotice);
     return (
         <ItemList style={{ paddingTop: 0 }} keyboardShouldPersistTaps="handled">
             <SettingsPageHeader
@@ -228,11 +231,11 @@ export const PluginDevelopmentScreen = React.memo(function PluginDevelopmentScre
                     />
                 )}
             />
-            {/* No machine chosen is not a disconnect: the chip above is the next action. */}
-            {state.readOnlySnapshotNotice && state.administrationTargetSelection.state.kind !== 'unselected' ? (
+            {/* No machine chosen is not a disconnect: the chip above asks for one, unless the Home has none to choose. */}
+            {pageNotice ? (
                 <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.development.readOnlySnapshot"
-                    reason={state.readOnlySnapshotNotice.reason}
+                    notice={pageNotice}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
@@ -246,9 +249,9 @@ export const PluginDevelopmentScreen = React.memo(function PluginDevelopmentScre
             ) : null}
             <DevelopmentPluginsSection
                 developmentPlugins={state.developmentPlugins}
-                noTarget={state.administrationTargetSelection.state.kind === 'unselected'}
+                targetNeed={targetNeed}
                 startUnavailableReason={resolveDevelopmentStartUnavailableReason({
-                    noTarget: state.administrationTargetSelection.state.kind === 'unselected',
+                    noTarget: targetNeed !== null,
                     notice: state.readOnlySnapshotNotice,
                     daemonOperationsAvailable: state.daemonOperationsAvailable,
                     createAvailable: state.developmentCreateAvailable,

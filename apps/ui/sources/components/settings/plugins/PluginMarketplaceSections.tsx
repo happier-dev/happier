@@ -71,6 +71,7 @@ import {
     type DevelopmentPluginEntry,
     type InstalledPluginEntry,
     type PendingPluginChangeListing,
+    type PluginNoTargetNeed,
     describePluginContentCounts,
 } from './model/pluginMarketplaceModel';
 import type { DevelopmentStartUnavailableReason } from './development/developmentStartAvailability';
@@ -753,8 +754,11 @@ const DEVELOPMENT_START_UNAVAILABLE_COPY = {
 
 export function DevelopmentPluginsSection(props: Readonly<{
     developmentPlugins: readonly DevelopmentPluginEntry[];
-    /** No machine is chosen: nothing was asked, so the empty list must not claim the machine reported nothing. */
-    noTarget?: boolean;
+    /**
+     * No machine is chosen: nothing was asked, so the empty list must not claim the machine reported nothing. With no
+     * Machine in the Home the page notice leads to adding one, so the list says nothing more.
+     */
+    targetNeed?: PluginNoTargetNeed | null;
     createAvailable: boolean;
     sourceInstallAvailable: boolean;
     canRunActions: boolean;
@@ -989,14 +993,14 @@ export function DevelopmentPluginsSection(props: Readonly<{
                 // Not answered yet: nothing is known, so the rows wait rather than claim none were reported.
                 <SkeletonRows rows={3} />
             ) : (
-                props.noTarget ? (
+                props.targetNeed ? (props.targetNeed.kind === 'noMachine' ? null : (
                     <Item
                         testID="settings.plugins.management.development.noTarget"
                         title={t('settingsPlugins.surfaces.chooseMachineDevelopment')}
                         showChevron={false}
                         mode="info"
                     />
-                ) : (
+                )) : (
                     <Item
                         testID="settings.plugins.management.development.empty"
                         title={t('settingsPlugins.developmentEmpty')}

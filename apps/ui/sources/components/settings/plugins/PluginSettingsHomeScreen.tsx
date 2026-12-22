@@ -330,7 +330,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         {showSnapshotNotice && state.readOnlySnapshotNotice ? (
             <PluginReadOnlySnapshotNotice
                 testID="settings.plugins.marketplace.readOnlySnapshot"
-                reason={state.readOnlySnapshotNotice.reason}
+                notice={state.readOnlySnapshotNotice}
                 onRetry={state.refreshPluginTruth}
             />
         ) : null}

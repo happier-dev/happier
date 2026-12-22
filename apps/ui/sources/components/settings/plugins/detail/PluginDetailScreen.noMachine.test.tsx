@@ -18,7 +18,7 @@ describe('plugin detail with no Machine chosen', () => {
             installedPluginById: new Map(),
             installedPlugins: [],
             pluginProjectionById: {},
-            readOnlySnapshotNotice: { reason: 'noTarget' },
+            readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'choose' } },
             pluginTruthSettled: true,
             refreshPluginTruth: vi.fn(async () => {}),
             administrationTargetSelection: createMachineAdministrationTargetSelectionFixture({

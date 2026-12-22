@@ -47,6 +47,7 @@ import {
     resolveInstalledPluginEnablementToggle,
     resolvePluginSettingsTitle,
     type InstalledPluginEntry,
+    type PluginReadOnlySnapshotNoticeState,
 } from '../model/pluginMarketplaceModel';
 import { PluginAccountReleaseSelectionSection } from '../PluginAccountReleaseSelectionSection';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
@@ -72,6 +73,8 @@ import { useInPlaceApprovalReview, type InPlaceApprovalReview } from '@/componen
  * runs and how it updates, what it adds and reports, and finally the actions
  * that remove it.
  */
+const ACCOUNT_RECOVERY_NOTICE: PluginReadOnlySnapshotNoticeState = { reason: 'accountRecovery' };
+
 function PluginDetailCurrentContent(props: Readonly<{
     pluginId: string;
     /** The page's in-place review of its own Update; beside the Plugins page the page's notice stands. */
@@ -163,9 +166,8 @@ function PluginDetailCurrentContent(props: Readonly<{
             {props.presentation === 'page' && state.readOnlySnapshotNotice ? (
                 <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.detail.readOnlySnapshot"
-                    reason={state.readOnlySnapshotNotice.reason}
+                    notice={state.readOnlySnapshotNotice}
                     noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
-                    targetSelection={state.administrationTargetSelection}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
@@ -379,9 +381,8 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     showChevron={false}
                 /> : <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.detail.readOnlySnapshot"
-                    reason={state.readOnlySnapshotNotice.reason}
+                    notice={state.readOnlySnapshotNotice}
                     noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
-                    targetSelection={state.administrationTargetSelection}
                     onRetry={state.refreshPluginTruth}
                 />}
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
@@ -465,7 +466,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
             />
             <PluginReadOnlySnapshotNotice
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRecovery`}
-                reason="accountRecovery"
+                notice={ACCOUNT_RECOVERY_NOTICE}
             />
             {/*
               * This route is reached precisely because the selected machine has

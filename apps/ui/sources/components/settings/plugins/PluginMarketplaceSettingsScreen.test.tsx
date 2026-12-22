@@ -3287,3 +3287,66 @@ describe('PluginSettingsHomeScreen', () => {
         expect(capabilityRefreshRequests()).toHaveLength(1);
     });
 });
+
+/**
+ * A Home with no Machine chosen yet, read through the real selection owner: its settled list is empty,
+ * it is still loading, or it offers two Machines to choose from (two, so none is picked for the person).
+ */
+async function presentUnselectedMachineInventory(inventory: 'settledEmpty' | 'loading' | 'twoMachines'): Promise<() => void> {
+    const home = lifecycleHomes.findByServerUrl('https://server-a');
+    if (!home) throw new Error('Expected the selected Home fixture');
+    const machines = inventory === 'twoMachines' ? ['machine-1', 'machine-2'].map((id) => {
+        const fixture = createHydratedPlainMachineFixture({ id, accountId: 'account-a' });
+        return { ...fixture, active: true, activeAt: Date.now(), metadata: { ...fixture.metadata!, displayName: id } };
+    }) : [];
+    if (inventory === 'settledEmpty') lifecycleHomes.answer(home.serverId, '/v1/machines', { body: [] });
+    // The Home's list read stays open until the caller releases it: the inventory is genuinely still loading.
+    const held = createDeferred<void>();
+    if (inventory === 'loading') lifecycleHomes.answer(home.serverId, '/v1/machines', { body: [], respondAfter: held.promise });
+    await act(async () => {
+        machineAdministrationFixture.activeMachines = machines;
+        machineAdministrationFixture.machineListByServerId = { 'server-a': machines };
+        machineAdministrationFixture.machineListStatusByServerId = { 'server-a': inventory === 'loading' ? 'loading' : 'idle' };
+        if (inventory !== 'loading') await publishMachineInventoryForTest({ serverId: 'server-a', accountId }, machines);
+        clearMachineAdministrationTargetFixture();
+    });
+    return () => held.resolve();
+}
+
+describe('plugin pages with no Machine chosen', () => {
+    // Each page's anchor renders whatever the Machine selection needs, so the page has settled before the notice is read.
+    it.each([
+        ['diagnostics', 'settings.plugins.diagnostics.readOnlySnapshot', 'settings.plugins.diagnostics.noTarget', 'settings.plugins.accountDataErase'],
+        ['development', 'settings.plugins.development.readOnlySnapshot', 'settings.plugins.management.development.noTarget',
+            'settings.plugins.management.development.action.create'],
+    ] as const)('%s leads to adding a Machine only when the Home has none to choose', async (page, noticeID, chooseID, anchorID) => {
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([]));
+        const render = () => renderInAppPanes(React.createElement(page === 'diagnostics' ? PluginDiagnosticsScreen : PluginDevelopmentScreen));
+
+        await presentUnselectedMachineInventory('settledEmpty');
+        const empty = await render();
+        await act(async () => { await flushAsync(); await flushAsync(); });
+        await waitForHomeGovernance(() => expect(empty.findRow(anchorID)).toBeTruthy());
+        expect(empty.findRow(noticeID)?.props.action?.onPress).toBeTypeOf('function');
+        // The empty chooser is not asked to choose: the notice names the need once.
+        expect(empty.findRow(chooseID)).toBeFalsy();
+        await act(async () => { empty.findRow(noticeID)?.props.action.onPress(); });
+        expect(routerPushSpy).toHaveBeenCalledWith('/settings/machines/add');
+        await empty.unmount();
+
+        const releaseMachineList = await presentUnselectedMachineInventory('loading');
+        const loading = await render();
+        await act(async () => { await flushAsync(); await flushAsync(); });
+        await waitForHomeGovernance(() => expect(loading.findRow(anchorID)).toBeTruthy());
+        expect(loading.findRow(noticeID)?.props.action ?? null).toBeNull();
+        await loading.unmount();
+        releaseMachineList();
+
+        await presentUnselectedMachineInventory('twoMachines');
+        const choosable = await render();
+        await act(async () => { await flushAsync(); await flushAsync(); });
+        await waitForHomeGovernance(() => expect(choosable.findRow(chooseID)).toBeTruthy());
+        expect(choosable.findRow(noticeID)).toBeFalsy();
+        await choosable.unmount();
+    });
+});

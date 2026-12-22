@@ -850,7 +850,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
     it('keeps no selected Machine distinct from disconnected through the real settings hook', async () => {
         const { hook, scope } = await renderRemovalOwner('disable', [], { noTarget: true });
         await vi.waitFor(() => expect(hook.getCurrent().administrationTargetSelection.state.kind).toBe('unselected'));
-        expect(hook.getCurrent().readOnlySnapshotNotice).toEqual({ reason: 'noTarget' });
+        expect(hook.getCurrent().readOnlySnapshotNotice).toMatchObject({ reason: 'noTarget' });
         expect(boundary.rpc.mock.calls).toHaveLength(0);
         await act(async () => {
             replaceMachineAdministrationTargetPreferencesFixture(scope, {

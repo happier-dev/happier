@@ -15,36 +15,30 @@ const { PluginReadOnlySnapshotNotice } = await import('./PluginReadOnlySnapshotN
 
 describe('PluginReadOnlySnapshotNotice', () => {
     it('asks for a Machine without claiming an outage or offering a failed-read retry', async () => {
-        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice" reason="noTarget" onRetry={vi.fn()} />);
+        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice"
+            notice={{ reason: 'noTarget', need: { kind: 'choose' } }} onRetry={vi.fn()} />);
         expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.chooseMachine');
         expect(screen.getTextContent()).toContain('settingsPlugins.surfaces.chooseMachineInstalled');
         expect(screen.findByTestId('notice-retry')).toBeNull();
     });
 
     it('leads to adding a Machine when the Home has none to choose', async () => {
-        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice" reason="noTarget"
-            noTargetDescription="settingsPlugins.surfaces.chooseMachineDetail"
-            targetSelection={{ state: { kind: 'unselected', candidates: [] }, candidates: [], inventoryStatus: 'idle' }} />);
+        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice"
+            notice={{ reason: 'noTarget', need: { kind: 'noMachine' } }}
+            noTargetDescription="settingsPlugins.surfaces.chooseMachineDetail" />);
         expect(screen.getTextContent()).not.toContain('settingsPlugins.surfaces.chooseMachineDetail');
         expect(screen.findByTestId('notice.action')).not.toBeNull();
         screen.pressByTestId('notice.action');
         expect(routerPush).toHaveBeenCalledWith('/settings/machines/add');
     });
 
-    it('keeps asking to choose while the Machine list is still loading', async () => {
-        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice" reason="noTarget"
-            targetSelection={{ state: { kind: 'unselected', candidates: [] }, candidates: [], inventoryStatus: 'loading' }} />);
-        expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.chooseMachine');
-        expect(screen.findByTestId('notice.action')).toBeNull();
-    });
-
     it('keeps retained content quiet during routine refresh', async () => {
-        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice" reason="refreshing" />);
+        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice" notice={{ reason: 'refreshing' }} />);
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props.testID === 'notice')).toHaveLength(0);
     });
     it('keeps a failed read actionable', async () => {
         const retry = vi.fn();
-        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice" reason="projectionUnavailable" onRetry={retry} />);
+        const screen = await renderSettingsView(<PluginReadOnlySnapshotNotice testID="notice" notice={{ reason: 'projectionUnavailable' }} onRetry={retry} />);
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props.testID === 'notice').length).toBeGreaterThan(0);
         screen.pressByTestId('notice-retry');
         expect(retry).toHaveBeenCalled();

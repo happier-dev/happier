@@ -12,6 +12,7 @@ import { PluginAccountDataEraseRecoverySection } from '../PluginAccountDataErase
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
 import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
+import { readPluginNoTargetNeed, resolvePluginChipPageNotice } from '../model/pluginMarketplaceModel';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 
 /**
@@ -25,7 +26,9 @@ export const PluginDiagnosticsScreen = React.memo(function PluginDiagnosticsScre
     const isFocused = useIsFocused();
     const state = usePluginSettingsScreenState({ focused: isFocused, projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
 
-    const unselected = state.administrationTargetSelection.state.kind === 'unselected';
+    const notice = resolvePluginChipPageNotice(state.readOnlySnapshotNotice);
+    // No machine chosen is not a disconnect: the chip above asks for one, unless the Home has none to choose.
+    const targetNeed = readPluginNoTargetNeed(state.readOnlySnapshotNotice);
     return (
         <ItemList style={{ paddingTop: 0 }}>
             <SettingsPageHeader
@@ -40,21 +43,24 @@ export const PluginDiagnosticsScreen = React.memo(function PluginDiagnosticsScre
                     />
                 )}
             />
-            {/* No machine chosen is not a disconnect: the chip above is the next action. */}
-            {state.readOnlySnapshotNotice && !unselected ? (
+            {notice ? (
                 <PluginReadOnlySnapshotNotice
                     testID="settings.plugins.diagnostics.readOnlySnapshot"
-                    reason={state.readOnlySnapshotNotice.reason}
+                    notice={notice}
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
-            {/* Diagnostics belong to one Machine: until one is chosen there is nothing to say "none" about. */}
-            {unselected ? (
-                <ItemGroup title={t('settingsPlugins.diagnosticsSnapshotTitle')}>
-                    <SurfaceStateCard testID="settings.plugins.diagnostics.noTarget" size="line" kind="empty"
-                        title={t('settingsPlugins.targetSelection.chooseMachine')} />
-                </ItemGroup>
-            ) : <PluginDiagnosticsSnapshotSection diagnostics={state.currentDiagnostics} />}
+            {/*
+              * Diagnostics belong to one Machine: until one is chosen there is nothing to say "none" about.
+              * With no Machine in the Home the notice above already says what is needed.
+              */}
+            {targetNeed === null ? <PluginDiagnosticsSnapshotSection diagnostics={state.currentDiagnostics} />
+                : targetNeed.kind === 'noMachine' ? null : (
+                    <ItemGroup title={t('settingsPlugins.diagnosticsSnapshotTitle')}>
+                        <SurfaceStateCard testID="settings.plugins.diagnostics.noTarget" size="line" kind="empty"
+                            title={t('settingsPlugins.targetSelection.chooseMachine')} />
+                    </ItemGroup>
+                )}
             {/*
               * Data a removed plugin left in the Account. It needs the plugin's
               * id, which is known here from its diagnostics or from the reader,

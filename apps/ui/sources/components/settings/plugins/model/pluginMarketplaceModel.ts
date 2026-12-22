@@ -4,7 +4,7 @@ import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machin
 import { normalizePluginGitRepositoryUrl, type PluginContentNotImportedV1, type PluginGitCatalogSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import type { RegistryVendorPluginSummaryV1 } from '@happier-dev/protocol/registries';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { readMachineAdministrationTargetNeed } from '@/sync/domains/machines/administration/targetSelection';
+import { readMachineAdministrationTargetNeed, type MachineAdministrationTargetNeedV1 } from '@/sync/domains/machines/administration/targetSelection';
 import type { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { type CapabilityId } from '@/sync/api/capabilities/capabilitiesProtocol';
@@ -237,9 +237,21 @@ export type PluginMarketplaceActionRequest = Readonly<{
  */
 export type PluginReadOnlySnapshotReason = 'noTarget' | 'disconnected' | 'projectionUnavailable' | 'installationUnavailable' | 'refreshing' | 'accountRecovery';
 
-export type PluginReadOnlySnapshotNoticeState = Readonly<{
-    reason: PluginReadOnlySnapshotReason;
-}>;
+/**
+ * `noTarget` carries what the Machine selection still needs (its list loading, a first Machine, a choice, or the
+ * list's refusal), so every page and the shared notice present that one typed need instead of re-deriving it.
+ */
+export type PluginReadOnlySnapshotNoticeState =
+    | Readonly<{ reason: 'noTarget'; need: Exclude<MachineAdministrationTargetNeedV1, Readonly<{ kind: 'selected' }>> }>
+    | Readonly<{ reason: Exclude<PluginReadOnlySnapshotReason, 'noTarget'> }>;
+
+/** What a missing Machine target still needs, as the plugin model carries it. */
+export type PluginNoTargetNeed = Extract<PluginReadOnlySnapshotNoticeState, Readonly<{ reason: 'noTarget' }>>['need'];
+
+/** The typed need behind a missing target, or null while a Machine is chosen. */
+export function readPluginNoTargetNeed(notice: PluginReadOnlySnapshotNoticeState | null): PluginNoTargetNeed | null {
+    return notice?.reason === 'noTarget' ? notice.need : null;
+}
 
 export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
     /** The Machine selection: its owner decides whether a target is chosen, a sole Machine picked for the person included. */
@@ -258,7 +270,8 @@ export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
      */
     targetResolving?: boolean;
 }>): PluginReadOnlySnapshotNoticeState | null {
-    if (readMachineAdministrationTargetNeed(params.targetSelection).kind !== 'selected') return { reason: 'noTarget' };
+    const need = readMachineAdministrationTargetNeed(params.targetSelection);
+    if (need.kind !== 'selected') return { reason: 'noTarget', need };
     if (params.targetResolving && !params.daemonTransportOnline) {
         return params.hasCapabilitySnapshot || params.installedPluginCount > 0 || params.developmentPluginCount > 0
             ? { reason: 'refreshing' }
@@ -281,6 +294,17 @@ export function resolvePluginReadOnlySnapshotNotice(params: Readonly<{
             ? 'projectionUnavailable'
             : 'disconnected',
     };
+}
+
+/**
+ * The notice a page shows under its own Machine chip. The chip already asks for a choice while there is one to make
+ * (or while its list loads or is refused), so a missing target speaks only when the Home has no Machine at all.
+ */
+export function resolvePluginChipPageNotice(
+    notice: PluginReadOnlySnapshotNoticeState | null,
+): PluginReadOnlySnapshotNoticeState | null {
+    if (!notice || notice.reason === 'refreshing') return null;
+    return notice.reason === 'noTarget' && notice.need.kind !== 'noMachine' ? null : notice;
 }
 
 /**
