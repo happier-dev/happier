@@ -137,6 +137,8 @@ Closing the root client also closes its controllers.
 For Session discovery, `client.sessions.list({ folderIds, tagIds })` matches
 any supplied folder and any supplied tag, combining the two selectors with AND.
 Folders match exact membership, without including descendants.
+If an encrypted Session Action read with an Account API token returns `client_required`,
+use a keyed Happier client such as the signed-in CLI or daemon, or an Agent in a Session.
 
 These additions are development-only, not an already published SDK contract.
 Keep broad parent credentials on your backend; browser views need an allowed

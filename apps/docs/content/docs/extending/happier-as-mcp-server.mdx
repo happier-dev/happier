@@ -269,6 +269,9 @@ results. It accepts no protected Action envelope. An encrypted content request
 can return `e2ee_machine_required` when it needs an eligible Machine, or
 `client_required` when the token lacks content access. Use the stdio server with
 [Encryption access](/security/api-tokens) for protected Action calls.
+On 0.3 development builds, if the standalone `session_list` tool returns
+`client_required` on an encrypted Account, list Sessions through a keyed
+Happier client such as the signed-in CLI or an Agent in a Session.
 
 #### Grok Bot
 

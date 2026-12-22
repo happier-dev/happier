@@ -830,8 +830,8 @@ export function createPatPublicActionMcpExecutor(params: Readonly<{
     input: unknown,
     context?: ActionExecutorContext,
   ): Promise<ActionExecuteResult> => {
-    const listAccessFailure = resolveActionSessionListAccessFailure(actionId, context);
-    if (listAccessFailure) return listAccessFailure;
+    // A standalone PAT host without an admitted Session corpus needs a keyed client to list Sessions.
+    if (resolveActionSessionListAccessFailure(actionId, context)) return actionFailure('client_required');
     if (context?.signal?.aborted) return actionFailure('cancelled');
     if (actionId === 'approval.request.decide') {
       const selection = selectApprovalReplayCredentials(
