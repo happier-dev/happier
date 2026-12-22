@@ -2,7 +2,7 @@ import React from 'react';
 import { createHash } from 'node:crypto';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen as renderTestkitScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen as renderTestkitScreen, standardCleanup } from '@/dev/testkit';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { installAccountCommonModuleMocks } from './accountTestHelpers';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -99,6 +99,8 @@ function inlineActionProps(node: React.ReactNode) {
 const { Item } = await import('@/components/ui/lists/Item');
 await import('@/sync/syncEngine');
 const { ProviderIdentityItems, resetProviderCatalogForTests } = await import('./ProviderIdentityItems');
+const { AccountCertificateIdentityItem } = await import('./AccountCertificateIdentityItem');
+const { useAccountCertificateIdentity } = await import('./useAccountCertificateIdentity');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { resetServerFeaturesClientForTests, getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -353,6 +355,72 @@ describe('ProviderIdentityItems', () => {
             expect(events).toEqual(['review', 'disconnect']);
         } finally {
             confirm.mockRestore();
+            disposeExecutor();
+        }
+    });
+
+    it('keeps certificate state and actions stable across equivalent profile renders', async () => {
+        const disposeExecutor = await installRealActionExecutorModuleLoader();
+        const requests: string[] = [];
+        try {
+            const settings = setActionApprovalOverride({
+                settings: { v: 1, actions: {} }, actionId: 'account.identity.disconnect', surface: 'ui', approvalRequired: true,
+            });
+            connections.push(await restoreHome('https://certificate-home.example.test', [], {
+                settings,
+                request: (path, init) => {
+                    if (path === '/v1/connect/external/mtls') {
+                        requests.push(`${init?.method} ${path}`);
+                        return Response.json({ success: true });
+                    }
+                    if (path.startsWith('/v1/auth/mtls')) throw new Error('Disconnect requested fresh certificate evidence');
+                },
+            }));
+            shared.authEntryReply.current = { status: 200, body: {
+                v: 1, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null,
+            } };
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshAccountSettingsFromServer(1, storage.getState().settingsScope);
+            const management = linkedCertificateProfile.linkedIdentityManagementV1[0];
+            const identityItems = (canDisconnect: boolean) => <ProviderIdentityItems profile={{
+                ...linkedCertificateProfile,
+                linkedIdentityManagementV1: [{ ...management, canDisconnect, disconnectReason: canDisconnect ? null : management.disconnectReason }],
+            }} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />;
+            const screen = await renderScreen(identityItems(false));
+            const certificateInput = () => screen.findByType(AccountCertificateIdentityItem).props as Parameters<typeof useAccountCertificateIdentity>[0];
+            await vi.waitFor(() => expect(certificateMenuAction('disconnect')).toMatchObject({ disabled: true }));
+            const published = vi.fn();
+            const hook = await renderHook(input => {
+                const state = useAccountCertificateIdentity(input);
+                React.useLayoutEffect(() => { published(state); }, [state]);
+                return state;
+            }, { initialProps: certificateInput() });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                ready: true, canDisconnect: false, disconnectReason: 'last_login_method',
+            }));
+
+            const before = hook.getCurrent();
+            published.mockClear();
+            await screen.update(identityItems(false));
+            const afterFirst = await hook.rerender(certificateInput());
+            await screen.update(identityItems(false));
+            const afterSecond = await hook.rerender(certificateInput());
+            const equalRenderPublications = published.mock.calls.length;
+            expect(requests).toEqual([]);
+
+            await screen.update(identityItems(true));
+            const enabled = await hook.rerender(certificateInput());
+            expect(enabled).toMatchObject({ canDisconnect: true, disconnectReason: null });
+            await act(async () => { enabled.disconnect(); });
+            await vi.waitFor(() => {
+                expect(requests).toEqual(['DELETE /v1/connect/external/mtls']);
+                expect(hook.getCurrent()).toMatchObject({ pending: null, failure: null });
+            });
+
+            expect(equalRenderPublications).toBe(0);
+            expect(afterFirst).toBe(before);
+            expect(afterSecond).toBe(before);
+        } finally {
             disposeExecutor();
         }
     });

@@ -45,7 +45,7 @@ export function useAccountCertificateIdentity(input: AccountCertificateIdentityI
         ? input.management?.disconnectReason ?? 'management_unavailable'
         : null;
 
-    const [, run] = useHappyAction(async (operation: AccountCertificateIdentityOperation) => {
+    const executeOperation = React.useCallback(async (operation: AccountCertificateIdentityOperation) => {
         if (!isCurrent() || !(operation === 'disconnect' ? canDisconnect : operation === 'replace' ? canReplace : canConnect)) return;
         setPending(operation);
         clearFailure();
@@ -64,9 +64,13 @@ export function useAccountCertificateIdentity(input: AccountCertificateIdentityI
         } finally {
             if (isCurrent()) setPending(null);
         }
-    });
+    }, [canConnect, canDisconnect, canReplace, clearFailure, executeForPresentation, isCurrent]);
+    const [, run] = useHappyAction(executeOperation);
+    const connect = React.useCallback(() => run('connect'), [run]);
+    const replace = React.useCallback(() => run('replace'), [run]);
+    const disconnect = React.useCallback(() => run('disconnect'), [run]);
 
-    return {
+    return React.useMemo<AccountCertificateIdentityState>(() => ({
         status: input.linked ? 'linked' : 'unlinked',
         ready,
         canConnect,
@@ -76,8 +80,9 @@ export function useAccountCertificateIdentity(input: AccountCertificateIdentityI
         pending,
         failure,
         clearFailure,
-        connect: () => run('connect'),
-        replace: () => run('replace'),
-        disconnect: () => run('disconnect'),
-    };
+        connect,
+        replace,
+        disconnect,
+    }), [input.linked, ready, canConnect, canReplace, canDisconnect, disconnectReason, pending, failure,
+        clearFailure, connect, replace, disconnect]);
 }
