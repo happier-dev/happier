@@ -537,6 +537,43 @@ export function createDesignSnapshotArtifact(context: PluginAccountActionContext
 const workCreation = { title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId) };
 const imageUpload = DesignUploadedImageV1Schema.extend({ label: z.string().min(1) });
 
+const putDesignFrameInput = z.strictObject({
+    ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
+    viewport: DesignViewportV1Schema.optional(),
+    parentId: z.union([designId, z.null()]).optional(),
+});
+
+export async function writeDesignFrame(input: z.output<typeof putDesignFrameInput>, context: PluginAccountActionContext) {
+    const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
+    const work = structuredClone(basis.work);
+    if (input.viewport) {
+        if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');
+        // Linked frames in a Work that inherited its sizes retain those sizes before the first fixed format is added.
+        if (!work.viewports.length && Object.values(work.frames).some(frame => frame.viewportId === undefined)) {
+            const { breakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
+            work.viewports = [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
+        }
+        const previousViewport = work.viewports.find(viewport => viewport.id === input.viewport?.id);
+        if (previousViewport && !pluginJsonValuesEqual(previousViewport, input.viewport)) {
+            fail('design_invalid_edit', 'This viewport already has a different size or name.');
+        }
+        if (!previousViewport) work.viewports.push(input.viewport);
+    }
+    const id = input.frame.frameId;
+    const previous = work.nodes[id];
+    if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
+    if (!previous) {
+        const parent = input.parentId == null ? null : work.nodes[input.parentId];
+        if (parent === undefined) fail('design_invalid_edit', 'The parent Design page is missing.');
+        (parent?.children ?? work.roots).push(id);
+    }
+    work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
+    const frameRevision = Math.max(nextWorkRevision(basis), (work.frames[id]?.frameRevision ?? 0) + 1);
+    work.frames[id] = { ...input.frame, frameRevision };
+    if ('artifact' in basis) return { ...await save(context, basis, work), frameRevision };
+    return save(context, basis, work);
+}
+
 export const designActions = {
     [ids.list]: action(ids.list, { key: 'plugins.design.actions.work.list', fallback: 'List Design work' }, z.strictObject({
         projectKey: z.optional(designId), cursor: z.optional(designId),
@@ -751,52 +788,20 @@ export const designActions = {
         return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
     }, { invokingUi: true }),
     [ids.frame]: action(ids.frame, { key: 'plugins.design.actions.frame.put', fallback: 'Put Design frame' }, z.union([
-        z.strictObject({
-            ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
-            viewport: DesignViewportV1Schema.optional(),
-            parentId: z.union([designId, z.null()]).optional(),
-        }),
+        putDesignFrameInput,
         // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
         z.strictObject({
             ...mutation, fromWork: z.strictObject({ ref, frameIds: z.array(designId).min(1).optional() }),
             parentId: z.union([designId, z.null()]).optional(),
         }),
     ]), true, async (input, context) => {
-        const basis = await readMutation(context, input, 'fromWork' in input ? undefined : { prepareSnapshotRewrite: true });
-        if ('fromWork' in input) {
-            const source = await openWork(context, input.fromWork.ref);
-            const copied = copyDesignFrames(basis.work, source, {
-                frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis),
-            });
-            return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
-        }
-        const work = structuredClone(basis.work);
-        if (input.viewport) {
-            if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');
-            // Linked frames in a Work that inherited its sizes retain those sizes before the first fixed format is added.
-            if (!work.viewports.length && Object.values(work.frames).some(frame => frame.viewportId === undefined)) {
-                const { breakpoints } = await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis);
-                work.viewports = [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
-            }
-            const previousViewport = work.viewports.find(viewport => viewport.id === input.viewport?.id);
-            if (previousViewport && !pluginJsonValuesEqual(previousViewport, input.viewport)) {
-                fail('design_invalid_edit', 'This viewport already has a different size or name.');
-            }
-            if (!previousViewport) work.viewports.push(input.viewport);
-        }
-        const id = input.frame.frameId;
-        const previous = work.nodes[id];
-        if (previous && previous.kind !== 'frame') fail('design_invalid_edit', 'The Design node is already used by another page.');
-        if (!previous) {
-            const parent = input.parentId == null ? null : work.nodes[input.parentId];
-            if (parent === undefined) fail('design_invalid_edit', 'The parent Design page is missing.');
-            (parent?.children ?? work.roots).push(id);
-        }
-        work.nodes[id] = { kind: 'frame', title: input.title, children: previous?.children ?? [] };
-        const frameRevision = Math.max(nextWorkRevision(basis), (work.frames[id]?.frameRevision ?? 0) + 1);
-        work.frames[id] = { ...input.frame, frameRevision };
-        if ('artifact' in basis) return { ...await save(context, basis, work), frameRevision };
-        return save(context, basis, work);
+        if (!('fromWork' in input)) return writeDesignFrame(input, context);
+        const basis = await readMutation(context, input);
+        const source = await openWork(context, input.fromWork.ref);
+        const copied = copyDesignFrames(basis.work, source, {
+            frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis),
+        });
+        return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
     }, { invokingUi: true, settings: true }),
     [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),

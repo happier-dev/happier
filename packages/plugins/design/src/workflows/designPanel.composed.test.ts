@@ -381,7 +381,20 @@ it.each([
                         return { artifactId: update.artifactId, revision };
                     }
                     if (typeof id === 'object' && id.pluginId === DESIGN_PLUGIN_ID && id.localId === DESIGN_ACTION_IDS.frame && improving) {
-                        return designActions[DESIGN_ACTION_IDS.frame].run(StrictJsonValueSchema.parse(value), port);
+                        // A nested contribution does not inherit the root Save's approval for an Artifact update.
+                        const actions = port.services.actions;
+                        const framePort = signedImprovement ? { ...port, services: { ...port.services, actions: {
+                            async execute(...args: Parameters<typeof actions.execute>) {
+                                if (args[0] === 'artifact.update') {
+                                    const update = ArtifactActionInputSchemasV1['artifact.update'].parse(args[1]);
+                                    return ActionApprovalRequestCreatedResultSchema.parse({
+                                        kind: 'approval_request_created', actionId: args[0], artifactId: update.artifactId,
+                                    });
+                                }
+                                return actions.execute(...args);
+                            },
+                        } } } : port;
+                        return designActions[DESIGN_ACTION_IDS.frame].run(StrictJsonValueSchema.parse(value), framePort);
                     }
                     if (id !== 'artifact.get') throw new Error(`Unexpected Artifact read: ${id}`);
                     const read = ArtifactActionInputSchemasV1[id].parse(value);

@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
+import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -29,8 +29,8 @@ import {
     designPanelJsonSchema,
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
-import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignWorkRevision, readWorkBreakpoints } from './designActions.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignWorkRevision, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -123,12 +123,7 @@ export const designPanelResultActions = {
                     const best = { ref: bestRef, revision: bestRevision, ...(bestImage ? { image: bestImage } : {}) };
                     if (!decision.better) return { ...decision, basis, best };
                     const { frameRevision: _frameRevision, ...frame } = draft.frames[source.frameId]!;
-                    const saved = await context.services.actions.execute({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.frame }, {
-                        ref: source.ref, expectedRevision: bestRevision, frame, title,
-                    }, { signal: context.signal });
-                    if (isPluginActionApprovalRequestCreated(saved)) {
-                        throw new PluginError({ code: 'approval_required', message: 'Saving the improved frame requires approval.' });
-                    }
+                    const saved = await writeDesignFrame({ ref: source.ref, expectedRevision: bestRevision, frame, title }, context);
                     const { artifactId, revision, frameRevision } = z.object({ artifactId: designArtifactRef.shape.artifactId, revision: designArtifactRevision,
                         frameRevision: z.number().int().positive() }).parse(saved);
                     const ref = { serverId: source.ref.serverId, artifactId };
