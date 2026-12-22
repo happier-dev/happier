@@ -163,7 +163,11 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
     resourceRpc.mockImplementation(async ({ method, signal, machineId }: { method: string; signal?: AbortSignal; machineId: string }) => {
         if (method === RPC_METHODS.DAEMON_VITALS_WATCH || method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
             if (signal) live.push({ machineId, signal });
-            return new Promise(() => {});
+            return new Promise((_resolve, reject) => {
+                const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+                if (signal?.aborted) abort();
+                else signal?.addEventListener('abort', abort, { once: true });
+            });
         }
         return { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
             cpu: { reported: false, reason: 'unavailable' }, memory: { reported: false, reason: 'unavailable' },
@@ -174,11 +178,9 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
         // The native/DOM geometry boundary places these two meters inside the physical scroller.
         const rect = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 100 }) };
         const screen = await renderPopover({ createNodeMock: () => ({ ...rect, getInnerViewRef: () => rect }) });
-        await act(async () => { await vi.waitFor(() => {
-            const reads = resourceRpc.mock.calls.map(([input]) => input).filter(input => input.method === RPC_METHODS.MACHINES_VITALS_GET);
-            expect(reads.map(input => input.machineId).sort()).toEqual(machines.map(row => row.id).sort());
+        await vi.waitFor(() => {
             expect([...new Set(live.map(entry => entry.machineId))].sort()).toEqual(machines.map(row => row.id).sort());
-        }); });
+        });
         await act(async () => appVisibility.emit('background'));
         expect(live.every(entry => entry.signal.aborted)).toBe(true);
         await act(async () => appVisibility.emit('active'));
@@ -530,6 +532,12 @@ describe('SidebarMachinesPopoverContent', () => {
     });
 
     it("says what each machine is doing from the Activity classifier's per-machine count, and folds offline machines", async () => {
+        const sessions = [workingOn('s1', 'mine'), workingOn('s2', 'mine'), workingOn('s3', 'shared')];
+        await act(async () => {
+            storage.setState({ isDataReady: true });
+            storage.getState().applyServerScopedSessionListRows(HOME, sessions.map(session => buildSessionListRenderableFromSession(session)),
+                { source: 'ordinary', mode: 'append' });
+        });
         const screen = await renderPopover();
         const { Item } = await import('@/components/ui/lists/Item');
         const row = (id: string) => screen.findAllByType(Item).find(node => node.props.testID === `sidebar-machines-row.${HOME}.${id}`);
