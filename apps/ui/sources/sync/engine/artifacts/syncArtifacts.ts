@@ -83,7 +83,9 @@ import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import type { ArtifactAccessRecipientCensusResponseV1, ArtifactHttpReadV1, ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactHttpReadV1Schema, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 function prepareArtifactBody(input: ArtifactBodyInput): ArtifactBodyV1 | null {
@@ -1388,7 +1390,17 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
             commit: input => accessApi.commitKeyEnvelopes(input, params.signal),
         });
     }
-    return opened ? artifactsFromRead([opened], params.serverId)[0]! : null;
+    if (!opened) return null;
+    if (opened.rawHeader?.kind === REVIEW_ARTIFACT_KIND_V1 && typeof opened.body === 'string') {
+        // Artifact GET also supplies size metadata which the Review validator does not cover.
+        const { storedSizeBytes: _storedSizeBytes, ...wire } = artifact;
+        const exact = ArtifactHttpReadV1Schema.safeParse(wire);
+        if (exact.success) {
+            opened.reviewContentValidator = { tag: computeReviewContentArtifactTagV1(exact.data),
+                headerVersion: exact.data.headerVersion, bodyVersion: exact.data.bodyVersion };
+        }
+    }
+    return artifactsFromRead([opened], params.serverId)[0]!;
 }
 
 /**

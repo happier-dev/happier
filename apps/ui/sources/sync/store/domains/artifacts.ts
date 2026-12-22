@@ -112,7 +112,8 @@ function retainOpenedContent(
   const retainAdmission = incoming.body === undefined && previous.evictedOpenApprovalAdmission !== undefined;
   if (!retainBody && !retainProvenance && !retainAdmission) return { artifact: incoming, sameRawHeader: true };
   return {
-    artifact: { ...incoming, ...(retainBody ? { body: previous.body } : {}),
+    artifact: { ...incoming, ...(retainBody ? { body: previous.body,
+      reviewContentValidator: previous.reviewContentValidator } : {}),
       ...(retainProvenance ? { provenance: previous.provenance } : {}),
       ...(retainAdmission ? { evictedOpenApprovalAdmission: previous.evictedOpenApprovalAdmission } : {}) },
     sameRawHeader: true,

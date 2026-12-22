@@ -56,7 +56,7 @@ import { reportServerUnreachable, waitForServerReachable } from '@/sync/runtime/
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
-import { createArtifactWithHeaderViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, updateArtifactWithHeaderViaApi,
+import { createArtifactWithHeaderViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
     fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
@@ -1316,10 +1316,17 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readArtifact,
             prepareArtifactView: (artifact: DecryptedArtifact, operationSignal?: AbortSignal): Promise<ArtifactViewRead> =>
                 withArtifactReadSignal(operationSignal, async borrowerSignal => {
+                    const params = await artifactParams();
                     const view = await prepareOpenedArtifactViewFromApi({
-                        ...await artifactParams(), artifactId: artifact.id, artifact, signal: borrowerSignal,
+                        ...params, artifactId: artifact.id, artifact, signal: borrowerSignal,
                     });
                     if (artifact.rawHeader?.kind !== REVIEW_ARTIFACT_KIND_V1 || typeof artifact.body !== 'string') return view;
+                    const dataEncryptionKey = artifact.storageIdentity?.contentKeyEnvelope;
+                    if (artifact.storageMode === 'e2ee' && dataEncryptionKey) {
+                        await resolveArtifactDataKey({ ...params, workClass: 'interactive',
+                            artifact: { id: artifact.id, kindHint: artifact.kindHint, dataEncryptionKey } });
+                    }
+                    throwIfAborted(borrowerSignal);
                     // The next reader owns cancellation after this admitted view has settled.
                     const content = await projectArtifactDocument({ artifact }, { includeAssociatedContentOpener: true }, assertAccountCurrent);
                     return { ...view, openedReviewContent: { scope, artifactId: artifact.id, read: async (signal) => {

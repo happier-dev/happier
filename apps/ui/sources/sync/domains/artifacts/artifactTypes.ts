@@ -121,6 +121,8 @@ export interface DecryptedArtifactBase {
      * It is derived from the persisted data-key marker, never from the current account mode.
      */
     storageMode?: 'plain' | 'e2ee';
+    /** In-memory validator for the exact opened Review revision. Home re-admits it on every use. */
+    reviewContentValidator?: Readonly<{ tag: string; headerVersion: number; bodyVersion: number }>;
     /** Exact HTTP key envelopes used to open this row; never persisted or inferred from a cached key. */
     storageIdentity?: Readonly<{
         contentKeyEnvelope: string;

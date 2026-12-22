@@ -212,6 +212,57 @@ it('opens an untyped Artifact as a Review without My Work re-reading the selecte
     } finally { releaseBody.resolve(); await screen.unmount(); }
 });
 
+it('revalidates the opened Review on a warm mount without reading its Artifact again', async () => {
+    const artifact = reviewArtifact('reopened-review-latency');
+    const baseline = detailResponse(artifact);
+    const { computeReviewContentArtifactTagV1 } = await import('@happier-dev/protocol/reviews/reviewListV1');
+    const tag = computeReviewContentArtifactTagV1(baseline.contentArtifact);
+    const reads: string[] = [];
+    const standalone: string[] = [];
+    let reopening = false;
+    fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
+        const { pathname, searchParams } = new URL(String(url));
+        if (pathname === '/v1/reviews/get') {
+            reads.push(searchParams.get('knownContentArtifactTag') ?? 'cold');
+            if (searchParams.get('knownContentArtifactTag') === tag) {
+                return Response.json({ ...baseline, contentArtifact: undefined, contentArtifactUnchanged: true });
+            }
+            return Response.json(baseline);
+        }
+        if (reopening && (pathname === `/v1/artifacts/${artifact.id}`
+            || pathname === '/v1/artifacts/read' && JSON.parse(String(init?.body)).artifactIds.includes(artifact.id))) {
+            standalone.push(pathname);
+        }
+        if (pathname === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+        return null;
+    } });
+    fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+    const { ArtifactView } = await import('@/components/artifacts/ArtifactView');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
+    const { readReviewRunComments } = await import('@/sync/domains/reviews/comments/reviewRunComments');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+    const key = reviewDetailKey(scope, artifact.id);
+    const cold = await fixture.render(<ArtifactView artifactId={artifact.id}
+        artifact={{ ...artifact, body: undefined, sourceServerId: scope.serverId }} presentation="page" />);
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().artifacts[artifact.id]?.body).toBe(artifact.body));
+        await waitForHomeGovernance(() => expect(readReviewRunComments({ scope, reviewId: artifact.id }).status).toBe('loaded'));
+    } finally { await cold.unmount(); }
+    expect(getReviewDetailSnapshot(key).status).toBe('idle');
+    reopening = true;
+    const warm = await fixture.render(<ArtifactView artifactId={artifact.id}
+        artifact={storage.getState().artifacts[artifact.id]} presentation="page" />);
+    try {
+        await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(key).status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(readReviewRunComments({ scope, reviewId: artifact.id }).status).toBe('loaded'));
+        expect(warm.getTextContent()).toContain('Captured review');
+        expect(reads).toEqual(['cold', tag]);
+        expect(standalone).toEqual([]);
+    } finally { await warm.unmount(); }
+});
+
 it('lets the reader open Changes from its ready record while person metadata is still pending', async () => {
     const artifact = reviewArtifact('record-first-review-latency');
     const metadata = createDeferred<void>();

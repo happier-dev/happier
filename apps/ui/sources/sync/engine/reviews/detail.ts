@@ -1,6 +1,7 @@
 import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readReviewDetail } from '@/sync/api/reviews/detail';
 import { storage } from '@/sync/domains/state/storage';
 import { isFocusedAccountStoreScope } from '@/sync/domains/state/focusedAccountStoreScope';
@@ -34,10 +35,13 @@ const loader = createScopedSnapshotLoader<Target>({
         // as a refusal for an independently admitted Review page.
         if (admittedGet?.ok === false && !context.isObserved()) return;
         const retainedDetail = getReviewDetailSnapshot(target.key).data;
+        const stored = isFocusedAccountStoreScope(target.scope) ? storage.getState().artifacts[target.reviewId] : undefined;
+        const warmArtifact = stored?.sourceServerId && areServerProfileIdentifiersEquivalent(stored.sourceServerId, target.scope.serverId)
+            ? stored : undefined;
         beginReviewDetailLoad(target.key);
         const result = await readReviewDetail(target.scope, target.reviewId, context.signal,
             { includeRecord: () => admittedGet?.ok === true || recordConsumers.has(target.key),
-                openedContent: target.takeOpenedContent?.(), retainedDetail,
+                openedContent: target.takeOpenedContent?.(), retainedDetail, warmArtifact,
                 ...(admittedGet?.ok ? { admittedGet } : {}) });
         if (context.signal.aborted) return;
         if (result.kind === 'completed') {

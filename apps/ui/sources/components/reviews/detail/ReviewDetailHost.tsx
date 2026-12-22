@@ -440,25 +440,27 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     ? props.addressedScope ?? (props.artifact ? artifactScope : undefined)
     : addressed?.scope ?? null;
   const needsRecord = typeof props.artifact?.body !== 'string';
+  const revalidatingRecord = Boolean(props.artifact?.reviewContentValidator && !props.openedContent);
   const detail = useReviewDetail(reviewId, { scope,
-    includeRecord: needsRecord, openedContent: props.openedContent });
-  const artifact = needsRecord ? detail.data?.artifact ?? props.artifact : props.artifact;
+    includeRecord: needsRecord || revalidatingRecord, openedContent: props.openedContent });
+  const artifact = detail.data?.artifact !== undefined && (needsRecord || revalidatingRecord)
+    ? detail.data.artifact : props.artifact;
   const record = React.useMemo((): ReviewArtifactV1 | null => {
-    if (needsRecord) return detail.data?.record ?? null;
+    if (needsRecord || revalidatingRecord && detail.data?.record !== undefined) return detail.data?.record ?? null;
     if (typeof artifact?.body !== 'string') return null;
     try {
       return openReviewArtifactV1({ artifactId: artifact.id, header: artifact.rawHeader ?? artifact.header ?? {}, body: artifact.body });
     } catch {
       return null;
     }
-  }, [needsRecord, detail.data?.record, artifact?.body, artifact?.header, artifact?.id, artifact?.rawHeader]);
+  }, [needsRecord, revalidatingRecord, detail.data?.record, artifact?.body, artifact?.header, artifact?.id, artifact?.rawHeader]);
   const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
   const presented = useLayoutPresentationActive();
   const commentServerId = detail.scope?.serverId;
   const commentAccountId = detail.scope?.accountId;
-  const pendingContent = React.useMemo(() => needsRecord && commentServerId && commentAccountId && reviewId
+  const pendingContent = React.useMemo(() => (needsRecord || revalidatingRecord) && commentServerId && commentAccountId && reviewId
     ? openedReviewDetailContent({ serverId: commentServerId, accountId: commentAccountId }, reviewId)
-    : undefined, [needsRecord, commentServerId, commentAccountId, reviewId]);
+    : undefined, [needsRecord, revalidatingRecord, commentServerId, commentAccountId, reviewId]);
   const openingRecord = needsRecord && (detail.status === 'idle' || detail.status === 'loading');
   const comments = useReviewComments({
     scope: detail.scope,
