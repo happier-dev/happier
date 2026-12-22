@@ -66,7 +66,7 @@ class NativeEmailCommandError extends Error {
         'Use the selected Home\u2019s stored interactive login. API tokens cannot change email or passwords.',
       invalid_arguments: NATIVE_EMAIL_USAGE,
       authentication_failed: 'Sign-in failed. Check your sign-in details and the selected Home, then try again.',
-      'home-address-mismatch': 'The sign-in challenge names a different Home address. Select the canonical Home with --server-url and use --local-server-url for a local endpoint.',
+      'home-address-mismatch': 'This Home gives a different address as its own. If you reach it over https or on this computer (localhost), run happier auth login instead. Otherwise repeat this command with --server-url <the Home\u2019s own address> --local-server-url <the address you use> --persist.',
       'home-identity-mismatch': 'The sign-in challenge belongs to a different Home identity. Check the selected Home before trying again.',
       cancelled: 'The email operation was cancelled before any change began.',
       'account-disabled': 'This Account is disabled. Contact a Home administrator.',

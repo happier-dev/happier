@@ -254,7 +254,7 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
 
         if (state && (inspection.status === 'starting' || inspection.status === 'running')) {
             const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
-            if (homeRoute) console.log(`  Home connection: ${formatPublishedDaemonHomeRoute(homeRoute)}`);
+            if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
         }
 
         // Show daemon state file

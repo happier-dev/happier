@@ -270,7 +270,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
     if (state?.homeRoute && (inspection.status === 'starting' || inspection.status === 'running')) {
       const { readPublishedDaemonHomeRoute, formatPublishedDaemonHomeRoute } = await import('@/daemon/homeRouteStatus');
       const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
-      if (homeRoute) console.log(`  Home connection: ${formatPublishedDaemonHomeRoute(homeRoute)}`);
+      if (homeRoute) console.log(`  Home connection: ${await formatPublishedDaemonHomeRoute(homeRoute)}`);
     }
 
     if (state) {

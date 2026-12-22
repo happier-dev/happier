@@ -134,10 +134,14 @@ export class ServerProfileIdentityMismatchError extends Error {
 }
 
 /** What a person is told when the Home that answered isn't the one saved in this entry, and how to replace it. */
-export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | 'name' | 'serverUrl' | 'localServerUrl'>): string {
+export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | 'name' | 'serverUrl' | 'localServerUrl' | 'homeConnectionDescriptor'>): string {
   const refusal = `A different Home answered for the saved entry "${profile.name}". Check that you're reaching the right Home.`;
   // Happier Cloud's entry can't be removed.
   if (profile.id === 'cloud') return refusal;
+  // Without a connection record nothing but the sign-in names the old Home. --server refuses such an entry on the local network.
+  if (!profile.homeConnectionDescriptor) {
+    return `${refusal} If you replaced it, run "happier server use ${profile.id}", then "happier auth logout", and sign in again.`;
+  }
   // `server set` also takes a plain http address on the local network, which --server-url refuses.
   const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
   // Sign out first: the old sign-in is stored apart from the entry and must not reach the new Home.

@@ -4,7 +4,7 @@ import { formatHomeCertificateFailureReason } from '@/server/homeClientCertifica
 
 const homeWaitingMessages = {
   home_unreachable: 'Can’t reach this Home at its saved address. This computer keeps trying and connects when the Home is back.',
-  home_identity_mismatch: 'A different Home is answering at this Home’s address. Your sign-in was not sent and is kept; this computer connects when your Home is back. If you reinstalled it, run happier auth logout, then sign in by email or recovery key.',
+  home_identity_mismatch: 'A different Home is answering at this Home’s address. Your sign-in was not sent and is kept; this computer connects when your Home is back.',
 } as const;
 
 /** Why a computer is waiting for the Home saved at a plain http address. */
@@ -17,9 +17,18 @@ export function readPublishedDaemonHomeRoute(value: unknown): DaemonHomeRouteObs
   return DaemonHomeRouteObservationSchema.safeParse(value).data;
 }
 
-export function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): string {
+export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): Promise<string> {
   if (observation.carrier === null) {
-    if ('waitingReason' in observation) return homeWaitingMessages[observation.waitingReason];
+    if ('waitingReason' in observation) {
+      const message = homeWaitingMessages[observation.waitingReason];
+      if (observation.waitingReason !== 'home_identity_mismatch') return message;
+      const [{ configuration }, { formatDifferentHomeRefusal, getServerProfile }] = await Promise.all([
+        import('@/configuration'), import('@/server/serverProfiles')]);
+      // A Home chosen by address for one command has no saved entry to replace.
+      const profile = await getServerProfile(configuration.activeServerId).catch(() => null);
+      return profile ? `${formatDifferentHomeRefusal(profile)} Otherwise do nothing: your sign-in was not sent and is kept, `
+        + 'and this computer connects when your Home is back.' : message;
+    }
     return 'proxyReason' in observation
       ? 'Protected Home proxy configuration is invalid'
       : formatHomeCertificateFailureReason(observation.certificateReason);

@@ -171,11 +171,39 @@ happier daemon status --all
 
 This applies to Homes you reach over a plain `http://` address. Once such a Home has accepted this computer's sign-in, the CLI remembers which Home it is. If something else later answers at that address, `happier` commands do not send your sign-in there. They work again when your Home is back.
 
-If you reinstalled the Home with new data, sign out, then sign in again by email or with your recovery key:
+If you replaced the Home or reinstalled it with new data, select it and sign out:
 
 ```bash
-happier --server personal auth logout
-happier --server personal auth login --email you@example.com --password "your-password"
+happier server use personal
+happier auth logout
+```
+
+Then sign in again. The command depends on the address you use.
+
+**On this computer or through a forwarded port** (`http://localhost:…` or `http://127.0.0.1:…`), sign in and approve this computer in the app or browser:
+
+```bash
+happier auth login
+```
+
+**On your local network or VPN**, `http://` needs your recovery key or your email and password:
+
+```bash
+happier auth login --key "your-recovery-key"
+happier auth login --email you@example.com --password "your-password"
+```
+
+If the CLI answers that the Home gives a different address as its own, add both addresses once. `--persist` saves them:
+
+```bash
+happier auth login --key "your-recovery-key" --server-url https://home.example.com --local-server-url http://192.168.1.20:3005 --persist
+```
+
+If sign-in still says that a different Home answered for the saved entry, the entry also keeps the old Home's connection details. After signing out, replace the entry too, then sign in as above:
+
+```bash
+happier server remove personal --force
+happier server set --server-url http://192.168.1.20:3005
 ```
 
 This check notices a different machine. It does not protect plain `http://` traffic from someone who can read or imitate it. Use HTTPS for that.

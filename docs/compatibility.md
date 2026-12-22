@@ -18622,9 +18622,9 @@ profile, identity and sign-in, and retries: a readable answer naming another ide
 is public and self-reported: this notices a different machine, not an impostor, and
 is not authentication. A new sign-in to that address replaces the identity, and
 forgetting the sign-in (`auth logout`) or removing the profile drops it. To accept a
-reinstalled Home, run `auth logout`, then sign in by email or recovery key: browser
-sign-in refuses plain `http://` addresses other than loopback, and so does daemon
-startup. HTTPS profiles, exact descriptors and Iroh are unchanged.
+reinstalled Home, run `auth logout`, then `auth login`. Browser sign-in refuses plain
+`http://` addresses other than loopback, and so does daemon startup; there, sign in by
+email or recovery key. HTTPS profiles, exact descriptors and Iroh are unchanged.
 Once a Home has an exact descriptor, a revision-less manual update cannot replace
 its connection destination; an exact current Home descriptor is required.
 The CLI refreshes changed profile endpoints through authenticated publication.
