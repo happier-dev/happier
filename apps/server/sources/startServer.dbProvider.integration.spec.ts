@@ -51,7 +51,7 @@ vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     initializeServerIdentityCache,
 }));
 
-const applySqliteMigrationsIfNeeded = vi.fn(async () => {});
+const applySqliteMigrationsIfNeeded = vi.fn(async () => ({ applied: [] }));
 vi.mock("@/flavors/light/sqliteMigrations", () => ({
     applySqliteMigrationsIfNeeded,
 }));
@@ -78,7 +78,7 @@ describe("startServer DB provider selection", () => {
         startServerDbMocks.reset();
         initializeServerIdentityCache.mockReset().mockResolvedValue("srv_startupCache123");
         startServerHarness.reset();
-        applySqliteMigrationsIfNeeded.mockReset().mockImplementation(async () => {});
+        applySqliteMigrationsIfNeeded.mockReset().mockResolvedValue({ applied: [] });
         startVoiceProviderIdentityBackfillWorkerMock.mockReset();
     });
 

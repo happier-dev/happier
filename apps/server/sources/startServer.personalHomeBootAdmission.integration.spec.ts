@@ -15,7 +15,7 @@ const startServerDbMocks = createStartServerDbMocks({
 });
 installStartServerDbModuleMock(startServerDbMocks);
 
-const applySqliteMigrationsIfNeeded = vi.fn(async () => {});
+const applySqliteMigrationsIfNeeded = vi.fn(async () => ({ applied: [] }));
 vi.mock('@/flavors/light/sqliteMigrations', async () => {
     const actual = await vi.importActual<typeof import('@/flavors/light/sqliteMigrations')>('@/flavors/light/sqliteMigrations');
     return { ...actual, applySqliteMigrationsIfNeeded };
@@ -80,7 +80,7 @@ describe('startServer Personal Home boot admission', () => {
 
     beforeEach(() => {
         startServerDbMocks.reset();
-        applySqliteMigrationsIfNeeded.mockReset().mockImplementation(async () => {});
+        applySqliteMigrationsIfNeeded.mockReset().mockResolvedValue({ applied: [] });
         harness.reset();
     });
 

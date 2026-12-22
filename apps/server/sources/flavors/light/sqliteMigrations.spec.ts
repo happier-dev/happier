@@ -290,7 +290,7 @@ describe('light sqlite migrations (unit)', () => {
     await expect(applySqliteMigrationsIfNeeded({ env, dataDir })).resolves.toEqual({ applied: [] });
     expect(sqliteStore.has(dbPath)).toBe(false);
 
-    await expect(applySqliteMigrationsFromEnvironment({ env, dataDir })).resolves.toEqual({
+    await expect(applySqliteMigrationsFromEnvironment({ env, dataDir })).resolves.toMatchObject({
       applied: ['20260101000000_first'],
     });
     expect(getSqliteState(dbPath).applied.has('20260101000000_first')).toBe(true);
@@ -341,7 +341,7 @@ describe('light sqlite migrations (unit)', () => {
     await expect(applySqliteMigrationsFromEnvironment({
       env: { DATABASE_URL: `file:${dbPath}`, HAPPIER_SQLITE_MIGRATIONS_DIR: dir },
       dataDir: dir,
-    })).resolves.toEqual({ applied: [boundary] });
+    })).resolves.toMatchObject({ applied: [boundary] });
     expect(state.tables.has('Account')).toBe(true);
     expect(state.applied.has(boundary)).toBe(true);
     expect(state.closeCount).toBe(1);
@@ -387,7 +387,7 @@ describe('light sqlite migrations (unit)', () => {
         HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1',
       },
       dataDir: dir,
-    })).resolves.toEqual({ applied: [boundary] });
+    })).resolves.toMatchObject({ applied: [boundary] });
     expect(state.tables.has('Widget')).toBe(true);
     expect(state.applied.get('20260101000000_existing')).toBe('existing-checksum');
   });

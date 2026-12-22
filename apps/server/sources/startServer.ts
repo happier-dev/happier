@@ -202,6 +202,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     // later write path.
     readPluginsFeatureEnv(process.env);
 
+    let sqliteMigrationUsesSampleMasterSecret: boolean | undefined;
     if (dbProvider === 'postgres') {
         // initDbPostgres is synchronous (unlike other provider initializers).
         initDbPostgres();
@@ -219,7 +220,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         }
         if (dataDir) {
             const { applySqliteMigrationsIfNeeded } = await import('@/flavors/light/sqliteMigrations');
-            await applySqliteMigrationsIfNeeded({ env: process.env, dataDir });
+            ({ usesSampleMasterSecret: sqliteMigrationUsesSampleMasterSecret } =
+                await applySqliteMigrationsIfNeeded({ env: process.env, dataDir }));
         }
         await warnIfSqliteDatabaseFilesExceedThreshold(process.env);
         await initDbSqlite();
@@ -320,8 +322,10 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         await db.$connect();
         dbConnected = true;
 
-        if (usesPublishedSampleMasterSecret(process.env)) {
-            await assertSampleMasterSecretHasAccounts(db);
+        if (sqliteMigrationUsesSampleMasterSecret ?? usesPublishedSampleMasterSecret(process.env)) {
+            if (sqliteMigrationUsesSampleMasterSecret === undefined) {
+                await assertSampleMasterSecretHasAccounts(db);
+            }
             log(
                 { module: 'server-keyring', level: 'warn', code: SERVER_SAMPLE_MASTER_SECRET_CODE },
                 'HANDY_MASTER_SECRET uses the published sample. Follow Server key rotation in the self-hosting environment reference to secure this Home and preserve stored data.',

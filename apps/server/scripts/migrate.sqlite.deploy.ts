@@ -62,7 +62,7 @@ export async function runSqliteMigrationDeploy(
         || join(serverRoot, "prisma", "sqlite", "migrations");
 
     const migrationsDir = resolveSqliteMigrationsDir(env, dataDir);
-    const results = await deployServerMigrations({
+    const { results } = await deployServerMigrations({
         migrationsDir,
         provider: "sqlite",
         databaseUrl,

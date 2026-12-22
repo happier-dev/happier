@@ -407,7 +407,7 @@ export async function applySqliteMigrations(params: Readonly<{
 export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
   env: NodeJS.ProcessEnv;
   dataDir: string;
-}>): Promise<{ applied: string[] }> {
+}>): Promise<{ applied: string[]; usesSampleMasterSecret: boolean }> {
   if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
     throw new Error('[sqlite-migrations] explicit SQLite migration requires the Bun runtime');
   }
@@ -440,14 +440,14 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
       }
     }
     const { deployServerMigrations } = await import("@/migrations/deployServerMigrations");
-    const results = await deployServerMigrations({
+    const { results, usesSampleMasterSecret } = await deployServerMigrations({
       migrationsDir,
       provider: "sqlite",
       databaseUrl,
       env: params.env,
       deploy: stage => applySqliteMigrations({ executor, migrationsDir: stage.migrationsDir }),
     });
-    return { applied: results.flatMap(result => result.applied) };
+    return { applied: results.flatMap(result => result.applied), usesSampleMasterSecret };
   } finally {
     executor.close();
   }
@@ -456,7 +456,7 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
 export async function applySqliteMigrationsIfNeeded(params: Readonly<{
   env: NodeJS.ProcessEnv;
   dataDir: string;
-}>): Promise<{ applied: string[] }> {
+}>): Promise<{ applied: string[]; usesSampleMasterSecret?: boolean }> {
   if (typeof (globalThis as { Bun?: unknown }).Bun === 'undefined') {
     return { applied: [] };
   }

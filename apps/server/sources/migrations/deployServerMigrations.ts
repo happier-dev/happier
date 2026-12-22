@@ -17,8 +17,9 @@ export async function deployServerMigrations<T>(input: BackfilledMigrationStage 
     databaseUrl?: string;
     env: NodeJS.ProcessEnv;
     deploy: (stage: BackfilledMigrationStage) => Promise<T>;
-}>): Promise<T[]> {
-    if (usesPublishedSampleMasterSecret(input.env)) {
+}>): Promise<{ results: T[]; usesSampleMasterSecret: boolean }> {
+    const usesSampleMasterSecret = usesPublishedSampleMasterSecret(input.env);
+    if (usesSampleMasterSecret) {
         const client = await createDbMaintenanceClient(input.provider, input.databaseUrl);
         let failed = false;
         try {
@@ -50,5 +51,5 @@ export async function deployServerMigrations<T>(input: BackfilledMigrationStage 
             }),
         }),
     });
-    return results;
+    return { results, usesSampleMasterSecret };
 }

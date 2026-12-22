@@ -8,6 +8,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createStartServerHarness } from '@/testkit/startServerHarness';
 
+// Keep the runtime migration path real under Vitest's Node worker.
+vi.mock('bun:sqlite', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    class Database extends DatabaseSync {
+        query(sql: string) {
+            return this.prepare(sql);
+        }
+    }
+    return { Database };
+});
+
 const publishedSample = 'change-me-to-a-long-random-string';
 const harness = createStartServerHarness({
     HAPPIER_DB_PROVIDER: 'sqlite',
@@ -60,9 +71,15 @@ describe('server startup with a master secret', () => {
     afterEach(() => {
         harness.restore();
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
     });
 
-    async function bootHome(sqlite: LightSqliteHarness, masterSecret: string, verify?: (url: string, warnings: unknown[][]) => Promise<void>) {
+    async function bootHome(
+        sqlite: LightSqliteHarness,
+        masterSecret: string,
+        verify?: (url: string, warnings: unknown[][]) => Promise<void>,
+        env: NodeJS.ProcessEnv = {},
+    ) {
         const receiptPath = join(sqlite.baseDir, 'ready.json');
         const { startServer } = await harness.importStartServerModule({
             DATABASE_URL: renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: sqlite.dbPath, platform: process.platform }),
@@ -70,8 +87,12 @@ describe('server startup with a master secret', () => {
             HAPPIER_SERVER_STARTUP_RECEIPT_PATH: receiptPath,
             HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: 'master-secret-test',
             HANDY_MASTER_SECRET: masterSecret,
+            ...env,
         });
         const { initiateShutdown } = await import('@/utils/process/shutdown');
+        const statements = env.HAPPIER_SQL_TELEMETRY === '1'
+            ? vi.spyOn(await import('@/utils/sqlTelemetry'), 'recordSqlPhysicalStatement')
+            : undefined;
         const logging = await import('@/utils/logging/log');
         const ready = Promise.withResolvers<void>();
         const originalLog = logging.log;
@@ -91,6 +112,13 @@ describe('server startup with a master secret', () => {
             }
             await started;
             const { host, port }: { host: string; port: number } = JSON.parse(await readFile(receiptPath, 'utf8'));
+            if (statements) {
+                const hasAccountPresence = (sql: string | undefined) => typeof sql === 'string'
+                    && /^\s*SELECT\b/i.test(sql)
+                    && /\bFROM\s+(?:(?:["`]?main["`]?)\.)?["`]?Account["`]?(?=\s|$)/i.test(sql)
+                    && (!/\bWHERE\b/i.test(sql) || /\bWHERE\s+1\s*=\s*1\s+LIMIT\b/i.test(sql));
+                expect.soft(statements.mock.calls.filter(([sql]) => hasAccountPresence(sql))).toHaveLength(1);
+            }
             await verify(`http://${host}:${port}`, logs.mock.calls.filter(([entry]) => entry?.code === 'server_sample_master_secret'));
         } finally {
             await initiateShutdown('server master-secret test');
@@ -118,6 +146,21 @@ describe('server startup with a master secret', () => {
         await bootHome(retained, randomBytes(32).toString('hex'), async (url, warnings) => {
             await expectRetainedHome(url);
             expect(warnings).toHaveLength(0);
+        });
+    }, 180_000);
+
+    it('admits a retained SQLite Home only once during automatic migration and startup', async () => {
+        vi.stubGlobal('Bun', {});
+        await bootHome(retained, publishedSample, async (url, warnings) => {
+            await expectReady(url);
+            expect(warnings).toHaveLength(1);
+            const { db } = await import('@/storage/db');
+            await expect(db.account.findUnique({ where: { id: retainedAccount.id }, select: { id: true } })).resolves.toEqual(retainedAccount);
+        }, {
+            HAPPIER_SQLITE_AUTO_MIGRATE: '1',
+            HAPPIER_SQLITE_MIGRATIONS_DIR: join(process.cwd(), 'prisma/sqlite/migrations'),
+            HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1',
+            HAPPIER_SQL_TELEMETRY: '1',
         });
     }, 180_000);
 
