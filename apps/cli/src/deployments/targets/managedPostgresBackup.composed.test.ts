@@ -10,6 +10,12 @@ import { promisify } from 'node:util';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedNoticeArtifactV1, projectAccountNoticeInboxItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import * as identityStore from '@/daemon/identity/store';
 import { encodeBase64 } from '@happier-dev/protocol';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -46,6 +52,49 @@ const TREE_ID = 'c'.repeat(64);
 const SECRET_PASS = 'super-secret-pg-pass-99';
 const PASS_LINE = `ep-cool-123.neon.tech:5432:neondb:neon_user:${SECRET_PASS}\n`;
 const SECRET_URL = `postgresql://neon_user:${SECRET_PASS}@ep-cool-123.neon.tech:5432/neondb?sslmode=require`;
+
+function createManagedRestoreNoticeHome(accountId: string, environmentId: string) {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'managed-restore-fixture' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const serverHttpBaseUrl = 'http://managed-restore-notice-home.test';
+    const rows = new Map<string, { id: string } & Record<string, unknown>>();
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (path === '/v1/account/encryption/currentness') {
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        }
+        if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
+        const row = rows.get(path.split('/')[3]!);
+        return { status: row ? 200 : 404, data: row ?? {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) => {
+        const path = new URL(url).pathname;
+        if (path === '/v3/automations/query') return { status: 200, data: { automations: [], nextCursor: null } };
+        if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => rows.get(id) ?? null);
+        expect(path).toMatch(/^\/v1\/artifacts(?:\/|$)/);
+        const mutation = readCarrierMutation(body);
+        const id = typeof mutation.id === 'string' ? mutation.id : path.split('/').at(-1)!;
+        const version = Number(rows.get(id)?.bodyVersion ?? 0) + 1;
+        rows.set(id, { ...rows.get(id), ...mutation, id, ownerAccountId: accountId, access: 'owner',
+            publicAudience: 'none', encryptionMode: 'plain', headerVersion: version, bodyVersion: version,
+            seq: version, createdAt: 1, updatedAt: version });
+        return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
+    });
+    const store = createCredentialedAccountArtifactStore(credentials);
+    const listRestoreNotices = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        const headers = await store.list({ kinds: [ACCOUNT_NOTICE_ARTIFACT_KIND_V1] });
+        return (await Promise.all(headers.items.map(async ({ artifactId }) => {
+            const artifact = await store.read(artifactId, { includeSharedAudience: false });
+            const notice = artifact && readOwnedNoticeArtifactV1(artifact, accountId);
+            return artifact && notice?.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 && notice.source.kind === 'host'
+                && notice.source.topic === 'service_health' && notice.source.subject.kind === 'backup'
+                && notice.source.subject.environmentId === environmentId && notice.source.subject.check === 'restore'
+                ? [{ artifact, notice }] : [];
+        }))).flat();
+    });
+    return { credentials, serverHttpBaseUrl, listRestoreNotices };
+}
 
 function backupConfig(environmentId: string, targetLinkId: string): DeploymentBackupConfigurationV1 {
     return {
@@ -161,10 +210,12 @@ describe('managed PostgreSQL portable backup & restore', () => {
             const operations: Array<{ snapshot: ActionOperationSnapshotV1; input: Record<string, unknown> }> = [];
             const preparedById = new Map<string, ActionOperationSnapshotV1>();
 
+            const { credentials, serverHttpBaseUrl, listRestoreNotices } = createManagedRestoreNoticeHome(environment.environment.createdByAccountId,
+                environment.environment.id);
             const executor = createOwnServerDeploymentExecutor({
-                credentials: { token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                credentials,
                 serverId,
-                serverHttpBaseUrl: 'https://home.test',
+                serverHttpBaseUrl,
                 machineId,
                 readEnvironment: async () => environment,
                 readReceipt: async () => { throw new Error('Managed PostgreSQL backup must not require an own-server receipt'); },
@@ -364,6 +415,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
             });
             expect(prepared).toMatchObject({ kind: 'prepared', operationId: 'op-prepare-1' });
             expect(storedDumps.has(safetySnapshotId)).toBe(false);
+            expect(await listRestoreNotices()).toEqual([]);
             expect(JSON.stringify(prepared)).not.toContain(SECRET_PASS);
             expect(JSON.stringify(prepared)).not.toContain(SECRET_URL);
 
@@ -392,8 +444,30 @@ describe('managed PostgreSQL portable backup & restore', () => {
             expect(pgCalls.some(call => call.tool === 'pg_restore')).toBe(false);
             expect(databasePayload).toEqual(latePayload);
 
+            await vi.waitFor(async () => expect((await listRestoreNotices()).length,
+                'the admitted managed Confirm failure must reach C1').toBe(1));
+            const [opened] = await listRestoreNotices();
+            if (!opened) throw new Error('The admitted managed Confirm omitted the persisted Updates item');
+            expect(opened.notice).toMatchObject({ healthPhase: 'open', resolved: false,
+                page: { kind: 'host', page: 'environment', targetLinkId, environment: { environmentId: environment.environment.id } },
+                source: { subject: { kind: 'backup', check: 'restore', environmentId: environment.environment.id } } });
+            expect(opened.notice.body).toContain('Operation: op-refused-confirm. Outcome: failed.');
+            expect(opened.notice.recoveryChoices).toBeUndefined();
+            expect(projectAccountNoticeInboxItemV1({ artifactId: opened.artifact.artifactId, serverId, createdAt: opened.artifact.createdAt,
+                header: opened.notice, pageRoute: '/inbox?view=updates' })).toMatchObject({ view: 'updates', read: false });
+
+            const rechecked = await restoreAction(prepareInput, {
+                operationAcceptance: { actionId: 'deployments.backups.restore', operationId: 'op-prepare-2', accept() {} },
+            });
+            expect(rechecked).toMatchObject({ kind: 'prepared', operationId: 'op-prepare-2' });
+            preparedById.set('op-prepare-2', {
+                operationId: 'op-prepare-2', actionId: 'deployments.backups.restore', state: 'succeeded',
+                createdAt: 5, updatedAt: 6, settledAt: 6, result: rechecked,
+            } as ActionOperationSnapshotV1);
+            expect(await listRestoreNotices()).toEqual([opened]);
+
             refuseSafetyDump = false;
-            const confirmed = await restoreAction(confirmInput, {
+            const confirmed = await restoreAction({ ...confirmInput, prepareOperationId: 'op-prepare-2' }, {
                 operationAcceptance: { actionId: 'deployments.backups.restore', operationId: 'op-confirm-1', accept() {} },
             });
             expect(confirmed).toMatchObject({
@@ -404,6 +478,14 @@ describe('managed PostgreSQL portable backup & restore', () => {
                         snapshot: { snapshotId: safetySnapshotId }, ...archiveScope }] } },
             });
             expect(confirmed).not.toMatchObject({ steps: expect.arrayContaining([{ id: 'health', status: 'completed' }]) });
+            await vi.waitFor(async () => {
+                const retained = await listRestoreNotices();
+                expect(retained).toHaveLength(1);
+                expect(retained[0]).toMatchObject({ artifact: { artifactId: opened.artifact.artifactId },
+                    notice: { healthPhase: 'open', resolved: false,
+                        body: expect.stringContaining('Operation: op-confirm-1. Outcome: failed.') } });
+                expect(retained[0]?.notice.recoveryChoices).toBeUndefined();
+            });
             expect(pgCalls.filter(call => call.tool === 'pg_dump').map(call => call.argv)).toEqual([dumpArgs, dumpArgs, dumpArgs]);
             expect(storedDumps.get(safetySnapshotId)).toEqual(latePayload);
             expect(databasePayload).toEqual(dumpPayload);
@@ -588,6 +670,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 },
                 port: { resolveConnection, withRepository },
                 signal: new AbortController().signal,
+                async settleConfirm() { throw new Error('opened Restore settlement before admission'); },
             })).rejects.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
         }
         expect(resolveConnection).not.toHaveBeenCalled();

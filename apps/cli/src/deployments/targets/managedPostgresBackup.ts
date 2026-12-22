@@ -16,6 +16,7 @@ import {
     type DeploymentRestoreManagedPostgresDestinationV1,
     type DeploymentRestoreNativeRequestV1,
     type DeploymentRestoreNativeResultV1,
+    type DeploymentRestoreResultV1,
     type ResticAccessV1,
     type ResticRequestV1,
 } from '@happier-dev/deployments';
@@ -363,6 +364,8 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
     request: OwnServerRestoreRequestForHost;
     port: ManagedPostgresBackupPortForHost;
     signal: AbortSignal;
+    settleConfirm(admitted: Readonly<{ operationId: string; configRevision: number }>,
+        execute: () => Promise<DeploymentRestoreResultV1>): Promise<DeploymentRestoreResultV1>;
 }>): Promise<OwnServerRestoreResultForHost> {
     const { environment, request, port, signal } = input;
     const { input: actionInput, context } = request;
@@ -470,7 +473,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
         if (!retained || !('configuration' in retained)
             || retained.prepared.destination.adapter !== 'managed-postgres-v1') refuse('stale_input');
         const destination = retained.prepared.destination;
-        return await port.withRepository({
+        const confirm = () => port.withRepository({
             environment,
             targetLinkId: actionInput.targetLinkId,
             configuration: sourceConfiguration,
@@ -526,6 +529,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
                 return refuse('unsupported_action');
             },
         }));
+        return await input.settleConfirm({ operationId, configRevision: sourceConfiguration.configRevision }, confirm);
     } finally {
         await settleDeploymentCleanup('managed_postgres_ca_cleanup', () => pg.dispose(), 'deployment.restore.cleanup');
     }

@@ -175,6 +175,32 @@ async function settleCleanup(step: string, dispose: (() => unknown) | undefined)
 export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTargetHostInput): OwnServerDeploymentTargetForHost {
     const publishSettlementNotice = createDeploymentSettlementNotices(host);
     const publishBackupSettlementNotice = createBackupSettlementNotices(host);
+    type RestoreNotice = Omit<Parameters<typeof publishBackupSettlementNotice>[0], 'check' | 'outcome'>;
+    type RestoreExecutionResult = Exclude<OwnServerRestoreResultForHost, { evidence: unknown }>;
+    const publishVerifiedRestoreRecovery = async (result: Readonly<{ verified: boolean }>, settlement: RestoreNotice) => {
+        if (result.verified) await publishBackupSettlementNotice({ ...settlement, check: 'restore', outcome: 'succeeded' });
+    };
+    async function settleRestore<Result extends RestoreExecutionResult>(
+        admitted: Omit<RestoreNotice, 'delivery'>,
+        signal: AbortSignal,
+        execute: (delivery: RestoreNotice['delivery']) => Promise<Result>,
+    ): Promise<Result> {
+        const delivery = await readEnvironmentAlertDeliveryForHost(host, admitted.environment.environment.id, signal);
+        const settlement = { ...admitted, delivery };
+        try {
+            const result = await execute(delivery);
+            if (result.kind === 'restored') {
+                await publishVerifiedRestoreRecovery(result, settlement);
+            } else if (result.kind !== 'prepared') {
+                await publishBackupSettlementNotice({ ...settlement, check: 'restore',
+                    outcome: backupFailureOutcome(result, result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code) });
+            }
+            return result;
+        } catch (error) {
+            await publishBackupSettlementNotice({ ...settlement, check: 'restore', outcome: backupFailureOutcome(error) });
+            throw error;
+        }
+    }
     const backupRunNotice = (environment: DeploymentEnvironmentDetailV1, targetLinkId: string,
         operationId: string, delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>,
         retryTarget?: Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['retryTarget']): NonNullable<OwnServerNativeRestoreInput['onBackupSettled']> => (outcome, configRevision) =>
@@ -919,6 +945,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 request,
                 port: host.managedPostgresBackup,
                 signal: selectedSnapshot.signal,
+                settleConfirm: ({ operationId, configRevision }, execute) => settleRestore({
+                    environment: selectedSnapshot.environment, targetLinkId: selectedSnapshot.link.id, operationId, configRevision,
+                }, selectedSnapshot.signal, execute),
             });
         }
         const snapshot = await readEnvironment({ ...request, targetLinkScope: 'selected' },
@@ -1152,21 +1181,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
             }
         });
-        const delivery = await readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal);
-        const settlement = { environment: snapshot.environment, targetLinkId: snapshot.link.id,
-            check: 'restore' as const, operationId, delivery,
-            configRevision: request.prepared && 'configuration' in request.prepared ? request.prepared.configuration.configRevision : backup?.configuration.configRevision };
-        try {
-            const result = await execute(delivery);
-            if (result.kind !== 'prepared') await publishBackupSettlementNotice({ ...settlement,
-                outcome: result.kind === 'restored' ? 'succeeded'
-                    : backupFailureOutcome(result, result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code) });
-            return result;
-        } catch (error) {
-            await publishBackupSettlementNotice({ ...settlement,
-                outcome: backupFailureOutcome(error) });
-            throw error;
-        }
+        return settleRestore({ environment: snapshot.environment, targetLinkId: snapshot.link.id, operationId,
+            configRevision: request.prepared && 'configuration' in request.prepared
+                ? request.prepared.configuration.configRevision : backup?.configuration.configRevision }, snapshot.signal, execute);
     }
 
     function basis(request: Omit<OwnServerDeploymentRequest, 'receipt'>, snapshot: Snapshot, native: Readonly<{
@@ -1737,9 +1754,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     : 'Data restored; integrity check unavailable because amcheck is not installed. Ask a database administrator to install amcheck and run pg_amcheck.';
                                 if (integrityWarning) await prepared.stageOutput?.appendRedacted('stderr', Buffer.from(`${integrityWarning}\n`));
                                 await writeRestoreStep('succeeded', undefined, integrityWarning);
-                                await publishBackupSettlementNotice({ environment: snapshot.environment, targetLinkId: snapshot.link.id,
+                                await publishVerifiedRestoreRecovery(restored, { environment: snapshot.environment, targetLinkId: snapshot.link.id,
                                     operationId: receipt.deployment.actionOperationId, configRevision: backup.configuration.configRevision,
-                                    check: 'restore', outcome: 'succeeded', delivery });
+                                    delivery });
                             } catch (error) {
                                 const code = failureCode(error, snapshot.signal.aborted);
                                 await writeRestoreStep(code === 'outcome_unknown' ? 'outcome_unknown' : 'failed', code);

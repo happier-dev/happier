@@ -699,6 +699,10 @@ one you intend to use.
 4. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
    the restored data in the app or database, rather than relying only on its health status.
 
+In unreleased 0.3 development, an existing Inbox Restore alert stays open if
+PostgreSQL restores the data but cannot run its integrity check. Check the
+Restore result for the reason. A verified Restore recovers the same alert.
+
 In the tested development journey, a fresh backup remained selectable after the
 executing daemon restarted, and restore returned the original PostgreSQL rows.
 This does not establish recovery from lost backup records or damaged storage.
