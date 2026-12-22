@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { FeaturesResponseSchema, ServerAddEnvelopeSchema } from '@happier-dev/protocol';
+import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { AccountMtlsIdentityConnectChallengeV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance/settings';
@@ -13,6 +15,8 @@ import {
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createTestAccountRecoveryAuth, createTestAuth, type TestAuth, type TestSigningAuth } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
+import { startTestDaemon } from '../../src/testkit/daemon/daemon';
+import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { claimTestHomeOwner } from '../../src/testkit/homeOwner';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
@@ -20,13 +24,15 @@ import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailable
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession, createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { createSession, createSessionWithCiphertexts, fetchMessagesSince } from '../../src/testkit/sessions';
 import { createStrictHomeGatewayFixture } from '../../src/testkit/tls/strictHomeGateway';
 import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGatewayClient';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 import { buildAuthBootstrapStorageSnapshot, buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { createSessionFromNewSessionComposer } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import { gotoCommittedWithRetries, gotoDomContentLoadedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
-import { installAuthBootstrapStorageSnapshot, readLegacyAuthSecretFromLocalStorage } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 import { normalizeUiStorageScope, scopedUiStorageId } from '../../src/testkit/uiE2e/uiWebStorageContract';
@@ -569,36 +575,33 @@ const automaticCertificateHome = {
 
 test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives reload, and manual return is scoped', async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
-  const home = await startHome('automatic', {
-    ...configuredCertificateHome,
-    HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-    HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '1',
-    HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: 'mtls',
-  });
+  const home = await startHome('automatic', automaticCertificateHome);
   const client = await gatewayBrowser(browser);
+  const diagnostics: Array<() => string> = [];
   try {
     if (!gateway || !ordinary) throw new Error('The ordinary Home control is unavailable');
     const control = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
       const unrelatedAccount = await createTestAuth(ordinary.baseUrl);
+      const unrelatedAccountId = readAccountIdFromToken(unrelatedAccount.token);
+      if (!unrelatedAccountId) throw new Error('The ordinary Home credential has no Account identity');
       const controlPage = await control.newPage();
+      diagnostics.push(collectBrowserDiagnostics({ page: controlPage, metadataOnly: true }));
       const unrelatedCertificateRequests = certificateSignInRequests(controlPage);
-      const ordinaryEndpoint = gateway.origins.ordinary;
-      await installAuthBootstrapStorageSnapshot(controlPage, buildAuthBootstrapStorageSnapshot({
-        serverUrl: ordinaryEndpoint, auth: unrelatedAccount, mode: 'legacy', storageScope,
-        serverIdentityId: await resolveCanonicalServerIdForUi(ordinary.baseUrl),
-      }));
-      await gotoDomContentLoadedWithRetries(controlPage, ordinaryEndpoint);
-      await expectSignedIn(controlPage);
+      await restoreFixtureAccountThroughBrowser(controlPage, unrelatedAccount, unrelatedAccountId,
+        testInfo.project.use.navigationTimeout, gateway.origins.ordinary);
       expect(unrelatedCertificateRequests).toHaveLength(0);
 
       const signedInControl = await gatewayBrowser(browser);
       try {
         const existing = await createTestAuth(home.baseUrl, { allowPlain: true });
+        const existingAccountId = readAccountIdFromToken(existing.token);
+        if (!existingAccountId) throw new Error('The independent credential has no Account identity');
         const before = certificateAccountState(home);
         const existingPage = await signedInControl.newPage();
+        diagnostics.push(collectBrowserDiagnostics({ page: existingPage, metadataOnly: true }));
         const existingCertificateRequests = certificateSignInRequests(existingPage);
-        await useIndependentAccount(existingPage, existing, await resolveCanonicalServerIdForUi(home.baseUrl));
+        await restoreFixtureAccountThroughBrowser(existingPage, existing, existingAccountId, testInfo.project.use.navigationTimeout);
         await open(existingPage);
         await expectSignedIn(existingPage);
         expect(existingCertificateRequests, 'an existing independent sign-in does not start certificate entry').toHaveLength(0);
@@ -608,11 +611,11 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
       }
 
       const page = await client.newPage();
+      diagnostics.push(collectBrowserDiagnostics({ page, metadataOnly: true }));
       const discovery = await client.request.get(`${endpoint}/v1/features`);
       expect(discovery.status(), 'the browser credential reaches the protected Home').toBe(200);
       console.info('[mtls-qa F3] Ordinary Home opened and protected discovery returned HTTP 200');
-      const accountId = await confirmCertificateSignIn(page, () => open(page), testInfo.project.use.navigationTimeout,
-        'MTLS-ACCOUNT U2 has no automatic certificate start on this Home');
+      const accountId = await confirmCertificateSignIn(page, () => open(page), testInfo.project.use.navigationTimeout);
       console.info('[mtls-qa F3] Automatic entry opened the certificate Account');
       const afterSignIn = certificateSignInRequests(page);
       await open(page);
@@ -636,6 +639,36 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
     } finally {
       await control.close();
     }
+  } catch (error) {
+    throw appendBrowserDiagnostics(error, diagnostics.map(read => read()).join('\n'));
+  } finally {
+    await Promise.all([client.close(), home.stop()]);
+  }
+});
+
+test('Plan 2 F3 | certificate-only Home automatically opens the certificate Account', async ({ browser }, testInfo) => {
+  test.setTimeout(300_000);
+  const home = await startHome('automatic-certificate-only', {
+    ...automaticCertificateHome,
+    HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
+    AUTH_ANONYMOUS_SIGNUP_ENABLED: '0',
+    AUTH_SIGNUP_PROVIDERS: '',
+  });
+  const client = await gatewayBrowser(browser);
+  try {
+    const discovery = await client.request.get(`${endpoint}/v1/features`);
+    expect(discovery.status()).toBe(200);
+    const { capabilities } = FeaturesResponseSchema.parse(await discovery.json());
+    const availableMethods = capabilities.auth.methods?.filter(method => method.actions.some(action =>
+      action.enabled && (action.id === 'login' || action.id === 'provision'))).map(method => method.id);
+    expect(availableMethods).toEqual(['mtls']);
+    const page = await client.newPage();
+    const accountId = await confirmCertificateSignIn(page, () => open(page), testInfo.project.use.navigationTimeout);
+    await expect(page.getByTestId('welcome-create-account')).toHaveCount(0);
+    await expect(page).toHaveURL(`${origin}/`);
+    expect(certificateAccountState(home)).toEqual({
+      accounts: [{ id: accountId }], identities: [{ accountId, providerUserId: 'A' }],
+    });
   } finally {
     await Promise.all([client.close(), home.stop()]);
   }
@@ -802,40 +835,139 @@ async function restoreFixtureAccountThroughBrowser(
 ) {
   const manual = new URL('/restore/manual', homeEndpoint);
   if (homeEndpoint !== endpoint) manual.searchParams.set('server', homeEndpoint);
-  await gotoDomContentLoadedWithRetries(page, manual.href, navigationTimeout, {
-    exactOrigin: manual.origin === origin,
-  });
+  await gotoDomContentLoadedWithRetries(page, manual.href, navigationTimeout, { exactOrigin: true });
   await expect(page.getByTestId('restore-manual-secret-input')).toBeVisible({ timeout: navigationTimeout });
   await restoreWithIndependentKey(page, formatRecoveryKey(auth.accountSigningSeed), accountId, homeEndpoint);
 }
 
-test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser needs its independent recovery key', async ({ browser }, testInfo) => {
+test('Plan 2 F5 recovery control | an unknown key cannot provision and the original key restores the Account', async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
+  const home = await startHome('encrypted-recovery', encryptedCertificateHome);
+  const client = await gatewayBrowser(browser);
+  let diagnostics: (() => string) | undefined;
+  try {
+    const independent = await createTestAuth(home.baseUrl);
+    const accountId = readAccountIdFromToken(independent.token);
+    if (!accountId) throw new Error('The encrypted recovery fixture omitted its Account ID');
+    const before = certificateAccountState(home);
+    const page = await client.newPage();
+    diagnostics = collectBrowserDiagnostics({ page, metadataOnly: true });
+    const certificateRequests = certificateSignInRequests(page);
+    const navigationTimeout = testInfo.project.use.navigationTimeout;
+    await gotoDomContentLoadedWithRetries(page, `${origin}/restore/manual`, navigationTimeout, { exactOrigin: true });
+    expect(new URL(page.url()).origin).toBe(origin);
+    await expect(page.getByTestId('restore-manual-secret-input')).toBeVisible({ timeout: navigationTimeout });
+    await refuseUnknownRecoveryKey(page);
+    expect(certificateAccountState(home)).toEqual(before);
+    await restoreWithIndependentKey(page, formatRecoveryKey(independent.accountSigningSeed), accountId);
+    expect(certificateAccountState(home)).toEqual(before);
+    expect(certificateRequests).toHaveLength(0);
+  } catch (error) {
+    throw appendBrowserDiagnostics(error, diagnostics?.() ?? '');
+  } finally {
+    await Promise.all([client.close(), home.stop()]);
+  }
+});
+
+async function writeProtectedRecoveryWitness(page: Page, recoveryKey: string, witness: string): Promise<string> {
+  if (!gateway) throw new Error('The certificate browser gateway is unavailable');
+  const testDir = join(suiteDir, 'encrypted-witness');
+  const cliHomeDir = join(testDir, 'cli-home');
+  await mkdir(cliHomeDir, { recursive: true, mode: 0o700 });
+  const identity = gateway.identities.A;
+  const cliEnv = {
+    ...process.env,
+    HOME: cliHomeDir,
+    HAPPIER_HOME_DIR: cliHomeDir,
+    HAPPIER_SERVER_URL: endpoint,
+    HAPPIER_LOCAL_SERVER_URL: undefined,
+    HAPPIER_PUBLIC_SERVER_URL: endpoint,
+    HAPPIER_WEBAPP_URL: origin,
+    HAPPIER_HOME_CARRIER_POLICY: 'standard_only',
+    HAPPIER_NO_BROWSER_OPEN: '1',
+    HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+    HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+    HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+    HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-mtls-${run.runId}`,
+    NODE_EXTRA_CA_CERTS: gateway.serverCaPath,
+  };
+  const cli = (label: string, args: string[], stdin?: string) => runCliJson({
+    testDir, cliHomeDir, env: cliEnv, label, args: [...args, '--json'], stdin,
+    serverUrl: endpoint, webappUrl: origin,
+    launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+  });
+  const added = await cli('enroll-protected-home', [
+    'server', 'add', '--name', 'Certificate recovery witness', '--server-url', endpoint,
+    '--client-certificate', identity.chainPath, '--client-key', identity.keyPath, '--no-use',
+  ]);
+  expect(added).toMatchObject({ ok: true, kind: 'server_add' });
+  const { created } = ServerAddEnvelopeSchema.parse(added).data;
+  const selected = await cli('select-protected-home', ['server', 'use', created.id]);
+  expect(selected).toMatchObject({ ok: true, kind: 'server_use', data: { active: { id: created.id } } });
+  const login = await cli('sign-in-to-write', ['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
+    JSON.stringify({ v: 1, secrets: { recoveryKey } }));
+  expect(login.ok).toBe(true);
+  const data = login.data;
+  if (!data || typeof data !== 'object' || !('machineId' in data) || typeof data.machineId !== 'string' || !data.machineId) {
+    throw new Error('The protected writer did not register a Machine');
+  }
+  const daemon = await startTestDaemon({
+    testDir, happyHomeDir: cliHomeDir, env: cliEnv, requireMachineControlReady: true,
+  });
+  try {
+    const { sessionId } = await createSessionFromNewSessionComposer({
+      page, uiBaseUrl: origin, machineId: data.machineId, exactOrigin: true, agentId: 'claude',
+      prompt: witness, readiness: 'first-turn-reload-safe',
+    });
+    return sessionId;
+  } finally {
+    await daemon.stop();
+  }
+}
+
+test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser needs its independent recovery key', async ({ browser }, testInfo) => {
+  test.setTimeout(540_000);
   const home = await startHome('encrypted-enrollment', encryptedCertificateHome);
   const enrollment = await gatewayBrowser(browser);
-  const fresh = await gatewayBrowser(browser);
+  let certificateOnly: BrowserContext | undefined;
+  let replacement: BrowserContext | undefined;
+  const diagnostics: Array<() => string> = [];
   try {
     const page = await enrollment.newPage();
+    diagnostics.push(collectBrowserDiagnostics({ page, metadataOnly: true }));
     const discovery = page.waitForResponse(response => isHomeRequest(response.request(), '/v1/features', 'GET'),
       { timeout: testInfo.project.use.navigationTimeout });
-    const [, discovered] = await Promise.all([open(page), discovery]);
+    const entry = page.waitForResponse(response => isHomeRequest(response.request(), '/v1/auth/entry', 'POST'),
+      { timeout: testInfo.project.use.navigationTimeout });
+    const [, discovered, projected] = await Promise.all([open(page), discovery, entry]);
     expect(discovered.status()).toBe(200);
+    expect(projected.status()).toBe(200);
+    const catalog = AuthEntryProjectionV1Schema.parse(await projected.json());
+    if (catalog.state !== 'ready' || catalog.scope.kind !== 'home') {
+      throw new Error('The protected Home did not publish its signed-out authentication choices');
+    }
+    const authentication = catalog.actions
+      .filter(action => action.kind === 'authenticate')
+      .map(({ methodId, action, mode }) => ({ methodId, action, mode }));
+    expect(authentication).toEqual(expect.arrayContaining([
+      { methodId: 'mtls', action: 'provision', mode: 'keyed' },
+      { methodId: 'key_challenge', action: 'login', mode: 'keyed' },
+      { methodId: 'key_challenge', action: 'provision', mode: 'keyed' },
+    ]));
+    expect(authentication).not.toEqual(expect.arrayContaining([
+      { methodId: 'mtls', action: 'login', mode: 'keyless' },
+    ]));
     await waitForInitialAppUi({ page, reloadOnFailure: false });
-
-    console.info('[mtls-qa F5] Protected discovery and signed-out UI loaded');
-    await requireCertificateEntry(certificateChoice(page),
-      'MTLS-ACCOUNT U3 and MTLS-UI have no signed-out keyed certificate enrollment entry on this Home',
-      testInfo.project.use.navigationTimeout,
-      page.getByTestId(/^(welcome-mtls-primary|welcome-mtls-login)$/));
+    console.info('[mtls-qa F5] Protected discovery and keyed certificate enrollment projection loaded');
     const witness = 'Certificate enrollment encrypted witness';
-    const { accountId, recoveryKey, sessionId } = await test.step('enroll with A and save the independent recovery key', async () => {
+    const { accountId, recoveryKey, token } = await test.step('enroll with A and save the independent recovery key', async () => {
       const requests: string[] = [];
       const challengePath = '/v1/auth/challenge';
       page.on('request', request => {
         const matched = [directPath, challengePath, claimPath].find(path => isHomeRequest(request, path, 'POST'));
         if (matched) requests.push(matched);
       });
-      const choice = certificateChoice(page);
+      const choice = page.getByTestId('welcome-mtls-provision');
       await expect(choice, 'the signed-out Home offers certificate enrollment').toBeVisible();
       console.info('[mtls-qa F5] Certificate entry is visible');
       const completed = page.waitForResponse(response => isHomeRequest(response.request(), claimPath, 'POST'));
@@ -848,6 +980,17 @@ test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser need
       const accountId = readAccountIdFromToken(token);
       if (!accountId) throw new Error('The enrollment credential has no Account identity');
       await expect(page.getByTestId('secret-key-backup-modal')).toBeVisible();
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByTestId('recovery-key-download').click(),
+      ]);
+      const recoveryText = await download.path()
+        .then(path => readFile(path, 'utf8'))
+        .finally(() => download.delete());
+      const recovery = parseRecoveryKey(recoveryText.trim());
+      if (!recovery.ok) throw new Error('The Account backup did not produce a usable recovery key');
+      const recoveryKey = formatRecoveryKey(recovery.bytes);
+      recovery.bytes.fill(0);
       await page.getByTestId('recovery-key-saved').click();
       await expectSignedIn(page);
 
@@ -856,46 +999,72 @@ test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser need
       });
       expect(encryption.status).toBe(200);
       expect(encryption.data).toMatchObject({ mode: 'e2ee' });
-      const recovery = parseRecoveryKey(await readLegacyAuthSecretFromLocalStorage(page));
-      if (!recovery.ok) throw new Error('No usable recovery key was persisted for the encrypted Account');
-      try {
-        const { sessionId } = await createSessionWithCiphertexts({
-          baseUrl: home.baseUrl, token,
-          metadataCiphertextBase64: encryptLegacyBase64({
-            name: witness, path: '/work/mtls-enrollment', homeDir: '/work', flavor: 'claude',
-          }, recovery.bytes),
-        });
-        return { accountId, recoveryKey: formatRecoveryKey(recovery.bytes), sessionId };
-      } finally {
-        recovery.bytes.fill(0);
-      }
+      return { accountId, recoveryKey, token };
     });
     const enrolled = certificateAccountState(home);
+    expect(enrolled.accounts).toEqual([{ id: accountId }]);
     expect(enrolled.identities).toEqual([{ accountId, providerUserId: 'A' }]);
 
-    const restored = await fresh.newPage();
-    await test.step('refuse certificate-only sign-in and a different recovery key', async () => {
-      await open(restored);
-      const choice = certificateChoice(restored);
+    const sessionId = await test.step('write the first encrypted Session turn through the protected Home', async () => {
+      const id = await writeProtectedRecoveryWitness(page, recoveryKey, witness);
+      const messages = await fetchMessagesSince({ baseUrl: home.baseUrl, token, sessionId: id, afterSeq: 0 });
+      expect(messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ messageRole: 'user', content: { t: 'encrypted', c: expect.any(String) } }),
+      ]));
+      return id;
+    });
+
+    await enrollment.close();
+    certificateOnly = await gatewayBrowser(browser, 'A');
+    const returning = await certificateOnly.newPage();
+    diagnostics.push(collectBrowserDiagnostics({ page: returning, metadataOnly: true }));
+    await test.step('refuse certificate-only sign-in and offer independent Restore', async () => {
+      await open(returning);
+      const choice = returning.getByTestId('welcome-mtls-provision');
       await expect(choice).toBeVisible({ timeout: 120_000 });
-      const refusal = restored.waitForResponse(response =>
-        [directPath, claimPath].some(path => isHomeRequest(response.request(), path, 'POST')));
+      const refusal = returning.waitForResponse(response => isHomeRequest(response.request(), directPath, 'POST'));
       const [, denied] = await Promise.all([choice.click(), refusal]);
       expect(denied.status()).toBe(409);
       expect(await denied.json()).toEqual({ error: 'restore-required' });
+      await expect(returning.getByTestId('home-auth-certificate-outcome')).toBeVisible();
+      await returning.getByTestId('home-auth-certificate-retry').click();
+      await openManualRecovery(returning);
+      expect(certificateAccountState(home)).toEqual(enrolled);
+    });
+    await certificateOnly.close();
+
+    replacement = await gatewayBrowser(browser, 'B');
+    const restored = await replacement.newPage();
+    diagnostics.push(collectBrowserDiagnostics({ page: restored, metadataOnly: true }));
+    const certificateRequests = certificateSignInRequests(restored);
+    await test.step('reestablish transport using the replacement certificate and refuse a different key', async () => {
+      const navigationTimeout = testInfo.project.use.navigationTimeout;
+      const discovery = restored.waitForResponse(response => isHomeRequest(response.request(), '/v1/features', 'GET'),
+        { timeout: navigationTimeout });
+      const [, response] = await Promise.all([
+        gotoDomContentLoadedWithRetries(restored, new URL('/restore/manual', origin).href, navigationTimeout, { exactOrigin: true }),
+        discovery,
+      ]);
+      expect(response.status(), 'the replacement browser completes protected Home discovery').toBe(200);
+      expect(new URL(restored.url()).origin).toBe(origin);
       await openManualRecovery(restored);
       await refuseUnknownRecoveryKey(restored);
       expect(certificateAccountState(home)).toEqual(enrolled);
+      console.info('[mtls-qa F5] The replacement certificate restored transport, and an unknown recovery key was refused');
     });
 
     await test.step('restore the same Account and decrypt its saved session', async () => {
       await restoreWithIndependentKey(restored, recoveryKey, accountId);
+      expect(certificateRequests).toHaveLength(0);
       await open(restored, `/session/${sessionId}`);
-      await expect(restored.getByText(witness, { exact: true }).first()).toBeVisible();
+      await expect(restored.locator('[data-testid^="transcript-message-"]:not([data-testid*=":"])')
+        .filter({ hasText: witness })).toHaveCount(1, { timeout: 120_000 });
       expect(certificateAccountState(home)).toEqual(enrolled);
     });
+  } catch (error) {
+    throw appendBrowserDiagnostics(error, diagnostics.map(read => read()).join('\n'));
   } finally {
-    await Promise.all([enrollment.close(), fresh.close(), home.stop()]);
+    await Promise.all([enrollment.close(), certificateOnly?.close(), replacement?.close(), home.stop()]);
   }
 });
 
