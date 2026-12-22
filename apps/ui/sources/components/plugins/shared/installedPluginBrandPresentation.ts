@@ -755,13 +755,12 @@ export function useInstalledPluginBrandPresentation(
 }
 
 /**
- * Only the surface is gone (its Machine went offline): the view and its Account are still current. A withdrawn
- * view (its signal aborted) or a retired Account shows nothing it held.
+ * The surface is gone (its Machine went offline retires the mount and aborts its signal) while the Account is
+ * still current: the view keeps what it showed (owner 12-22). A retired Account shows nothing it held.
  */
 function isSurfaceAway(input: InstalledPluginBrandPresentationInput): boolean {
-    if (input.signal.aborted || !input.accountLifetime?.isCurrent()) return false;
     try {
-        return !input.isCurrent();
+        return input.accountLifetime?.isCurrent() === true && !isCurrent(input);
     } catch {
         return false;
     }

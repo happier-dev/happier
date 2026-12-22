@@ -930,7 +930,9 @@ describe('installed package brand presentation', () => {
         await hook.unmount();
     });
 
-    it('clears an already-mounted mark when its captured request signal aborts', async () => {
+    it('keeps an already-mounted mark when its surface retires its request signal, for the same Account', async () => {
+        // Owner 12-22 (J39 p339): a Machine going offline retires the surface's mount and aborts this signal; the
+        // icon already shown stays. Account retirement still clears it (see the Account lifetime cases).
         const abortController = new AbortController();
         rpc.read.mockResolvedValue(brandReadResult());
         const input = readInput({ signal: abortController.signal });
@@ -944,7 +946,7 @@ describe('installed package brand presentation', () => {
         await act(async () => {
             abortController.abort();
         });
-        expect(hook.getCurrent()).toBeNull();
+        expect(hook.getCurrent()?.bytes).toEqual(createValidPluginBrandPngFixture());
         await hook.unmount();
     });
 
