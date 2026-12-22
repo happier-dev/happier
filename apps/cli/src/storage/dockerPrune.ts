@@ -174,6 +174,9 @@ export function createStorageDockerPruneForHost(host: Readonly<{
                     if (!custody.permits(image)) { kept.push(id); continue; }
                     const containers = await run(['container', 'ls', '--all', '--quiet', '--filter', `ancestor=${id}`]);
                     if (containers.exitCode !== 0 || containers.stdout.trim()) { kept.push(id); continue; }
+                    // One deployment-header basis per physical image. Alias, engine
+                    // and container custody remain fresh at each tag's native effect.
+                    await projection.assertCurrent();
                     for (const reference of image.repoTags) {
                         const proof = proofByReference.get(reference);
                         if (!proof) return { kind: 'changed', removed, kept };
@@ -203,7 +206,6 @@ export function createStorageDockerPruneForHost(host: Readonly<{
                         };
                         try {
                             await removal.recheckInputs?.();
-                            await projection.assertCurrent();
                             await assertCurrent();
                             // Native identity and container custody are observed
                             // after the full HTTP header recheck, not before it.

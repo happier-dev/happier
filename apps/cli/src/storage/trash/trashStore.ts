@@ -292,7 +292,8 @@ export function createTrashStore(deps: TrashStoreDeps) {
             const sourcePath = await physicalStoragePathWithoutFollowingLeaf(storageAbsolutePath(input.path));
             const root = await rootFor(sourcePath);
             const identity = input.identity ?? await readStoragePathIdentity(sourcePath);
-            await assertStoragePathIdentity(sourcePath, identity);
+            // A supplied identity needs comparison; a newly read identity is already this observation.
+            if (input.identity) await assertStoragePathIdentity(sourcePath, identity);
             if ((await readStoragePathIdentity(root.path)).dev !== identity.dev || contains(root.path, sourcePath)) {
                 throw Object.assign(new Error('Item cannot move into this Trash root'), { code: 'trash_volume_mismatch' });
             }

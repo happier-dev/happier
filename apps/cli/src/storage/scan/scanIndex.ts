@@ -678,11 +678,17 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
         },
         withIngestBatch(volumeId: string, consume: () => void): void {
             const db = dbFor(volumeId);
-            transaction(db, () => { consume(); reaggregateScan(db, now()); });
+            transaction(db, () => {
+                // The synchronous consumer shares this SQLite write transaction;
+                // another connection cannot change its admitted state per record.
+                ingestion(db).assertAdmittedState();
+                consume(); reaggregateScan(db, now());
+            });
         },
         ingest(volumeId: string, record: NativeDiskScanRecord) {
-            const db = dbFor(volumeId); ingestion(db).assertAdmittedState();
+            const db = dbFor(volumeId);
             const inBatch = activeTransactions.has(db);
+            if (!inBatch) ingestion(db).assertAdmittedState();
             const consume = () => {
                 if (record.type === 'progress') { const state = readState(db)!;
                     // A resumed helper seeds deduplication from the retained facts
