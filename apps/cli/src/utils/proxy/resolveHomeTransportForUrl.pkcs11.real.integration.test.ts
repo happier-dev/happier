@@ -42,7 +42,10 @@ it.skipIf(process.platform !== 'linux' || !fixtureRoot)('uses the selected PKCS#
   const proxyRequests: { authorized: boolean; peer: Buffer | undefined }[] = [];
   const proxyConnections = new Set<Socket>();
   const originalPolicy = configuration.organizationPolicy;
-  const env = createEnvKeyScope(['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy']);
+  const env = createEnvKeyScope([
+    'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy',
+    'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+  ]);
 
   const other = createServer({ ...tls, rejectUnauthorized: false }, (request, response) => {
     otherPeers.push(peer(request.socket));
@@ -96,6 +99,9 @@ it.skipIf(process.platform !== 'linux' || !fixtureRoot)('uses the selected PKCS#
     HTTPS_PROXY: `https://fixture:fixture@localhost:${proxyPort}`,
     https_proxy: undefined, HTTP_PROXY: undefined, http_proxy: undefined,
     NO_PROXY: `localhost:${otherPort}`, no_proxy: undefined,
+    // The test runner isolates XDG configuration before it imports this test.
+    XDG_CONFIG_HOME: join(fixtureRoot, 'config'),
+    XDG_DATA_HOME: join(fixtureRoot, 'share'),
   });
 
   const observeCarrier = async (referenceFile: string, certificate: string) => {
