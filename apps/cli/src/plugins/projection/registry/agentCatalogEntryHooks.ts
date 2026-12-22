@@ -30,10 +30,10 @@ import type {
     AgentSessionStartupContributionV1,
     AgentTerminalPromptSubmitVerificationPolicyV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isPluginAgentCliAuthBackgroundCheckSafe } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ManagedExecutableRef, PluginAgentCliMetadata, PluginAgentContributionV2, RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import type { ConnectedAccountPurposeDeclarationV1, ManagedExecutableRef, PluginAgentCliMetadata, PluginAgentContributionV2, RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { type PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
 
 import { probeAcpCatalogs, probeAcpSessionControls } from '@/capabilities/probes/probeAcpCatalogs';
@@ -145,12 +145,14 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
     pluginId: string;
     agentId: CatalogAgentId;
     connectedAccountLaunch: AgentConnectedAccountLaunchContributionV1;
+    connectedAccountPurposes?: readonly ConnectedAccountPurposeDeclarationV1[];
     hostAccess?: ResolvedAgentContribution['hostAccess'];
     isCurrent(): boolean;
 }>): Pick<
     ResolvedCatalogEntry,
     | 'connectedAccountGenerationApplicationScope'
     | 'connectedAccountRequestAuthUses'
+    | 'connectedAccountRequestAuthServiceIds'
     | 'connectedAccountFileEnvironmentUses'
     | 'connectedAccountEnvironmentUses'
     | 'prepareConnectedAccountLaunchEnvironment'
@@ -164,6 +166,10 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
     | 'verifyResumeReachable'
 > {
     const requestAuthUses = params.connectedAccountLaunch.requestAuthUses;
+    const requestAuthServiceIds = params.connectedAccountPurposes?.flatMap(declaration =>
+        requestAuthUses?.some(use => use.purpose === declaration.purpose)
+            ? [buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(declaration.service, params.pluginId))]
+            : []);
     const fileEnvironmentUses = params.connectedAccountLaunch.fileEnvironmentUses;
     const environmentUses = params.connectedAccountLaunch.environmentUses;
     const environmentUnsetUses = params.connectedAccountLaunch.environmentUnsetUses;
@@ -395,6 +401,9 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
         ...(requestAuthUses === undefined
             ? {}
             : { connectedAccountRequestAuthUses: requestAuthUses }),
+        ...(requestAuthServiceIds?.length
+            ? { connectedAccountRequestAuthServiceIds: Object.freeze(requestAuthServiceIds) }
+            : {}),
         ...(fileEnvironmentUses === undefined
             ? {}
             : { connectedAccountFileEnvironmentUses: fileEnvironmentUses }),

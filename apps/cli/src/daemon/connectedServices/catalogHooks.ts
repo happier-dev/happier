@@ -156,7 +156,7 @@ export async function resolveConnectedServiceGenerationApplicationScope(
       if (entry.connectedAccountGenerationApplicationScope) {
         return { status: 'supported', scope: entry.connectedAccountGenerationApplicationScope, ownerId };
       }
-      if (entry.connectedAccountRequestAuthUses?.length) {
+      if (entry.connectedAccountRequestAuthServiceIds?.includes(serviceId)) {
         return {
           status: 'supported',
           scope: 'request_time_auth',

@@ -30,7 +30,7 @@ describe('Codex runtime auth adapter', () => {
   it('declares that materialized Codex auth can be applied during an active turn', async () => {
     await expect(createCodexConnectedServiceRuntimeAuthAdapter().materializeActiveProfile({
       target: { agentId: 'codex' },
-      selection: {},
+      selection: { serviceId: 'happier.agent.codex/openai-codex' },
     })).resolves.toEqual({
       supported: true,
       supportsInTurnApply: true,

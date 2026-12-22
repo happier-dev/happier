@@ -105,6 +105,7 @@ export const PI_PLUGIN = definePlugin({
         connectedAccounts: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map((declaration) => ({
           purpose: declaration.purpose,
           service: { ...declaration.service },
+          ...('requestAuth' in declaration ? { accountSwitchTiming: 'turn_end' as const } : {}),
           materializationKinds: [...declaration.materializationKinds],
           credentialKinds: [...declaration.credentialKinds],
         })),

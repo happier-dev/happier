@@ -519,6 +519,10 @@ early switching at 15% quota remaining. Existing pools keep their saved settings
 Open the pool's **Behavior** controls to turn automatic switching off. A switch
 still needs an eligible account and a reason allowed by the pool's policy.
 
+In 0.3 development, a ChatGPT pool in Codex or a subscription pool in Claude
+Code can switch accounts during a turn. In Pi, Claude subscription and ChatGPT
+accounts are read at request time, and early switches apply between turns.
+
 In 0.3 development, a confirmed reauthentication failure on a pool's active
 account triggers its existing automatic-switch policy. When automatic switching
 and auth-expiry switching are enabled, Happier moves to a healthy eligible

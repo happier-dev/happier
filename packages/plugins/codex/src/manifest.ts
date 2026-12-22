@@ -35,6 +35,7 @@ import { CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from './agent/providerBinding/runtim
 import {
   createCodexConnectedAccountNativeAuthCodec,
   createCodexConnectedServiceRuntimeAuthAdapter,
+  readCodexAccountSwitchTiming,
 } from './agent/auth/services/runtime/control/runtimeAuthAdapter.js';
 import { verifyResumeReachableCodex } from './agent/auth/services/runtime/control/verifyResumeReachable.js';
 import { reconcileCodexSharedJsonlState } from './agent/auth/services/home/sync/fixedJsonlState.js';
@@ -330,12 +331,16 @@ export const CODEX_PLUGIN = definePlugin({
           agentCliSystemTool: { toolId: 'codex-cli' },
           resumeChecklist: { includeLoginStatus: true },
         },
-        connectedAccounts: CODEX_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => ({
-          ...row,
-          service: service.pluginId === OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
-          materializationKinds: [...row.materializationKinds],
-          credentialKinds: [...row.credentialKinds],
-        })),
+        connectedAccounts: CODEX_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => {
+          const accountSwitchTiming = readCodexAccountSwitchTiming(buildQualifiedPluginContributionKey(service));
+          return {
+            ...row,
+            service: service.pluginId === OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
+            ...(accountSwitchTiming === undefined ? {} : { accountSwitchTiming }),
+            materializationKinds: [...row.materializationKinds],
+            credentialKinds: [...row.credentialKinds],
+          };
+        }),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: {
             delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported', usageEvidence: 'reported',

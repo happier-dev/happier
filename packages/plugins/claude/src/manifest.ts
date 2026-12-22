@@ -23,6 +23,7 @@ import { CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES } from './agent/auth/services/nati
 import {
   createClaudeConnectedAccountNativeAuthCodec,
   createClaudeConnectedServiceRuntimeAuthAdapter,
+  readClaudeAccountSwitchTiming,
 } from './agent/auth/services/runtime/failure.js';
 import { verifyResumeReachableClaude } from './agent/auth/services/runtime/verifyResumeReachable.js';
 import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from './agent/auth/services/runtime/env.js';
@@ -417,12 +418,16 @@ export const CLAUDE_PLUGIN = definePlugin({
             }],
           },
         },
-        connectedAccounts: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => ({
-          ...row,
-          service: service.pluginId === CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
-          materializationKinds: [...row.materializationKinds],
-          credentialKinds: [...row.credentialKinds],
-        })),
+        connectedAccounts: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => {
+          const accountSwitchTiming = readClaudeAccountSwitchTiming(buildQualifiedPluginContributionKey(service));
+          return {
+            ...row,
+            service: service.pluginId === CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
+            ...(accountSwitchTiming === undefined ? {} : { accountSwitchTiming }),
+            materializationKinds: [...row.materializationKinds],
+            credentialKinds: [...row.credentialKinds],
+          };
+        }),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported', usageEvidence: 'reported',
             nativeRoots: { user: [['.claude', 'skills']], project: [['.claude', 'skills']] } },
