@@ -211,6 +211,8 @@ export type WorkflowSessionStartup = (input: Readonly<{
 export function createProductionFreshWorkflowSessionConversation(deps: Readonly<{
   credentials: StoredCredentials;
   serverId: string;
+  /** Portable identity of the same Home as the Session transport profile. */
+  serverIdentityId?: string;
   machineId: string;
   /** Accepted Run depth, shared by every retry and recovery. */
   workDepth: number;
@@ -232,6 +234,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
+  const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
+    || isServerProfileHomeIdentity(deps.serverId, serverId);
   return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
@@ -241,9 +245,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       if (readAgentSessionCloudLaunchV1(launch.configuration)) {
         throw new WorkflowSessionCompositionError('cloud_placement_unsupported');
       }
-      const sameHome = launch.executionTarget.serverId === deps.serverId
-        || await isServerProfileHomeIdentity(deps.serverId, launch.executionTarget.serverId);
-      if (!sameHome || launch.executionTarget.machineId !== deps.machineId
+      if (!await isCurrentHome(launch.executionTarget.serverId) || launch.executionTarget.machineId !== deps.machineId
         || launch.directory.kind !== 'path'
         || launch.checkoutCreationDraft != null) {
         throw new WorkflowSessionCompositionError('target_unavailable');
@@ -609,11 +611,23 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     });
     const creationRequest = { ...request, sessionCreationTag: correspondence.sessionCreationTag,
       sessionCreationCorrespondence: correspondence };
+    let placement = deps.sessionPlacement;
+    if (placement?.kind === 'machine' && await isCurrentHome(placement.target.serverId)) {
+      // The saved placement may name this Home by its portable id. Bind it to the
+      // same alias as the execution target; another Home stays named and is refused.
+      const source = placement.projectFilesSource;
+      placement = {
+        ...placement,
+        target: { ...placement.target, serverId: deps.serverId },
+        ...(source && 'target' in source && await isCurrentHome(source.target.serverId)
+          ? { projectFilesSource: { ...source, target: { ...source.target, serverId: deps.serverId } } } : {}),
+      };
+    }
     const actionAdmission = { context: { ...startupContext,
       ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}),
     },
       ...(selection.connectedServices === null ? { connectedServices: null } : {}),
-      ...(deps.sessionPlacement ? { sessionPlacement: deps.sessionPlacement } : {}),
+      ...(placement ? { sessionPlacement: placement } : {}),
       ...(deps.projectFiles ? { projectFiles: deps.projectFiles } : {}),
       input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
         // Project shared authoring fields from their canonical owner. Workflow-only

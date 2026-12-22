@@ -472,6 +472,41 @@ describe('workflow Session step executor', () => {
     expect(await fs.readFile(guestFile, 'utf8')).toBe('guest edits');
   });
 
+  it.each([
+    { scenario: 'Home alias', machineHome: 'srv_workflow_home', sourceHome: 'srv_workflow_home' },
+    { scenario: 'folder on another Home', machineHome: 'srv_workflow_home', sourceHome: 'srv_other_home', refusal: 'server_scope_mismatch' },
+    { scenario: 'Machine on another Home', machineHome: 'srv_other_home', sourceHome: 'srv_workflow_home', refusal: 'target_unavailable' },
+    { scenario: 'unused folder', machineHome: 'srv_workflow_home', sourceHome: 'srv_other_home', noFiles: true },
+  ])('saved placement: $scenario', async ({ machineHome, sourceHome, refusal, noFiles }) => {
+    const launches = installSessionCreationTransport();
+    const credentials = { token: 'token', encryption: null };
+    installWorkflowRoleAccount(credentials);
+    const home = { serverId: 'server-1', serverIdentityId: 'srv_workflow_home' };
+    const placement = {
+      kind: 'machine' as const, target: { serverId: machineHome, machineId: 'machine-1' },
+      ...(noFiles ? { projectFiles: { kind: 'none' as const } } : {}),
+      projectFilesSource: { target: { serverId: sourceHome, machineId: 'machine-1' }, directory: '/repo' },
+    };
+    const create = createProductionFreshWorkflowSessionConversation({
+      ...home, credentials, machineId: 'machine-1', workDepth: 0, originRunId: 'saved-home-run',
+      sessionPlacement: placement, machineAdmissionTransport: vi.fn(),
+    });
+    const starting = create({
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      creationKey: 'workflow:saved-home-run:step',
+    });
+    if (!refusal) {
+      await expect(starting).resolves.toMatchObject({ sessionId: 'new-session' });
+      expect(launches).toMatchObject([{ directory: '/repo' }]);
+    } else {
+      await expect(starting).rejects.toMatchObject({ code: refusal });
+      expect(launches).toHaveLength(0);
+    }
+    expect(placement.target.serverId).toBe(machineHome);
+    expect(placement.projectFilesSource.target.serverId).toBe(sourceHome);
+  });
+
   it('clones a private preset default for a Workflow leaf through the admitted target child', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: 'token', encryption: null };

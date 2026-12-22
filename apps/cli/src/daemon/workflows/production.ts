@@ -3364,6 +3364,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
+      ...(params.execution.serverIdentityId ? { serverIdentityId: params.execution.serverIdentityId } : {}),
       machineId: params.machineId,
       workDepth: accepted.workDepth,
       originRunId: claim.runId,
