@@ -123,6 +123,11 @@ export function SaveQueryFlow(
   const console = instance.console(props.targetKey);
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
+  const savedSql = own ? saved?.sql : undefined;
+  const savedSlots = React.useMemo(
+    () => savedSql === undefined ? undefined : readConsoleStatementLayout(savedSql, descriptor.engine)[0]?.parameterSlots,
+    [savedSql, descriptor.engine],
+  );
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<readonly ConsoleParameterInput[]>();
   const [audience, setAudience] = React.useState(ONLY_YOU);
@@ -153,8 +158,11 @@ export function SaveQueryFlow(
   const slotParameters = slots.map((slot, position) => {
     const index = slot.index - 1;
     const override = defaults?.[index];
-    const previous = own ? saved?.parameters[position] : undefined;
-    const retained = previous?.name === slot.placeholder ? previous.defaultValue : undefined;
+    // Saved definitions follow native bind order, and their names can describe a role such as from or to.
+    const savedSlot = savedSlots?.[position];
+    const previous = savedSlot?.index === slot.index && savedSlot.placeholder === slot.placeholder
+      ? saved?.parameters[position] : undefined;
+    const retained = previous?.defaultValue;
     const retainedInput = retained && parameterInput(retained);
     const input = editedDefaults?.[index]
       ?? (override && (override.type === 'null' || override.text !== '') ? override : retainedInput ?? slot.defaultInput);
@@ -164,7 +172,7 @@ export function SaveQueryFlow(
       : retainedInput?.type === input.type && retainedInput.text === '' ? retained : undefined;
     invalidDefault ||= hasValue && value === undefined;
     return {
-      name: slot.placeholder,
+      name: previous?.name ?? slot.placeholder,
       ...(value ? { defaultValue: value } : {}),
     };
   });

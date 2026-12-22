@@ -572,6 +572,51 @@ describe('saved queries in the Console', () => {
     });
   });
 
+  it('keeps an existing saved query usable by a date-range View after editing a default', async () => {
+    const sql = 'SELECT ?1 AS end_ms, ?2 AS start_ms, ?3 AS label';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Report range', connectionRef, sql,
+      parameters: [
+        { name: 'to', defaultValue: { type: 'integer', value: '2' } },
+        { name: 'from', defaultValue: { type: 'integer', value: '1' } },
+        { name: 'label', defaultValue: { type: 'text', value: 'Monthly' } },
+      ],
+    }));
+    const from = Date.UTC(2026, 11, 1);
+    const to = Date.UTC(2026, 11, 2);
+    const runRange = async (query: typeof original) => remote.invoke(
+      databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
+      {
+        operation: 'statement.run', mode: 'read', range: { from, to }, parameters: [],
+        savedQuery: { ownerAccountId: query.ownerAccountId, rowId: query.rowId, revision: query.revision },
+      },
+    );
+    const expectedRows = (label: string) => ({
+      ok: true,
+      results: [{ rows: [{ cells: [
+        { type: 'integer', value: String(to) },
+        { type: 'integer', value: String(from) },
+        { type: 'text', value: label },
+      ] }] }],
+    });
+    await expect(runRange(original)).resolves.toMatchObject(expectedRows('Monthly'));
+
+    await act(async () => { await instance.console(targetKey).openSaved({ ...original, sql }); });
+    await settle();
+    const consoleInputs = new Set(document.querySelectorAll('input, textarea'));
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    await act(async () => typeInto('Value of ?3', 'Weekly', consoleInputs));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const revision = SavedDatabaseQueryReadResultV1Schema.parse(instance.console(targetKey).saved.get('saved'));
+    expect(revision).toMatchObject({ queryId: original.queryId, revision: 2 });
+    await expect(runRange(revision)).resolves.toMatchObject(expectedRows('Weekly'));
+  });
+
   it('saves the full statement and its parameter definitions with a fragment selected', async () => {
     const sql = 'SELECT ?1 AS bound, 42 AS selected';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
