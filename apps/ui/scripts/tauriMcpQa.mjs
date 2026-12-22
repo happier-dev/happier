@@ -286,6 +286,7 @@ export function resolveTauriMcpQaAttachWaitOptions({ plan } = {}) {
 function isRetryableAttachWaitError(error) {
   const message = error instanceof Error ? error.message : String(error ?? '');
   return /Unable to resolve a connected Tauri app identifier from driver-session status/i.test(message)
+    || /^Unable to resolve the preferred stack-owned Tauri app identifier /i.test(message)
     || /no tauri app found/i.test(message);
 }
 

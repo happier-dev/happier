@@ -26,6 +26,36 @@ test('tauri driver-session selection distinguishes unparsed status from a CLI st
     ]);
 });
 
+test('tauri driver-session selection reports name-only status and start failures', async () => {
+    const attempts = [];
+    let started = false;
+    await assert.rejects(() => startTargetedDriverSession({
+        candidatePorts: [9223, 9224],
+        env: { HAPPIER_STACK_STACK: 'qa' },
+        requireStackOwnedIdentifier: true,
+        statusPollAttempts: 1,
+        runCliJson: async ([, command, , port]) => {
+            if (command === 'status') {
+                if (port === '9224') return { text: '{"connected":false}' };
+                if (!started) return { text: 'driver status unavailable' };
+                throw Object.assign(new Error('CLI status failed'), { code: 1, signal: null });
+            }
+            if (port === '9224') {
+                throw Object.assign(new Error('CLI launch timed out'), { code: 'ETIMEDOUT', signal: 'SIGKILL' });
+            }
+            started = true;
+            return { text: 'Session started with app: Tauri App (localhost:9223)' };
+        },
+        appendAttempt: async (outcome, diagnostic) => attempts.push([outcome.port, outcome.reason, diagnostic]),
+    }), /Unable to resolve the preferred stack-owned Tauri app identifier/);
+
+    assert.deepEqual(attempts, [
+        [9223, 'no-matching-app-identifier', { command: 'status', statusParsed: false }],
+        [9223, 'error', { command: 'status', code: 1, signal: null }],
+        [9224, 'timeout', { command: 'start', code: 'ETIMEDOUT', signal: 'SIGKILL' }],
+    ]);
+});
+
 test('tauri driver-session selection rejects a stale single-app status for a different port', () => {
     const selection = resolveExactDriverSessionTarget(
         {

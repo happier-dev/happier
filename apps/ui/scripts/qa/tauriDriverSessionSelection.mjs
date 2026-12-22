@@ -415,6 +415,26 @@ export async function startTargetedDriverSession({
         command: 'start',
         ...(error ? { code: error.code, signal: error.signal } : {}),
     });
+    const describeCliFailure = (port, error) => ({
+        ok: false,
+        port,
+        reason: isTimeoutError(error) ? 'timeout' : 'error',
+        message: error instanceof Error ? error.message : String(error),
+    });
+    const appendFailedStartAttempt = (port, error) => appendStartAttempt(describeCliFailure(port, error), error);
+    const appendSoftStatusMiss = (port, statusResult) => {
+        const { connectedTarget, lastError, parsedStatus } = statusResult;
+        const connectedToStack = isStackOwnedTauriIdentifier(connectedTarget?.identifier);
+        if (!connectedToStack && !lastError && parsedStatus != null) return;
+
+        return appendStatusAttempt({
+            ...(!connectedToStack && lastError
+                ? describeCliFailure(port, lastError)
+                : { ok: false, port, reason: connectedToStack ? 'connected-different-stack-app' : 'no-matching-app-identifier' }),
+            connectedAppIdentifier: resolveDriverSessionAppIdentifier(connectedTarget),
+            connectedIdentifier: connectedTarget?.identifier ?? null,
+        }, statusResult);
+    };
     const explicitPreferredAppIdentifier = readString(env?.HAPPIER_STACK_TAURI_IDENTIFIER);
     const preferredAppIdentifier = explicitPreferredAppIdentifier || null;
     const softPreferredAppIdentifier = preferredAppIdentifier
@@ -438,12 +458,7 @@ export async function startTargetedDriverSession({
                 ).catch((error) => ({ error }));
                 if (started && 'error' in started) {
                     // eslint-disable-next-line no-await-in-loop
-                    await appendStartAttempt({
-                        ok: false,
-                        port: candidatePort,
-                        reason: isTimeoutError(started.error) ? 'timeout' : 'error',
-                        message: started.error instanceof Error ? started.error.message : String(started.error),
-                    }, started.error);
+                    await appendFailedStartAttempt(candidatePort, started.error);
                     continue;
                 }
 
@@ -566,12 +581,7 @@ export async function startTargetedDriverSession({
             ).catch((error) => ({ error }));
             if (started && 'error' in started) {
                 // eslint-disable-next-line no-await-in-loop
-                await appendStartAttempt({
-                    ok: false,
-                    port: candidatePort,
-                    reason: isTimeoutError(started.error) ? 'timeout' : 'error',
-                    message: started.error instanceof Error ? started.error.message : String(started.error),
-                }, started.error);
+                await appendFailedStartAttempt(candidatePort, started.error);
                 continue;
             }
             if (isNoTauriAppFoundStartResponse(started)) {
@@ -654,20 +664,11 @@ export async function startTargetedDriverSession({
                 preferredAppIdentifier: softPreferredAppIdentifier,
                 requireStackOwnedIdentifier,
             });
-            const { statusResponse, matchedTarget, connectedTarget } = statusResult;
-            const softMatchedTarget = matchedTarget ?? null;
+            const { statusResponse, matchedTarget: softMatchedTarget } = statusResult;
 
             if (!softMatchedTarget) {
-                if (isStackOwnedTauriIdentifier(connectedTarget?.identifier)) {
-                    // eslint-disable-next-line no-await-in-loop
-                    await appendStatusAttempt({
-                        ok: false,
-                        port: candidatePort,
-                        reason: 'connected-different-stack-app',
-                        connectedAppIdentifier: resolveDriverSessionAppIdentifier(connectedTarget),
-                        connectedIdentifier: connectedTarget.identifier ?? null,
-                    }, statusResult);
-                }
+                // eslint-disable-next-line no-await-in-loop
+                await appendSoftStatusMiss(candidatePort, statusResult);
                 continue;
             }
 
@@ -698,6 +699,8 @@ export async function startTargetedDriverSession({
                 { timeoutMs: attemptTimeoutMs, env },
             ).catch((error) => ({ error }));
             if (started && 'error' in started) {
+                // eslint-disable-next-line no-await-in-loop
+                await appendFailedStartAttempt(candidatePort, started.error);
                 continue;
             }
             if (isNoTauriAppFoundStartResponse(started)) {
@@ -721,20 +724,11 @@ export async function startTargetedDriverSession({
                 preferredAppIdentifier: softPreferredAppIdentifier,
                 requireStackOwnedIdentifier,
             });
-            const { statusResponse, matchedTarget, connectedTarget } = statusResult;
-            const softMatchedTarget = matchedTarget ?? null;
+            const { statusResponse, matchedTarget: softMatchedTarget } = statusResult;
 
             if (!softMatchedTarget) {
-                if (isStackOwnedTauriIdentifier(connectedTarget?.identifier)) {
-                    // eslint-disable-next-line no-await-in-loop
-                    await appendStatusAttempt({
-                        ok: false,
-                        port: candidatePort,
-                        reason: 'connected-different-stack-app',
-                        connectedAppIdentifier: resolveDriverSessionAppIdentifier(connectedTarget),
-                        connectedIdentifier: connectedTarget.identifier ?? null,
-                    }, statusResult);
-                }
+                // eslint-disable-next-line no-await-in-loop
+                await appendSoftStatusMiss(candidatePort, statusResult);
                 continue;
             }
 
@@ -891,12 +885,7 @@ export async function startTargetedDriverSession({
             await appendStatusAttempt(attempt, statusResult);
         } catch (error) {
             // eslint-disable-next-line no-await-in-loop
-            await appendStartAttempt({
-                ok: false,
-                port: candidatePort,
-                reason: isTimeoutError(error) ? 'timeout' : 'error',
-                message: error instanceof Error ? error.message : String(error),
-            }, error);
+            await appendFailedStartAttempt(candidatePort, error);
         }
     }
 
