@@ -79,30 +79,35 @@ test('warm exact checkout keeps untouched files private and drops prior payload 
     return { state, result, manifest: join(state, 'package.json') };
   };
   const first = await checkout('first');
+  assert.equal(first.result.warmSource, 'unavailable');
   const before = statSync(first.manifest);
   writeFileSync(join(first.state, '.gitignore'), 'leaked');
   writeFileSync(join(first.state, 'leaked'), 'previous phase');
-  await first.result.release();
+  assert.equal(await first.result.release(), 'retained');
   const next = await checkout('next', green, expectedGreen);
   assert.equal(next.result.reused, true);
+  assert.equal(next.result.warmSource, 'reused');
   assert.equal(statSync(next.manifest).ino, before.ino);
   assert.equal(existsSync(join(next.state, 'leaked')), false);
   assert.deepEqual(readFileSync(join(next.state, 'component/value')), bytes);
   assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: next.state, encoding: 'utf8' }).trim(), green);
   const concurrent = await checkout('concurrent');
+  assert.equal(concurrent.result.warmSource, 'unavailable');
   assert.notEqual(statSync(concurrent.manifest).ino, before.ino);
   writeFileSync(next.manifest, 'edited by payload');
   execFileSync('git', ['add', 'package.json'], { cwd: next.state });
-  await next.result.release();
+  assert.equal(await next.result.release(), 'dirty');
   const last = await checkout('last');
+  assert.equal(last.result.reused, false);
   assert.equal(readFileSync(last.manifest, 'utf8'), '{"private":true}');
   assert.equal(existsSync(join(last.state, 'component/alias')), false);
-  await concurrent.result.release();
-  await last.result.release();
+  assert.equal(await concurrent.result.release(), 'retained');
+  assert.equal(await last.result.release(), 'occupied');
   // A stale handle can still write after the earlier process has returned.
   writeFileSync(join(warm, 'package.json'), 'late edit');
   writeFileSync(join(warm, 'stale'), 'late output');
   const recovered = await checkout('recovered');
+  assert.equal(recovered.result.warmSource, 'invalid');
   assert.equal(readFileSync(recovered.manifest, 'utf8'), '{"private":true}');
   assert.equal(existsSync(join(recovered.state, 'stale')), false);
 });
@@ -2057,7 +2062,8 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
     for (const stage of ['clone', 'materialize', 'policies']) {
       assert.match(checkout, new RegExp(` ${stage}=[0-9.]+s`, 'u'));
     }
-    assert.ok(records.some(line => / cleanup=[0-9.]+s/u.test(line)), phase);
+    assert.match(checkout, phase === 'RED' ? / warmSource=unavailable$/u : / warmSource=reused$/u);
+    assert.ok(records.some(line => / cleanup=[0-9.]+s warmRelease=retained$/u.test(line)), phase);
   }
   const scratch = output.match(/^SCRATCH=(.+)$/mu)?.[1];
   assert.ok(scratch, output);

@@ -2475,11 +2475,14 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         'if [ ! -f "$repository/HEAD" ]; then git init --quiet --bare -b rolling "$repository"; fi',
         'git --git-dir "$repository" config receive.denyNonFastForwards false',
       ].join('\n');
+      const started = performance.now();
       const init = await control(ssh, initialize, signal);
-      if (!init.ok) return { status: init.exitCode, stderr: init.err };
+      const readyAt = performance.now();
+      const repoReady = readyAt - started;
+      if (!init.ok) return { status: init.exitCode, stderr: init.err, repoReady, gitPush: 0 };
       const pushed = await gitWire(ssh, ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`,
         ...(toolingRefspec ? [toolingRefspec] : [])], signal);
-      return { status: pushed.exitCode, stderr: pushed.err };
+      return { status: pushed.exitCode, stderr: pushed.err, repoReady, gitPush: performance.now() - readyAt };
     },
     dispatch: (worker, args, ssh, controllerTree, signal, options) => runGitTypecheckWorker({
       ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log, signal, toolPaths, ...options,
@@ -2597,12 +2600,14 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         for (const id of treeIds) commit = appendTree(commit, id);
         // A push may replace the ref with an unrelated chain (another controller state).
         const pushTurn = async revision => {
-          let push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
+          const push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
           const connection = exactTests && retryableGitConnection(push);
           if (connection || (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? ''))) {
             signal?.throwIfAborted();
             log(`[rolling-head-typecheck] worker ${worker}: retrying a Git ${connection ? 'connection failure' : 'lock collision'} for ${label}`);
-            push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
+            const retry = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
+            if (retry.repoReady === undefined || push.repoReady === undefined) return retry;
+            return { ...retry, repoReady: push.repoReady + retry.repoReady, gitPush: push.gitPush + retry.gitPush };
           }
           return push;
         };
@@ -2633,7 +2638,9 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         }
         if (exactTests) {
           const identity = granted ? ` request=${granted.requestId} phase=${granted.phase}` : '';
-          log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s${identity}`);
+          const timing = push.repoReady === undefined ? ''
+            : ` repoReady=${(push.repoReady / 1000).toFixed(3)}s gitPush=${(push.gitPush / 1000).toFixed(3)}s`;
+          log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s${identity}${timing}`);
         }
         if (!isolated) {
           if (hasLocalCommitTree(commit)) {
@@ -3227,18 +3234,30 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
   const opts = { env: { ...gitEnv(), GIT_INDEX_FILE: metadata, GIT_WORK_TREE: state } };
   const dirty = () => git(['diff-files', '--name-only', '-z'], opts);
   const others = () => git(['ls-files', '--others', '--directory', '-z'], opts);
-  let reused = false;
+  let warmSource = 'disabled';
   if (warm) {
-    try { renameSync(warm, state); reused = true; }
-    catch (error) { if (!['ENOENT', 'EXDEV'].includes(error.code)) throw error; }
-    if (reused) {
+    try {
+      renameSync(warm, state);
+      warmSource = 'reused';
+    } catch (error) {
+      // The idle path is absent both before publication and during a claim.
+      if (error.code === 'ENOENT') warmSource = 'unavailable';
+      else if (error.code === 'EXDEV') warmSource = 'cross-device';
+      else throw error;
+    }
+    if (warmSource === 'reused') {
       // Check after taking ownership too. A late write or an incomplete
       // idle copy must fall back to a clean checkout before any test runs.
-      try { reused = lstatSync(state).isDirectory() && lstatSync(metadata).isFile() && !dirty() && !others(); }
-      catch { reused = false; }
-      if (!reused) rmSync(state, { recursive: true, force: true });
+      let valid;
+      try { valid = lstatSync(state).isDirectory() && lstatSync(metadata).isFile() && !dirty() && !others(); }
+      catch { valid = false; }
+      if (!valid) {
+        warmSource = 'invalid';
+        rmSync(state, { recursive: true, force: true });
+      }
     }
   }
+  const reused = warmSource === 'reused';
   const target = reused ? mkdtempSync(join(dirname(state), 'exact-clone-')) : state;
   const clone = await gitStep(repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, target]);
   const materializing = performance.now();
@@ -3255,21 +3274,30 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
   const materialize = performance.now() - materializing;
   const index = warm && readFileSync(join(metadata, 'index'));
   const release = () => {
-    if (!warm || existsSync(warm) || signal?.aborted || !lstatSync(state).isDirectory()) return;
+    if (!warm) return 'disabled';
+    if (existsSync(warm)) return 'occupied';
+    if (signal?.aborted) return 'cancelled';
+    if (!lstatSync(state).isDirectory()) return 'invalid';
     rmSync(metadata, { recursive: true, force: true });
     writeFileSync(metadata, index, { flag: 'wx' });
     // Any tracked edit (including staged edits and removed paths) retires
     // this copy. Drop all untracked files, even ignored outputs and links.
-    if (dirty()) return;
+    if (dirty()) return 'dirty';
     for (const path of nulList(others())) {
       rmSync(join(state, path), { recursive: true, force: true });
     }
-    try { renameSync(state, warm); }
-    catch (error) { if (!['ENOTEMPTY', 'EEXIST', 'EXDEV'].includes(error.code)) throw error; }
+    try {
+      renameSync(state, warm);
+      return 'retained';
+    } catch (error) {
+      if (error.code === 'ENOTEMPTY' || error.code === 'EEXIST') return 'occupied';
+      if (error.code === 'EXDEV') return 'cross-device';
+      throw error;
+    }
   };
   const started = performance.now();
   prepareExactTreeFeaturePolicies(state, process.env, null);
-  return { clone, materialize, policies: performance.now() - started, reused, release };
+  return { clone, materialize, policies: performance.now() - started, reused, warmSource, release };
 }
 
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit',

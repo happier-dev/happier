@@ -266,6 +266,54 @@ test('ordinary sparse heartbeat requests retain the wrapper, literal preflight a
   assert.equal(admission.focusedPair, undefined);
 });
 
+function fixtureGitWorker({ primary, git, write, env }) {
+  const workerState = join(primary, '.happier-stack/cache/commit-typecheck-worker/focused-fixture');
+  const remote = join(workerState, 'repo.git');
+  git(primary, 'init', '-q', '--bare', remote);
+  git(primary, 'push', '-q', remote, 'HEAD:refs/heads/rolling');
+  const toolingObjects = git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
+  for (const objects of [join(remote, 'objects'), join(primary, '.git/objects')]) {
+    write(objects, 'info/alternates', `${toolingObjects}\n`);
+  }
+  git(primary, `--git-dir=${remote}`, 'update-ref', 'refs/heads/rolling-exact-tooling', git(root, 'rev-parse', 'HEAD'));
+  write(primary, 'bin/ssh', `#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "\${!#}"\n`);
+  chmodSync(join(primary, 'bin/ssh'), 0o700);
+  const workerGit = (...args) => git(primary, `--git-dir=${remote}`, ...args);
+  const fixtureEnvironment = { ...env, PATH: `${join(primary, 'bin')}:${env.PATH}`,
+    HAPPIER_COMMIT_TYPECHECK_DIR: join(primary, 'focused-fixture') };
+  const stage = (repo, request) => {
+    const program = `import { stageExactTreePhase } from ${JSON.stringify(new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url).href)};
+      const input = JSON.parse(process.argv[1]);
+      await stageExactTreePhase(input, { phase: 'GREEN', worker: 'linux1',
+        connection: { alias: 'fixture', config: '/dev/null', cliHomeDir: process.env.HOME, hostDiskFloorBytes: 0 } });`;
+    const staged = spawnSync(process.execPath, ['--input-type=module', '-e', program, JSON.stringify({
+      repo, request, id: 'focused-fixture', submittedAt: Date.now(),
+    })], { cwd: root, env: fixtureEnvironment, encoding: 'utf8' });
+    assert.equal(staged.status, 0, staged.stdout + staged.stderr);
+    return staged.stderr;
+  };
+  return { workerState, remote, workerGit, fixtureEnvironment, stage };
+}
+
+test('exact Git transfer reports readiness and push time from their native process boundaries', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const scenario = fixture(t);
+  const { lane, git } = scenario;
+  const { workerGit, stage } = fixtureGitWorker(scenario);
+  workerGit('config', 'receive.denyNonFastForwards', 'true');
+  const tree = git(lane, 'rev-parse', 'HEAD^{tree}');
+  const request = await prepareExactTreeRequest(lane, ['--base', tree, '--component', 'apps/ui',
+    '--', process.execPath, '-e', 'process.exitCode = 0']);
+  const output = stage(lane, request);
+  assert.equal(workerGit('config', 'receive.denyNonFastForwards'), 'false');
+  const timing = /\[exact-tree\] worker=linux1 transfer=([0-9.]+)s request=focused-fixture phase=GREEN repoReady=([0-9.]+)s gitPush=([0-9.]+)s/u.exec(output);
+  assert.ok(timing, output);
+  const [total, ready, push] = timing.slice(1).map(Number);
+  assert.ok(ready > 0 && push > 0 && ready + push <= total + 0.001, output);
+  t.diagnostic(timing[0]);
+});
+
 const vitest = join(root, 'node_modules/.bin/vitest');
 
 test('ordinary sparse routing leaves authored source writes and foreign Vitest programs on their existing route', {
@@ -290,18 +338,9 @@ test('ordinary sparse routing leaves authored source writes and foreign Vitest p
 test('warm worker Git transport applies the lane delta before mounted UI and CLI assertions', {
   skip: process.platform !== 'linux' || !existsSync(vitest) || !existsSync(join(root, 'node_modules/jsdom/package.json')),
 }, async t => {
-  const { primary, lane, git, write, run, env } = fixture(t);
-  const workerState = join(primary, '.happier-stack/cache/commit-typecheck-worker/focused-fixture');
-  const remote = join(workerState, 'repo.git');
-  git(primary, 'init', '-q', '--bare', remote);
-  git(primary, 'push', '-q', remote, 'HEAD:refs/heads/rolling');
-  const toolingObjects = git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
-  for (const objects of [join(remote, 'objects'), join(primary, '.git/objects')]) {
-    write(objects, 'info/alternates', `${toolingObjects}\n`);
-  }
-  git(primary, `--git-dir=${remote}`, 'update-ref', 'refs/heads/rolling-exact-tooling', git(root, 'rev-parse', 'HEAD'));
-  write(primary, 'bin/ssh', `#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "\${!#}"\n`);
-  chmodSync(join(primary, 'bin/ssh'), 0o700);
+  const scenario = fixture(t);
+  const { primary, lane, git, write, run } = scenario;
+  const { workerState, remote, workerGit, fixtureEnvironment, stage: stageTransfer } = fixtureGitWorker(scenario);
   for (let index = 0; index < 25; index++) {
     write(primary, `packages/consumer/src/control/${index}.mjs`, `export default ${index};\n`);
   }
@@ -332,23 +371,13 @@ test('warm worker Git transport applies the lane delta before mounted UI and CLI
       expect(execFileSync(process.execPath, ['src/entry.mjs'], { encoding: 'utf8' }).trim()).toBe('3');
     });\n`);
 
-  const workerGit = (...args) => git(primary, `--git-dir=${remote}`, ...args);
-  const fixtureEnvironment = { ...env, PATH: `${join(primary, 'bin')}:${env.PATH}`,
-    HAPPIER_COMMIT_TYPECHECK_DIR: join(primary, 'focused-fixture') };
   const stage = async app => {
     const outcome = run(app, 'src/current.test.mjs');
     const tree = /HSTACK_FOCUSED_WORKTREE base=[a-f0-9]+ tree=([a-f0-9]+)/u.exec(outcome.stdout + outcome.stderr)?.[1];
     assert.ok(tree, outcome.stdout + outcome.stderr);
     const command = [process.execPath, realpathSync(vitest), 'run', 'src/current.test.mjs'];
     const request = await prepareExactTreeRequest(lane, ['--base', tree, '--component', `apps/${app}`, '--', ...command]);
-    const program = `import { stageExactTreePhase } from ${JSON.stringify(new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url).href)};
-      const input = JSON.parse(process.argv[1]);
-      await stageExactTreePhase(input, { phase: 'GREEN', worker: 'linux1',
-        connection: { alias: 'fixture', config: '/dev/null', cliHomeDir: process.env.HOME, hostDiskFloorBytes: 0 } });`;
-    const staged = spawnSync(process.execPath, ['--input-type=module', '-e', program, JSON.stringify({
-      repo: lane, request, id: 'focused-fixture', submittedAt: Date.now(),
-    })], { cwd: root, env: fixtureEnvironment, encoding: 'utf8' });
-    assert.equal(staged.status, 0, staged.stdout + staged.stderr);
+    stageTransfer(lane, request);
     const ref = workerGit('for-each-ref', '--format=%(refname)', 'refs/heads/rolling-exact-tests-turn');
     assert.match(ref, /^refs\/heads\/rolling-exact-tests-turn\/[0-9a-f-]+$/u);
     const revision = new Map(workerGit('log', '-2', '--format=%T %H', ref).split('\n').map(line => line.split(' '))).get(tree);
