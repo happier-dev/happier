@@ -1059,6 +1059,26 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(findConnectionRow(large, 'pc_a')?.props.selected).toBe(true);
     });
 
+    it('updates the selected Provider without replacing unchanged rail row props', async () => {
+        const query = state.describeReply as { data: { connections: Array<Record<string, unknown>> } };
+        const exemplar = query.data.connections[0]!;
+        query.data.connections = [exemplar, { ...exemplar, connectionId: 'pc_b', displayName: 'Beta' }];
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen variant="rail" />);
+        await waitForHomeGovernance(() => expect(findConnectionRow(screen, 'pc_b')).not.toBeNull());
+        const unchanged = findConnectionRow(screen, 'pc_b')!.props;
+
+        await screen.pressByTestIdAsync('settings-provider-connection:pc_a');
+        expect(routerPush).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
+        navigationState.pathname = '/settings/providers/pc_a';
+        await screen.update(<ProviderConnectionsSettingsScreen variant="rail" selectedConnectionId="pc_a" />);
+
+        expect(findConnectionRow(screen, 'pc_a')?.props.selected).toBe(true);
+        expect(Number(findConnectionRow(screen, 'pc_b')?.props !== unchanged)).toBe(0);
+        await screen.pressByTestIdAsync('settings-provider-connection:pc_b');
+        expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers/pc_b');
+    });
+
     it('groups admitted gateways in the Providers rail without relabeling an ordinary managed source', async () => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
