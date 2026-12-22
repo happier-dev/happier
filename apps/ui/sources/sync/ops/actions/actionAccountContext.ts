@@ -931,11 +931,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             set: (input, operationSignal) => withArtifactPreparation(input.artifactId, () => accessApi.set(input, operationSignal), operationSignal),
             remove: (input, operationSignal) => withArtifactPreparation(input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal),
         };
-        const projectArtifactListItem = (artifact: Pick<Artifact, 'id' | 'bodyVersion' | 'headerVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'ownerAccountId' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope' | 'publicAudience' | 'storedSizeBytes'>,
+        const projectArtifactListItem = (artifact: Pick<Artifact, 'id' | 'bodyVersion' | 'headerVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'ownerAccountId' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope' | 'publicAudience' | 'storedSizeBytes' | 'hasBinaryBody'>,
             opened: DecryptedArtifact | null | undefined, includeBody?: boolean, availability?: ArtifactLockedListItem['availability']) => ({
                 artifactId: artifact.id, header: opened?.isDecrypted && opened.rawHeader ? opened.rawHeader : {},
                 ...(availability ? { availability } : {}),
                 ...(artifact.storedSizeBytes === undefined ? {} : { storedSizeBytes: artifact.storedSizeBytes }),
+                ...(opened?.isDecrypted && artifact.hasBinaryBody ? { hasBinaryBody: true as const } : {}),
                 ...(artifact.bodyVersion !== undefined ? { bodyVersion: artifact.bodyVersion } : {}),
                 ...(opened?.isDecrypted ? { provenance: opened.provenance } : {}),
                 ...(includeBody && opened?.isDecrypted ? { body: opened.body, bodyVersion: opened.bodyVersion } : {}),

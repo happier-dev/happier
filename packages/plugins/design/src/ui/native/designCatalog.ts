@@ -22,6 +22,7 @@ export type DesignCatalogRow = Readonly<{
   team: boolean;
   writable?: true;
   personalLibrary?: true;
+  hasBinaryBody?: true;
   seq?: number;
   updatedAt: number;
 }>;
@@ -65,6 +66,7 @@ export function readDesignCatalogPage(
     if (!isRecord(item) || typeof item.artifactId !== 'string' || !isRecord(item.header) || typeof item.header.title !== 'string') continue;
     const access = ArtifactDocumentV1Schema.shape.access.safeParse(item.access);
     const seq = ArtifactDocumentV1Schema.shape.seq.safeParse(item.seq);
+    const binary = ArtifactDocumentV1Schema.shape.hasBinaryBody.safeParse(item.hasBinaryBody);
     const team = ArtifactDocumentV1Schema.shape.sharedWithTeamScope.safeParse(item.sharedWithTeamScope);
     const teamShared = team.success && team.data !== undefined;
     const projectKey = typeof item.header.projectKey === 'string' ? item.header.projectKey : undefined;
@@ -79,6 +81,7 @@ export function readDesignCatalogPage(
         ? { personalLibrary: true as const }
         : {}),
       ...(seq.success ? { seq: seq.data } : {}),
+      ...(binary.success && binary.data ? { hasBinaryBody: true as const } : {}),
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
     });
   }

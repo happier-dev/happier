@@ -41,7 +41,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PIN
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantsListResponseV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
   ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1,
   ArtifactSharedFolderFailureV1Schema,
@@ -201,6 +201,7 @@ export type AccountArtifactHeader = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number;
   seq: number; createdAt: number; updatedAt: number;
   body?: ArtifactBodyV1 | null; bodyVersion?: number;
+  hasBinaryBody?: true;
   storedSizeBytes?: number;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
@@ -1172,6 +1173,7 @@ export function createAccountArtifactStore(params: Readonly<{
     if (options?.sharedFolderId !== undefined) url.searchParams.set('sharedFolderId', options.sharedFolderId);
     if (options?.teamResourceKind) url.searchParams.set('teamResourceKind', options.teamResourceKind);
     if (options?.includeBody) url.searchParams.set('includeBody', 'true');
+    if (options?.includeBinaryBodyPresence) url.searchParams.set('includeBinaryBodyPresence', 'true');
     if (options?.includeStoredSize) url.searchParams.set('includeStoredSize', 'true');
     const coarseKind = options?.coarseKind;
     const indexedKinds = options?.indexedKinds ?? options?.kinds;
@@ -1382,8 +1384,10 @@ export function createAccountArtifactStore(params: Readonly<{
         }
       }
       const storedSizeBytes = ArtifactStoredSizeBytesV1Schema.parse(value.storedSizeBytes);
+      const hasBinaryBody = ArtifactBinaryBodyPresenceV1Schema.parse(value.hasBinaryBody);
       items.push({ artifactId: value.id, header: header as Readonly<Record<string, unknown>>,
         ...content, ...(storedSizeBytes === undefined ? {} : { storedSizeBytes }),
+        ...(hasBinaryBody ? { hasBinaryBody } : {}),
         ...(value.ownerDisplayName === undefined ? {} : { ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(value.ownerDisplayName) }),
         ownerAccountId: access.ownerAccountId, access: access.access,
         ...(value.sharedTeamIds === undefined ? {} : { sharedTeamIds: ArtifactHttpReadV1Schema.shape.sharedTeamIds.parse(value.sharedTeamIds) }),

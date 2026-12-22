@@ -15,6 +15,7 @@ import { openDiscussionAttachmentBytes } from '@/app/discussions/attachmentServi
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createAttachmentApp } from '../discussions/discussionAttachments.testkit';
+import { artifactsRoutes } from './artifactsRoutes';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 
 const staging = vi.hoisted(() => ({ fullReads: 0 }));
@@ -65,7 +66,7 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             accessLevel: 'edit', createdByAccountId: account.id } });
         let authority: 'account_automation' | 'present_user' = 'account_automation';
         const { app, restoreEnvironment } = createAttachmentApp(() => account.id, { authenticate: request => { request.authAuthority = authority; } });
-        registerArtifactUploadRoutes(app);
+        artifactsRoutes(app);
         const blobId = randomUUID();
         const body = encodePlainArtifactStoredContent({ body: { blobId, sizeBytes, sha256, mime: 'application/octet-stream' } });
         const metadata = { kind: 'update', t: 'plain', artifactId, blobId, sizeBytes, body, expectedBodyVersion: 1 };
@@ -73,7 +74,13 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
             payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), ...payload()]),
         });
+        const list = async (url: string) => {
+            const response = await app.inject({ url });
+            expect(response.statusCode, response.body).toBe(200);
+            return (response.json() as { id: string; hasBinaryBody?: true }[]).find(row => row.id === artifactId);
+        };
         try {
+            expect(await list('/v1/artifacts?includeBinaryBodyPresence=true')).not.toHaveProperty('hasBinaryBody');
             expect(await upload()).toMatchObject({ statusCode: 403 });
             expect(await db.artifactBlob.count({ where: { id: blobId } })).toBe(0);
             authority = 'present_user';
@@ -81,6 +88,11 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             expect(response.statusCode, response.body).toBe(200);
             expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, bodyVersion: true } }))
                 .toEqual({ currentBlobId: blobId, bodyVersion: 2 });
+            expect(await list('/v1/artifacts')).not.toHaveProperty('hasBinaryBody');
+            const metadataRow = await list('/v1/artifacts?includeBinaryBodyPresence=true');
+            expect(metadataRow).toMatchObject({ id: artifactId, hasBinaryBody: true });
+            expect(metadataRow).not.toHaveProperty('currentBlobId');
+            expect(metadataRow).not.toHaveProperty('body');
         } finally {
             await app.close();
             restoreEnvironment();

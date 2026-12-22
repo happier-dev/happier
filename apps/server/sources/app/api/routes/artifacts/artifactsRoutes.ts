@@ -31,7 +31,7 @@ import {
     type ArtifactInventoryItemForCaller,
 } from "@/app/artifacts/artifactAccessService";
 import { parseArtifactListCursor } from "@/app/artifacts/artifactListCursor";
-import { ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
+import { ArtifactBinaryBodyPresenceV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
     type ArtifactReadBatchResponseV1, type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { Fastify } from "../../types";
 import { z } from "zod/mini";
@@ -103,6 +103,7 @@ const artifactListItemSchema = z.object({
     sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope,
     encryptionMode: ArtifactAccessRecipientCensusResponseV1Schema.shape.encryptionMode,
     storedSizeBytes: ArtifactStoredSizeBytesV1Schema,
+    hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema,
 });
 
 const artifactInventoryItemSchema = z.union([artifactListItemSchema, ArtifactHttpLockedListItemV1Schema]);
@@ -136,6 +137,7 @@ function formatArtifactMetaEntry(artifact: ArtifactInventoryItemForCaller & { st
     let out = `${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}|${artifact.publicAudience}|${sharedTeams}|${artifact.sharedWithTeamScope ?? ''}|${artifact.encryptionMode ?? ''}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${artifact.storedSizeBytes ?? ''}|${'availability' in artifact ? artifact.availability : ''}`;
     if (!('availability' in artifact)) {
         out += `|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}`;
+        if (artifact.hasBinaryBody) out += '|binary';
     }
     return out;
 }
@@ -194,6 +196,7 @@ function projectArtifactReadableListItem(artifact: ArtifactListItemForCaller) {
         ...(artifact.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: artifact.sharedWithTeamScope }),
         encryptionMode: artifact.encryptionMode, header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         ...(artifact.body === undefined ? {} : { body: privacyKit.encodeBase64(artifact.body) }), bodyVersion: artifact.bodyVersion,
+        ...(artifact.hasBinaryBody ? { hasBinaryBody: true as const } : {}),
         provenance: artifact.provenance ? privacyKit.encodeBase64(artifact.provenance) : null,
         provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ? privacyKit.encodeBase64(artifact.provenanceDataEncryptionKey) : null,
         dataEncryptionKey: privacyKit.encodeBase64(artifact.dataEncryptionKey), seq: artifact.seq,
@@ -436,6 +439,7 @@ export function artifactsRoutes(app: Fastify) {
                 cursor: z.optional(z.string().check(z.minLength(1))),
                 includeBody: z.optional(z.literal('true')),
                 includeStoredSize: z.optional(z.literal('true')),
+                includeBinaryBodyPresence: z.optional(z.literal('true')),
                 ownerAccountId: z.optional(z.string()),
                 audience: z.optional(z.literal('received')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
@@ -459,7 +463,7 @@ export function artifactsRoutes(app: Fastify) {
         }
     }, async (request, reply) => {
         const userId = request.userId;
-        const query = request.query as { limit?: number; cursor?: string; includeBody?: 'true'; includeStoredSize?: 'true'; ownerAccountId?: string; audience?: 'received';
+        const query = request.query as { limit?: number; cursor?: string; includeBody?: 'true'; includeStoredSize?: 'true'; includeBinaryBodyPresence?: 'true'; ownerAccountId?: string; audience?: 'received';
             sharedWithTeamId?: string; sharedFolderId?: string; teamResourceKind?: ArtifactTeamResourceKindV1;
             kind?: ArtifactCoarseKindV1; kinds?: string; approvalStates?: string; approvalSessionIds?: string;
             browserListed?: 'true'; unclassified?: 'true' | 'coarse' | 'approval' };
@@ -499,6 +503,7 @@ export function artifactsRoutes(app: Fastify) {
             ...(query.sharedWithTeamId && request.authAuthority
                 ? { authentication: readTeamOperationAuthenticationFromRequest(request) } : {}),
             includeBody: query.includeBody === 'true', includeStoredSize: query.includeStoredSize === 'true',
+            includeBinaryBodyPresence: query.includeBinaryBodyPresence === 'true',
             ownerAccountId: query.ownerAccountId, audience: query.audience, kind: query.kind, kinds,
             approvalStates, approvalSessionIds,
             ...(query.browserListed ? { browserListed: true } : {}),

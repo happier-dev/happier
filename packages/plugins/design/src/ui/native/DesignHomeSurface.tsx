@@ -165,7 +165,7 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         const result = await listDesignArtifacts(
           designExecute(hostApi),
           KIND_ARTIFACT[kind],
-          {},
+          { includeBinaryBodyPresence: true },
           signal ? { signal } : { signal: new AbortController().signal },
         );
         const { rows } = readDesignCatalogPage(

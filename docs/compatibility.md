@@ -7970,6 +7970,14 @@ headers in the keyholding Action host before paging Project Work. The key stays
 out of the transport query. Sending this selector requires the matching 0.3
 Action host.
 
+The optional `artifact.list` projection `includeBinaryBodyPresence: true`
+requires a matching 0.3 Action host. The Home inventory returns
+`hasBinaryBody: true` on an opted-in, readable row whose current revision has a
+binary carrier. The field includes neither the carrier ID nor its bytes. An
+earlier Home can omit the field. Design Home and Project Design then use their
+existing cover reads. Opening the document continues to use the normal exact
+read and binary access checks. The stored format is unchanged.
+
 The optional `artifact.list` selector `sharedFolderId` restricts the read to
 Artifacts directly filed in that shared folder. Home must echo the requested
 folder ID on every page. The UI and CLI check the echo before opening rows.

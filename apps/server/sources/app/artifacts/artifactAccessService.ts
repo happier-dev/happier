@@ -440,7 +440,7 @@ export type ArtifactReadResult = Readonly<{ ok: true; artifact: ArtifactForCalle
 export type ArtifactFullReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller & { publicAudience: 'retained' | 'none' } }> | ArtifactReadFailure;
 export type ArtifactHeaderForCaller = Omit<ArtifactForCaller, "body" | "bodyVersion" | "provenance">;
 export type ArtifactListItemForCaller = ArtifactHeaderForCaller & Pick<ArtifactForCaller, "bodyVersion" | "provenance">
-    & Partial<Pick<ArtifactForCaller, "body">> & Readonly<{ publicAudience: "retained" | "none" }>;
+    & Partial<Pick<ArtifactForCaller, "body">> & Readonly<{ publicAudience: "retained" | "none"; hasBinaryBody?: true }>;
 export type ArtifactLockedListItemForCaller = Pick<ArtifactListItemForCaller,
     'id' | 'kind' | 'kindHint' | 'ownerAccountId' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope'
     | 'headerVersion' | 'bodyVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'publicAudience'>
@@ -901,6 +901,7 @@ type ArtifactListInput = Readonly<{
     teamResourceKind?: ArtifactTeamResourceKindV1;
     authentication?: Partial<TeamOperationAuthenticationContext>;
     includeBody?: boolean;
+    includeBinaryBodyPresence?: boolean;
     audience?: 'received';
     ownerAccountId?: string;
     kind?: ArtifactCoarseKindV1 | null;
@@ -1066,6 +1067,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
             orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: input.limit, select: {
                 ...artifactReadAdmissionSelect(input.actorAccountId),
                 body: !input.unclassified && input.includeBody === true, bodyVersion: true, provenance: true,
+                currentBlobId: input.includeBinaryBodyPresence === true,
                 publicShare: { select: { expiresAt: true } },
             } });
         for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId, undefined, undefined, candidateAccess.admittedFolder)) {
@@ -1082,6 +1084,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 ? projectArtifactBody(read.artifact, row) : projectArtifactRevisionMetadata(read.artifact, row);
             if (content.ok) {
                 result.push({ ...content.artifact,
+                    ...(input.includeBinaryBodyPresence && row.currentBlobId != null ? { hasBinaryBody: true as const } : {}),
                     publicAudience: projectArtifactPublicAudience(row.publicShare, row.signedInLink !== null) });
             } else if (access.level === 'owner' || input.sharedWithTeamId !== undefined || input.sharedFolderId !== undefined) {
                 // An unavailable owned document still occupies its inventory position.

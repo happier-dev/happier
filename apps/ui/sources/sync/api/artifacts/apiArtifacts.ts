@@ -26,7 +26,7 @@ import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Sc
     createStorageInventoryQueryV1, parseStorageInventoryResultV1, readArtifactRevisionTrimHttpFailureV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
     type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
+import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
     ArtifactReadHeadersBatchResponseV1Schema, type ArtifactReadBatchResponseV1,
     type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -146,6 +146,7 @@ function readArtifactResponse(value: unknown): Artifact {
     }
     return { ...value as Artifact, ...projection.data,
         ...(Object.hasOwn(value, 'storedSizeBytes') ? { storedSizeBytes: ArtifactStoredSizeBytesV1Schema.parse(Reflect.get(value, 'storedSizeBytes')) } : {}),
+        ...(Object.hasOwn(value, 'hasBinaryBody') ? { hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema.parse(Reflect.get(value, 'hasBinaryBody')) } : {}),
         ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')),
         sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(Reflect.get(value, 'sharedWithTeamScope')),
         publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(Reflect.get(value, 'publicAudience')) };
@@ -174,6 +175,7 @@ export type ArtifactApiOptions = Readonly<{
     /** Owner-only legacy header repair, mutually exclusive with kind selectors. */
     unclassified?: boolean | 'coarse' | 'approval';
     includeBody?: boolean;
+    includeBinaryBodyPresence?: true;
     includeStoredSize?: boolean;
     retry?: 'default' | 'none';
     request?: ServerFetch;
@@ -724,6 +726,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
     if (opts.sharedFolderId !== undefined) query.set('sharedFolderId', opts.sharedFolderId);
     if (opts.teamResourceKind !== undefined) query.set('teamResourceKind', opts.teamResourceKind);
     if (opts.includeBody) query.set('includeBody', 'true');
+    if (opts.includeBinaryBodyPresence) query.set('includeBinaryBodyPresence', 'true');
     if (opts.includeStoredSize) query.set('includeStoredSize', 'true');
     if (opts.coarseKind) query.set('kind', opts.coarseKind);
     if (opts.kinds !== undefined) query.set('kinds', JSON.stringify(opts.kinds));

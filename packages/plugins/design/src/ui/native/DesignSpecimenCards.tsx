@@ -170,6 +170,7 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
       };
     },
     request(row: DesignCatalogRow) {
+      if (row.hasBinaryBody) return;
       const key = designCoverKey(row);
       if (read.has(key) || inFlight.has(key)) return;
       const controller = new AbortController();

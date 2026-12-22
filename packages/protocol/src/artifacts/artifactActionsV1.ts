@@ -8,7 +8,7 @@ import { ARTIFACT_LIST_SORTS_V1 } from './artifactListPageV1.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { ArtifactCallerAccessV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
+import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCallerAccessV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
 export { ArtifactLockedAvailabilityV1Schema, type ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { StoredContentPublicShareAccessLogResponseV1Schema, StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema, StoredContentPublicShareV1Schema, StoredContentPublicSharesListResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResponseV1Schema, CloudDesignPreviewDestinationV1Schema, PublicShareCommentSettingsV1Schema,
@@ -108,6 +108,7 @@ export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   projectKey: z.optional(z.string().check(z.minLength(1))),
   kinds: z.optional(z.array(z.string().check(z.minLength(1)))),
   approvalStates: z.optional(z.array(ApprovalArtifactStateV1Schema)),
+  includeBinaryBodyPresence: z.optional(z.literal(true)),
   sort: z.optional(z.enum(ARTIFACT_LIST_SORTS_V1)),
   limit: z.optional(z.number().check(z.int(), z.positive())), cursor: z.optional(z.string().check(z.minLength(1))),
 }).check(z.refine(input => input.teamResourceKind === undefined || input.sharedWithTeamId !== undefined,
@@ -146,6 +147,7 @@ export const ArtifactHeaderV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniO
   publicAudience: ArtifactPublicAudienceV1ReadSchema,
   availability: z.optional(ArtifactLockedAvailabilityV1Schema),
   storedSizeBytes: ArtifactStoredSizeBytesV1Schema,
+  hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema,
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   header: ArtifactHeaderMetadataV1Schema, headerVersion: z.number().check(z.int(), z.positive()),
   seq: z.number().check(z.int(), z.nonnegative()), createdAt: z.number().check(z.int(), z.nonnegative()), updatedAt: z.number().check(z.int(), z.nonnegative()),

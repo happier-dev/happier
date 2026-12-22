@@ -8,6 +8,7 @@ import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
+  ArtifactActionInputSchemasV1,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
 } from '@happier-dev/plugin-sdk/resources';
@@ -22,6 +23,7 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { createDesignSnapshotArtifact } from '../../actions/designActions.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../../artifacts/designPackageV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { createPricingWork } from '../../testkit/pricingWork.js';
@@ -432,6 +434,45 @@ describe('Design Home (native)', () => {
     await view.pressStarting('Design systems', 'radio');
     await view.pressStarting('All', 'radio');
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
+  });
+
+  it('retains the packaged Work card without a cover read this surface cannot use', async () => {
+    const title = 'Packaged pricing';
+    const artifactId = '00000000-0000-4000-8000-000000000022';
+    type CaptureContext = Parameters<typeof createDesignSnapshotArtifact>[0];
+    const stored = Promise.withResolvers<ReturnType<typeof header> & { hasBinaryBody: true }>();
+    const context = {
+      signal: new AbortController().signal,
+      services: { actions: { execute: async (id: string, value: unknown) => {
+        expect(id).toBe('artifact.create');
+        const input = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+        expect(input).toMatchObject({ artifactId, uploadHandle: expect.any(String) });
+        stored.resolve({ artifactId, header: input.header, updatedAt: 1, hasBinaryBody: true });
+        return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+      } } },
+    } as unknown as CaptureContext;
+    await createDesignSnapshotArtifact(context, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title },
+      JSON.stringify(createPricingWork()), { assets: new Map(), fontFaces: [] }, artifactId);
+    const storedRow = await stored.promise;
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1) {
+        const { hasBinaryBody, ...ordinaryRow } = storedRow;
+        return list([...((catalog(id, input) as ReturnType<typeof list>).items),
+          input.includeBinaryBodyPresence === true ? { ...ordinaryRow, hasBinaryBody } : ordinaryRow]);
+      }
+      if (id === 'artifact.get' && input.artifactId === artifactId) {
+        return artifactDoc(artifactId, DESIGN_WORK_ARTIFACT_KIND_V1, title, packagedBody);
+      }
+      return catalog(id, input);
+    });
+    expect(view.text()).toContain(title);
+    expect(view.text()).toContain('landing · 4 frames');
+    expect(view.text()).toContain('7 tokens · from DESIGN.md');
+    expect(view.calls.filter((call) => call.id === 'artifact.get')
+      .map((call) => (call.input as { artifactId: string }).artifactId).sort())
+      .toEqual(['northstar', 'pricing', 'scratch']);
+    await view.pressStarting(title);
+    expect(view.opened).toEqual([studio(`work/${artifactId}`)]);
   });
 
   it.each(['grid', 'list'] as const)('shows each cover as its own read ends, redrawing only that design (%s)', async (layout) => {

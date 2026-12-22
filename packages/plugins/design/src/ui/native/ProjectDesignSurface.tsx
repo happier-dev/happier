@@ -627,6 +627,7 @@ export function ProjectDesignPage({
           DESIGN_WORK_ARTIFACT_KIND_V1,
           {
             projectKey: project.projectKey,
+            includeBinaryBodyPresence: true,
             ...(after ? { cursor: after } : {}),
           },
           { signal: new AbortController().signal },

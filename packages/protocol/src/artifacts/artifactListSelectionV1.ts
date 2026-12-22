@@ -29,11 +29,11 @@ export type ArtifactListSelectionOptionsV1 = Readonly<{
   headerFilter?: (header: Readonly<Record<string, unknown>>) => boolean;
   /** Async host authority checked before paging/body demand and on fresh headers; never sent over transport. */
   headerAdmission?: (header: Readonly<Record<string, unknown>>) => Promise<boolean>;
-  sort?: ArtifactListSortV1; includeBody?: boolean; signal?: AbortSignal;
+  sort?: ArtifactListSortV1; includeBody?: boolean; includeBinaryBodyPresence?: true; signal?: AbortSignal;
 }>;
 
 export type ArtifactListPageOptionsV1 = Readonly<Pick<ArtifactListSelectionOptionsV1,
-  'audience' | 'sharedWithTeamId' | 'sharedFolderId' | 'teamResourceKind' | 'limit' | 'cursor' | 'includeBody' | 'coarseKind' | 'kinds' | 'approvalStates' | 'approvalSessionIds' | 'browserListed' | 'indexedKinds' | 'ownerAccountId' | 'signal'> & { unclassified?: boolean | 'coarse' | 'approval'; includeStoredSize?: boolean }>;
+  'audience' | 'sharedWithTeamId' | 'sharedFolderId' | 'teamResourceKind' | 'limit' | 'cursor' | 'includeBody' | 'includeBinaryBodyPresence' | 'coarseKind' | 'kinds' | 'approvalStates' | 'approvalSessionIds' | 'browserListed' | 'indexedKinds' | 'ownerAccountId' | 'signal'> & { unclassified?: boolean | 'coarse' | 'approval'; includeStoredSize?: boolean }>;
 
 /** Public hosts select membership before paging. The executor admits private approval callers. */
 export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'artifact.list'> & Readonly<{ signal?: AbortSignal }>): ArtifactListSelectionOptionsV1 {
@@ -176,7 +176,13 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   const received = options?.audience === 'received';
   const sizeSelection = options?.sort === 'size_desc' ? { includeStoredSize: true as const } : {};
   const folderId = options?.sharedFolderId;
-  const readPage = folderId === undefined ? params.readPage : (page?: ArtifactListPageOptionsV1) => params.readPage({ ...page, sharedFolderId: folderId });
+  const pageProjection = {
+    ...(folderId === undefined ? {} : { sharedFolderId: folderId }),
+    ...(options?.includeBinaryBodyPresence ? { includeBinaryBodyPresence: true as const } : {}),
+  };
+  const readPage = folderId === undefined && !options?.includeBinaryBodyPresence
+    ? params.readPage
+    : (page?: ArtifactListPageOptionsV1) => params.readPage({ ...page, ...pageProjection });
   if (kinds?.length === 0 || options?.approvalSessionIds?.length === 0) {
     if (folderId !== undefined) await readPage({ ...options, kinds: [], limit: 1 });
     return { items: [], coverage: 'complete' };

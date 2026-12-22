@@ -173,6 +173,8 @@ export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
 export type ArtifactHttpReadV1 = z.infer<typeof ArtifactHttpReadV1Schema>;
 
 export const ArtifactStoredSizeBytesV1Schema = lazyZodSchema(() => z.optional(z.number().check(z.int(), z.nonnegative())));
+/** An opted-in, readable inventory row has a binary carrier at its projected head. */
+export const ArtifactBinaryBodyPresenceV1Schema = lazyZodSchema(() => z.optional(z.literal(true)));
 
 /** No private header, body, provenance or encryption envelope is valid in this branch. */
 export const ArtifactHttpLockedListItemV1Schema = lazyZodSchema(() => z.extend(z.omit(ArtifactHttpReadV1Schema, {

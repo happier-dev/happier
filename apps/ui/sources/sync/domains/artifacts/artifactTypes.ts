@@ -35,6 +35,7 @@ export interface Artifact {
     headerVersion: number;
     body?: string;  // Base64 encoded encrypted JSON { "body": string | null } - only in full fetch
     bodyVersion?: number;  // Current head revision, also projected by header-only HTTP lists
+    hasBinaryBody?: true;
     storedSizeBytes?: number;
     dataEncryptionKey: string;  // Base64 encoded encryption key (encrypted with user key)
     provenance?: string | null;
