@@ -8595,7 +8595,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           });
         }
         if (actionId === 'deployments.environments.get' && existingAdmission?.readAdmittedEnvironment) {
-          return { ok: true, result: existingAdmission.readAdmittedEnvironment(ctx) };
+          const result = await existingAdmission.readAdmittedEnvironment(ctx);
+          return result.ok ? { ok: true, result } : result;
         }
         if (isDeploymentActionIdV1(actionId)) {
           return executeDeploymentAction(actionId, data as z.infer<(typeof DeploymentActionInputSchemasV1)[typeof actionId]>,

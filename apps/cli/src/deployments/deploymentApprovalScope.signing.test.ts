@@ -8,7 +8,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_AC
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
 
 afterEach(() => vi.restoreAllMocks());
@@ -73,3 +73,87 @@ it.each(['deployments.environments.update', 'deployments.bindings.set'] as const
         expect(metadataReads).toBe(readsBeforeRevocation);
         expect(issuedMutations).toBe(0);
     });
+
+
+it('reuses the CLI Environment GET admitted for immediate dispatch and reads a new revision on the next invocation', async () => {
+    const { environment, targetLinks } = createDeploymentEnvironmentDetailV1();
+    const address = { serverId: environment.serverId, environmentId: environment.id };
+    const actionId = 'deployments.environments.get';
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: address.serverId, serverIdentityId: address.serverId, runtimeAccountId: 'owner' } as const;
+    const links = targetLinks.map(item => item.targetLink);
+    let storedEnvironment = environment;
+    let remainingAdmissions = Infinity;
+    const retiredAccount = { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' } as const;
+    const environmentGet = vi.spyOn(axios, 'request').mockImplementation(async request => {
+        expect(request.method).toBe('GET');
+        const url = new URL(request.url!);
+        expect(url.pathname).toBe(`/v1/deployments/environments/${address.environmentId}`);
+        expect(url.searchParams.get('serverId')).toBe(address.serverId);
+        return { status: 200, data: { ok: true, environment: storedEnvironment, targetLinks: links } };
+    });
+    const storage = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test',
+        admitAccount: async () => remainingAdmissions-- > 0 ? null : retiredAccount,
+        resolveRequestHeaders: () => ({}),
+        async dispatchReceipt() { throw new Error('An Environment read cannot dispatch a receipt'); } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...storage });
+
+    for (const revision of [environment.revision, environment.revision, environment.revision + 1]) {
+        storedEnvironment = { ...environment, revision };
+        await expect(executor.execute(actionId, address, context)).resolves.toEqual({
+            ok: true, result: { ok: true, environment: storedEnvironment, targetLinks: links },
+        });
+    }
+    expect(environmentGet).toHaveBeenCalledTimes(3);
+
+    // Let Home answer the preparation read and the transport admit its result.
+    // The Account then retires before immediate dispatch releases the data.
+    remainingAdmissions = 2;
+    environmentGet.mockClear();
+    await expect(executor.execute(actionId, address, context)).resolves.toMatchObject(retiredAccount);
+    expect(environmentGet).toHaveBeenCalledTimes(1);
+});
+
+
+it('keeps a delegated CLI Environment GET on its signed transport and returns the changed Home revision', async () => {
+    const { environment, targetLinks } = createDeploymentEnvironmentDetailV1();
+    const actionId = 'deployments.environments.get';
+    const address = { serverId: environment.serverId, environmentId: environment.id };
+    const accountId = 'owner';
+    const installationId = 'installed-controller';
+    const target = { kind: 'machine', machineId: 'controller' } as const;
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-root', binding: {
+        accountId, custodianAccountId: accountId, serverIdentityId: address.serverId,
+        machineId: target.machineId, installationId, actionId, authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain', requestId: 'delegated-environment-get', requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    const links = targetLinks.map(item => item.targetLink);
+    const revisions: number[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async request => {
+        const url = new URL(request.url!);
+        const path = url.pathname + url.search;
+        expect(request.method).toBe('GET');
+        expect(path).toBe(`/v1/deployments/environments/${address.environmentId}?serverId=${address.serverId}`);
+        expect(request.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(actionId);
+        expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId,
+            target, installationId, requestId: authorization.binding.requestId, method: 'GET', path,
+            signature: String(request.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: keys.publicKey })).toBe(true);
+        const revision = environment.revision + revisions.length;
+        revisions.push(revision);
+        return { status: 200, data: { ok: true, environment: { ...environment, revision }, targetLinks: links } };
+    });
+    const storage = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
+        resolveRequestHeaders: (_context, effectActionId, wire) => createExternalActionAuthorizedRequestHeaders({
+            authorization, effectActionId, target, installationId, privateKey: keys.secretKey, ...wire,
+        }),
+        async dispatchReceipt() { throw new Error('An Environment read cannot dispatch a receipt'); } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...storage,
+        actionAutomations: createEmptyActionAutomationPort(accountId) });
+    await expect(executor.execute(actionId, address, { surface: 'cli', authority: 'present_user',
+        actionCaller: { kind: 'host' }, serverId: address.serverId, serverIdentityId: address.serverId,
+        runtimeAccountId: accountId, externalActionExecutionAuthorization: authorization,
+    })).resolves.toEqual({ ok: true, result: { ok: true, environment: { ...environment, revision: environment.revision + 1 },
+        targetLinks: links } });
+    expect(revisions).toEqual([environment.revision, environment.revision + 1]);
+});

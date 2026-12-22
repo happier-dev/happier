@@ -33,6 +33,7 @@ import { isDeploymentPromoteActionIdV1, isDeploymentApprovalMetadataPreparationA
 import { DeploymentApprovalEnvironmentResultV1Schema, type DeploymentApprovalEnvironmentResultV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isDeploymentDomainNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
@@ -651,12 +652,20 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     // A root writer admits its own scope read. A composed child keeps the
     // read's purpose under its parent rather than claiming a child mutation.
     const writerIsRoot = admittedRoot === undefined || admittedRoot === args.actionId;
+    const reuseImmediateRead = args.context.surface === 'cli' && isPresentUserHostInvocation(args.context)
+      && !args.context.onTransportIssued;
     return createDeploymentApprovalScopeResolverV1((actionId, input, context) =>
       request(actionId, input, { ...context, onTransportIssued: undefined },
         writerIsRoot && (args.actionId === 'deployments.environments.update' || args.actionId === 'deployments.bindings.set')
           ? args.actionId : actionId), metadataRoot
         ? ({ serverId, environmentId, context }) => request('deployments.environments.get', { serverId, environmentId },
-          { ...context, onTransportIssued: undefined }, metadataRoot, undefined, true) : undefined)(args);
+          { ...context, onTransportIssued: undefined }, metadataRoot, undefined, true) : undefined,
+      reuseImmediateRead ? async (context, serverId) => {
+        context.signal?.throwIfAborted();
+        const denied = await params.admitAccount(serverId, context);
+        context.signal?.throwIfAborted();
+        return denied ?? undefined;
+      } : undefined)(args);
   },
     deploymentAction: async (actionId, input, context, creationReview) => {
     const operation = context.operationOwnerUpdate;
