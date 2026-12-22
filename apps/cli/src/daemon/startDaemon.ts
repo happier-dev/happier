@@ -2224,6 +2224,7 @@ export async function startDaemon(
       executeClientAction: createClientActionMachineRpcExecutor(() => apiMachineForSessions),
       machineActionDirectTargetTransport: {
         machineId,
+        get prepareRequesterCredentials() { return apiMachineForSessions?.prepareRequesterCredentials; },
         machineServiceAction: request => apiMachineForSessions
           ? apiMachineForSessions.executeMachineServiceAction(request)
           : Promise.resolve(machineServiceAdmissionFailure('service.runtime.port')),

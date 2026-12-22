@@ -166,6 +166,8 @@ export type MachineActionDirectTargetTransport = Readonly<{
   /** Exact receiving daemon's declared-removal leaf. */
   machineSetupRemove?: NonNullable<ActionExecutorDeps['machineSetupRemove']>;
   machineSetupUpdatesApply?: NonNullable<ActionExecutorDeps['machineSetupUpdatesApply']>;
+  /** Same installed requester credential preparer used by SCM RPC and Project Open. */
+  prepareRequesterCredentials?: Parameters<typeof import('@/scm/accountScope').runWithScmRequesterCredentials>[0]['prepare'];
   /** Only the installed registered owner consumes an already Home-admitted Project root. */
   openProject?: NonNullable<ActionExecutorDeps['projectsOpen']>;
   workspaceSyncPreflightTarget?: NonNullable<import('@/api/machine/rpcHandlers.workspaceSync').MachineWorkspaceSyncRpcService['preflightRelationshipTarget']>;

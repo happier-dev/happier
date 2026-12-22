@@ -1310,6 +1310,9 @@ export class ApiMachineClient {
                     additionalAllowedReadDirs: [], additionalAllowedWriteDirs: [], additionalAllowedReadFiles: [] } }) });
     }
 
+    readonly prepareRequesterCredentials: NonNullable<import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport['prepareRequesterCredentials']> =
+        (requesterAccount, signal) => prepareRequesterOperationMaterial({ requesterAccount, reloadController: pluginReloadController, signal });
+
     /** Consumes the already admitted requester and existing selected-material lease. */
     async prepareNativeOperation(input: PrepareRequesterNativeOperationInput) {
         return prepareRequesterNativeOperation(input, {
@@ -2593,8 +2596,7 @@ export class ApiMachineClient {
             resolveRequester: this.filesystemEffectAdmission.resolveRpcRequester,
             nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input),
                 readMemberFolderOwner: (path, ownHomeAccountId) => this.readMemberFolderOwner(path, ownHomeAccountId) },
-            prepareRequesterCredentials: async (requesterAccount, signal) => await prepareRequesterOperationMaterial({
-                requesterAccount, reloadController: pluginReloadController, signal }),
+            prepareRequesterCredentials: this.prepareRequesterCredentials,
             deliverFileAtRevision: async (request, response, signal) => await deliverScmFileAtRevision({ request, response, signal,
                 ...(this.lifecycleDependencies.directPeerServerLifecycle ? { lifecycle: this.lifecycleDependencies.directPeerServerLifecycle } : {}) }),
             prepareFileBytesExport: async input => {
@@ -2943,8 +2945,7 @@ export class ApiMachineClient {
                             openManagedProjectWorkspace: this.lifecycleDependencies.openManagedProjectWorkspace,
                         } : {}),
                         privateCheckout: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
-                        prepareRequesterCredentials: async (requesterAccount, signal) => await prepareRequesterOperationMaterial({
-                            requesterAccount, reloadController: pluginReloadController, signal }),
+                        prepareRequesterCredentials: this.prepareRequesterCredentials,
                         readAgentIsolation: () => this.getAgentIsolationSnapshot(),
                         serverId: executionRunServerId,
                         serverHttpBaseUrl: resolveServerHttpBaseUrl(),

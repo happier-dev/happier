@@ -1746,6 +1746,7 @@ resolveServerFeaturesSnapshot?: () =>
               },
               machineActionDirectTargetTransport: {
                 machineId: params.machineId,
+                prepareRequesterCredentials: apiMachineForSessions.prepareRequesterCredentials,
                 sessionDelete: async request => {
                   const ingress = resolveRequesterIngress(request.context);
                   if (!ingress) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };

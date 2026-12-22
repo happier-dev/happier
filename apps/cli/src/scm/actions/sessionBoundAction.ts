@@ -459,13 +459,8 @@ export function createSessionBoundScmAction(
       return await runWithScmRequesterCredentials({
         account: readRequesterAccountActionContext(custody.authorization),
         signal,
-        prepare: async (requesterAccount, signal) => {
-          const [{ prepareRequesterOperationMaterial }, { pluginReloadController }] = await Promise.all([
-            import('@/daemon/connectedServices/purposeBindings/requesterOperationMaterial'),
-            import('@/plugins/runtime/reload/singleton'),
-          ]);
-          return await prepareRequesterOperationMaterial({ requesterAccount, reloadController: pluginReloadController, signal });
-        },
+        ...(params.machineActionDirectTargetTransport?.prepareRequesterCredentials
+          ? { prepare: params.machineActionDirectTargetTransport.prepareRequesterCredentials } : {}),
       }, materialize);
     }
     if (context.externalActionTarget?.kind === 'machine') {

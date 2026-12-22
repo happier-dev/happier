@@ -10058,6 +10058,7 @@ export async function startDaemonSessionControlRuntime(
           } } : {}),
           machineActionDirectTargetTransport: {
             machineId: params.machineId,
+            ...(apiMachineForSessions ? { prepareRequesterCredentials: apiMachineForSessions.prepareRequesterCredentials } : {}),
             workspaceSyncPreflightTarget: (request, context) => {
               const machine = params.getApiMachineForSessions();
               if (!machine) throw Object.assign(new Error('Machine transport is unavailable'), { code: 'machine_transport_unavailable' });
