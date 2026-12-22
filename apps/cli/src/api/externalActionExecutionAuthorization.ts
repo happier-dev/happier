@@ -4178,7 +4178,10 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
       || !sameStrictJsonValue(next.handoffContinuation, input.phase === 'preflight' ? undefined : {
         rootRequestId: binding.requestId, rootRequestEnvelopeDigest: binding.requestEnvelopeDigest, handoffId: input.handoffId,
         ...(input.holdTarget ? { holdTarget: true as const } : {}) })
-      || !sameStrictJsonValue(next.handoffPreflight, input.phase === 'preflight' ? {
+      // Home adds its admission of the TARGET to every TARGET preflight; the binding schema already pins it to
+      // this exact TARGET, requester and custodian, so only the root facts are compared here.
+      || !sameStrictJsonValue(next.handoffPreflight && { rootRequestId: next.handoffPreflight.rootRequestId,
+        rootRequestEnvelopeDigest: next.handoffPreflight.rootRequestEnvelopeDigest }, input.phase === 'preflight' ? {
         rootRequestId: binding.requestId, rootRequestEnvelopeDigest: binding.requestEnvelopeDigest } : undefined)
       || ('authentication' in binding ? !('authentication' in next)
         || !sameStrictJsonValue(next.authentication, binding.authentication)

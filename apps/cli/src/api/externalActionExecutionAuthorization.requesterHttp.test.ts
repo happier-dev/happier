@@ -18,6 +18,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
   ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
   projectExternalActionManagedAdmissionV1, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, HandoffFiniteCarrierClaimV1Schema,
   verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as executionAuthorizationOwner from './externalActionExecutionAuthorization';
@@ -1913,6 +1914,44 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     changeRoot = true;
     expect(await prepare(input)).toBeNull();
     expect(network).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts the admission Home puts on every TARGET handoff preflight, unchanged, and none on the SOURCE preflight', async () => {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
+      accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob_home',
+      machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
+      requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
+      accountEncryptionMode: 'plain',
+      handoffAdmission: { sessionId: 'same-session', sourceMachineId: 'source', targetMachineId: 'target',
+        sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
+    } });
+    // The TARGET's installed Account (carol) differs from the requester (bob).
+    const workspaceTargetAdmission = {
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'carol', machineId: 'target', installationId: 'target-installation',
+        role: 'use' as const, encryptionMode: 'plain' as const, effectiveAccessClass: 'restricted' as const },
+      ownership: 'foreign' as const, accessClass: 'restricted' as const,
+      destinationInstallation: { machineId: 'target', installationId: 'target-installation',
+        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } };
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const machineId = request.machineId;
+      return { status: 200, data: { v: 1, token: `${machineId}-preflight`, binding: { ...root.binding, machineId,
+        installationId: `${machineId}-installation`, custodianAccountId: machineId === 'target' ? 'carol' : 'alice',
+        target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+          ...(machineId === 'target' ? { workspaceTargetAdmission } : {}) } } } };
+    });
+    const preflight = (machineId: string) => executionAuthorizationOwner.prepareExternalActionHandoffPreflightAuthorization({
+      authorization: root, input: { sessionId: 'same-session', sourceMachineId: 'source', targetMachineId: 'target' }, machineId,
+      sourceMachineId: 'source', sourceInstallationId: 'source-installation', privateKey: keys.secretKey,
+      serverHttpBaseUrl: 'https://bob-home.test', credentials: { token: 'bob-fixture', encryption: null } });
+
+    const target = await preflight('target');
+    const source = await preflight('source');
+
+    expect(target && readExternalActionHandoffWorkspaceTargetAdmissionV1(target.binding)).toEqual(workspaceTargetAdmission);
+    expect(source).toMatchObject({ binding: { machineId: 'source', handoffPreflight: { rootRequestId: root.binding.requestId } } });
+    expect(source && readExternalActionHandoffWorkspaceTargetAdmissionV1(source.binding)).toBeUndefined();
   });
 
   it('signs the exact destination RPC with the explicitly admitted original source installation rather than impersonating the destination', async () => {
