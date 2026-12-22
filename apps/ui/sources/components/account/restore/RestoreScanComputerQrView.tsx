@@ -69,7 +69,17 @@ import {
     type HomeEnrollmentScannerResult,
 } from '@/auth/pairing/pairingPresentation';
 import { readHomeTransportFailure } from '@/sync/http/client';
-import { probeServerFeaturesAtUrl, readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
+import { log } from '@/log';
+import { Modal } from '@/modal';
+import {
+    probeServerFeaturesAtUrl, readKnownServerFeaturesSnapshot, readServerFeaturesCertificateFailure, type ServerFeaturesSnapshot,
+} from '@/sync/api/capabilities/serverFeaturesClient';
+import { cancelHomeClientCertificateAttempt, commitVerifiedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
+import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { readActiveHomeTransport } from '@/sync/domains/server/serverRuntime';
 import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
 import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
@@ -89,6 +99,13 @@ import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFam
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 
 const DESKTOP_QR_SCAN_FEATURE_ID = 'auth.pairing.boundQrV2' as const;
+
+export type HomeQrCertificateRepair = HomeClientCertificateRepair & Readonly<{
+    fallback: HomeEnrollmentScannerResult;
+    signal: AbortSignal;
+    dismiss: () => void;
+    retryWithCertificate: (attempt: HomeCertificateAttempt) => Promise<void>;
+}>;
 
 type ScannedHomeEnrollmentPartialCommit = Readonly<{
     kind: 'partial_commit';
@@ -261,6 +278,7 @@ export type RestoreScanComputerQrViewProps = Readonly<{
     embedded?: boolean;
     initialPairingLink?: string | null;
     renderPairingLinkEntry?: (submit: (link: string) => Promise<boolean>) => React.ReactNode;
+    renderCertificateRepair?: (repair: HomeQrCertificateRepair) => React.ReactNode;
     onBack?: () => void;
     onRequesterApproved?: () => void;
     /**
@@ -334,8 +352,11 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     const rowBack = useStepRowBack();
     // The camera takes about a third of the screen (lab), so its status and the ways stay above the planet.
     const cameraPreviewHeight = useHostedScannerPreviewHeight();
-    const [enrollmentResult, setEnrollmentResult] = React.useState<HomeEnrollmentScannerResult | null>(
+    const [enrollmentOutcome, setEnrollmentResult] = React.useState<HomeEnrollmentScannerResult | HomeQrCertificateRepair | null>(
         props.initialResult === 'expired_requester' ? 'expired' : props.initialResult ?? null);
+    const certificateRepair = typeof enrollmentOutcome === 'object' ? enrollmentOutcome : null;
+    React.useEffect(() => certificateRepair?.dismiss, [certificateRepair]);
+    const enrollmentResult = typeof enrollmentOutcome === 'string' ? enrollmentOutcome : certificateRepair?.fallback ?? null;
     const [expiredRequesterCode, setExpiredRequesterCode] = React.useState(props.initialResult === 'expired_requester');
     // How the code being processed arrived; an expired one is replaced by the same route.
     const [inviteOrigin, setInviteOrigin] = React.useState<'scanned' | 'link'>('scanned');
@@ -402,6 +423,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     }, []);
 
     const resetEnrollmentResult = React.useCallback(() => {
+        nextAttemptIdRef.current += 1;
         retainedAdoptionRef.current = null;
         setRequesterApproval(null);
         setEnrollmentResult(null);
@@ -606,9 +628,9 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     }, [beginEnrollmentAttempt, finishEnrolledHome, holdWebArrival, isCurrentAttempt]);
 
     const processHomeQrInvite = React.useCallback(
-        async (link: RequesterApproval | Readonly<{
+        async function processInvite(link: RequesterApproval | Readonly<{
             invite: Extract<HomeQrInviteV2, { direction: 'trusted_home_displays' }>;
-        }>, retry = false) => {
+        }>, retry = false, selected?: Readonly<{ address: string; attempt: HomeCertificateAttempt }>) {
             const attempt = beginEnrollmentAttempt(link.invite);
             if (!attempt) return;
 
@@ -619,15 +641,59 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 terminalResult = result;
                 setEnrollmentResult(result);
             };
+            const signal = attempt.controller.signal;
+            const certificate = { attempt: selected?.attempt, signal };
+            const publishCertificateRepair = (repair: HomeClientCertificateRepair, fallback: HomeEnrollmentScannerResult = 'retryable_error') => {
+                terminalResult = fallback;
+                setEnrollmentResult({
+                    ...repair, fallback, signal,
+                    dismiss: () => attempt.controller.abort(),
+                    async retryWithCertificate(candidate) {
+                        try {
+                            const origin = resolveHomeClientCertificateOrigin(repair.address);
+                            if (!origin || !readHomeCertificateAttempt(candidate, origin)) return;
+                            if (!signal.aborted && nextAttemptIdRef.current === attempt.id && !activeAttemptRef.current) {
+                                await processInvite(link, true, { address: repair.address, attempt: candidate });
+                            }
+                        } finally {
+                            await cancelHomeClientCertificateAttempt(repair.address, candidate).catch(() => {
+                                log.log('[homeClientCertificate] Could not release a QR certificate trial');
+                            });
+                        }
+                    },
+                });
+            };
+            const repairFromFeatures = (transport: HomeQrEnrollmentTarget, snapshot: ServerFeaturesSnapshot) => {
+                const destination = transport.authenticatedCredentialDestination;
+                const failure = readServerFeaturesCertificateFailure(snapshot);
+                if (!failure || destination?.kind !== 'https' || !resolveHomeClientCertificateOrigin(destination.applicationUrl)) {
+                    return false;
+                }
+                publishCertificateRepair({ address: destination.applicationUrl, failure },
+                    failure.code === 'http_bad_request' ? 'invalid_request' : 'retryable_error');
+                return true;
+            };
+            const saveSelectedCertificate = async (transport: HomeQrEnrollmentTarget) => {
+                if (!selected) return true;
+                if (Date.now() >= link.invite.expiresAtMs) {
+                    publishTerminalResult('expired');
+                    return false;
+                }
+                if (!transport.certificateEndpoint) {
+                    publishCertificateRepair({ address: selected.address, failure: { code: 'client_certificate_unavailable' } });
+                    return false;
+                }
+                const failure = await commitVerifiedHomeClientCertificate(selected.address, selected.attempt);
+                if (failure && isCurrentAttempt(attempt.id)) publishCertificateRepair({ address: selected.address, failure });
+                return !failure && isCurrentAttempt(attempt.id);
+            };
             try {
-                if (Date.now() > link.invite.expiresAtMs) {
+                if (Date.now() >= link.invite.expiresAtMs) {
                     publishTerminalResult('expired');
                     return;
                 }
 
                 if ('profile' in link) {
-                    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
-                    if (!isCurrentAttempt(attempt.id)) return;
                     const runRequesterApproval = async () => {
                         const active = readActiveHomeTransport({
                             serverIdentityId: link.descriptor.homeServerIdentityId,
@@ -637,27 +703,32 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             runtimeOrigin: active?.runtimeOrigin,
                             runtimeCarrier: active?.carrier,
                             homeCarrier: active?.homeCarrier,
+                            certificate,
                         });
                         if (!isCurrentAttempt(attempt.id)) {
                             if (transportResolution.ok) await transportResolution.transport.close().catch(() => {});
                             return;
                         }
                         if (!transportResolution.ok) {
-                            publishTerminalResult('home_unreachable');
+                            if (transportResolution.certificateRepair) publishCertificateRepair(transportResolution.certificateRepair);
+                            else publishTerminalResult('home_unreachable');
                             return;
                         }
                         const approvalTarget = { ...transportResolution.transport, serverId: link.profile.id };
                         target = approvalTarget;
-                        const knownFeatures = retry ? null : readKnownServerFeaturesSnapshot({ serverId: link.profile.id });
-                        const targetFeatureSnapshot = knownFeatures ?? await probeServerFeaturesAtUrl({
+                        const knownFeatures = retry || approvalTarget.certificateEndpoint
+                            ? null : readKnownServerFeaturesSnapshot({ serverId: link.profile.id });
+                        const targetFeatureSnapshot = knownFeatures?.status === 'ready' ? knownFeatures : await probeServerFeaturesAtUrl({
                             endpointUrl: approvalTarget.endpointUrl,
                             runtimeOrigin: approvalTarget.runtimeOrigin,
                             homeCarrier: approvalTarget.homeCarrier ?? undefined,
+                            certificateEndpoint: approvalTarget.certificateEndpoint,
                             serverId: link.profile.id,
                             signal: attempt.controller.signal,
                             force: retry,
                         });
                         if (!isCurrentAttempt(attempt.id)) return;
+                        if (repairFromFeatures(approvalTarget, targetFeatureSnapshot)) return;
                         if (targetFeatureSnapshot.status === 'error') {
                             publishTerminalResult(targetFeatureSnapshot.reason === 'identity_conflict'
                                 ? 'wrong_target'
@@ -679,6 +750,12 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                             return;
                         }
 
+                        if (!await saveSelectedCertificate(approvalTarget)) return;
+                        if (selected) {
+                            if (Date.now() >= link.invite.expiresAtMs) publishTerminalResult('expired');
+                            else setPendingRequesterApproval(link);
+                            return;
+                        }
                         const qrSecret = decodeBase64(link.invite.qrSecretBase64Url, 'base64url');
                         let startFailures = 0;
                         while (true) {
@@ -772,6 +849,12 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     };
                     // This executor owns only this press. Pairing material stays in the
                     // attempt closure, outside the Action input and observations.
+                    if (selected) {
+                        await runRequesterApproval();
+                        return;
+                    }
+                    const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+                    if (!isCurrentAttempt(attempt.id)) return;
                     const executor = createActionExecutor({
                         accountDevicesApproveAction: async () => {
                             try {
@@ -801,7 +884,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
 
                 let transportFailureCount = 0;
                 while (!target) {
-                    const transportResolution = await resolveHomeEnrollmentTransport(link.invite.home);
+                    const transportResolution = await resolveHomeEnrollmentTransport(link.invite.home, { certificate });
                     const resolvedTarget = transportResolution.ok
                         ? transportResolution.transport
                         : null;
@@ -812,6 +895,10 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     if (transportResolution.ok) {
                         target = transportResolution.transport;
                         break;
+                    }
+                    if (transportResolution.certificateRepair) {
+                        publishCertificateRepair(transportResolution.certificateRepair);
+                        return;
                     }
                     if (transportResolution.reason !== 'iroh_transport_unavailable') {
                         publishTerminalResult('retryable_error');
@@ -840,12 +927,14 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         endpointUrl: target.endpointUrl,
                         runtimeOrigin: target.runtimeOrigin,
                         ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+                        certificateEndpoint: target.certificateEndpoint,
                         serverId: target.serverId ?? link.invite.home.homeServerIdentityId,
                         force: true,
                         signal: attempt.controller.signal,
                     });
                     if (!isCurrentAttempt(attempt.id)) return;
 
+                    if (repairFromFeatures(target, targetFeatureSnapshot)) return;
                     if (isServerFeaturesProbeRetryable(targetFeatureSnapshot)) {
                         featureProbeFailureCount += 1;
                         trackAuthEnrollmentTransientRetry();
@@ -890,6 +979,19 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     break;
                 }
 
+                if (!await saveSelectedCertificate(target)) return;
+                if (selected) {
+                    const confirmed = await Modal.confirm(
+                        t('connect.restoreAccount'),
+                        formatHomeEnrollmentTargetLabel(link.invite.home),
+                        { confirmText: t('common.continue'), signal },
+                    );
+                    if (!confirmed || !isCurrentAttempt(attempt.id)) return;
+                    if (Date.now() >= link.invite.expiresAtMs) {
+                        publishTerminalResult('expired');
+                        return;
+                    }
+                }
                 const keypair = await generateAuthKeyPair();
                 if (!isCurrentAttempt(attempt.id)) return;
                 const qrSecret = decodeBase64(link.invite.qrSecretBase64Url, 'base64url');
@@ -1101,6 +1203,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
 
     const processPairingLink = React.useCallback(
         async (rawUrl: string) => {
+            if (!activeAttemptRef.current) nextAttemptIdRef.current += 1;
             const link = classifyScannedLink(rawUrl);
             setExpiredRequesterCode(link.kind === 'expired_home_qr_invite' && link.direction === 'requester_displays');
             if (link.kind === 'account_connect') {
@@ -1243,6 +1346,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
 
     React.useEffect(() => {
         return () => {
+            nextAttemptIdRef.current += 1;
             const attempt = activeAttemptRef.current;
             activeAttemptRef.current = null;
             // Irreversible Home-side completion may continue after unmount, but
@@ -1280,7 +1384,10 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 : enrollmentPresentation.recoveryAction === 'enter_new_link'
                     ? { testID: 'restore-enrollment-paste-new', title: t('connect.pasteNewLink'), onPress: openNewPairingLinkEntry }
                     : { testID: 'restore-enrollment-done', title: t('common.done'), onPress: handleBack };
-    const statusText = t(enrollmentPresentation.primaryTranslationKey);
+    const certificateProblem = certificateRepair ? describeHomeCertificateFailure(certificateRepair.failure.code) : null;
+    const statusText = certificateProblem && certificateRepair
+        ? `${certificateRepair.address}\n${certificateProblem.body}`
+        : t(enrollmentPresentation.primaryTranslationKey);
     // The card holds progress or the Home being joined; with neither (a link that never named a
     // Home) there is nothing to frame, so no empty capsule is drawn.
     const showStatusCard = enrollmentPresentation.activity
@@ -1302,7 +1409,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     const requesterProblem = (requesterInvite || expiredRequesterCode) && enrollmentResult ? resolveRequesterApprovalProblem(enrollmentResult) : null;
     const requesterStage: RequesterApprovalStage | null = requesterInvite || requesterProblem
         ? pendingRequesterApproval ? { kind: 'ready' }
-            : requesterProblem ? { kind: 'problem', problem: requesterProblem, reason: statusText }
+            : requesterProblem ? { kind: 'problem', problem: requesterProblem, reason: statusText, title: certificateProblem?.title }
                 : phase !== 'idle' ? { kind: 'adding' } : null
         : initialRequesterLink && !enrollmentResult && phase === 'idle' && (pairingState === 'enabled' || pairingState === 'unknown')
             ? { kind: 'checking' } : null;
@@ -1315,6 +1422,12 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     }, [requesterQuestionOpen]);
 
     if (requesterApproved) return null;
+
+    const chooseCertificate = createHomeCertificateRepairAction(certificateRepair, 'restore-enrollment-use-client-certificate');
+    const renderedRepair = certificateRepair ? props.renderCertificateRepair?.(certificateRepair) : null;
+    const repairAction = renderedRepair ?? (chooseCertificate && (
+        <StepPrimaryButton testID={chooseCertificate.testID} title={chooseCertificate.label} onPress={chooseCertificate.onPress} />
+    ));
 
     if (requesterStage) {
         return (
@@ -1329,6 +1442,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 onDontAdd={cancelRequesterApproval}
                 onClose={navigationLocked ? undefined : closeRequesterApproval}
                 onTryAgain={retryRequesterApproval}
+                repairAction={chooseCertificate}
+                repairContent={renderedRepair}
                 onScanAgain={() => router.replace('/scan/account')}
                 onOpenDevices={() => router.replace('/settings/account')}
                 onGoHome={goHome}
@@ -1542,7 +1657,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             <View style={styles.resultStep}>
                 <StepProblemHeading
                     iconName={resultHeading.iconName}
-                    title={t(resultHeading.titleKey)}
+                    title={certificateProblem?.title ?? t(resultHeading.titleKey)}
                     subtitle={statusText}
                     subtitleTestID="restore-enrollment-result"
                     context={enrollmentPresentation.contextualFacts !== 'none' && activeInvite
@@ -1550,13 +1665,13 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         : undefined}
                 />
                 <StepActions>
-                    <StepPrimaryButton
+                    {repairAction ?? <StepPrimaryButton
                         testID={resultAction.testID}
                         title={resultAction.title}
                         onPress={resultAction.onPress}
                         iconName={enrollmentPresentation.recoveryAction === 'scan_new_code' ? 'qr-code'
                             : enrollmentPresentation.recoveryAction === 'enter_new_link' ? 'link' : null}
-                    />
+                    />}
                     {props.entryIntent === 'enter_home' ? (
                         <StepQuietAction
                             testID="restore-open-lost-access"
@@ -1572,7 +1687,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     const frame = (
         <View style={containerStyle}>
             <View style={contentWrapperStyle}>
-                {embedded ? null : <Text style={styles.title}>{t('connect.restoreAccount')}</Text>}
+                {embedded ? null : <Text style={styles.title}>{certificateProblem?.title ?? t('connect.restoreAccount')}</Text>}
                 <Text
                     testID={phase === 'securing' ? 'restore-enrollment-securing' : undefined}
                     style={subtitleStyle}
@@ -1606,7 +1721,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     <View style={[styles.footer, embedded ? styles.embeddedFooter : null]}>
                         {/* Embedded, the result's one way on is the step's primary, the same height as the
                             Continue that led here; standalone it keeps the dialog-sized quiet button. */}
-                        <View style={embedded ? styles.embeddedFooterButton : styles.footerButton}>
+                        {repairAction ?? <View style={embedded ? styles.embeddedFooterButton : styles.footerButton}>
                             <RoundButton
                                 testID={resultAction.testID}
                                 size={embedded ? 'large' : 'small'}
@@ -1614,7 +1729,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                                 display={embedded ? 'default' : 'inverted'}
                                 onPress={resultAction.onPress}
                             />
-                        </View>
+                        </View>}
                     </View>
                 ) : phase !== 'securing' ? (
                     <View style={[styles.footer, embedded ? styles.embeddedFooter : null]}>

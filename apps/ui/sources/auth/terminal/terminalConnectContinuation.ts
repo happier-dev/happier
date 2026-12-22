@@ -2,6 +2,13 @@ import { Platform } from 'react-native';
 import type { TerminalAuthRequestStatus } from '@happier-dev/protocol/auth/terminalApproval';
 import { readAuthRequestStatus, TerminalApprovalRefusal, type AdmittedTerminalAuthRequest } from '@/auth/flows/approve';
 import { readHomeTransportFailure } from '@/sync/http/client';
+import { probeServerFeaturesAtUrl, readServerFeaturesCertificateFailure } from '@/sync/api/capabilities/serverFeaturesClient';
+import { commitVerifiedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
+import {
+    HomeClientCertificateTransportError, readHomeClientCertificateFailure, type HomeClientCertificateRepair,
+} from '@/sync/runtime/homeClientCertificates/types';
 import { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport, type HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { resolveSavedHomeForTerminalLink } from './resolveTerminalApprovalTarget';
 import { focusTerminalConnectHome } from './focusTerminalConnectHome';
@@ -24,6 +31,7 @@ export type TerminalConnectHomeFailure = Exclude<ConnectHomeAtAddressResult, { k
 export type TerminalConnectProblem = Readonly<{
     kind: 'invalid' | 'expired' | 'update_required' | 'unavailable' | 'declined' | 'used' | 'gone';
     homeFailure?: TerminalConnectHomeFailure;
+    certificateRepair?: HomeClientCertificateRepair;
     serverUrl?: string;
     code?: string;
     reason?: string;
@@ -43,6 +51,8 @@ export type TerminalConnectEntryOptions = Readonly<{
     isAuthenticated: boolean;
     allowLoopbackServerOverride?: boolean;
     onCaptured?: () => void;
+    certificateAttempt?: HomeCertificateAttempt;
+    signal?: AbortSignal;
 }>;
 
 function isPairingKey(value: string): boolean {
@@ -66,10 +76,43 @@ export async function resolveTerminalConnectLinkState(
 
     const usable = { ...request, pairing: request.pairing, serverIdentityId: request.serverIdentityId };
     const activeServerUrl = getActiveServerUrl();
-    const readStatus = (transport: HomeEnrollmentTransport) =>
-        readAuthRequestStatus(transport.createRequest({ credentials: null }), encodeBase64(decodeBase64(request.publicKeyB64Url, 'base64url')));
+    const { signal } = options;
+    let certificateAttempt = options.certificateAttempt;
+    let probedCertificateAddress: string | null = null;
+    let verifiedCertificateAddress: string | null = null;
+    const readStatus = async (transport: HomeEnrollmentTransport) => {
+        const destination = transport.authenticatedCredentialDestination;
+        const address = destination?.kind === 'https' && resolveHomeClientCertificateOrigin(destination.applicationUrl)
+            ? destination.applicationUrl : null;
+        probedCertificateAddress = address;
+        const fetchAt = transport.createRequest({ credentials: null });
+        const status = await readAuthRequestStatus(async (path, init, requestOptions) => {
+            const response = await fetchAt(path, init, requestOptions);
+            if (address && response.status === 400) {
+                throw new HomeClientCertificateTransportError('http_bad_request');
+            }
+            return response;
+        }, encodeBase64(decodeBase64(request.publicKeyB64Url, 'base64url')), signal);
+        if (certificateAttempt && status.status === 'pending' && status.supportsV2) {
+            if (!address || !transport.certificateEndpoint) {
+                throw new HomeClientCertificateTransportError('client_certificate_unavailable');
+            }
+            const observation = await probeServerFeaturesAtUrl({
+                endpointUrl: transport.endpointUrl, runtimeOrigin: transport.runtimeOrigin,
+                certificateEndpoint: transport.certificateEndpoint, signal, force: true,
+            });
+            const refusal = readServerFeaturesCertificateFailure(observation);
+            if (refusal) throw new HomeClientCertificateTransportError(refusal.code);
+            if (observation.status !== 'ready' || observation.serverIdentityId !== usable.serverIdentityId) {
+                throw new TerminalApprovalRefusal('wrong_home_identity');
+            }
+            verifiedCertificateAddress = address;
+        }
+        return status;
+    };
     let unavailable: TerminalConnectProblem = { kind: 'unavailable' };
     try {
+        signal?.throwIfAborted();
         let status: TerminalAuthRequestStatus | undefined;
         let profile = resolveSavedHomeForTerminalLink(usable);
         const target = await resolveTerminalConnectPreAuthTarget({
@@ -77,12 +120,16 @@ export async function resolveTerminalConnectLinkState(
             activeServerUrl,
             homeConnectionDescriptor: request.homeConnectionDescriptor,
             allowLegacyLoopbackOverride: options.allowLoopbackServerOverride,
+            transportOptions: { certificate: { attempt: certificateAttempt, signal } },
             onTransport: async transport => { status = await readStatus(transport); },
         });
         if (!target) return unavailable;
         const serverUrl = target.pendingServerUrl;
         unavailable = { kind: 'unavailable', serverUrl };
         if (!target.canNavigateToAuth) {
+            if (target.certificateRepair) {
+                return { ...unavailable, certificateRepair: target.certificateRepair };
+            }
             // Keep the unresolved descriptor for the target Home without changing focus.
             captureTerminalConnect(usable, serverUrl);
             return { ...unavailable, code: target.transportFailure };
@@ -99,9 +146,15 @@ export async function resolveTerminalConnectLinkState(
                     serverUrl, source: 'url', expectedServerIdentityId: usable.serverIdentityId,
                     confirmInsecureHttp: confirmInsecureHomeHttp,
                     confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                    certificateAttempt, signal,
                 });
                 if (connected.kind === 'declined') return { kind: connected.kind };
-                if (connected.kind !== 'connected') return { ...unavailable, homeFailure: connected };
+                if (connected.kind !== 'connected') return {
+                    ...unavailable, homeFailure: connected,
+                    ...(connected.kind === 'unreachable' && connected.certificateFailure && resolveHomeClientCertificateOrigin(serverUrl)
+                        ? { certificateRepair: { address: serverUrl, failure: connected.certificateFailure } } : {}),
+                };
+                certificateAttempt = undefined;
                 profile = connected.profile;
             }
             descriptor = buildHomeConnectionDescriptorForProfile(profile) ?? buildEstablishedHomeTransportDescriptor({
@@ -110,8 +163,11 @@ export async function resolveTerminalConnectLinkState(
         }
         if (!status) {
             if (!descriptor) return unavailable;
-            const resolution = await resolveHomeEnrollmentTransport(descriptor);
-            if (!resolution.ok) return { ...unavailable, code: resolution.reason };
+            const resolution = await resolveHomeEnrollmentTransport(descriptor, { certificate: { attempt: certificateAttempt, signal } });
+            if (!resolution.ok) return {
+                ...unavailable, code: resolution.reason,
+                ...(resolution.certificateRepair ? { certificateRepair: resolution.certificateRepair } : {}),
+            };
             const transport = resolution.transport;
             status = await readStatus(transport).finally(() => transport.close().catch(() => {}));
         }
@@ -126,6 +182,12 @@ export async function resolveTerminalConnectLinkState(
             t('terminal.switchServerToConnectTerminal', { serverUrl: targetHomeUrl, signedInServerUrl: activeServerUrl }),
             { confirmText: t('server.switchToServer') },
         )) return { kind: 'declined' };
+        signal?.throwIfAborted();
+        if (isTerminalPairingExpired(usable.pairing)) return { kind: 'expired' };
+        if (certificateAttempt && verifiedCertificateAddress) {
+            const failure = await commitVerifiedHomeClientCertificate(verifiedCertificateAddress, certificateAttempt);
+            if (failure) return { ...unavailable, certificateRepair: { address: verifiedCertificateAddress, failure } };
+        }
 
         let focusedUrl = targetHomeUrl;
         if (request.homeConnectionDescriptor && (changingHome || !options.isAuthenticated)) {
@@ -155,6 +217,10 @@ export async function resolveTerminalConnectLinkState(
             serverUrl: focusedUrl,
         };
     } catch (error) {
+        const failure = readHomeClientCertificateFailure(error);
+        if (failure && probedCertificateAddress && !signal?.aborted) {
+            return { ...unavailable, certificateRepair: { address: probedCertificateAddress, failure } };
+        }
         if (error instanceof TerminalApprovalRefusal) {
             return { ...unavailable, code: error.code, reason: error.reason };
         }

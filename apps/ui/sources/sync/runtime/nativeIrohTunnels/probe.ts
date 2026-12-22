@@ -2,7 +2,8 @@ import type { LoopbackTunnelProbeResult } from '@/sync/runtime/nativeLoopbackTun
 
 import { createEndpointReadinessProbe } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
-import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
+import { probeServerFeaturesAtUrl, readServerFeaturesCertificateFailure } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
@@ -60,9 +61,10 @@ export async function probeIrohHomeTunnelOrigin(
         ...(options?.certificateEndpoint ? { certificateEndpoint: options.certificateEndpoint } : {}),
     });
     throwIfAborted(options?.signal);
-    if (features.status === 'error' && features.certificateFailure) {
-        throw new HomeClientCertificateTransportError(features.certificateFailure.code);
-    }
+    const certificateFailure = resolveHomeClientCertificateOrigin(url)
+        ? readServerFeaturesCertificateFailure(features)
+        : features.status === 'error' ? features.certificateFailure : undefined;
+    if (certificateFailure) throw new HomeClientCertificateTransportError(certificateFailure.code);
     // Only a Home that did not answer is an outage; an answer that is not a Happier Home is refused.
     if (features.status === 'error' && features.reason !== 'identity_conflict') {
         return { ok: false, reason: 'features-unavailable' };

@@ -420,6 +420,46 @@ it.each(['web-link', 'native-link', 'scanner-hook', 'same-address'])(
     await screen.unmount();
 });
 
+it('carries the certificate refusal for the exact terminal pairing port', async () => {
+    const { resolveTerminalConnectLinkState } = await import('@/auth/terminal/terminalConnectContinuation');
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests();
+    const canonicalServerUrl = 'https://terminal-cert.example.test';
+    const applicationUrl = 'https://terminal-cert.example.test:8443';
+    const request = terminalRequest(canonicalServerUrl, 'srv_terminal_certificate_port');
+    const descriptor = {
+        v: 1 as const,
+        canonicalServerUrl,
+        homeServerIdentityId: request.serverIdentityId,
+        revision: 1,
+        endpoints: [{ kind: 'https' as const, url: applicationUrl }],
+    };
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    const refreshAuth = vi.fn(async () => {});
+    const requests: string[] = [];
+    runtimeFetchSpy.mockImplementation(async (input, init) => {
+        requests.push(String(input));
+        expect(new Headers(init?.headers).get('authorization')).toBeNull();
+        return new Response('Bad Request', { status: 400 });
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(request.pairing.createdAtMs);
+    try {
+        const profilesBefore = profiles.listServerProfiles();
+        expect(await resolveTerminalConnectLinkState({ ...request, homeConnectionDescriptor: descriptor }, {
+            refreshAuth, isAuthenticated: false,
+        })).toMatchObject({
+            kind: 'unavailable',
+            certificateRepair: { address: applicationUrl, failure: { code: 'http_bad_request' } },
+        });
+        expect(requests).toEqual([expect.stringMatching(/^https:\/\/terminal-cert\.example\.test:8443\/v1\/auth\/request\/status\?/u)]);
+        expect(profiles.listServerProfiles()).toEqual(profilesBefore);
+        expect(refreshAuth).not.toHaveBeenCalled();
+    } finally {
+        clock.mockRestore();
+    }
+});
+
 it('retains an unavailable descriptor pairing without changing focus or redirecting through the focused Home', async () => {
     // A desktop WebView is a real native-carrier host; the native SDK owns refusal.
     vi.stubGlobal('isTauri', true);

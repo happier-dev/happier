@@ -31,6 +31,8 @@ export type HomeClientCertificateFailureCode = (typeof homeClientCertificateFail
 
 export type HomeClientCertificateFailure = Readonly<{ code: HomeClientCertificateFailureCode }>;
 
+export type HomeClientCertificateRepair = Readonly<{ address: string; failure: HomeClientCertificateFailure }>;
+
 export class HomeClientCertificateTransportError extends Error implements HomeClientCertificateFailure {
     readonly retryable = false;
 

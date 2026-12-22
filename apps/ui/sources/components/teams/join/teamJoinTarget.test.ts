@@ -222,6 +222,22 @@ describe('acquirePortableHomeLinkTarget', () => {
         expect(resolveServerProfileForPortableIdentity('srv_fresh_home').kind).toBe('missing');
     });
 
+    it('keeps the exact certificate gateway port in link acquisition feedback', async () => {
+        const address = 'https://fresh-home.example:8443';
+        const carrier = currentLinkCarrier({ homeServerIdentityId: 'srv_cert_home', canonicalServerUrl: address });
+        homeFetch.mockImplementation(async (input: RequestInfo | URL) =>
+            new URL(String(input)).pathname === '/v1/features' ? new Response(null, { status: 400 }) : Response.json({ ok: true }));
+        const hook = await renderHook(() => usePortableHomeLinkTarget(carrier));
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+            kind: 'acquisition_failed',
+            certificateRepair: { address, failure: { code: 'http_bad_request' } },
+        }));
+        expect(resolveServerProfileForPortableIdentity('srv_cert_home').kind).toBe('missing');
+        expect(homeFetch.mock.calls.every(([input, init]) => (
+            new URL(String(input)).origin === address && !new Headers(init?.headers).has('Authorization')
+        ))).toBe(true);
+    });
+
     it('presents no credential to the Home it is still verifying', async () => {
         answerFeatureProbeAs('srv_fresh_home');
 

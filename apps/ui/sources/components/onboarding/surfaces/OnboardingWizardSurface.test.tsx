@@ -2025,6 +2025,40 @@ describe('OnboardingWizardSurface', () => {
         expect(getOnboardingStepId(screen)).toBe('auth');
     });
 
+    it('presents the certificate refusal for the entered Home port during handoff', async () => {
+        await setPreAuthMatrixPlatform('web');
+        await focusHomeAtAddress('https://api.happier.dev');
+        browser?.reconfigureUrl('https://app.happier.dev');
+        const address = 'https://handoff-cert.example.test:8443';
+        const respond = runtimeFetchMock.getMockImplementation()!;
+        runtimeFetchMock.mockImplementation(async (input, init) => {
+            const url = String(input);
+            if (url === `${address}/health`) return Response.json({ status: 'ok' });
+            if (url === `${address}/v1/features`) return new Response('Bad Request', { status: 400 });
+            return respond(input, init);
+        });
+        const presentHomeCertificateRepair = vi.fn(async () => null);
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(<OnboardingWizardSurface
+            layout="portrait" isDesktopShell={false} authEntryOptions={baseAuthOptions}
+            initialStepId="relay_select" presentHomeCertificateRepair={presentHomeCertificateRepair}
+        />);
+        const before = profiles.getActiveServerSnapshot();
+        await pressOnboarding(screen, 'onboarding-wizard-relay:thisComputer');
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        expect(getOnboardingStepId(screen)).toBe('relay_enter_url');
+        await act(async () => {
+            screen.findByTestId('onboarding-wizard-relay-url-input')?.props.onChangeText?.(address);
+        });
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        expect(presentHomeCertificateRepair).toHaveBeenCalledExactlyOnceWith({
+            address, failure: { code: 'http_bad_request' }, signal: expect.any(AbortSignal),
+        });
+        expect(getOnboardingStepId(screen)).toBe('relay_enter_url');
+        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: before.serverId, serverUrl: before.serverUrl });
+    });
+
     it('still routes desktop users to the local relay hosting checklist when selecting "On this computer" and the local relay bind URL is reachable', async () => {
         await focusHomeAtAddress('https://api.happier.dev');
         browser?.reconfigureUrl('http://localhost:53288');

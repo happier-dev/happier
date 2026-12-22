@@ -175,6 +175,33 @@ describe('acquireEligibleHomeCarrier', () => {
         expect(wrongHome.map((request) => request.authorization)).toEqual([null]);
     });
 
+    it('keeps strict gateway repair on the retained HTTPS address of a mixed Home', async () => {
+        setHost('desktop');
+        const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const address = 'https://kept.example.test:8443/happier';
+        const profile = await profiles.adoptHomeProfile({
+            source: 'url', descriptor: baseInput.descriptor, addressSelection: {
+                serverIdentityId: baseInput.descriptor.homeServerIdentityId, enteredUrl: address,
+                canonicalServerUrl: baseInput.descriptor.canonicalServerUrl, useCanonical: false,
+            },
+        });
+        const requests: string[] = [];
+        setRuntimeFetch(async (input) => {
+            requests.push(String(input));
+            return new Response(null, { status: 400 });
+        });
+        try {
+            await expect(resolveHomeEnrollmentTransport(baseInput.descriptor, { certificate: {} })).resolves.toMatchObject({
+                ok: false, reason: 'client_certificate', certificateRepair: { address, failure: { code: 'http_bad_request' } },
+            });
+            expect(requests).toEqual([address + '/v1/features']);
+            expect(acquireNativeSpy).not.toHaveBeenCalled();
+        } finally {
+            await profiles.removeServerProfile(profile.id);
+        }
+    });
+
     it('settles unavailable when the declared HTTPS origin cannot prove its Home after a native outage', async () => {
         setHost('desktop');
         acquireNativeSpy.mockRejectedValue(new IrohError('unavailable', 'relay unavailable'));

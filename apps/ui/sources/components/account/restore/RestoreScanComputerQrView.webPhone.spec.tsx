@@ -531,6 +531,35 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(observed('/v1/auth/account/response')).toHaveLength(1);
         expect(observed('/v1/auth/pairing/start').at(-1)?.body).toMatchObject({ pairId: invite.pairId });
     });
+    it('retains the requester approval and reports the certificate refusal at its exact port', async () => {
+        const address = 'https://verified-home-b.test:8443';
+        focusedRuntimeOrigin = address;
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home, revision: home.revision + 1, endpoints: [{ kind: 'https', url: address }],
+        });
+        expect((await profiles.adoptHomeProfile({
+            descriptor, source: 'manual', descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: descriptor.homeServerIdentityId,
+                enteredUrl: address, canonicalServerUrl: home.canonicalServerUrl, useCanonical: false,
+            },
+        })).id).toBe(targetHomeId);
+        await trustTargetHome();
+        http.features.mockImplementation(({ url }) =>
+            url.origin === address ? new Response('Bad Request', { status: 400 }) : Response.json(features));
+        const renderCertificateRepair = vi.fn(() => null);
+        const screen = await mount({ renderCertificateRepair });
+        const { completion } = await beginRequesterApproval(screen);
+        await completion;
+        expect(observed('/v1/features').some(({ url }) => url.origin === address)).toBe(true);
+        expect(renderCertificateRepair).toHaveBeenCalledWith(expect.objectContaining({
+            address, failure: { code: 'http_bad_request' }, retryWithCertificate: expect.any(Function),
+        }));
+        expect(observed('/v1/auth/pairing/start')).toHaveLength(0);
+        expect(observed('/v1/auth/account/response')).toHaveLength(0);
+        await screen.unmount();
+    });
+
     it('sends an approved requester through the focused transport without re-reading fresh features', async () => {
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }, encryptedApprover);

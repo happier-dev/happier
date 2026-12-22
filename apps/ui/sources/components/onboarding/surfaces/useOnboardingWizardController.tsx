@@ -31,6 +31,12 @@ import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
 import { defaultHomeNameForAddress, getServerProfileById, listServerProfiles, removeServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { canPickHomeCertificateForRepair } from '@/components/homes/add/homeCertificateRepairAction';
+import { log } from '@/log';
+import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
+import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage, resolveHomeConnectLink } from '@/components/homes/add/homeConnectPresentation';
 import { openAddHome } from '@/components/homes/add/openAddHome';
@@ -103,6 +109,7 @@ export type OnboardingWizardSurfaceProps = Readonly<{
     initialStepId?: WizardStepId;
     initialServerUrl?: string;
     onInitialServerUrlConnected?: () => void;
+    presentHomeCertificateRepair?: (repair: HomeClientCertificateRepair & Readonly<{ signal?: AbortSignal }>) => Promise<HomeCertificateAttempt | null>;
     onAbandonAuthentication?: () => void;
 
     /** Provider sign-in on the selected sign-in service. Never touches the focused Home. */
@@ -248,12 +255,15 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         });
     });
     const currentState = React.useRef(state);
+    const homeAddressAttempt = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => homeAddressAttempt.current?.abort(), []);
     const onAbandonAuthentication = props.onAbandonAuthentication;
     const dispatch = React.useCallback((action: WizardAction, kind?: 'back' | 'notice') => {
         const previous = currentState.current;
         const next = wizardReducer(previous, action);
         if (next === previous) return;
         const commit = () => {
+            homeAddressAttempt.current?.abort();
             currentState.current = next;
             setState(next);
             if (previous.currentStepId !== 'welcome' && next.currentStepId === 'welcome') onAbandonAuthentication?.();
@@ -298,6 +308,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         serverUrl: string,
         onFailure?: (message: string) => void,
     ): Promise<ServerProfile | null> => {
+        homeAddressAttempt.current?.abort();
         const showFailure = onFailure ?? ((message: string) => Modal.alert(t('common.error'), message));
         const saved = listServerProfiles().find((profile) => (
             isSameServerUrl(profile.serverUrl, serverUrl)
@@ -310,13 +321,36 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             return saved;
         }
 
+        const attempt = new AbortController();
+        homeAddressAttempt.current = attempt;
+        const { signal } = attempt;
         try {
-            const result = await connectHomeAtAddress({
+            const connect = (certificateAttempt?: HomeCertificateAttempt) => connectHomeAtAddress({
                 serverUrl,
                 source: 'url',
                 confirmInsecureHttp: confirmInsecureHomeHttp,
                 confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                certificateAttempt, signal,
             });
+            let result = await connect();
+            signal.throwIfAborted();
+            const origin = resolveHomeClientCertificateOrigin(serverUrl);
+            if (origin && result.kind === 'unreachable' && result.certificateFailure
+                && (props.presentHomeCertificateRepair || canPickHomeCertificateForRepair(result.certificateFailure))) {
+                const presentRepair = props.presentHomeCertificateRepair
+                    ?? (await import('@/components/homes/add/HomeAddressDecisionQuestion')).presentHomeCertificateChoice;
+                const candidate = await presentRepair({ address: serverUrl, failure: result.certificateFailure, signal });
+                if (!candidate) return null;
+                try {
+                    if (signal.aborted || !readHomeCertificateAttempt(candidate, origin)) return null;
+                    result = await connect(candidate);
+                    signal.throwIfAborted();
+                } finally {
+                    await cancelHomeClientCertificateAttempt(serverUrl, candidate).catch(() => {
+                        log.log('[homeClientCertificate] Could not release an onboarding certificate trial');
+                    });
+                }
+            }
             if (result.kind === 'connected') {
                 const switched = await setActiveServerAndSwitch({ serverId: result.profile.id, scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
                 if (switched === 'blocked') return null;
@@ -330,8 +364,10 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             if (isAbortError(error)) return null;
             showFailure(t('errors.operationFailed'));
             return null;
+        } finally {
+            if (homeAddressAttempt.current === attempt) homeAddressAttempt.current = null;
         }
-    }, [props.onInitialServerUrlConnected]);
+    }, [props.onInitialServerUrlConnected, props.presentHomeCertificateRepair]);
 
     const applyWizardAdvanceResolution = React.useCallback(async (
         resolution: WizardAdvanceResolution,

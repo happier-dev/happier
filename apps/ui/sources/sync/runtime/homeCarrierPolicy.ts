@@ -19,7 +19,7 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
-import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { resolveHomeClientCertificateOrigin, resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
 import {
@@ -33,7 +33,7 @@ import { acquireIrohHomeRuntimeOrigin } from '@/sync/runtime/nativeIrohTunnels/r
 import { probeIrohHomeTunnelOrigin } from '@/sync/runtime/nativeIrohTunnels/probe';
 import { prepareHomeClientCertificateEndpoint, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
-import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type {
@@ -49,7 +49,7 @@ export type AcquiredHomeCarrier =
     | Readonly<{ kind: 'native_iroh'; lease: IrohHomeRuntimeOriginLease; release: () => Promise<void> }>
     | Readonly<{ kind: 'https'; runtimeOrigin: string; verifiedHttpsBindingId?: string | null }>
     | Readonly<{ kind: 'unavailable'; error: unknown }>
-    | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean }>;
+    | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean; certificateRepair?: HomeClientCertificateRepair }>;
 
 function homeCarrierFailure(
     error: unknown,
@@ -64,6 +64,7 @@ export type HomeCarrierAcquisitionInput = Readonly<{
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
     certificateScope?: 'home' | 'accountService';
+    certificate?: Readonly<{ attempt?: HomeCertificateAttempt; signal?: AbortSignal }>;
     acquireNative?: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
     /** Optional consumer-owned handoff for the verified HTTPS origin readiness lease. */
     onReadyLease?: (lease: ServerReachabilityLease) => void;
@@ -190,6 +191,8 @@ export async function withApprovedHomeCertificateDispatch<T>(
 
 /** UI platform adapter for the one owner-neutral carrier selection/recovery policy. */
 export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionInput): Promise<AcquiredHomeCarrier> {
+    const { attempt, signal } = input.certificate ?? {};
+    throwIfAborted(signal);
     const selected = getSavedHomeConnectionSnapshot({ serverIdentityId: input.descriptor.homeServerIdentityId,
         canonicalServerUrl: input.descriptor.canonicalServerUrl });
     const browserHost = resolveBrowserIrohHostDecision();
@@ -198,6 +201,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     if (selected?.runtimeOrigin && preferredTransport !== 'iroh' && !isPlainHttpOrigin(selected.runtimeOrigin)) {
         return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
     }
+    let certificateRefusal: { error: unknown; repair: HomeClientCertificateRepair } | undefined;
     let verifiedApplication: Readonly<{ origin: string; certificateBindingId: string | null }> | null = null;
     let verifiedLease: ServerReachabilityLease | null = null;
     let verifiedLeaseOrigin: string | null = null;
@@ -215,9 +219,11 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         input.onReadyLease(lease);
     };
     const probeApplicationOrigin = async (runtimeOrigin: string): Promise<void> => {
-        const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, undefined, input.certificateScope);
+        let certificateEndpoint: PreparedHomeCertificateEndpoint | null = null;
         let transferred = false;
         try {
+            certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, attempt, signal, input.certificateScope);
+            const heldEndpoint = certificateEndpoint;
             await verifyApplicationOrigin({
                 runtimeOrigin,
                 canonicalServerUrl: input.descriptor.canonicalServerUrl,
@@ -225,13 +231,14 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 verification: input.verification,
                 certificateEndpoint,
                 ...(resolveIndependentHttpsServerOrigin(runtimeOrigin) ? { redirect: 'error' } : {}),
+                ...(signal ? { signal } : {}),
                 ...(input.onReadyLease ? {
                     onReadyLease: (lease: ServerReachabilityLease) => {
                         const previous = verifiedLease;
-                        verifiedLease = certificateEndpoint ? {
+                        verifiedLease = heldEndpoint ? {
                             async release() {
                                 try { await lease.release(); }
-                                finally { await certificateEndpoint.endpoint.release(); }
+                                finally { await heldEndpoint.endpoint.release(); }
                             },
                         } : lease;
                         transferred = true;
@@ -241,6 +248,12 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 } : {}),
             });
             verifiedApplication = { origin: runtimeOrigin, certificateBindingId: certificateEndpoint?.bindingId ?? null };
+        } catch (error) {
+            const failure = readHomeClientCertificateFailure(error);
+            if (failure && resolveHomeClientCertificateOrigin(runtimeOrigin)) {
+                certificateRefusal = { error, repair: { address: runtimeOrigin, failure } };
+            }
+            throw error;
         } finally {
             if (!transferred) await certificateEndpoint?.endpoint.release();
         }
@@ -253,8 +266,9 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             try {
                 await probeApplicationOrigin(runtimeOrigin);
             } catch (error) {
-                if (error instanceof HomeClientCertificateTransportError) {
-                    return { kind: 'fail_closed', error, fallbackAllowed: false };
+                if (readHomeClientCertificateFailure(error)) {
+                    const certificateRepair = certificateRefusal && certificateRefusal.error === error ? certificateRefusal.repair : undefined;
+                    return { kind: 'fail_closed', error, fallbackAllowed: false, certificateRepair };
                 }
                 const classification = classifyIrohHomeCarrierFailure(error);
                 return classification.fallbackAllowed
@@ -348,6 +362,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             kind: result.kind,
             error: homeCarrierFailure(result.error, result.classification),
             fallbackAllowed: result.fallbackAllowed,
+            ...(certificateRefusal && certificateRefusal.error === result.error ? { certificateRepair: certificateRefusal.repair } : {}),
         };
     }
     if (result.kind === 'unavailable') return result;

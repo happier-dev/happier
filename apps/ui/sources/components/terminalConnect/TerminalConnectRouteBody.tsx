@@ -2,6 +2,8 @@ import * as React from 'react';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useTerminalConnectContinuation } from '@/hooks/session/useTerminalConnectContinuation';
+import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { clearTerminalConnectPresentation, type TerminalConnectPresentation } from '@/auth/terminal/terminalConnectContinuation';
 import type { ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { t } from '@/text';
@@ -48,7 +50,7 @@ export function TerminalConnectRouteBody(props: Readonly<{
     const approvalProblem = connection.problem ?? (details.kind === 'error' ? details.problem : null);
     const problem = declined ? { kind: 'declined' as const } : approvalProblem ?? admission;
     if (problem && problem.kind !== 'ready') {
-        return <TerminalConnectSurface testID={testID} state={terminalLinkProblemMessage({
+        const state = terminalLinkProblemMessage({
             linkState: problem.kind,
             signedIn: auth.isAuthenticated,
             navigate: router.replace,
@@ -62,7 +64,18 @@ export function TerminalConnectRouteBody(props: Readonly<{
             } : undefined,
             onHome: goHome,
             onRetry: approvalProblem ? connection.retryApprovalDetails : connection.retryPresentation,
-        })} />;
+        });
+        const repair = connection.certificateRepair;
+        if (state.kind === 'message' && repair && !declined) {
+            const certificateProblem = describeHomeCertificateFailure(repair.failure.code);
+            return <TerminalConnectSurface testID={testID} state={{
+                ...state,
+                title: certificateProblem?.title ?? state.title,
+                description: `${repair.address}\n${certificateProblem?.body ?? state.description ?? ''}`,
+                action: createHomeCertificateRepairAction(repair, 'terminal-connect-use-client-certificate') ?? state.action,
+            }} />;
+        }
+        return <TerminalConnectSurface testID={testID} state={state} />;
     }
 
     if (!admission || admission.kind !== 'ready') {

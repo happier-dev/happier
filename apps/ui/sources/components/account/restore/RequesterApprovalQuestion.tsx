@@ -10,7 +10,7 @@ export type RequesterApprovalStage =
     | Readonly<{ kind: 'checking' }>
     | Readonly<{ kind: 'ready' }>
     | Readonly<{ kind: 'adding' }>
-    | Readonly<{ kind: 'problem'; problem: RequesterApprovalProblem; reason: string }>;
+    | Readonly<{ kind: 'problem'; problem: RequesterApprovalProblem; reason: string; title?: string }>;
 
 const PHASES: Readonly<Record<RequesterApprovalStage['kind'], ConnectFamilyPhase>> = {
     checking: 'checking',
@@ -49,6 +49,8 @@ export function RequesterApprovalQuestion(props: Readonly<{
     /** The sheet's close; absent while the Home is committing the approval. */
     onClose?: () => void;
     onTryAgain: () => Promise<void> | void;
+    repairAction?: AuthRouteStepAction;
+    repairContent?: React.ReactNode;
     onScanAgain: () => void;
     onOpenDevices: () => void;
     onGoHome: () => void;
@@ -107,6 +109,10 @@ export function RequesterApprovalQuestion(props: Readonly<{
                 subtitle = stage.reason;
                 break;
         }
+        if (stage.title) {
+            title = stage.title;
+            subtitle = stage.reason;
+        }
         const next: AuthRouteStepAction | undefined = problem.next === 'try_again'
             ? { testID: 'restore-enrollment-retry', label: t('surfaceState.tryAgain'), onPress: props.onTryAgain, iconName: null }
             : problem.next === 'scan_again'
@@ -114,8 +120,8 @@ export function RequesterApprovalQuestion(props: Readonly<{
                 : problem.next === 'open_devices'
                     ? { testID: 'restore-enrollment-open-devices', label: t('connect.openDevices'), onPress: props.onOpenDevices, iconName: null }
                     : undefined;
-        primary = next ?? { ...goHome, iconName: null };
-        secondary = next ? goHome : undefined;
+        primary = props.repairAction ?? next ?? { ...goHome, iconName: null };
+        secondary = props.repairAction || next ? goHome : undefined;
     }
     return (
         <ConnectFamilyFrame
@@ -128,6 +134,8 @@ export function RequesterApprovalQuestion(props: Readonly<{
             primary={primary}
             secondary={secondary}
             onBack={stage.kind === 'adding' ? undefined : props.onClose}
-        />
+        >
+            {props.repairContent}
+        </ConnectFamilyFrame>
     );
 }
