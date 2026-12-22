@@ -513,9 +513,10 @@ describe('Learning and Always-On', () => {
     expect(text).toContain('$24 a seat');
     expect(text).not.toContain('$15');
     const card = mounted.byTestId('seo-learning-always-on')!.textContent;
-    expect(card).toContain('Deploy reviews run on dev-box-2 today');
+    expect(card).toContain('Run a review now on dev-box-2');
+    expect(card).toContain('schedule reviews in Cloud for a site stored there');
     expect(card).toContain('Always-On is included in Pro at $19/mo');
-    // Nothing to pick: the deploy review always runs on the Machine, so no control pretends otherwise.
+    // Review placement follows the Site and whether the review is manual or scheduled.
     expect(await mounted.queryByRole('radio')).toBeUndefined();
     expect(mounted.byTestId('seo-learning-placement:machine')).toBeNull();
     expect(mounted.byTestId('seo-learning-result')!.textContent).toContain(

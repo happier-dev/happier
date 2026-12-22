@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import {
+  createPluginTestkit, createTestResourceInvocationContext,
+  type PluginTestServicesFixture, type PluginUiTestkitHostHandlers,
+} from '@happier-dev/plugin-sdk/testing';
+import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { plugin } from '../manifest.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from '../seoActionIds.js';
+import { sites, type Site } from '../sites.js';
 import { renderSurface } from './GrowthColumnSurface.js';
 import { SITES } from './fixtures.testSupport.js';
 import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
+import { SEO_SITES_RESOURCE } from './siteReads.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {
@@ -23,16 +31,46 @@ async function type(label: string, value: string) {
   });
 }
 
-it('opens Sites and Posts using the Site and Social Action results', async () => {
+async function siteInventory(firstPage: readonly Site[] = [], nextPage: readonly Site[] = []) {
+  const row = (value: Site) => ({ rowId: value.id, revision: 1, value });
+  const rows = firstPage.map(row);
+  const put = vi.fn(async (value: Site) => {
+    const saved = row(value);
+    rows.unshift(saved);
+    return saved;
+  });
+  // Only the Account storage boundary is substituted. Save and the Resource use the same rows.
+  const services = { storage: { account: { collection(definition: { id: string }) {
+    expect(definition.id).toBe(sites.id);
+    return {
+      put,
+      async query({ cursor }: { cursor?: string }) {
+        if (cursor === 'next-site') return { rows: nextPage.map(row), changeCursor: 0 };
+        expect(cursor).toBeUndefined();
+        return { rows, nextCursor: nextPage.length ? 'next-site' : undefined, changeCursor: 0 };
+      },
+    };
+  } } } } as unknown as PluginTestServicesFixture;
+  const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
+  onTestFinished(() => owner.dispose());
+  const inventory = owner.registration('resources', SEO_SITES_RESOURCE_ID);
+  if (!inventory) throw new Error('Missing Account Site list Resource');
+  const readSitesResource: NonNullable<PluginUiTestkitHostHandlers['readResource']> = async ({ resource, signal }) => {
+    expect(resource).toEqual(SEO_SITES_RESOURCE);
+    const result = await inventory.read(createTestResourceInvocationContext({ accountStorage: services.storage?.account, signal }));
+    const bytes = typeof result === 'string' ? new TextEncoder().encode(result) : result;
+    return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+  };
+  return { owner, put, readSitesResource };
+}
+
+it('opens Sites and Posts using the Site inventory and Social Action results', async () => {
+  const { readSitesResource } = await siteInventory([SITES[0]!], [SITES[1]!]);
   const openSurface = vi.fn();
   const socialInputs: (JsonValue | undefined)[] = [];
   mounted = await mountSeoSurface(renderSurface, {
+    readSitesResource,
     executeAction: ({ action, input }) => {
-      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.sitesList) {
-        return input && typeof input === 'object' && 'cursor' in input
-          ? { items: [SITES[1]], nextCursor: null }
-          : { items: [SITES[0]], nextCursor: 'next-site' };
-      }
       if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.keywordsList) {
         return { items: [], nextCursor: null };
       }
@@ -108,18 +146,22 @@ it('retries the site read without fetching Social history again', async () => {
 });
 
 it('adds and opens a site with a Home Machine when Voice inventory is disabled', async () => {
+  const { owner, put, readSitesResource } = await siteInventory();
   const openSurface = vi.fn();
-  const saveSite = vi.fn((input: JsonValue | undefined) => ({ site: SITES[0] }));
   const machine = { machineId: 'machine-dev-box-2', serverId: 'server-main' };
   mounted = await mountSeoSurface(renderSurface, {
-    executeAction: ({ action, input }) => {
+    readSitesResource,
+    executeAction: ({ action, input, signal }) => {
       if (action === 'machines.list') throw new PluginError({ code: 'privacy_disabled', message: 'Voice Machine inventory is disabled.' });
       if (action === 'action.options.resolve') return {
         actionId: null, fieldPath: null, optionsSourceId: 'host-input:machine',
         options: [{ value: machine, label: 'dev-box-2' }],
       };
-      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [], nextCursor: null };
-      if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.siteSave) return saveSite(input);
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.siteSave) {
+        return owner.invokeAction(action.localId, input ?? null, {
+          surface: 'ui', signal, chosenMachine: { machineId: machine.machineId, installationId: 'fixture' },
+        });
+      }
       return { items: [], nextCursor: null };
     },
     openSurface,
@@ -127,14 +169,17 @@ it('adds and opens a site with a Home Machine when Voice inventory is disabled',
   // The header is the column's name and its one control: a count of sites says nothing the list does not.
   expect(mounted.text()).not.toContain('Growth0');
   await mounted.pressByName('Add a site');
-  await type('Site URL', 'fathom.dev');
+  await type('Site URL', 'https://fathom.dev');
   await type('Site name', 'fathom.dev');
   await mounted.pressByName('History Machine');
   await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'dev-box-2' })));
   await mounted.pressByName('Add site');
-  expect(saveSite).toHaveBeenCalledWith(expect.objectContaining({ serverId: machine.serverId, homeMachineId: machine.machineId }));
-  expect(mounted.text()).toContain(SITES[0].displayName);
+  await vi.waitFor(() => mounted!.getByRole('button', { name: 'fathom.dev, No Search Console' }));
+  expect(put).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    displayName: 'fathom.dev', baseUrl: 'https://fathom.dev/',
+    serverId: machine.serverId, homeMachineId: machine.machineId,
+  }), expect.objectContaining({ expectedRevision: 'absent' }));
   expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
-    view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[0].id },
+    view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: put.mock.calls[0]![0].id },
   }));
 });

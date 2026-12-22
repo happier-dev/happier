@@ -3,7 +3,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, type PluginTestServicesFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef } from '@happier-dev/seo-protocol/v1';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import {
@@ -11,13 +11,12 @@ import {
   SEO_HISTORY_RESOURCE,
   SeoSiteSurface,
 } from './SeoSurface.js';
-import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
+import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { saveSiteInput, sites } from '../sites.js';
 import { plugin } from '../manifest.js';
-import { activateAccount } from '../accountRuntime.js';
 import { keywordLists } from '../keywords.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
@@ -197,7 +196,7 @@ describe('the site surface', () => {
         ? { async get(id: string) { return id === site.id ? { rowId: id, revision: 1, value: site } : null; }, put: writeSite }
         : { async get(id: string) { return id === list.id ? { rowId: id, revision, value: list } : null; }, put: writeList },
     } } } as unknown as PluginTestServicesFixture;
-    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
     const boundary = handlers(false, []);
     const credentialRef = { service: { pluginId: 'happier.seo.dataforseo', localId: 'dataforseo' }, accountId: 'research' };
     const getPaidResults = vi.fn(async () => json({
@@ -697,7 +696,7 @@ describe('the site surface', () => {
       } },
       actions: { executeAdmittedTargetedOperation: runContributor },
     } as unknown as PluginTestServicesFixture;
-    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
     const boundary = handlers(false, []);
     try {
       mounted = await mountSeoSurface(renderSeoSurface, {
@@ -1056,23 +1055,31 @@ describe('the site surface', () => {
 
   it('loads the report and audit while the machine label is pending', async () => {
     const boundary = handlers(false, []);
+    const { id: siteId, serverId, homeMachineId: machineId } = SITES[0]!;
     const label = Promise.withResolvers<Awaited<ReturnType<typeof boundary.readMachineDisplayName>>>();
     const readMachineDisplayName = vi.fn(() => label.promise);
-    const executeAction = vi.fn(boundary.executeAction);
-    mounted = await mountSeo(() => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
-      { ...boundary, readMachineDisplayName, executeAction });
-    await settle(mounted, '11.7k');
-    const count = (id: string) => executeAction.mock.calls.filter(([call]) =>
-      (call.action as { localId: string }).localId === id).length;
-    expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(1);
-    expect.soft(count(SEO_ACTION_IDS.audit)).toBe(1);
-    expect.soft(mounted.text()).toContain('History on its home Machine');
+    // Hold History separately so its initial reconciliation cannot affect the Machine label check.
+    const readHistory = Promise.withResolvers<typeof history>();
+    const executeAction = vi.fn((call: PluginUiTestkitExecuteActionInput) => boundary.executeAction(call));
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={siteId} now={NOW} />,
+      { ...boundary, readMachineDisplayName, executeAction, readResource: () => readHistory.promise });
+    await settle(mounted, 'Fix 3 critical with agent');
+    expect(mounted.text()).toContain('11.7k');
+    expect(mounted.text()).toContain('Fix 3 critical with agent');
+    expect(mounted.text()).toContain('History on its home Machine');
+    const reads = (localId: string) => executeAction.mock.calls.flatMap(([{ action, input }]) =>
+      typeof action === 'object' && 'localId' in action && action.localId === localId ? [{ action, input }] : []);
+    for (const localId of [SEO_ACTION_IDS.gscReport, SEO_ACTION_IDS.audit]) {
+      expect(reads(localId)).toEqual([{ action: { pluginId: SEO_PLUGIN_ID, localId }, input: { siteId } }]);
+    }
+
     await act(async () => { label.resolve(await boundary.readMachineDisplayName()); });
     await settle(mounted, 'History on dev-box-2');
     expect(mounted.text()).toContain('History on dev-box-2');
-    expect(readMachineDisplayName).toHaveBeenCalledTimes(1);
-    expect(count(SEO_ACTION_IDS.gscReport)).toBe(1);
-    expect(count(SEO_ACTION_IDS.audit)).toBe(1);
+    expect(readMachineDisplayName).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request: { serverId, machineId } }));
+    for (const localId of [SEO_ACTION_IDS.gscReport, SEO_ACTION_IDS.audit]) {
+      expect(reads(localId)).toHaveLength(1);
+    }
   });
 
   it('says the history Machine is offline instead of drawing an empty chart', async () => {
@@ -1224,7 +1231,7 @@ describe('the site surface', () => {
         throw new Error(`unexpected host Action: ${action}`);
       },
     } } as unknown as PluginTestServicesFixture;
-    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
     const actionLists = vi.fn(() => json({
       ok: true, items: [environment, otherEnvironment].map(({ id }) => ({ id, projectSourceId: 'site-project' })),
       nextCursor: null, projectSources: [{ id: 'site-project', name: 'Site project' }],
@@ -1516,9 +1523,12 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await settle(mounted, 'Always-On on your Home');
     expect(mounted.byTestId('seo-learning')).not.toBeNull();
     expect(mounted.text()).toContain('Always-On on your Home');
-    expect(mounted.byTestId('seo-learning-always-on')!.textContent).toContain('Deploy reviews run on dev-box-2 today');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'account.plan.get' }));
+    const card = mounted.byTestId('seo-learning-always-on')!.textContent;
+    expect(card).toContain('Run a review now on dev-box-2');
+    expect(card).toContain('schedule reviews in Cloud for a site stored there');
+    expect(card).toContain('Your Home runs Always-On on your own server');
     expect(mounted.text()).not.toContain('$15');
-    // The deploy review runs on the Machine whatever is shown, so Learning offers no placement choice to flip.
     expect(await mounted.queryByRole('radio')).toBeUndefined();
     await mounted.getByRole('button', { name: 'Run deploy review' });
   });
@@ -1766,7 +1776,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         return row;
       },
     }) } } } as unknown as PluginTestServicesFixture;
-    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services });
+    const owner = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
     const open = () => mountSeoSurface(renderSeoSurface, {
       async executeAction({ action, input }) {
         if (typeof action === 'object' && 'localId' in action) return owner.invokeAction(action.localId, input as JsonValue, { surface: 'ui' });
