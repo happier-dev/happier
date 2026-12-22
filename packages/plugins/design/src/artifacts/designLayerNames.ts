@@ -40,13 +40,15 @@ export function designElementText(frame: DesignFrameV1, layer: ElementLayer): st
   return text.trim() || null;
 }
 
+const shortText = (text: string) => text.length > 32 ? `${text.slice(0, 31)}…` : text;
+
 export function designElementName(layer: ElementLayer, text: string | null): string {
   const named =
     layer.attributes['data-name'] ??
     layer.attributes['aria-label'] ??
     layer.attributes.title;
   if (named) return named;
-  if (text) return text.length > 32 ? `${text.slice(0, 31)}…` : text;
+  if (text) return shortText(text);
   return TAG_NAMES[layer.tag] ?? layer.tag;
 }
 
@@ -54,7 +56,7 @@ export function designElementName(layer: ElementLayer, text: string | null): str
 export function designLayerName(frame: DesignFrameV1, layerId: string): string {
   const layer = frame.layerTree.nodes[layerId];
   if (!layer) return '';
-  if (layer.kind === 'text') return layer.text.trim().slice(0, 40) || 'Text';
+  if (layer.kind === 'text') return shortText(layer.text.trim()) || 'Text';
   return designElementName(layer, designElementText(frame, layer));
 }
 

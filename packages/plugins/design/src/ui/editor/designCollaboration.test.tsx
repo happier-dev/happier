@@ -548,6 +548,26 @@ describe('Design collaboration', () => {
         await editor.unmount();
     });
 
+    it('numbers reworded text on the element that draws it, with that element’s other change', async () => {
+        const work = createPricingWork();
+        const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
+        const label = work.frames['pricing-page']!.layerTree.nodes[cta]!;
+        const text = label.kind === 'element' ? label.children[0]! : '';
+        const proposal: DesignProposalReviewItem = {
+            id: 'p1', ref: proposalRef, proposer: "Ari's agent", frameId: 'pricing-page', frameTitle: 'Pricing', source: 'From a comment',
+            baseRevision: { headerVersion: 1, bodyVersion: 14 }, currentRevision: { headerVersion: 1, bodyVersion: 14 },
+            operations: [{ op: 'set_text', nodeId: text, text: 'Try it free' }, { op: 'set_styles', nodeId: cta, styles: { background: '#2D4A3E' } }],
+            changes: [{ nodeId: text, label: 'Start a Team', detail: 'Now reads “Try it free”' }, { nodeId: cta, label: 'Start a Team', detail: 'New background' }],
+        };
+        const editor = await mount({ work, proposals: [proposal], initialSelection: null });
+        await act(async () => editor.button('proposed a change')!.click());
+        const marks = () => [...editor.container.querySelectorAll('.dce-propfig')[1]!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent);
+        expect(marks()).toEqual(['1, 2']);
+        await act(async () => editor.button('Now reads')!.click());
+        expect(marks()).toEqual(['1']);
+        await editor.unmount();
+    });
+
     it('keeps each change number on the visible After side while the slider covers its ring', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');

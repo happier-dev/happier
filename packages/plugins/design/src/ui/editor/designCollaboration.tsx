@@ -19,7 +19,7 @@ import type { DesignDraftDevice } from './designMarkupDrafts.js';
 import { formatExpressionFallbackV1, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
-import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { readableDesignMessage, type DesignHandoff } from '../designMessages.js';
 import { DesignFramePreview, designPreviewViewport, type DesignPanelPreview } from '../designPanelCard.js';
 import { Segmented } from './designEffectControls.js';
@@ -765,10 +765,18 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         if (event.pointerType !== 'touch') move(event.clientX);
         start(event.pointerId, (moveEvent) => move(moveEvent.clientX), () => {});
     };
-    // Each change is numbered on the After frame, matching the change list under it.
-    const marks = useMemo(() => proposal.changes.flatMap((change, index) =>
-        selectedChange === undefined || selectedChange === index ? [{ nodeId: change.nodeId, label: String(index + 1) }] : []
-    ), [proposal.changes, selectedChange]);
+    // Each change is numbered on the After frame, matching the change list under it. Reworded text has no box of its own,
+    // so its number sits on the element that draws it, together with any other change to that element.
+    const marks = useMemo(() => {
+        const tree = props.work.frames[proposal.frameId]?.layerTree;
+        const byLayer = new Map<string, number[]>();
+        proposal.changes.forEach(({ nodeId }, index) => {
+            if (selectedChange !== undefined && selectedChange !== index) return;
+            const layer = tree?.nodes[nodeId]?.kind === 'text' ? designLayerLocation(tree, nodeId)?.parentId ?? nodeId : nodeId;
+            byLayer.set(layer, [...byLayer.get(layer) ?? [], index + 1]);
+        });
+        return [...byLayer].map(([nodeId, numbers]) => ({ nodeId, label: numbers.join(', ') }));
+    }, [props.work, proposal.frameId, proposal.changes, selectedChange]);
     const viewport = designPreviewViewport(props.work, proposal.frameId, phone);
     const size = { '--w': viewport.width, '--h': viewport.height } as React.CSSProperties;
     const drawing = (work: DesignWorkV1, marked: boolean, markFloor?: number) => (
@@ -1009,10 +1017,10 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-propframe.slider{cursor:ew-resize;touch-action:pan-y;user-select:none}
 .dce-propframe .after{position:absolute;inset:0;border-radius:inherit}
 .dce-propframe .rule{position:absolute;top:-8px;bottom:-8px;width:2px;margin-left:-1px;background:var(--dce-base);box-shadow:0 0 0 .5px color-mix(in srgb,var(--dce-text) 30%,transparent)}
-.dce-propframe .knob{position:sticky;top:calc(50% - 15px);bottom:calc(50% - 15px);display:grid;place-items:center;width:30px;height:30px;margin:0 0 0 -14px;border-radius:15px;background:var(--dce-base);color:var(--dce-text);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent),0 1px 4px rgba(0,0,0,.3);transform:rotate(90deg)}
+.dce-propframe .knob{position:sticky;top:12px;bottom:12px;display:grid;place-items:center;width:30px;height:30px;margin:0 0 0 -14px;border-radius:15px;background:var(--dce-base);color:var(--dce-text);box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 14%,transparent),0 1px 4px rgba(0,0,0,.3);transform:rotate(90deg)}
 .dce-propframe .rule::before{content:'';display:block;height:calc(50% - 15px)}
 .dpc-mark{position:absolute;pointer-events:none;border-radius:4px;box-shadow:0 0 0 2px var(--dce-sel)}
-.dpc-mark b{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:9px;display:grid;place-items:center;background:var(--dce-sel);color:var(--dce-on-accent,#fff);font-size:var(--dce-micro-size);font-weight:var(--dce-semi)}
+.dpc-mark b{position:absolute;left:-9px;top:-9px;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;white-space:nowrap;border-radius:9px;display:grid;place-items:center;background:var(--dce-sel);color:var(--dce-on-accent,#fff);font-size:var(--dce-micro-size);font-weight:var(--dce-semi)}
 .dce-propchanges{display:flex;flex-wrap:wrap;gap:12px 24px;width:100%;max-width:1024px}
 .dce-propchanges>*{flex:1 1 0;min-width:200px;margin:0;border-top:1px solid var(--dce-divider);padding:10px 0 0;font-size:var(--dce-body-size);line-height:var(--dce-body-line);color:var(--dce-text2);text-align:start;text-wrap:pretty}
 .dce-propchanges .chg{display:flex;align-items:flex-start;gap:10px}
@@ -1063,7 +1071,7 @@ export const DESIGN_COLLABORATION_CSS = `
 }
 @media (pointer:coarse){.dce-propframe .knob::after{content:'';position:absolute;inset:-8px}}
 @media (prefers-reduced-motion:reduce){.dce-propview{animation:none}}
-.dce-propchip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);background:color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 12%,transparent);color:var(--dce-text)}
+.dce-propchip{flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:14px;font-size:var(--dce-body-size);font-weight:var(--dce-medium);background:color-mix(in srgb,var(--happier-plugin-color-attention,#C77700) 12%,transparent);color:var(--dce-text)}
 .dce-propchip i{width:7px;height:7px;border-radius:4px;background:var(--happier-plugin-color-attention,#C77700)}
 .dce-frozen{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:var(--dce-field);font-size:var(--dce-meta-size);color:var(--dce-text2)}
 `;
