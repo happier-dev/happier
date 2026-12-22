@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promi
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readProcessHostIdentitySync } from '@happier-dev/cli-common/processInstance';
+import { readProcessHostIdentitySync } from '../../../../../packages/cli-common/processInstance.mjs';
 
 import { withJsonOwnerFileLock } from '../proc/jsonOwnerFileLock.mjs';
 import { runCaptureResult } from '../proc/proc.mjs';
