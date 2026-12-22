@@ -40,26 +40,23 @@ const controller = {
   subscribeSelection: () => () => {},
 } as unknown as MarkdownEditorController;
 
-it('keeps every formatting action reachable by scrolling when the inline toolbar is narrower than its keys', async () => {
+it('wraps the inline toolbar so every formatting action stays in view beside the Rich | Raw switch', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
   try {
-    // A phone Doc header: the toolbar's flexible slot beside the Rich | Raw switch, as the field lays them out.
+    // A phone Description header: the toolbar's flexible slot beside the Rich | Raw switch, as the field lays them out.
     await act(async () =>
       root.render(
         <View
           style={{
             flexDirection: 'row',
-            alignItems: 'center',
+            alignItems: 'flex-end',
             width: 358,
             gap: 8,
           }}
         >
-          <View
-            testID="slot"
-            style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}
-          >
+          <View testID="slot" style={{ flex: 1, minWidth: 0 }}>
             <MarkdownEditorToolbar
               controller={controller}
               variant="inline"
@@ -74,18 +71,17 @@ it('keeps every formatting action reachable by scrolling when the inline toolbar
       viewport: { width: 390, height: 700 },
     });
     const slot = layout.rect('slot');
-    const viewport = layout.rect('tb:scroll');
-    // The scroll viewport is the slot, so nothing is cut off by the slot's edge…
-    expect(viewport.right).toBeLessThanOrEqual(slot.right + 0.5);
-    // …and the keys past its edge are scrolled to, not clipped away.
-    const last = layout.rect(`tb:${CHIP_IDS[CHIP_IDS.length - 1]}`);
-    expect(viewport.scrollWidth ?? 0).toBeGreaterThanOrEqual(
-      Math.floor(last.right - viewport.left),
-    );
+    // Every key sits inside the slot, whole and pressable: none is cut at the slot's edge or left past it.
     for (const id of CHIP_IDS) {
       const chip = layout.rect(`tb:${id}`);
-      if (chip.right <= viewport.right) expect(chip.receivesPointer).toBe(true);
+      expect(chip.left, id).toBeGreaterThanOrEqual(slot.left - 0.5);
+      expect(chip.right, id).toBeLessThanOrEqual(slot.right + 0.5);
+      expect(chip.receivesPointer, id).toBe(true);
     }
+    // The keys that do not fit take a second line.
+    const first = layout.rect(`tb:${CHIP_IDS[0]}`);
+    const last = layout.rect(`tb:${CHIP_IDS[CHIP_IDS.length - 1]}`);
+    expect(last.top).toBeGreaterThan(first.top);
   } finally {
     await act(async () => root.unmount());
     host.remove();

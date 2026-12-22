@@ -145,21 +145,21 @@ describe('EditorAccessoryBar key hit areas', () => {
     expect(first.drawn).toEqual({ width: 34, height: 34 });
   });
 
-  // The inline row's scroll viewport is one key tall and clips whatever reaches past it.
-  it('keeps the inline row inside its scroll viewport and lets the panel row reach into its own padding', async () => {
+  // The inline row's wrapped lines meet, so a key reaching past its own line would take its neighbour's press.
+  it('keeps the inline keys inside their own line and lets the panel row reach into its own padding', async () => {
     const inline = readHitArea((await renderScreen(keys('inline'))).findByTestId('first')!);
     expect(inline.insets.top + inline.insets.bottom).toBe(0);
     const panel = readHitArea((await renderScreen(keys('panel'))).findByTestId('first')!);
     expect(panel.height).toBe(44);
   });
 
-  // iOS measured the inline viewport from its host's row (24 pt beside the Rich/Raw switch) and cut the
-  // 34 pt keys to their side borders; the row holds exactly one key instead.
-  it('holds the inline row exactly one key tall whatever its host row measures', async () => {
+  // iOS measured the inline row from its host's row (24 pt beside the Rich/Raw switch) and cut the 34 pt keys to
+  // their side borders. The row takes its height from its wrapped lines of keys, never from its host.
+  it('sizes the inline row by its lines of keys whatever its host row measures', async () => {
     const screen = await renderScreen(keys('inline'));
-    const key = readHitArea(screen.findByTestId('first')!);
     const row = StyleSheet.flatten(screen.findHostByTestId('row')!.props.style);
-    expect(row.height).toBe(key.drawn.height);
+    expect(row.flexWrap).toBe('wrap');
+    expect(row.height).toBeUndefined();
     expect(row.flexGrow ?? row.flex ?? 0).toBe(0);
   });
 });

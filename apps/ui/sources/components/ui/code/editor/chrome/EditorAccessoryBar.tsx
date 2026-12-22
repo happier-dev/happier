@@ -28,17 +28,16 @@ export type EditorAccessoryBarProps = Readonly<{
 
 /** The gap between keys: in the scrolling row and in each pinned group alike. */
 const KEY_GAP = 6;
-/** One key's drawn size; the inline row is exactly one key tall, so a host row that holds it reserves this height. */
+/** One key's drawn size; each line of the inline row is one key tall, so a host row that holds it reserves this height. */
 export const EDITOR_ACCESSORY_KEY_SIZE = 34;
-/** The panel row's own vertical room above and below its keys (the inline row has none: its scroll viewport is one key tall). */
+/** The panel row's own vertical room above and below its keys (the inline row has none: its lines are one key tall). */
 const PANEL_ROOM_Y = 8;
 
 type KeyReach = NonNullable<HappierPressableProps['hitReach']>;
 
 /**
  * The bar declares the real gaps of its keys. Each key's hit area takes half of the gap to its neighbour so
- * neighbours meet and never overlap; the inline row's scroll viewport is exactly one key tall and clips
- * anything past it, so its keys reach no further vertically.
+ * neighbours meet and never overlap; the inline row's lines are one key tall, so its keys reach no further vertically.
  */
 const PANEL_KEY_REACH: KeyReach = { left: KEY_GAP / 2, right: KEY_GAP / 2, top: PANEL_ROOM_Y, bottom: PANEL_ROOM_Y };
 const INLINE_KEY_REACH: KeyReach = { left: KEY_GAP / 2, right: KEY_GAP / 2, top: 0, bottom: 0 };
@@ -54,23 +53,23 @@ export function EditorAccessoryBar(props: EditorAccessoryBarProps) {
     const isInline = props.variant === 'inline';
     // The panel row is in flow at the page's bottom and cannot step aside, so floating companions sit above it.
     const onSeatLayout = useReportPageBottomBar(!isInline, 0);
+    // Inline (a field's header), the keys wrap onto a second line rather than scroll past the slot's edge (lab
+    // share-publish-draft: the Description toolbar wraps beside Rich / Raw), so every key stays in view.
+    if (isInline) return <View testID={props.testID} accessibilityRole="toolbar" style={stylesheet.inlineRoot}>
+        <EditorAccessoryInlineContext.Provider value={true}>
+            <EditorAccessoryReachContext.Provider value={INLINE_KEY_REACH}>{props.children}</EditorAccessoryReachContext.Provider>
+        </EditorAccessoryInlineContext.Provider>
+    </View>;
+
     const content = <HorizontalScrollableRow
         testID={props.testID ? `${props.testID}:scroll` : undefined}
         contentTestID={props.testID ? `${props.testID}:scroll-content` : undefined}
-        fadeColor={isInline ? theme.colors.surface.base : theme.colors.surface.inset}
+        fadeColor={theme.colors.surface.inset}
         indicatorColor={theme.colors.text.secondary}
-        // Inline, the scroll viewport is the host's slot: keys past its edge scroll into view instead of being cut off.
-        containerStyle={isInline ? stylesheet.inlineScrollViewport : undefined}
-        contentStyle={isInline ? stylesheet.scrollContentInline : stylesheet.scrollContent}
+        contentStyle={stylesheet.scrollContent}
     >
         {props.children}
     </HorizontalScrollableRow>;
-
-    if (isInline) return <View testID={props.testID} accessibilityRole="toolbar" style={stylesheet.inlineRoot}>
-        <EditorAccessoryInlineContext.Provider value={true}>
-            <EditorAccessoryReachContext.Provider value={INLINE_KEY_REACH}>{content}</EditorAccessoryReachContext.Provider>
-        </EditorAccessoryInlineContext.Provider>
-    </View>;
 
     // One topology whatever rides above the row: the strip comes and goes while typing, and the row's
     // scroll position and held keys must survive it.
@@ -235,24 +234,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontSize: CODE_EDITOR_BASE_FONT_SIZE + 2,
         lineHeight: CODE_EDITOR_BASE_LINE_HEIGHT,
     },
-    scrollContentInline: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: KEY_GAP,
-        paddingHorizontal: 0,
-        paddingVertical: 0,
-    },
-    // Exactly one key tall and as wide as its host slot. A vertical flex here took the host row's height
-    // (24 pt beside the Rich/Raw switch on iOS) and cut the keys to their side borders.
+    // As wide as its host slot; each line is one key tall, and keys past the slot's edge start the next line.
     inlineRoot: {
-        height: EDITOR_ACCESSORY_KEY_SIZE,
         minWidth: 0,
         flexDirection: 'row',
-        alignItems: 'stretch',
-    },
-    inlineScrollViewport: {
-        flex: 1,
-        minWidth: 0,
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: KEY_GAP,
+        rowGap: KEY_GAP,
     },
     keyRow: {
         flexDirection: 'row',
