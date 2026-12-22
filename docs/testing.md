@@ -2593,6 +2593,10 @@ tests as transient user services. The service keeps the lane working directory
 and original admission time if the agent exits. Exit 0 from the submitting
 command confirms service startup. The `[exact-tree] terminal` journal record
 carries the service's result, exit code type and exit status after it ends.
+Read the journal's `unitLog=` path for complete worker output in private temporary
+storage before scratch cleanup. Phase summaries and runner errors remain in
+the journal. An `outputError=exact-tree-output-unavailable` means the log is
+incomplete. The worker verdict still stands. Foreground output is unchanged.
 
 A bounded Run with a managed child-job endpoint holds its exact-tree submission
 through that terminal event. The Run receives one input with the result and
@@ -2704,14 +2708,16 @@ compiler, while its checkout space, memory and CPU reservations remain active
 until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
-New scoped exact requests use the v4 controller on the coordinating checkout.
-The v3 controller continues to group ordinary commands and finish previously
-attached exact requests. Each resident exits when its own work finishes, and the
+New scoped exact requests use the v8 controller on the coordinating checkout.
+Established capacity watches reconnect through broker restarts. A terminal
+watch drains its granted work while later calls open a fresh watch.
+The v3 controller groups ordinary commands. Older exact controllers finish
+their attached requests. Each resident exits when its own work finishes, and the
 same worker admission brokers grant work from both. Linked worktrees using the
 same primary share these residents.
 
 Run `node apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs --status <repo> --exact`
-to inspect the v4 exact queue. Omit `--exact` to see the v3 resident, including any
+to inspect the v8 exact queue. Omit `--exact` to see the v3 resident, including any
 older exact work still attached. An active controller reports its PID and
 dispatch counts. Scoped-capable residents also report `pendingExact`,
 `exactWorkers`, and `exactAttempts`.

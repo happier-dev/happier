@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { recordExactOutput } from './exactTreeOutput.mjs';
 import { open } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 
@@ -59,6 +60,10 @@ export async function runExactWindowsTree({ repo, green: tree, command, windowsT
     target: worker, sourceDir: repo, commandArgs,
     sourceAdmission: 'skip', dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
     env, signal, environment, ...options,
+    ...(env.HAPPIER_EXACT_TREE_SERVICE === '1' ? {
+      silent: true, persistOutput: false,
+      onLine: ({ stream, line }) => recordExactOutput({ stream, data: Buffer.from(line + '\n') }),
+    } : {}),
   });
 
   let scratch;

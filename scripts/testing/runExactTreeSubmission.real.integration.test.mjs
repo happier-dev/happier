@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -70,7 +70,7 @@ function fixture(t) {
     }
   `, { mode: 0o700 });
   const env = {
-    HOME: home, PATH: [bin, process.env.PATH].join(delimiter),
+    HOME: home, TMPDIR: home, PATH: [bin, process.env.PATH].join(delimiter),
     XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
     CODEX_TOOL_CALL_ID: 'exact-agent-lifetime-fixture', INVOCATION_ID: 'a'.repeat(32),
     HAPPIER_COMMIT_GATE_ARRIVED_AT: String(Date.now() - 60_000),
@@ -142,9 +142,9 @@ test('a submitted exact job survives the agent cgroup and settles once in its ow
   const scope = `happier-exact-caller-${randomUUID()}.scope`;
   units.add(scope);
   const argv = ['--base', 'HEAD', '--component', '.', '--class=compilation', '--', 'env', 'EXACT_LITERAL=${literal} %n',
-    process.execPath, '-e', 'console.log("fixture completed " + process.env.EXACT_LITERAL)', '--', '--foreground'];
+    process.execPath, '-e', 'process.stdout.write("worker line\\n".repeat(30000)); console.log("fixture completed " + process.env.EXACT_LITERAL)', '--', '--foreground'];
   const caller = spawn('systemd-run', [
-    '--user', '--scope', '--quiet', `--unit=${scope}`, '--',
+    '--user', '--scope', '--quiet', '--expand-environment=no', `--unit=${scope}`, '--',
     '/bin/sh', '-c', '"$@"; exec sleep infinity', 'exact-agent-fixture', process.execPath, runner, ...argv,
   ], { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] });
   const submitted = waitForLine(t, caller.stdout, /\[exact-tree\] submitted unit=(happier-exact-tree-[a-f0-9-]+\.service)/u)
@@ -175,7 +175,10 @@ test('a submitted exact job survives the agent cgroup and settles once in its ow
   units.delete(unit);
   const output = run('journalctl', [selector, '--no-pager', '--output=cat']);
   const lines = output.split('\n');
-  assert.deepEqual(lines.filter(line => line.startsWith('fixture completed')), ['fixture completed ${literal} %n']);
+  assert.equal(lines.some(line => line.startsWith('worker line') || line.startsWith('fixture completed')), false);
+  const log = readFileSync(output.match(/unitLog=(.+)/)[1], 'utf8');
+  assert.equal(log.match(/^worker line$/gm).length, 30000);
+  assert.match(log, /^fixture completed \$\{literal\} %n$/m);
   assert.deepEqual(lines.filter(line => line.startsWith('[exact-tree] terminal')), [terminal]);
   t.diagnostic(`unit=${unit} invocation=${invocation} original-arrival=${request.arrival}`);
 });

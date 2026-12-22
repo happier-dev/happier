@@ -523,9 +523,10 @@ async function main(argv, signal) {
   }
   if (request.windowsTarget) {
     const { runExactWindowsTree } = await import('./lib/exactTreeWindows.mjs');
+    const { exactOutputError } = await import('./lib/exactTreeOutput.mjs');
     const { detail, ...result } = await runExactWindowsTree({ repo, ...request }, { signal });
     if (detail) console.error(`[exact-tree] ${detail}`);
-    console.log(`[exact-tree] windows-result ${JSON.stringify(result)}`);
+    console.log(`[exact-tree] windows-result ${JSON.stringify({ ...result, outputError: exactOutputError() })}`);
     process.exitCode = result.code;
     return;
   }

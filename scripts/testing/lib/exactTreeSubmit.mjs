@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { exactPlacementVersion, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
 import { projectExactAdmission } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { exactBaselineRequest, staleLauncherError } from './exactTreeInput.mjs';
+import { outputDiagnostic, recordExactOutput } from './exactTreeOutput.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -29,13 +30,12 @@ async function loadPlacementTooling(submission, signal, canRetry) {
   }
 }
 
-// Scoped phases already stream stdout through their controller attempt. Observe
-// only the runner's result record; payload logs keep their existing delivery.
-function observePhaseResult(phase, onResult) {
+// Count records travel in the same frames as worker output.
+export function observePhaseResult(phase, onResult) {
   const prefix = `[exact-tree] phase-result ${phase}=`;
   let tail = '';
   return async ({ stream, data }) => {
-    if (stream === 'stdout') {
+    if (onResult && stream === 'stdout') {
       const lines = (tail + data.toString('latin1')).split('\n');
       const partial = lines.pop();
       // Retain a fractured result record while dropping unrelated long lines.
@@ -47,6 +47,7 @@ function observePhaseResult(phase, onResult) {
           && (count === 'opaque' || Number.isSafeInteger(Number(count)))) onResult(readExactPhaseResult(value));
       }
     }
+    if (process.env.HAPPIER_EXACT_TREE_SERVICE === '1') return recordExactOutput({ stream, data });
     await new Promise((resolve, reject) => process[stream].write(data, error => error ? reject(error) : resolve()));
   };
 }
@@ -90,11 +91,11 @@ export async function runExactSubmission(submission, { signal, counts }) {
           + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
         console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}`);
       },
-      onOutput: counts && observePhaseResult(phase, ({ count, failures }) => {
+      onOutput: observePhaseResult(phase, counts && (({ count, failures }) => {
         counts[phase] = count;
         if (phase === 'RED') redFailures = failures;
         if (phase === 'BASELINE') baselineFailures = failures;
-      }),
+      })),
       onCleanupError: error => console.error(`[exact-tree] request=${id} phase=${phase} failed to release staging: ${error.message}`),
       preparePayload: ({ worker, signal: lifetime }) => runActiveStage(phaseSubmission, {
         phase: offeredPhase, worker, connection: selection.workers.find(candidate => candidate.name === worker)?.connection, signal: lifetime,
@@ -140,7 +141,7 @@ export async function reportExactResult({ id, submittedAt, request }, run, signa
     throw error;
   } finally {
     const settledAt = Date.now();
-    console.log(`[exact-tree] request=${id} class=${request.resourceClass} result=${signal.aborted ? 'cancelled' : outcome} settledAt=${settledAt} durationMs=${settledAt - submittedAt}`);
+    console.log(`[exact-tree] request=${id} class=${request.resourceClass} result=${signal.aborted ? 'cancelled' : outcome} settledAt=${settledAt} durationMs=${settledAt - submittedAt}${outputDiagnostic()}`);
   }
 }
 

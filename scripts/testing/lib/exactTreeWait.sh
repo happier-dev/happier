@@ -5,12 +5,20 @@ frame=$1 worker=$2 count=$3
 shift 3
 transport=( "${@:1:count}" )
 shift "$count"
-cancelled=0 status=126 phase= retire=1
+cancelled=0 status=126 phase= retire=1 logger_pid=
 trap 'cancelled=1; exec 3>&-' HUP INT TERM
 trap 'rm -f -- "$frame"' EXIT
+if [[ ${HAPPIER_EXACT_TREE_SERVICE:-} == 1 ]]; then
+  exec 4> >(exec "$HAPPIER_EXACT_NODE" "$HAPPIER_EXACT_OUTPUT_SCRIPT")
+  logger_pid=$!
+fi
 while (( !cancelled )) && IFS= read -r request < "$frame"; do
   write_failed=0
-  exec 3> >(exec ssh "${transport[@]}")
+  if [[ -n ${logger_pid:-} ]]; then
+    exec 3> >(exec ssh "${transport[@]}" >&4 2>&1)
+  else
+    exec 3> >(exec ssh "${transport[@]}")
+  fi
   pid=$!
   trap '' PIPE
   if (( !cancelled )); then printf '%s%s\n' "${phase:+$phase }" "$request" >&3 || write_failed=1; fi
@@ -52,6 +60,10 @@ while (( !cancelled )) && IFS= read -r request < "$frame"; do
   retire=1
   echo "[exact-tree] resuming waiting ${phase%%:*} on $worker at original arrival" >&2
 done
+if [[ -n ${logger_pid:-} ]]; then
+  exec 4>&-
+  wait "$logger_pid" || echo '[exact-tree] outputError=exact-tree-output-unavailable cause=logger-exit' >&2
+fi
 if (( retire && (cancelled || status >= 126) )); then
   ssh "$@" </dev/null >/dev/null 2>&1 || echo "[exact-tree] could not retire isolated turn on $worker" >&2
 fi

@@ -2305,6 +2305,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const workerRuntimeEntries = args.includes('--worker-runtime-entry-loads');
   const changedTests = args.includes('--worker-changed-tests');
   const capturesRefusal = workerRuntimeEntries || changedTests || args.includes('--worker-coherence');
+  const serviceOutput = streamOutput && env.HAPPIER_EXACT_TREE_SERVICE === '1';
   const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   signal?.throwIfAborted();
   // The standalone exact runner has one terminal SSH dispatch and no result
@@ -2336,13 +2337,15 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     try {
       try { writeFileSync(fd, JSON.stringify(request) + '\n'); } finally { closeSync(fd); }
       process.execve('/bin/bash', ['/bin/bash', '-c', script, 'exact-tree-wait', frame, worker, String(sshArgs.length),
-        ...sshArgs, ...sshCommand(retire)], env);
+        ...sshArgs, ...sshCommand(retire)], serviceOutput ? { ...env, HAPPIER_EXACT_NODE: process.execPath,
+          HAPPIER_EXACT_OUTPUT_SCRIPT: fileURLToPath(new URL('../testing/lib/exactTreeOutput.mjs', import.meta.url)) } : env);
     } finally {
       rmSync(frame, { force: true });
     }
   }
+  const record = serviceOutput && (await import('../testing/lib/exactTreeOutput.mjs')).recordExactOutput;
   const completion = new Promise(resolveResult => {
-    const child = spawnWorker('ssh', sshArgs, { cwd, env, stdio: ['pipe', streamOutput ? 'inherit' : 'pipe', workerRows || capturesRefusal ? 'pipe' : 'inherit'] });
+    const child = spawnWorker('ssh', sshArgs, { cwd, env, stdio: ['pipe', streamOutput && !record ? 'inherit' : 'pipe', workerRows || capturesRefusal || record ? 'pipe' : 'inherit'] });
     // EOF gives remote custody time to tear down the execution before the next dispatch.
     const release = () => child.stdin.end();
     signal?.addEventListener('abort', release, { once: true });
@@ -2372,12 +2375,15 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
           }
         } })
       : undefined;
+    if (record) {
+      for (const stream of ['stdout', 'stderr']) child[stream].on('data', data => record({ stream, data }));
+    }
     if (capturesRefusal) {
-      child.stderr.on('data', chunk => process.stderr.write(chunk));
+      if (!record) child.stderr.on('data', chunk => process.stderr.write(chunk));
       createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', observeRefusal);
     }
     const output = [];
-    child.stdout?.setEncoding('utf8').on('data', chunk => output.push(chunk));
+    if (!record) child.stdout?.setEncoding('utf8').on('data', chunk => output.push(chunk));
     child.stdin.on('error', () => {});
     if (request !== undefined) child.stdin.write(JSON.stringify(request) + '\n');
     let failure;
