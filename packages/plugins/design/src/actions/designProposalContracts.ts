@@ -2,10 +2,12 @@ import { CanvasEditProposeInputV1Schema, DiscussionCreateResultV1Schema, Discuss
 import { z } from 'zod/v4';
 import { z as mini } from 'zod/mini';
 
+const proposalPresentationFields = { designName: mini.optional(mini.string()) };
+
 /** The published Design command can include its display title. The shared proposal has no presentation fields. */
-export const DesignProposalCreateInputSchema = mini.safeExtend(CanvasEditProposeInputV1Schema, {
-    designName: mini.optional(mini.string()),
-});
+export const DesignProposalCreateInputSchema: ReturnType<
+    typeof mini.safeExtend<typeof CanvasEditProposeInputV1Schema, typeof proposalPresentationFields>
+> = mini.safeExtend(CanvasEditProposeInputV1Schema, proposalPresentationFields);
 
 const proposalFacts = { designName: z.string().min(1), changeCount: z.number().int().positive() };
 
