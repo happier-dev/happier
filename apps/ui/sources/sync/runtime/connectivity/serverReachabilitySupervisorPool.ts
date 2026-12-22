@@ -628,7 +628,9 @@ export async function recheckPlainHttpHomeForDial(params: Readonly<{
 }>): Promise<void> {
     if (!readPlainHttpHomeIdentity(params)) return;
     const entry = findEntryForRead(params.serverUrl, params.token);
-    if (!entry) {
+    // Sockets of one Home share an entry, which holds the address chosen last. A socket opened at an earlier
+    // address dials that one again, so the machine there is the one to ask.
+    if (!entry || canonicalizeServerUrl(readEntryAddress(entry).runtimeOrigin) !== canonicalizeServerUrl(params.runtimeOrigin || params.serverUrl)) {
         const answer = await checkPlainHttpHome(params);
         if (answer !== 'same_home') throw createHomeCheckRefusal(answer);
         return;

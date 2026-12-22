@@ -19,7 +19,9 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
 const takeover = await createAddressTakeoverHarness();
 const serverRuntime = await import('@/sync/domains/server/serverRuntime');
-const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+const { createConcurrentServerSocketTransport } = await import('@/sync/runtime/orchestration/concurrentServerConnections/createConcurrentServerSocketTransport');
+const { createServerScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
 const { apiSocket } = await import('@/sync/api/session/apiSocket');
@@ -73,7 +75,10 @@ async function startSocketMachine(identity: string, port: number, options: Reado
     });
     await new Promise<void>((resolve, reject) => http.once('error', reject).listen(port, '127.0.0.1', resolve));
     let closed = false;
+    const bound = http.address();
+    if (!bound || typeof bound === 'string') throw new Error('Missing loopback address');
     return {
+        address: `http://127.0.0.1:${bound.port}`,
         signIns: () => signIns,
         requests: () => requests,
         /** Holds every identity answer until the returned function is called. */
@@ -181,6 +186,56 @@ describe('a focused plain-HTTP Home whose connection is lost and started again',
             expect(stranger.requests()).toBeGreaterThan(0);
             expect(peekServerReachabilityState(address, credentials.token)?.failure?.code).toBe('home-identity-mismatch');
         }, 30_000);
+
+    const saveAddress = (canonical: string, enteredUrl: string) => adoptHomeProfile({ source: 'url',
+        descriptor: { serverUrl: canonical, canonicalServerUrl: canonical, homeServerIdentityId: HOME },
+        addressSelection: { serverIdentityId: HOME, enteredUrl, canonicalServerUrl: canonical, useCanonical: false } });
+
+    it('asks at the new address when the saved address of an online Home changes and a socket dials at once', async () => {
+        const { address } = await takeover.saveHome('the Home', { focused: true });
+        const stranger = await start(STRANGER, 0);
+        // The entry holds no address of its own and follows the saved one.
+        const lease = await acquireServerReachabilitySupervisor({ serverUrl: address, token: credentials.token, homeCarrier: null });
+        try {
+            await vi.waitFor(() => expect(peekServerReachabilityState(address, credentials.token)?.phase).toBe('online'));
+            await invalidateAllServerReachabilitySupervisors();
+            await saveAddress(address, stranger.address);
+            const { transport } = createConcurrentServerSocketTransport({ serverUrl: address, runtimeOrigin: stranger.address,
+                carrier: 'https', token: credentials.token });
+            const outcome = await transport.connect().catch((error: unknown) => error);
+            await transport.destroy();
+            expect(stranger.signIns()).toBe(0);
+            expect(outcome).toMatchObject({ code: 'home-identity-mismatch' });
+            expect(stranger.requests()).toBeGreaterThan(0);
+        } finally { await lease.release(); }
+    }, 30_000);
+
+    it('asks at the old address when a socket opened there drops after the Home moved', async () => {
+        const { address, machine } = await takeover.saveHome('the Home', { focused: true });
+        await machine.close();
+        const before = await start(HOME, machine.port);
+        const pool = createServerScopedRpcSocketPool();
+        const open = (serverUrl: string) => pool.acquire({ serverUrl, reachabilityServerUrl: address, homeIdentityId: HOME,
+            token: credentials.token, timeoutMs: 10_000 });
+        try {
+            const old = await open(address);
+            // A live subscription: the pool reconnects this socket by itself.
+            old.on('connect', () => {});
+            const moved = await start(HOME, 0);
+            await saveAddress(address, moved.address);
+            await open(moved.address);
+            expect(moved.signIns()).toBeGreaterThan(0);
+
+            await before.leaveNetwork();
+            const stranger = await start(STRANGER, machine.port);
+            before.dropSockets();
+            await vi.waitFor(() => expect(stranger.requests() + stranger.signIns()).toBeGreaterThan(0), { timeout: 10_000 });
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            expect(stranger.signIns()).toBe(0);
+            // The Home at its new address keeps its connection.
+            expect(peekServerReachabilityState(address, credentials.token)?.phase).toBe('online');
+        } finally { await pool.stopAll(); }
+    }, 60_000);
 
     it('asks who answers before requests resume when the App returns with its socket kept', async () => {
         const { address, port, home } = await connectAtHome();
