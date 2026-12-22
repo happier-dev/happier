@@ -413,11 +413,37 @@ export function createAdmissionBroker({ root,
   let heldOldLockFd = oldLockFd;
 
   let identityPeaks;
+  const successfulWorkingSetClasses = new Set();
+  // Old price windows contain only numbers. Recover successful observations
+  // once, before the next write records the class provenance in the same file.
+  function recoverWorkingSetPrices() {
+    const successes = new Map();
+    for (const line of readFileSync(join(root, 'completed-slot-memory.jsonl'), 'utf8').split('\n')) {
+      if (!line) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (row?.exitCode !== 0 || !(row.peakWorkingSetKiB > 0)) continue;
+      const name = row.resourceClass ?? row.className;
+      if (!successes.has(name)) successes.set(name, new Set());
+      successes.get(name).add(row.peakWorkingSetKiB);
+    }
+    // Match only retained class/value pairs. Never revive an expired sample.
+    for (const { identity: [name], samples } of identityPeaks.values()) {
+      if (samples.some(value => successes.get(name)?.has(value))) successfulWorkingSetClasses.add(name);
+    }
+    for (const [key, row] of identityPeaks) {
+      const name = row.identity[0];
+      if (!successfulWorkingSetClasses.has(name)) continue;
+      row.samples = row.samples.filter(value => successes.get(name).has(value));
+      if (!row.samples.length) identityPeaks.delete(key);
+    }
+  }
   function recordedIdentityPeaks() {
     if (identityPeaks) return identityPeaks;
     identityPeaks = new Map();
     try {
-      for (const [key, peaks] of Object.entries(JSON.parse(readFileSync(join(root, IDENTITY_PEAKS_FILENAME), 'utf8')))) {
+      const { successfulWorkingSets, ...history } = JSON.parse(readFileSync(join(root, IDENTITY_PEAKS_FILENAME), 'utf8'));
+      for (const [key, peaks] of Object.entries(history)) {
         if (!Array.isArray(peaks) || !peaks.length || !peaks.every(peak => Number.isSafeInteger(peak) && peak > 0)) continue;
         try {
           const identity = JSON.parse(key);
@@ -431,6 +457,9 @@ export function createAdmissionBroker({ root,
           }
         } catch (error) { recordFailure(error); }
       }
+      if (Array.isArray(successfulWorkingSets)) {
+        for (const name of successfulWorkingSets) successfulWorkingSetClasses.add(name);
+      } else if (identityPeaks.size) recoverWorkingSetPrices();
     } catch (error) { if (error.code !== 'ENOENT') recordFailure(error); }
     return identityPeaks;
   }
@@ -652,10 +681,19 @@ export function createAdmissionBroker({ root,
       const focusedKey = focusedPeakKey(slot);
       if (focusedKey) append(focusedKey, peak);
     }
-    if (memoryKey) append(memoryKey, slot.peakWorkingSetKiB);
+    if (memoryKey && (slot.exitCode === 0 || !successfulWorkingSetClasses.has(resourceClass))) {
+      if (slot.exitCode === 0 && !successfulWorkingSetClasses.has(resourceClass)) {
+        // The first successful payload supersedes fallback prices for all
+        // entries in this class, including after a broker succession.
+        for (const [key, row] of peaks) if (row.identity[0] === resourceClass) peaks.delete(key);
+        successfulWorkingSetClasses.add(resourceClass);
+      }
+      append(memoryKey, slot.peakWorkingSetKiB);
+    }
     if (cpuKey) append(cpuKey, slot.cpuMilliCores);
     const target = join(root, IDENTITY_PEAKS_FILENAME);
     const persisted = Object.fromEntries(Array.from(peaks, ([key, row]) => [key, row.samples]));
+    persisted.successfulWorkingSets = [...successfulWorkingSetClasses];
     writeFileSync(`${target}.tmp`, JSON.stringify(persisted), { mode: 0o600 });
     renameSync(`${target}.tmp`, target);
     // A retained waiter can gain its first class, family or exact sample while queued.

@@ -910,6 +910,7 @@ the job cgroup's lifetime `memory.peak` as `cgroupMemoryPeakBytes`, including
 on failed completion when the scope is still readable. An unavailable peak
 is `null`. Existing sampled RSS and working-set fields keep their own units
 and sampling semantics.
+Working-set prices use successful completions only once a class has one, keeping failed and unterminated observations in the log and using them for pricing only while the class has no successful samples.
 
 In 0.3 development, `completedAt` records when the slot was released. Join
 memory rows to grant provenance by host and `executionId`. When `admittedAt`

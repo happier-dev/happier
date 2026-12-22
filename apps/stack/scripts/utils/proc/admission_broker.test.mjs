@@ -2003,10 +2003,10 @@ test('the admitted task credits resident pages from inside its real payload', li
   assert.equal(result, 0);
 });
 
-test('Playwright reserves the largest measured class peak through the payload', linux, async t => {
+test('Playwright reserves the largest successful class peak and falls back until the first success', linux, async t => {
   const gib = 1024 * 1024;
   const peak = 107005496;
-  const { root } = await fixture(t, {
+  const { root, broker, memoryReaders } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 185 * gib, totalMemoryKiB: 185 * gib }),
     readSlotWorkingSetKiB: () => 4 * gib,
   });
@@ -2015,7 +2015,7 @@ test('Playwright reserves the largest measured class peak through the payload', 
   const entry = 'node playwright ui.mjs';
   const key = command => JSON.stringify([resourceClass, identity.component, command, identity.projects]);
   await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
-    [key(entry)]: [...Array(19).fill(12.5 * gib), peak],
+    [key(entry)]: [peak, 77596240],
     [key('node playwright voice.mjs')]: [9 * gib],
     [JSON.stringify(['package-dist', identity.component, entry, identity.projects])]: [160 * gib],
   }));
@@ -2030,12 +2030,39 @@ test('Playwright reserves the largest measured class peak through the payload', 
   await first.report({ kind: 'slot-started' });
   await sampleHolderWorkingSet(root, t, 4 * gib);
   await first.release();
+  const success = await (await acquire(root, 8 * gib, t, { ...identity, entry, pid: 23114 })).admit();
+  await success.report({ kind: 'slot-working-set', ...identity, entry, peakKiB: 11571440 });
+  await success.report({ kind: 'slot-completed', status: 0 });
+  await success.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
   const ready = await (await acquire(root, 8 * gib, t, {
     ...identity, entry: 'node playwright fresh.mjs', pid: 23113,
   })).admit();
-  assert.equal(ready.reserved.floorKiB, 102.5 * gib);
+  assert.equal(ready.reserved.floorKiB, 11.5 * gib);
+  await ready.report({ kind: 'slot-working-set', ...identity, entry: 'node playwright fresh.mjs', peakKiB: peak });
+  await ready.report({ kind: 'slot-completed', status: 1 });
   await ready.release();
-  assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  await broker.close();
+  const successor = createAdmissionBroker({ root, ...memoryReaders });
+  assert.equal(successor.recordedIdentityFloorKiB({ ...identity, entry, floorKiB: 8 * gib }), 11.5 * gib);
+  assert.match(await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8'), /"exitCode":1/);
+});
+
+test('legacy Playwright history prices only completed successes across entry points', linux, async t => {
+  const { root, broker } = await fixture(t);
+  const identity = { className: 'validation', resourceClass: 'playwright-ui', component: 'packages/tests', projects: ['.'] };
+  const key = command => JSON.stringify([identity.resourceClass, identity.component, command, identity.projects]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [key('node heartbeat.mjs')]: [107005496],
+    [key('playwright')]: [77596240, 11571440],
+  }));
+  await writeFile(join(root, 'completed-slot-memory.jsonl'), [
+    { ...identity, peakWorkingSetKiB: 107005496, exitCode: 1 },
+    { ...identity, peakWorkingSetKiB: 77596240 },
+    { ...identity, peakWorkingSetKiB: 11571440, exitCode: 0 },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  assert.equal(broker.recordedIdentityFloorKiB({ ...identity, entry: 'playwright' }), 11.5 * 1024 * 1024);
 });
 
 test('exact Vitest uses live host memory during setup, setup failure and the last test group', linux, async t => {
@@ -3856,7 +3883,8 @@ test('recent working sets replace a historical outlier and survive succession', 
   const key = JSON.stringify(['compilation', identity.component, identity.entry, identity.projects]);
   const legacyKey = JSON.stringify(['compilation', '.', 'node previous.mjs', ['.']]);
   const target = join(root, 'identity-kernel-peaks.json');
-  await writeFile(target, JSON.stringify({ [key]: [39 * gib, ...Array(18).fill(6 * gib)], [legacyKey]: 45 * gib }));
+  await writeFile(target, JSON.stringify({ successfulWorkingSets: ['compilation'],
+    [key]: [39 * gib, ...Array(18).fill(6 * gib)], [legacyKey]: 45 * gib }));
   assert.equal(broker.recordedIdentityFloorKiB({ ...identity, floorKiB: 38 * gib }), 39 * gib);
   const run = async peakKiB => {
     await runAdmittedTask({ root, ...identity, floorKiB: 38 * gib, machine: 'fixture', repoDir: root,
@@ -7883,7 +7911,7 @@ test('normalizes ephemeral /tmp and .project/tmp paths in broker identityKey so 
   assert.equal(second, 0);
   await requestAdmissionSample(root);
   const recorded = JSON.parse(await readFile(join(root, 'identity-kernel-peaks.json'), 'utf8'));
-  const memoryKeys = Object.keys(recorded).filter(k => !k.startsWith('["cpu-millicores/'));
+  const memoryKeys = Object.keys(recorded).filter(k => k.startsWith('["package-dist",'));
   assert.equal(memoryKeys.length, 1, 'expected one normalized memory key, got: ' + JSON.stringify(memoryKeys));
   assert.doesNotMatch(memoryKeys[0], /w78-ephemeral-|LANE-A-1210|LANE-B-1210/);
 });

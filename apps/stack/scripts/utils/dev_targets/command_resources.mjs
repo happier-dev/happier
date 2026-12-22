@@ -121,7 +121,7 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   validation: { memoryKiB: 2 * 1024 * 1024, cpuCores: 3, diskClass: 'validation' },
   // Browser-owned Expo reserves at least 8 GiB at admission. On nl4 an
   // inherited compiler drove the outer slot to 102 GiB, above its 12.5 GiB
-  // learned estimate. Reserve the largest retained class sample on each host.
+  // learned estimate. Use the broker's successful class peak when available.
   [PLAYWRIGHT_UI_ADMISSION_CLASS]: { memoryKiB: PLAYWRIGHT_UI_MEMORY_KIB,
     minimumMemoryKiB: PLAYWRIGHT_UI_MEMORY_KIB, cpuCores: 3, diskClass: 'validation',
     reservesMeasuredClassPeak: true },
