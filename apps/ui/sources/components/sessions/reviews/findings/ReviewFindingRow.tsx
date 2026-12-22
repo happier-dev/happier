@@ -377,7 +377,7 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
                             ) : null}
                             {props.suggestions.map(suggestion => (
                                 <MarkdownExcerpt key={suggestion.key} markdown={suggestion.reason} source={suggestion.source}
-                                    showMore={t('returnedAnswer.showMore')} showLess={t('returnedAnswer.showLess')} />
+                                    showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')} />
                             ))}
                         </View>
                     ) : null}
