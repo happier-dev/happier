@@ -93,9 +93,10 @@ export type WidgetAddPanelProps = Readonly<{
     sections: readonly WidgetAddSection[];
     /**
      * Sections still being read (Your widgets): only they say so; what is already here is searched and shown at once.
-     * A section whose read was refused carries `retry` and says so instead of reading "Loading…".
+     * A section whose read was refused carries `retry` and says so instead of reading "Loading…". One the person
+     * cannot retry here carries its `reason`.
      */
-    pendingSections?: readonly Readonly<{ id: string; title: string; retry?: () => void }>[];
+    pendingSections?: readonly Readonly<{ id: string; title: string; retry?: () => void; reason?: string }>[];
     ask?: WidgetAddAsk;
     /** Where an entry without its own setup goes ("Add to Home"). */
     addLabel: string;
@@ -524,11 +525,13 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
                     <View key={section.id} style={styles.section} accessibilityLabel={section.title} testID={`${props.testID}.pending.${section.id}`}>
                         <View style={styles.sectionHeader}>
                             <Text style={styles.sectionTitle} accessibilityRole="header" numberOfLines={1}>{section.title}</Text>
-                            {section.retry ? null : <Text style={styles.sectionHint} numberOfLines={1}>{t('common.loading')}</Text>}
+                            {section.retry || section.reason ? null : <Text style={styles.sectionHint} numberOfLines={1}>{t('common.loading')}</Text>}
                         </View>
                         {section.retry ? (
                             <SurfaceStateCard kind="error" size="line" title={t('widgetAdd.yoursFailed')} testID={`${props.testID}.pending.${section.id}.failed`}
                                 action={{ testID: `${props.testID}.pending.${section.id}.retry`, label: t('common.retry'), onPress: section.retry }} />
+                        ) : section.reason ? (
+                            <SurfaceStateCard kind="unavailable" size="line" title={section.reason} testID={`${props.testID}.pending.${section.id}.reason`} />
                         ) : null}
                     </View>
                 ))}

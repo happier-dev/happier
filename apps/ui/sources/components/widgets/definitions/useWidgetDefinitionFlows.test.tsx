@@ -9,6 +9,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { WidgetAddSection } from '../add/widgetAddModel';
+import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
 /**
@@ -316,13 +317,26 @@ describe('widget definition flows', () => {
             freshness: 'fresh', reachability: 'reachable', loading: 'idle', incomplete: false });
         const actions = createSessionBoardActionsPort({ serverId, sessionId: session.id });
         const candidates = selectWidgetCandidates(projection);
-        function Gallery() {
+        function Gallery(props: Readonly<{ pluginRuntime?: SessionPluginRuntimeState }>) {
             const controller = useSessionBoardController({ serverId, sessionId: session.id, actions, binding: { status: 'ready', snapshot },
                 installedWidgetsAvailable: true });
             return React.createElement(BoardWidgetAddPopover, { open: true, anchorRef: React.createRef<import('react-native').View>(),
-                onRequestClose: () => {}, controller, sessionId: session.id, session, candidates, testID: 'previewBoard' });
+                onRequestClose: () => {}, controller, sessionId: session.id, session, candidates, testID: 'previewBoard', ...props });
         }
         try {
+            // A Session whose plugins are not read yet, or cannot be, says so beside the built-in widgets.
+            const runtime = (phase: SessionPluginRuntimeState['phase'], unavailableReasonCode?: string): SessionPluginRuntimeState => ({
+                pluginUiProjection: null, pluginBrowserProjection: null, phase, interactionEnabled: phase === 'current', machineId: 'session-machine',
+                serverId, platform: 'web', accountLifetime: null, unavailableReasonCode });
+            const waiting = await renderScreen(React.createElement(Gallery, { pluginRuntime: runtime('establishing') }));
+            try {
+                expect(waiting.findByTestId('previewBoard.pending.plugins')).not.toBeNull();
+                expect(waiting.findByTestId('previewBoard.pending.plugins.reason')).toBeNull();
+                await waiting.update(React.createElement(Gallery, { pluginRuntime: runtime('unavailable', 'plugin_daemon_unavailable') }));
+                expect(waiting.findByTestId('previewBoard.pending.plugins.reason')).not.toBeNull();
+                await waiting.update(React.createElement(Gallery, { pluginRuntime: runtime('current') }));
+                expect(waiting.findByTestId('previewBoard.pending.plugins')).toBeNull();
+            } finally { await waiting.unmount(); }
             const screen = await renderScreen(React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
                 pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: false, machineId: 'app-machine',
                 serverId, platform: 'web', reloadConnectedAccountProjection: () => {}, accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},

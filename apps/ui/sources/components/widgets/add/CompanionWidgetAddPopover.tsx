@@ -21,7 +21,7 @@ import { useYourWidgetCandidatesState } from '@/components/widgets/definitions/u
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 
 import { WidgetAddSurface } from './WidgetAddSurface';
-import { useYourWidgetPendingSections } from './accountWidgetAddSections';
+import { useSessionPluginPendingSections, useYourWidgetPendingSections } from './accountWidgetAddSections';
 import { buildCompanionWidgetAddSections } from './widgetAddSections';
 import type { WidgetSetupDraft } from './widgetSetupModel';
 
@@ -83,7 +83,9 @@ function OpenCompanionWidgetAddPopover(props: React.ComponentProps<typeof Compan
     ), [account, session]);
     const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
     const { candidates: yours, status, retry } = useYourWidgetCandidatesState(scope, pluginRuntime?.pluginUiProjection ?? pluginUiProjection);
-    const pendingSections = useYourWidgetPendingSections(status, retry);
+    const pendingPlugins = useSessionPluginPendingSections(pluginRuntime);
+    const pendingYours = useYourWidgetPendingSections(status, retry);
+    const pendingSections = React.useMemo(() => [...pendingPlugins, ...pendingYours], [pendingPlugins, pendingYours]);
     const candidates = React.useMemo(() => yours.length ? [...glanceCandidates, ...yours] : glanceCandidates, [glanceCandidates, yours]);
     const sections = React.useMemo(() => buildCompanionWidgetAddSections({
         refs,

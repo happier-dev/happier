@@ -36,6 +36,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
+import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { WidgetAddEntry, WidgetAddSection } from './widgetAddModel';
 import type { WidgetSetupAdmissionResult, WidgetSetupDraft } from './widgetSetupModel';
 
@@ -187,6 +189,20 @@ export function useYourWidgetPendingSections(status: AccountInventoryStatus, ret
 )[] {
     return React.useMemo(() => status === 'ready' ? []
         : [{ id: 'yours', title: t('widgetDefinition.yourWidgets'), ...(status === 'failed' ? { retry } : {}) }], [retry, status]);
+}
+
+/**
+ * A Session's plugin widgets come from its Machine. Until that reading is current the gallery holds only
+ * built-in widgets, so it says plugins are still loading, or why they cannot be read.
+ */
+export function useSessionPluginPendingSections(runtime: SessionPluginRuntimeState | undefined): readonly (
+    Pick<WidgetAddSection, 'id' | 'title'> & Readonly<{ reason?: string }>
+)[] {
+    const phase = runtime?.phase;
+    const reasonCode = runtime?.unavailableReasonCode;
+    return React.useMemo(() => phase === undefined || phase === 'current' ? []
+        : [{ id: 'plugins', title: t('workflows.plugins.fromPlugins'),
+            ...(phase === 'establishing' ? {} : { reason: resolveReasonCopy({ kind: 'pluginRuntime', reasonCode }).message }) }], [phase, reasonCode]);
 }
 
 /**
