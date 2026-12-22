@@ -955,6 +955,128 @@ it('settles an available Board bill while another source still needs provider me
   } finally { vi.mocked(axios.post).mockImplementation(post); }
 });
 
+it('preserves both View failure causes and keeps the accepted BigQuery bill only for scheduled Workflow', async () => {
+  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.testkit');
+  const engine = await import('../../../../../packages/plugins/database-bigquery/src/index');
+  const { plugin: views } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+  const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+  const { ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+  const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/plugin-sdk/database');
+  const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+  const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+  const { isPluginError } = await import('@happier-dev/plugin-sdk/errors');
+  const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+  type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
+  type InvocationCaller = import('@happier-dev/plugin-sdk').PluginInvocationCaller;
+  type DatabaseCost = import('@happier-dev/plugin-sdk/database').DatabaseStatementCostV1;
+
+  const cause = { source: 'engine', code: 'backendError', message: 'BigQuery refused the request.' };
+  const providerFailure = { ok: false, status: 'failed', code: 'database_engine_error', cause };
+  const parameters = [{ type: 'integer', value: '7' }] as const;
+  const range = { from: Date.UTC(2026, 9, 5), to: Date.UTC(2026, 9, 12) };
+  const viewRef = { artifactId: 'paid-orders', revision: { headerVersion: 1, bodyVersion: 1 } };
+  const requesterAccount = { accountId: 'owner' };
+  const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+  const automation: InvocationCaller = { kind: 'automationRun', runId, automationId: 'paid-view', cause: AutomationRunCauseSchema.parse({
+    kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 },
+    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+  }) };
+
+  let providerJob: string | undefined;
+  let admittedCap: string | undefined;
+  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+    if (url.hostname === 'bigqueryreservation.googleapis.com') return Response.json({ assignments: [] });
+    expect(url.hostname).toBe('bigquery.googleapis.com');
+    if (url.pathname.endsWith('/jobs') && init.method === 'POST') {
+      const { configuration, jobReference } = JSON.parse(String(init.body));
+      if (configuration.dryRun && configuration.query.query === 'SELECT 1') {
+        expect(configuration.query.queryParameters).toBeUndefined();
+        return Response.json({ statistics: { query: { statementType: 'SELECT', totalBytesProcessed: '0',
+          totalBytesProcessedAccuracy: 'PRECISE' } } });
+      }
+      expect(configuration.query.queryParameters).toMatchObject([
+        { parameterValue: { value: '7' } }, { parameterValue: { value: String(range.from) } }, { parameterValue: { value: String(range.to) } },
+      ]);
+      if (configuration.dryRun) return Response.json({ statistics: { query: {
+        statementType: 'SELECT', totalBytesProcessed: '17179869184', totalBytesProcessedAccuracy: 'PRECISE',
+      } } });
+      expect(configuration.query.maximumBytesBilled).toBe(admittedCap);
+      providerJob = jobReference.jobId;
+      return Response.json({ jobReference });
+    }
+    expect(url.pathname.endsWith('/queries/' + providerJob)).toBe(true);
+    return Response.json({ error: { errors: [{ reason: cause.code }] } }, { status: 503 });
+  });
+  try {
+    await withReopenedWorkbenchEngineQuery(engine, {
+      connectionString: 'bigquery://fixture@fixture-project?location=EU',
+      sql: "SELECT DATE('2026-10-05') AS week_start, ? + ? + ? AS value",
+      definition: { parameters: ['value', 'from', 'to'].map(name => ({ name, defaultValue: { type: 'integer', value: '1' } })) },
+    }, async query => {
+      const estimate = await query.invokeStatement({ parameters, range, pricing: { kind: 'estimate', maximumUsd: 0.18310546875 } });
+      if (!estimate.ok || estimate.operation !== 'statement.run' || !estimate.cost?.preview || !estimate.cost.maximumBytesBilled) {
+        throw new Error('Expected the provider dry-run proof and spend cap');
+      }
+      const { preview, maximumBytesBilled } = estimate.cost;
+      const artifact = encodeAnalyticsViewArtifact({ title: 'Paid orders', parameters,
+        source: { kind: 'database-query', savedQuery: query.ref },
+        presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'value', granularity: 'week' } } });
+      const kit = await createPluginTestkit({ manifest: views.manifest, module: views });
+      const unused = (): never => { throw new Error('Unexpected Data View fixture Action'); };
+      try {
+        for (const localId of [ANALYTICS_VIEW_ACTION_IDS.read, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId]) {
+          const viewCaller: InvocationCaller = {
+            kind: 'plugin', pluginId: views.manifest.id, occurrenceId: 'view-occurrence',
+            sourceCustody: { kind: 'development', registeredRootId: 'analytics-views' },
+            contribution: { id: localId, qualifiedId: formatQualifiedPluginActionId({ pluginId: views.manifest.id, localId }) },
+          };
+          for (const scheduled of [true, false]) {
+            let pending: DatabaseCost['billingPending'];
+            const execute = (async (target: string | import('@happier-dev/plugin-sdk').PluginContributionRef, input: JsonValue) => {
+              if (target === ARTIFACT_GET_ACTION_ID_V1) return { artifact: { ...artifact, ...viewRef,
+                ownerAccountId: requesterAccount.accountId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+              expect(target).toEqual({ pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) });
+              const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
+              const result = await query.invokeStatement(operand, requesterAccount.accountId, { caller: viewCaller });
+              expect(result).toMatchObject(providerFailure);
+              if (result.ok || !('cost' in result) || !result.cost?.billingPending) throw new Error('Missing original Workbench bill');
+              pending = result.cost.billingPending;
+              return result;
+            }) as ActionsService['execute'];
+            const pricing = scheduled ? { kind: 'execute' as const, preview, maximumBytesBilled } : undefined;
+            admittedCap = pricing?.maximumBytesBilled;
+            const input: JsonValue = localId === ANALYTICS_VIEW_ACTION_IDS.read
+              ? { artifactId: viewRef.artifactId, range, ...(pricing ? { pricing } : {}) }
+              : { viewRef, range, ...(pricing ? { pricing } : {}) };
+            const invocation = kit.invokeAction(localId, input, {
+              requesterAccount, surface: scheduled ? 'cli' : 'ui', ...(scheduled ? { caller: automation } : {}),
+              services: { actions: { execute, observe: unused, executeAdmittedTargetedOperation: unused,
+                observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unused } satisfies ActionsService } });
+            const failure = localId === ANALYTICS_VIEW_ACTION_IDS.read ? await invocation : await invocation.catch((error: unknown) => {
+              if (!isPluginError(error)) throw error;
+              expect(error.code).toBe(providerFailure.code);
+              return error.details;
+            });
+            expect(failure).toMatchObject(providerFailure);
+            if (scheduled) {
+              expect(pending).toMatchObject({ id: 'bigquery:' + providerJob, cursor: expect.any(String) });
+              expect(failure).toMatchObject({ cost: { billingPending: pending } });
+              expect(failure).toHaveProperty('sourceBillingOperand', {
+                operation: 'statement.run', mode: 'read', savedQuery: query.ref, parameters, range,
+              });
+            } else {
+              expect(failure).not.toHaveProperty('cost');
+              expect(failure).not.toHaveProperty('sourceBillingOperand');
+            }
+          }
+        }
+      } finally { await kit.dispose(); }
+    });
+  } finally { vi.unstubAllGlobals(); }
+});
+
 function readPromptContext(text: string): WorkflowPromptContext[] {
   const entries: DiscussionPromptContextEntryV1[] = text.split('\n')
     .filter(line => line.startsWith('{"author":') || line.startsWith('{"kind":"host_reference_metadata"'))

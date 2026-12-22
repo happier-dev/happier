@@ -25,7 +25,7 @@ import { createDatabaseEnginesService } from './databaseEngines';
 
 type AuthoredEngine = PluginDaemonModuleNamespace & { manifest: { id: string; version: string } };
 type StatementResult = ReturnType<typeof DatabaseOperationResultV1Schema.parse>;
-type StatementOptions = Pick<DatabaseStatementReadSavedQueryInputV1, 'demand' | 'pricing' | 'range'>;
+type StatementOptions = Partial<Pick<DatabaseStatementReadSavedQueryInputV1, 'parameters' | 'demand' | 'pricing' | 'range'>>;
 type ReopenedQuery = Readonly<{
     ref: DatabaseStatementReadSavedQueryInputV1['savedQuery'];
     invokeStatement(input?: StatementOptions, requesterId?: string,
