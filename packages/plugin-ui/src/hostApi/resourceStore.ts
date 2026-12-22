@@ -607,14 +607,18 @@ export function createPluginUiResourceStore(input: Readonly<{
     entries.delete(entry.key);
   }
 
-  function deactivateEntry(entry: MutableEntry): void {
-    if (entry.disposed) return;
+  function retireRead(entry: MutableEntry): void {
     entry.readController?.abort();
     entry.readController = null;
     entry.reading = false;
     entry.readQueued = false;
     entry.readQueuedRetryOnFailure = false;
     entry.readQueuedExpectedDigest = null;
+  }
+
+  function deactivateEntry(entry: MutableEntry): void {
+    if (entry.disposed) return;
+    retireRead(entry);
     clearRereadRetry(entry);
     stopWatch(entry, true);
     input.onDemandEnd?.(entry.resource);
@@ -635,12 +639,7 @@ export function createPluginUiResourceStore(input: Readonly<{
     if (authorityLost) {
       // A pending read began under the withdrawn authority. Its late success
       // cannot restore disclosure; only a newly admitted read may do that.
-      entry.readController?.abort();
-      entry.readController = null;
-      entry.reading = false;
-      entry.readQueued = false;
-      entry.readQueuedRetryOnFailure = false;
-      entry.readQueuedExpectedDigest = null;
+      retireRead(entry);
       stopWatch(entry, false);
     }
     const value = authorityLost ? undefined : failureContent ?? previous.value;
@@ -699,12 +698,7 @@ export function createPluginUiResourceStore(input: Readonly<{
   function supersedeRead(entry: MutableEntry): void {
     if (!entry.reading) return;
     // Keep the live watch and admitted value while retiring only this read.
-    entry.readController?.abort();
-    entry.readController = null;
-    entry.reading = false;
-    entry.readQueued = false;
-    entry.readQueuedRetryOnFailure = false;
-    entry.readQueuedExpectedDigest = null;
+    retireRead(entry);
     settleRefreshWaiters(entry, false, 'plugin_resource_aborted');
     settleRefreshWaiters(entry, true, 'plugin_resource_aborted');
   }
@@ -864,12 +858,7 @@ export function createPluginUiResourceStore(input: Readonly<{
       if (event.pages.length === 0) return;
       // Once the watch delivers admitted continuation bytes, its independent
       // initial read cannot replace them with a later-settling snapshot.
-      entry.readController?.abort();
-      entry.readController = null;
-      entry.reading = false;
-      entry.readQueued = false;
-      entry.readQueuedRetryOnFailure = false;
-      entry.readQueuedExpectedDigest = null;
+      retireRead(entry);
       clearRereadRetry(entry);
       for (const page of event.pages) admitContent(entry, page, 'idle', 'pages');
       settleRefreshWaiters(entry);
@@ -918,7 +907,14 @@ export function createPluginUiResourceStore(input: Readonly<{
         && (!replacing || (entry.watch !== null && entry.snapshot.value !== undefined)),
       stop: () => stopWatch(entry, false),
       publish: snapshot => publish(entry, snapshot),
-      fail: error => publishResourceFailure(entry, error, 'ended'),
+      fail: (error, retirePendingRead) => {
+        if (retirePendingRead) retireRead(entry);
+        publishResourceFailure(entry, error, 'ended');
+        if (retirePendingRead) {
+          settleRefreshWaiters(entry);
+          settleRefreshWaiters(entry, true);
+        }
+      },
       recover: (error, reopenWatch) => publishResourceFailure(entry, error, reopenWatch ? 'ended' : 'reconnecting', 'initial', () => {
         for (const resolve of entry.queuedRefreshWaiters) entry.refreshWaiters.add(resolve);
         entry.queuedRefreshWaiters.clear();

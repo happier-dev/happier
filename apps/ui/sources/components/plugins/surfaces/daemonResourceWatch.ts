@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { PluginUiMachineServiceReadReferenceV1Schema, projectTelemetryCaptureTrendDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { PluginUiArtifactDigestV1Schema, type PluginUiResourceSubscriptionEventV1, type PluginUiHostApiErrorPayloadV1 } from '@happier-dev/protocol/plugins/ui';
 import { classifyMachinePluginUiResourceRefusal, mapMachinePluginUiResourceTransportFailure, machinePluginUiHostResourceFollow, machinePluginUiResourceWatchClose, machinePluginUiResourceWatchNext, machinePluginUiResourceWatchOpen, projectDeclaredHostResource, type MachinePluginUiSelectedResourceInvocation } from '@/sync/ops/machineContributionRegistryProjection';
@@ -41,9 +42,9 @@ export function invalidatedEvent(
 export function terminalEvent(
     subscriptionId: string,
     code: 'unavailable' | 'denied' | 'stale_surface' | 'expired_resource',
-    reason: string,
+    ...diagnostics: string[]
 ): PluginUiResourceSubscriptionEventV1 {
-    return { version: 1, subscriptionId, kind: 'error', code, diagnostics: [reason] };
+    return { version: 1, subscriptionId, kind: 'error', code, diagnostics };
 }
 
 type ActiveWatch = {
@@ -212,12 +213,14 @@ export function createContextualResourceWatchOwner(input: Readonly<{
             : { ok: false, terminal: true, reason: 'plugin_resource_digest_invalid' };
     }
 
-    function settleRefusal(watch: ActiveWatch, code: string): boolean {
+    function settleRefusal(watch: ActiveWatch, code: string, details?: unknown): boolean {
+        const recovery = readDatabaseProviderReadRecoveryDetailsV1(code, details);
         const refusal = classifyMachinePluginUiResourceRefusal(code);
-        if (!refusal) return false;
+        if (!refusal && !recovery) return false;
         watch.closed = true;
         watches.delete(watch.subscriptionId);
-        if (refusal === 'target_unavailable' && watch.onRefused) watch.onRefused(code);
+        if (recovery) watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', code, recovery.reason));
+        else if (refusal === 'target_unavailable' && watch.onRefused) watch.onRefused(code);
         else watch.deliver(terminalEvent(watch.subscriptionId, refusal === 'denied' ? 'denied' : 'unavailable', code));
         return true;
     }
@@ -236,7 +239,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
         if (watch.closed || !isCurrent()) return 'stop';
         if (input.resource.store && watch.input === undefined) { retireOrdinaryWatches(); return 'stop'; }
         if (!reopened.ok) {
-            if (settleRefusal(watch, reopened.reason)) return 'stop';
+            if (settleRefusal(watch, reopened.reason, reopened.metadata?.details)) return 'stop';
             if (!reopened.terminal) return 'retry';
             watch.closed = true;
             watches.delete(watch.subscriptionId);
@@ -470,12 +473,12 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                         const refusal = classifyMachinePluginUiResourceRefusal(code);
                         const terminal = refusal === 'denied' || unsupported?.retryable === false
                             || outcome.supported && !outcome.result.ok && outcome.result.reason !== 'unavailable';
+                        const details = outcome.supported ? outcome.recovery : undefined;
                         if (!opened) {
-                            const details = outcome.supported ? outcome.recovery : undefined;
                             resolve({ ok: false, terminal, reason: code, ...(details ? { metadata: { details } } : {}) });
                             break;
                         }
-                        if (settleRefusal(watch, code)) break;
+                        if (settleRefusal(watch, code, details)) break;
                         if (terminal) { watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', code)); break; }
                         await delay(RECONNECT_BACKOFF_MS[Math.min(failures++, RECONNECT_BACKOFF_MS.length - 1)]!, lifetime);
                     }

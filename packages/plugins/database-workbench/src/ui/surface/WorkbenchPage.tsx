@@ -317,34 +317,42 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   const linked = useLinkedWorkbench(context, target, display, !filePreview);
   const machine = target.kind === 'worktree' ? worktreeMachine(target) : undefined;
   const machineOffline = useDatabaseMachineOffline(machine?.serverId, machine?.machineId);
-  const failure = linked.status === 'unavailable' ? linked : null;
-  const recovery = useWorkbenchReadRecovery(target, workbenchReadRefusal(failure?.error),
-    () => failure?.retry());
+  const error = linked.status === 'loading' ? undefined : linked.error;
+  const refusal = linked.status === 'ready' ? linked.refusal : undefined;
+  const recovery = useWorkbenchReadRecovery(target, refusal ?? workbenchReadRefusal(error), () => {
+    if (linked.status !== 'loading') linked.retry();
+  });
   if (linked.status === 'loading') return <LoadingState layout="line" rows={1} />;
-  if (linked.status === 'unavailable') {
+  let readState: React.ReactNode;
+  if (linked.status === 'ready' && linked.reopening) {
+    readState = <LoadingState layout="line" rows={1} />;
+  } else if (linked.status === 'unavailable' || refusal || error !== undefined) {
     // An offline Machine settles before anything the database could answer, so it is the page's one state (lab dbFind/offline).
     if (machineOffline && target.kind === 'worktree') {
       const offline = (railNamesIt: boolean) => <MachineOfflineState hostApi={context.hostApi} target={target}
         name={workbenchTargetName(target, display)} titled={!railNamesIt} retry={linked.retry} />;
-      return filePreview ? offline(true)
+      readState = filePreview ? offline(true)
         : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={offline} />;
+    } else {
+      // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content
+      // only and its pages stay a press away (lab dbFind/offline). Read setup is the page's own flow; a file preview has
+      // no page address for the rail to open.
+      const beside = (state: UnreachedState) => filePreview ? state(false)
+        : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={state} />;
+      readState = recovery.fullPage ? recovery.render({ display })
+        : beside(railNamesIt => recovery.render({ display, railNamesIt })
+          ?? <CatalogueReadFailure error={refusal ?? error} refresh={linked.retry} />);
     }
-    // A database the page could not reach keeps its rail beside its state: the state speaks for this database's content
-    // only and its pages stay a press away (lab dbFind/offline). Read setup is the page's own flow; a file preview has
-    // no page address for the rail to open.
-    const beside = (state: UnreachedState) => filePreview ? state(false)
-      : <UnreachedWorkbenchLayout context={context} target={target} display={display} place={root ? undefined : place} state={state} />;
-    if (recovery.fullPage) return recovery.render({ display });
-    return beside(railNamesIt => recovery.render({ display, railNamesIt })
-      ?? <CatalogueReadFailure error={linked.error} refresh={linked.retry} />);
   }
+  if (linked.status === 'unavailable') return readState;
   // Reading through the Account relay without a held connection changes nothing the person can act on, so the page
   // says nothing about it.
   return <MountedWorkbenchPage context={context} place={place} root={root} filePreview={filePreview}
-    launch={readWorkbenchLaunchInput(context, linked.descriptor)} client={linked.client} savedQuery={savedQuery} />;
+    launch={readWorkbenchLaunchInput(context, linked.descriptor)} client={linked.client} savedQuery={savedQuery}
+    readState={readState} openedAttempt={linked.openedAttempt} />;
 }
 
-function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery }: Readonly<{
+function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery, readState, openedAttempt }: Readonly<{
   context: RenderContext;
   savedQuery?: WorkbenchSavedQueryIntent;
   launch: WorkbenchLaunchInput | null;
@@ -353,6 +361,8 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   root: boolean;
   client?: WorkbenchClient;
   filePreview?: boolean;
+  readState?: React.ReactNode;
+  openedAttempt?: number;
 }>) {
   const translate = usePluginTranslation();
   const descriptor = launch?.descriptor;
@@ -374,6 +384,15 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   const options = React.useMemo(() => ({ pageLocation: !filePreview }), [filePreview]);
   const instance = useWorkbenchMount(context, launch, initial, options, client);
   useMountedWorkbenchAddress(context, instance, targetKey);
+  const lastOpened = React.useRef({ instance, openedAttempt });
+  React.useLayoutEffect(() => {
+    if (openedAttempt === undefined) return;
+    const previous = lastOpened.current;
+    lastOpened.current = { instance, openedAttempt };
+    if (instance && targetKey && previous.instance === instance && previous.openedAttempt !== openedAttempt) {
+      instance.refresh(targetKey);
+    }
+  }, [instance, openedAttempt, targetKey]);
   React.useEffect(() => {
     if (filePreview) instance?.adopt(place);
   }, [filePreview, instance, place]);
@@ -388,6 +407,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
       />
     );
   }
+  if (readState !== undefined) return readState;
   return (
     <WorkbenchProvider instance={instance} targetKey={targetKey}>
       {savedQuery ? <OpenSavedQueryIntent targetKey={targetKey} savedQuery={savedQuery} /> : null}

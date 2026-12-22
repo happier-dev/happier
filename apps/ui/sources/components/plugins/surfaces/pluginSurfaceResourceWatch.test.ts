@@ -214,6 +214,61 @@ it('preserves the managed read recovery in the failed signed connection stream',
     } finally { lifetime.abort(); }
 });
 
+it('settles an established connection when reconnect refuses the saved reader', async () => {
+    const daemon = createFakeDaemon();
+    const drop = createDeferred<MachinePluginUiResourceWatchOpenResult>();
+    const admitted = createDeferred<PluginUiResourceSnapshot>();
+    const ended = createDeferred<PluginUiResourceSnapshot>();
+    const retriedRefusal = createDeferred<PluginUiResourceSnapshot>();
+    const digest = 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
+    const value: ResourceContent = { contentType: 'application/json', digest, bytes: new TextEncoder().encode('{}') };
+    let refused = false;
+    const follow = vi.fn<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>()
+        .mockImplementationOnce(async (_machine, request) => {
+            request.onEvent({ version: 1, subscriptionId: request.subscriptionId, kind: 'pages',
+                pages: [{ contentType: value.contentType, digest, bytesBase64: 'e30=' }] });
+            request.onOpen(digest);
+            return drop.promise;
+        })
+        .mockImplementationOnce(async () => {
+            refused = true;
+            return { supported: true, result: { ok: false, code: 'read_role_invalid', reason: 'unavailable' },
+                recovery: { reason: 'provider_read_available' } };
+        })
+        .mockImplementation(async (_machine, request) => new Promise(resolve => {
+            request.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+        }));
+    const client = createPluginContextualResourceWatchClient({ pluginId: DATABASE_PLUGIN_ID_V1,
+        resource: { machineId: 'machine', serverId: 'home', expectedCallerOccurrenceId: 'occurrence',
+            context: { kind: 'surface', mountInstanceKey: 'selected-surface', launchInput: { scope: 'rail' } } },
+        subscriptionIdPrefix: 'connection', transport: { ...daemon.transport, follow },
+        async delayMs() { if (refused) retriedRefusal.resolve(entry.getSnapshot()); } });
+    const launchInput = { operation: 'describe', target: { kind: 'managed_deployment',
+        environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+        targetLinkId: 'selected-link', contribution: { pluginId: 'happier.supabase', contributionId: 'database' },
+        platformProjectId: 'project', branchId: 'branch', database: 'selected' } };
+    const store = createPluginUiResourceStore({ pluginId: DATABASE_PLUGIN_ID_V1, client: {
+        ...client, skipInitialReadOnLiveWatch: true,
+        async readResource() { throw new Error('Expected the signed admission baseline'); },
+        watchResource: (resource, listener, options) => client.watchResource(resource, listener, { ...options, input: launchInput }),
+    } });
+    const entry = store.getEntry(DATABASE_CONNECTION_RESOURCE_ID_V1);
+    const release = entry.subscribe(() => {
+        const snapshot = entry.getSnapshot();
+        if (snapshot.subscription === 'live' && snapshot.value) admitted.resolve(snapshot);
+        if (snapshot.subscription === 'ended') ended.resolve(snapshot);
+    }, true);
+    try {
+        await expect(admitted.promise).resolves.toMatchObject({ subscription: 'live', freshness: 'fresh', value });
+        drop.resolve({ supported: false, reason: 'error' });
+        expect(await Promise.race([ended.promise, retriedRefusal.promise])).toMatchObject({
+            subscription: 'ended', freshness: 'stale', pending: 'idle', value,
+            error: { code: 'read_role_invalid', retryable: false, details: { reason: 'provider_read_available' } },
+        });
+        expect(follow).toHaveBeenCalledTimes(2);
+    } finally { release(); store.dispose(); }
+});
+
 /**
  * The daemon machine RPC is a genuine process boundary, so it is the only thing
  * substituted here. It answers with the exact

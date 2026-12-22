@@ -935,17 +935,33 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('guides a refused managed read through the selected Environment’s provider read recovery', async () => {
+  it.each([
+    ['guides a refused managed read through the selected Environment’s provider read recovery', false],
+    ['guides a mounted managed read through provider recovery when reconnect is refused', true],
+  ] as const)('%s', async (_description, reconnect) => {
     const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'preview', projectSourceId: 'source' },
       targetLinkId: 'preview-link', contribution: { pluginId: 'happier.deploy.supabase', contributionId: 'postgresql' },
       platformProjectId: 'production-ref', branchId: 'branch:preview-ref', database: 'postgres' } as const;
     const connected = { ...descriptor, target };
     const resources = connectionResourceHandlers(connected);
-    let configured = false;
+    let configured = reconnect;
+    let refuseReconnect: (() => void) | undefined;
     const watchResource = vi.fn(async () => {
       if (!configured) throw new PluginError({ code: 'read_role_invalid', details: { reason: 'provider_read_available' } });
       return await resources.watchResource();
     });
+    const watchMount: PluginUiHostApi['watchResource'] = async (resource, publish, options) => {
+      const handle = await mountedHost.watchResource(resource, publish, options);
+      if (resource === DATABASE_CONNECTION_RESOURCE_ID_V1) {
+        refuseReconnect = () => {
+          configured = false;
+          publish({ version: 1, subscriptionId: handle.subscriptionId, kind: 'error', code: 'unavailable',
+            diagnostics: ['read_role_invalid', 'provider_read_available'] });
+        };
+      }
+      return handle;
+    };
+    let mountedHost: PluginUiHostApi;
     const databaseWorkbench = {
       activityResource: () => { throw new Error('Unexpected Activity demand'); },
       lastLook: () => { throw new Error('Unexpected Last Look demand'); },
@@ -960,10 +976,13 @@ describe('Database workbench surfaces', () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'managed-provider-read', mountNonce: 'managed-provider-read' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
-        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, databaseWorkbench }}>
-        {renderPage(context)}
-      </PluginUiHostPresentationScope>,
+      surface: context => {
+        mountedHost = context.hostApi;
+        return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+          presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, databaseWorkbench }}>
+          {renderPage(reconnect ? { ...context, hostApi: { ...context.hostApi, watchResource: watchMount } } : context)}
+        </PluginUiHostPresentationScope>;
+      },
       subPath: encodeWorkbenchRootSubPath(target),
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
@@ -971,6 +990,11 @@ describe('Database workbench surfaces', () => {
       handlers: { ...resources, watchResource, executeAction: daemonAnswers([connected]) },
     });
     try {
+      if (reconnect) {
+        await fixture.findByRole('button', { name: 'invoices' });
+        expect(refuseReconnect).toBeTypeOf('function');
+        await act(async () => { refuseReconnect!(); });
+      }
       await vi.waitFor(async () => expect(await fixture.queryByText('The saved login could not be verified as read-only.')).toBeTruthy());
       expect(await fixture.queryByRole('button', { name: 'invoices' })).toBeUndefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Use provider read-only access' }));

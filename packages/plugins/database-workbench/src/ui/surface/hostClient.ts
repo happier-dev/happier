@@ -5,6 +5,7 @@ import {
     DatabaseDemandSnapshotV1Schema,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,
     type DatabaseDemandSnapshotV1,
+    readDatabaseProviderReadRecoveryDetailsV1,
 } from '@happier-dev/database-protocol';
 import {
     type DatabaseAccessReadResultV1,
@@ -19,6 +20,7 @@ import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
+import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { encodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDisplay } from './subPath.js';
 import type { WorkbenchClient } from '../models.js';
 import { WorkbenchOperationError } from '../operationError.js';
@@ -26,6 +28,8 @@ import { databaseOperationActions } from '../../operationActions.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import type { OneTimeConnection } from './oneTimeConnection.js';
 import { pendingOneTimeConnectionDemand } from '../../connectionDemand.js';
+
+type PluginUiResourceError = NonNullable<PluginUiResourceSnapshot['error']>;
 
 type HostOptions = Readonly<{
   /** Page mounts own a host location. */
@@ -75,16 +79,28 @@ export function createHostWorkbenchClient(
     descriptor: DatabaseDescriptorV1; connection: 'watch' | 'standalone';
   }>>;
   connectOnce(target: DatabaseTargetV1, takeCredential: () => OneTimeConnection | undefined, signal: AbortSignal): Promise<DatabaseDescriptorV1>;
+  pageReadRefusal(): PluginUiResourceError | undefined;
+  subscribePageReadRefusal(listener: () => void): () => void;
   dispose(): void;
 }> {
   let subPath: string | undefined;
+  const pageTargetKey = options.pageTarget && workbenchTargetKey(options.pageTarget);
+  const pageReadListeners = new Set<() => void>();
   const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>>();
   const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; attached: Promise<string>;
-    failed(): boolean; subscriptionId(): string; dispose(): void }>>();
+    failed(): boolean; refusal(): PluginUiResourceError | undefined; subscriptionId(): string; dispose(): void }>>();
+  function notifyPageReadRefusal(targetKey: string) {
+    if (targetKey === pageTargetKey) for (const listener of pageReadListeners) listener();
+  }
+  function toPluginError(error: PluginUiResourceError) {
+    return new PluginError({ code: error.code ?? 'action_failed', message: error.message, retryable: error.retryable,
+      details: error.details, failureCause: error.failureCause, effectAttempted: error.effectAttempted });
+  }
   function releaseReadDemand(targetKey: string) {
     const held = demands.get(targetKey);
     demands.delete(targetKey);
     held?.dispose();
+    if (held?.refusal()) notifyPageReadRefusal(targetKey);
   }
   function demand(target: DatabaseTargetV1, connectingOnce = false) {
     const targetKey = workbenchTargetKey(target);
@@ -93,6 +109,7 @@ export function createHostWorkbenchClient(
     const input = projectNativeJsonValueForTransport({ operation: 'describe', target });
     let subscriptionId: string;
     let previous: DatabaseDemandSnapshotV1 | undefined;
+    let refusal: PluginUiResourceError | undefined;
     let resolveReady!: (snapshot: DatabaseDemandSnapshotV1 | null) => void;
     let rejectReady!: (error: unknown) => void;
     const ready = new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
@@ -146,9 +163,14 @@ export function createHostWorkbenchClient(
     }, snapshot => snapshot);
     function changed() {
       const snapshot = selected.getSnapshot();
-      if (snapshot.error) rejectReady(new PluginError({ code: snapshot.error.code ?? 'action_failed',
-        message: snapshot.error.message, retryable: snapshot.error.retryable, details: snapshot.error.details,
-        failureCause: snapshot.error.failureCause, effectAttempted: snapshot.error.effectAttempted }));
+      if (snapshot.error) rejectReady(toPluginError(snapshot.error));
+      // Only a read-access refusal replaces the page; any other failure keeps the mounted rows beside its own error.
+      const currentRefusal = snapshot.subscription === 'ended'
+        && readDatabaseProviderReadRecoveryDetailsV1(snapshot.error?.code, snapshot.error?.details) ? snapshot.error : undefined;
+      if (refusal !== currentRefusal) {
+        refusal = currentRefusal;
+        notifyPageReadRefusal(targetKey);
+      }
       const next = snapshot.value;
       if (!next) return;
       if ('oneTimeConnectionPending' in next) {
@@ -178,7 +200,7 @@ export function createHostWorkbenchClient(
       }
     }
     const unsubscribe = selected.subscribe(changed, true);
-    const value = { ready, attached, failed: () => failed, subscriptionId: () => subscriptionId, dispose() {
+    const value = { ready, attached, failed: () => failed, refusal: () => refusal, subscriptionId: () => subscriptionId, dispose() {
       const error = Object.assign(new Error('The database connection demand was released'), { name: 'AbortError' });
       rejectAttached(error);
       rejectReady(error);
@@ -213,6 +235,8 @@ export function createHostWorkbenchClient(
       void held.ready.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     }) : held.ready);
     signal?.throwIfAborted();
+    const refusal = held.refusal();
+    if (refusal) throw toPluginError(refusal);
     if (snapshot) return { snapshot, subscriptionId: held.subscriptionId() };
   }
   async function readDemandSubscriptionId(target: DatabaseTargetV1, signal?: AbortSignal) {
@@ -220,6 +244,11 @@ export function createHostWorkbenchClient(
   }
   return {
     dispose,
+    pageReadRefusal: () => pageTargetKey === undefined ? undefined : demands.get(pageTargetKey)?.refusal(),
+    subscribePageReadRefusal(listener) {
+      pageReadListeners.add(listener);
+      return () => { pageReadListeners.delete(listener); };
+    },
     async connectOnce(target, takeCredential, signal) {
       signal.throwIfAborted();
       const subscriptionId = await demand(target, true).attached;
@@ -240,7 +269,8 @@ export function createHostWorkbenchClient(
     },
     retryReadDemand(target) {
       const targetKey = workbenchTargetKey(target);
-      if (demands.get(targetKey)?.failed()) releaseReadDemand(targetKey);
+      const held = demands.get(targetKey);
+      if (held?.failed() || held?.refusal()) releaseReadDemand(targetKey);
     },
     async describe(target, signal) {
       const connected = await waitForConnectionDemand(target, signal);
