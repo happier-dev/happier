@@ -1135,7 +1135,7 @@ export class ConnectedServiceRefreshCoordinator {
         const observed = await existing.credentialReady;
         if (inFlightResultSatisfiesCaller(observed, options, existing.ensureProviderContext)) {
           return options.adoptCredentialReadyFromInFlightRefresh === true && observed.status === 'refreshed'
-            ? observed
+            ? await this.resolveStoredCredentialForAdoption(binding, observed)
             : await existing.completion;
         }
         // Preserve the existing serialized forced-after-non-forced contract: health persistence and
@@ -1159,6 +1159,32 @@ export class ConnectedServiceRefreshCoordinator {
         }
       }
     }
+  }
+
+  /**
+   * Distribution can outlive the rotation it belongs to. Another machine may rotate the credential
+   * in the meantime, so an adopting caller takes the stored revision, not the remembered one.
+   */
+  private async resolveStoredCredentialForAdoption(
+    binding: BoundProfile,
+    observed: ConnectedServiceCredentialRefreshResult,
+  ): Promise<ConnectedServiceCredentialRefreshResult> {
+    const stored = await readCredentialForRefresh({
+      api: this.params.api,
+      credentials: this.params.credentials,
+      binding,
+    });
+    if (
+      !stored
+      || stored.revisionSemantics !== 'revisioned'
+      || stored.credentialRevision === observed.credentialRevision
+    ) return observed;
+    return {
+      ...observed,
+      credential: stored.record,
+      credentialRevision: stored.credentialRevision,
+      diagnostic: { ...observed.diagnostic, expiresAt: this.resolveExpiresAtForSource(stored) },
+    };
   }
 
   private async finalizeRefreshResult(
