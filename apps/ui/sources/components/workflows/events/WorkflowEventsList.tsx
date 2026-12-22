@@ -35,12 +35,14 @@ import {
   matchesWorkflowEventFilter,
   buildWorkflowEventFilterTabs,
   readWorkflowEventSessionId,
+  readWorkflowEventWorkflowRunId,
   type WorkflowEventFilter,
 } from './workflowEventFacts';
 import {
   useWorkflowEventFact,
   useWorkflowEventPresentation,
 } from './useWorkflowEventPresentation';
+import { useWorkflowEventSourceTitles } from './useWorkflowEventSourceTitles';
 
 export type WorkflowEventsFeed = ReturnType<typeof useWorkflowActivityFeed>;
 
@@ -192,6 +194,16 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
       ? [{ key, occurredAt: fact.occurredAt }]
       : [];
   }), [feed.keys, feed.projection, filter]);
+  const eventRunIds = React.useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const { key } of events) {
+      const runId = readWorkflowEventWorkflowRunId(feed.projection.getRow(key));
+      if (runId !== null) byKey.set(key, runId);
+    }
+    return byKey;
+  }, [events, feed.projection]);
+  const runIds = React.useMemo(() => [...new Set(eventRunIds.values())], [eventRunIds]);
+  const sourceTitles = useWorkflowEventSourceTitles(runIds, feed.retained?.runs, props.scope, props.active);
   const nowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, props.active && events.length > 0);
   const groups = React.useMemo(() => buildSessionListDateGroups({
     items: events, readMeaningfulActivityAt: event => event.occurredAt, nowMs,
@@ -250,6 +262,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
             projection={feed.projection}
             retainSession={retainSession}
             scope={scope}
+            sourceTitle={sourceTitles.get(eventRunIds.get(key) ?? '') ?? null}
             surface={surface}
             selected={key === selectedKey}
             onSelect={onSelect}
@@ -261,7 +274,7 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
       });
       return [heading, ...rows];
     });
-  }, [active, feed.projection, groups, hrefForKey, onSelect, renderExpanded, retainSession, rowHeight, scope, selectedKey, surface, testID]);
+  }, [active, eventRunIds, feed.projection, groups, hrefForKey, onSelect, renderExpanded, retainSession, rowHeight, scope, selectedKey, sourceTitles, surface, testID]);
   const onLoadMore = useEventCallback(() => {
     void feed.loadMore();
   });
@@ -324,6 +337,7 @@ const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
     projection: WorkflowActivityProjection;
     retainSession: (sessionId: string) => () => void;
     scope: ServerAccountScope | null;
+    sourceTitle: string | null;
     surface: 'plane' | 'page';
     selected: boolean;
     onSelect: (key: string) => void;
@@ -354,6 +368,7 @@ const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
             eventKey={props.eventKey}
             href={props.href}
             scope={props.scope}
+            sourceTitle={props.sourceTitle}
             surface={props.surface}
             selected={props.selected}
             selectedFill={!expanded}
@@ -375,6 +390,7 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
     eventKey: string;
     href?: string | null;
     scope: ServerAccountScope | null;
+    sourceTitle: string | null;
     surface: 'plane' | 'page';
     selected: boolean;
     /** False while its card draws the selection around it and its detail. */
@@ -388,7 +404,7 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
   const sessionId = readWorkflowEventSessionId(fact);
   const { retainSession } = props;
   React.useEffect(() => sessionId === null ? undefined : retainSession(sessionId), [retainSession, sessionId]);
-  const presentation = useWorkflowEventPresentation(fact, props.scope, undefined, props.active);
+  const presentation = useWorkflowEventPresentation(fact, props.scope, undefined, props.active, false, null, props.sourceTitle);
   const occurredAt = fact?.occurredAt ?? null;
   const readNextRefresh = React.useCallback(
     (nowMs: number) =>

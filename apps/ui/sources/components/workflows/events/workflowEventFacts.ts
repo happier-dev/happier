@@ -32,6 +32,12 @@ import { matchesPluginEventAutomationEditSeed, type PluginEventAutomationEditSee
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { buildConfiguredPluginEventAutomationTriggerInput } from '@/components/automations/editor/pluginEventAutomationDraft';
 
+/** Native execution Events have their own title owner. */
+export function readWorkflowEventWorkflowRunId(fact: WorkflowActivityFact | undefined): string | null {
+  return fact?.kind === 'run' && !(fact.coverage === 'retained_cause' && fact.evidence.source.kind === 'execution_run')
+    ? fact.runId : null;
+}
+
 /** Selected Event facts from the private occurrence. Do not use the current source configuration to describe history. */
 export function readWorkflowPrivateEventFacts({ eventRef, payload }: AutomationPluginEventOccurrenceEvidenceV1) {
   const folder = readWorkflowFolderEventFacts({ eventRef, payload });

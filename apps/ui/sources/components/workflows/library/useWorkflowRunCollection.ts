@@ -29,8 +29,7 @@ import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
-import { useWorkflowReferenceTitles } from '../presentation/workflowReferenceOptions';
-import { useWorkflowInlineLabelsById } from '../triggers/useWorkflowTriggerSetsById';
+import { readWorkflowRunSourceId, useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
 import { resolveEditedByLabel } from '../run/workflowEditedBy';
 import { readQuietWorkflowRunRowSubtitle } from '../run/workflowRunDetailPresentation';
@@ -107,34 +106,7 @@ export function useWorkflowRunCollection(focused: boolean) {
     const extensions = useCollectionListExtensions('workflowRun', RUN_EXTENSION_FACTS);
     const census = useProjectAccountRows();
     const language = usePreferredLanguage();
-    const savedDefinitionIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
-    const savedDefinitionIds = React.useMemo(() => {
-        if (!focused) return EMPTY_STRING_IDS;
-        const seen = new Set<string>();
-        const next: string[] = [];
-        for (const { summary } of runs.rows) {
-            const id = summary?.sourceArtifactId;
-            if (id && !seen.has(id)) { seen.add(id); next.push(id); }
-        }
-        return savedDefinitionIdsRef.current = retainStringList(savedDefinitionIdsRef.current, next.length === 0 ? EMPTY_STRING_IDS : next);
-    }, [focused, runs.rows]);
-    const savedWorkflowTitle = useWorkflowReferenceTitles(savedDefinitionIds, focused, runs.accountLifetime);
-    // Inline names use the selected Automation summaries for this Run window.
-    const inlineWorkflowIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
-    const inlineWorkflowIds = React.useMemo(() => {
-        if (!focused) return EMPTY_STRING_IDS;
-        const seen = new Set<string>();
-        const next: string[] = [];
-        for (const { summary, automation } of runs.rows) {
-            if (summary?.sourceArtifactId) continue;
-            const automationId = summary?.origin.kind === 'automation' ? summary.origin.automationId : automation?.automationId;
-            if (automationId && !seen.has(automationId)) { seen.add(automationId); next.push(automationId); }
-        }
-        return inlineWorkflowIdsRef.current = retainStringList(inlineWorkflowIdsRef.current, next.length === 0 ? EMPTY_STRING_IDS : next);
-    }, [focused, runs.rows]);
-    const inlineWorkflowTitles = useWorkflowInlineLabelsById(inlineWorkflowIds, {
-        demanded: focused, accountLifetime: runs.accountLifetime,
-    });
+    const readWorkflowTitle = useWorkflowRunSourceTitles(runs.rows, focused, runs.accountLifetime);
     const sourcesKeyRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
     const sourcesRef = React.useRef<typeof EMPTY_SOURCE_PEOPLE>(EMPTY_SOURCE_PEOPLE);
     const sources = React.useMemo(() => {
@@ -200,12 +172,10 @@ export function useWorkflowRunCollection(focused: boolean) {
         const todayStart = new Date().setHours(0, 0, 0, 0);
         const next = runs.rows.map((run): WorkflowRunCollectionRow => {
             const { summary } = run;
-            const savedSourceTitle = summary?.sourceArtifactId ? savedWorkflowTitle(summary.sourceArtifactId) : null;
-            const workflowId = summary?.sourceArtifactId
-                ?? (summary?.origin.kind === 'automation' ? summary.origin.automationId : run.automation?.automationId);
-            const inlineWorkflowTitle = !summary?.sourceArtifactId && workflowId ? inlineWorkflowTitles.get(workflowId) ?? null : null;
+            const workflowId = readWorkflowRunSourceId(run);
+            const sourceTitle = readWorkflowTitle(run);
             // A Run not yet named by its own content (a queued trigger Run) reads as its Workflow (scene 8 Runs).
-            const displayName = resolveWorkflowRunDisplayName(run.metadata, undefined, savedSourceTitle ?? inlineWorkflowTitle);
+            const displayName = resolveWorkflowRunDisplayName(run.metadata, undefined, sourceTitle);
             const title = formatWorkflowRunDisplayName(displayName, summary?.state);
             const project = summary?.where && runs.serverId ? census?.sessionProjectKeyResolver?.({
                 machineId: summary.where.machineId, path: summary.where.directory, workspaceId: summary.where.workspaceRefId,
@@ -237,9 +207,9 @@ export function useWorkflowRunCollection(focused: boolean) {
             }
             const result = summary?.state ?? run.automation?.workflowRunState;
             const workflowTitle = summary?.sourceArtifactId
-                ? savedSourceTitle
+                ? sourceTitle
                 // An inline Workflow whose label is unreadable is named by its Run, not by a raw id.
-                : workflowId ? inlineWorkflowTitle ?? (displayName.kind === 'name' ? displayName.value : undefined) : undefined;
+                : workflowId ? sourceTitle ?? (displayName.kind === 'name' ? displayName.value : undefined) : undefined;
             return {
                 key: run.id, title, route: createWorkflowRunListRowRoute(run, runs.serverId), run, date,
                 project: { key: projectKey ?? 'noProject', title: projectTitle ?? t('workflows.destination.sections.noProject') },
@@ -266,8 +236,8 @@ export function useWorkflowRunCollection(focused: boolean) {
         const retained = retainKeyedRows(previousRowsRef.current, next, row => row.key);
         previousRowsRef.current = retained;
         return retained;
-    }, [census?.sessionProjectKeyResolver, discussions, focused, inlineWorkflowTitles, language, profiles, projectDisplay, quietMachineNames, runs.rows,
-        runs.serverId, savedWorkflowTitle, subjects, viewerAccountId, viewerName]);
+    }, [census?.sessionProjectKeyResolver, discussions, focused, language, profiles, projectDisplay, quietMachineNames, readWorkflowTitle, runs.rows,
+        runs.serverId, subjects, viewerAccountId, viewerName]);
     const match = React.useMemo(() => compileWorkflowRunListFilterV1(binding.filters), [binding.filters]);
     const needle = binding.searchQuery.trim().toLocaleLowerCase();
     const previousVisibleRef = React.useRef<Set<string> | null>(null);

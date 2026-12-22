@@ -11,13 +11,15 @@ import {
 } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import { formatWorkflowRunStateLabel } from '@/components/workflows/run/workflowRunDetailPresentation';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowRunListRowRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { useWorkflowRun } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useWorkflowRun } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { useUnistyles } from 'react-native-unistyles';
+import { useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /**
  * "Started from it" (lab `events` detail): the Runs this exact fact started, from the occurrence owner's join over the
@@ -31,6 +33,11 @@ export const WorkflowEventStartedRuns = React.memo(
       testID: string;
     }>,
   ) {
+    const active = useLayoutPresentationActive();
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const runSources = React.useMemo(() => props.runs.map(summary => ({ summary })), [props.runs]);
+    const readSourceTitle = useWorkflowRunSourceTitles(runSources, active && runSources.length > 0,
+      areServerAccountScopesEqual(props.scope, lifetime?.scope) ? lifetime ?? null : null);
     if (props.runs.length === 0) return null;
     return (
       <ItemGroup
@@ -42,6 +49,7 @@ export const WorkflowEventStartedRuns = React.memo(
             key={run.id}
             run={run}
             scope={props.scope}
+            sourceTitle={readSourceTitle({ summary: run })}
             testID={`${props.testID}:started:${run.id}`}
           />
         ))}
@@ -55,6 +63,7 @@ const StartedRunRow = React.memo(function StartedRunRow(
   props: Readonly<{
     run: WorkflowRunSummaryV1;
     scope: ServerAccountScope | null;
+    sourceTitle: string | null;
     testID: string;
   }>,
 ) {
@@ -62,10 +71,10 @@ const StartedRunRow = React.memo(function StartedRunRow(
   const router = useRouter();
   const body = useWorkflowRun(props.run.id, { scope: props.scope });
   const name =
-    body === null
+    body === null && props.sourceTitle === null
       ? t('workflows.events.someWorkflow')
       : formatWorkflowRunDisplayName(
-          resolveWorkflowRunDisplayName(body.metadata),
+          resolveWorkflowRunDisplayName(body?.metadata, undefined, props.sourceTitle), props.run.state,
         );
   const progress =
     props.run.state === 'running'

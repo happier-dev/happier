@@ -57,6 +57,7 @@ import { useWorkflowEventsFeed, type WorkflowEventsFeed } from './WorkflowEvents
 import { WorkflowEventMark } from './WorkflowEventMark';
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
+import { useSelectedWorkflowEventSourceTitle } from './useWorkflowEventSourceTitles';
 import { useWorkflowOccurrenceRunDetail } from '../run/useWorkflowOccurrenceRunDetail';
 import { WorkflowEventPayload } from '../run/WorkflowEventPayload';
 
@@ -421,7 +422,8 @@ const WorkflowEventDetailBody = React.memo(function WorkflowEventDetailBody(prop
     const event = privateEventDetail?.privateContent?.event;
     const eventName = event?.kind === 'available'
       ? readWorkflowPrivateEventFacts(event.evidence).find(field => field.key === 'event')?.value ?? null : null;
-    const presentation = useWorkflowEventPresentation(fact, scope, feed.retained?.runs, presented, true, eventName);
+    const sourceTitle = useSelectedWorkflowEventSourceTitle(fact, feed.retained?.runs, scope, presented);
+    const presentation = useWorkflowEventPresentation(fact, scope, feed.retained?.runs, presented, true, eventName, sourceTitle);
     const router = useRouter();
     const picked = useWorkflowEventMatch(presentation, scope);
     const automate = useWorkflowEventIntents(presentation, presented, { match: picked.match, scope });

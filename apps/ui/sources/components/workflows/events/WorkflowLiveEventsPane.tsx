@@ -43,6 +43,7 @@ import { WorkflowEventCarries, WorkflowPluginEventAutomateButton, useWorkflowEve
 import type { WorkflowEventPresentation } from './useWorkflowEventPresentation';
 import { createWorkflowEventRoute } from '../workflowsRoutes';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
+import { useSelectedWorkflowEventSourceTitle } from './useWorkflowEventSourceTitles';
 import {
   WorkflowEventsFilters,
   WorkflowEventsListening,
@@ -242,7 +243,8 @@ type LiveEventProps = Readonly<{
 
 /** The expanded row's body: what the event carries (the Session it can match), then its actions unless a bar has them. */
 const LiveEventBody = React.memo(function LiveEventBody(props: LiveEventProps & Readonly<{ barred: boolean; condition?: React.ReactNode }>) {
-  const presentation = useWorkflowEventPresentation(props.fact, props.scope, props.retainedRuns, props.active, true);
+  const sourceTitle = useSelectedWorkflowEventSourceTitle(props.fact, props.retainedRuns, props.scope, props.active);
+  const presentation = useWorkflowEventPresentation(props.fact, props.scope, props.retainedRuns, props.active, true, null, sourceTitle);
   const match = useWorkflowEventMatch(presentation, props.scope, props.picked);
   if (presentation === null) return null;
   const automatable = props.active && (presentation.fact.kind === 'pluginEvent' || readWorkflowEventDraftIntent(presentation.fact) !== null);
