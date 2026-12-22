@@ -593,6 +593,41 @@ describe('caller-authored hosted frame requests in Chromium', () => {
         } finally { await browser.close(); }
     });
 
+    it('draws a hosted page in the Inter the host supplies, in every language Inter covers', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        try {
+            const page = await browser.newPage();
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(() => {
+                const harness = (window as unknown as HarnessWindow).hostedFrameHarness;
+                harness.setCallerTheme('light');
+                harness.mountCaller('<style>span{font:600 40px var(--happier-plugin-text-body-family,monospace),monospace}</style>'
+                    + '<span id="latin">Will it</span><br><span id="polish">Łódź śćż</span><br><span id="cyrillic">Привет</span>');
+            });
+            // The guest is an opaque origin, so only the driver can see its frame.
+            const findGuest = () => page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame());
+            await expect.poll(() => findGuest() !== undefined, { timeout: 30_000 }).toBe(true);
+            const guest = findGuest()!;
+            await guest.locator('#cyrillic').waitFor();
+            const drawn = await guest.evaluate(async () => {
+                await Promise.all([...document.querySelectorAll<HTMLLinkElement>('link[rel=stylesheet]')]
+                    .map(link => link.sheet ?? new Promise(resolve => { link.onload = resolve; })));
+                await document.fonts.load('600 40px Inter-Regular');
+                return {
+                    loaded: [...document.fonts].filter(face => face.status === 'loaded').length,
+                    // The page's own fallback is monospace, so text Inter does not draw keeps the monospace width.
+                    monospace: [...document.querySelectorAll('span')].filter(span => {
+                        const width = span.getBoundingClientRect().width;
+                        span.style.fontFamily = 'monospace';
+                        return span.getBoundingClientRect().width === width;
+                    }).map(span => span.id),
+                };
+            });
+            expect(drawn).toEqual({ loaded: 1, monospace: [] });
+        } finally { await browser.close(); }
+    });
+
     it('resizes the mounted Widget guest to the Board viewport without losing its document state', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {

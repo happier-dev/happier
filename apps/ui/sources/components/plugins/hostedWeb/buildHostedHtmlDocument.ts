@@ -18,6 +18,12 @@ type HostedHtmlDocumentIsolation = Readonly<{
 
 let cachedGuestBootstrapScript: string | null = null;
 
+/** The host's client for the guest, with the App's Inter: loaded with the first hosted page, never at boot. */
+async function loadGuestBootstrapScript(): Promise<string> {
+    const [face, client] = await Promise.all([import('./hostedInterFace'), import('./guestBootstrap.generated')]);
+    return face.buildHostedInterFaceScript() + client.HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT;
+}
+
 function resolveBootstrapConfig(config: PluginHostedWebBridgeBootstrapConfigV1 | undefined) {
     if (config === undefined) return undefined;
     // WebIframeEngine hosts by-value HTML beneath its opaque URL wrapper.
@@ -71,6 +77,6 @@ export async function buildHostedHtmlDocument(
 ): Promise<string> {
     const parsedBootstrap = resolveBootstrapConfig(bootstrapConfig);
     const guestBootstrapScript = parsedBootstrap === undefined ? undefined
-        : (cachedGuestBootstrapScript ??= (await import('./guestBootstrap.generated')).HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT);
+        : (cachedGuestBootstrapScript ??= await loadGuestBootstrapScript());
     return renderHostedHtmlDocument(bundle, parsedBootstrap, guestBootstrapScript, isolation);
 }
