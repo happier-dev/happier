@@ -2822,6 +2822,9 @@ The install reservation ends when preparation finishes.
 Each exact phase gets a private checkout from the existing worker Git store.
 An ordinary sparse UI or CLI check can reuse a worker checkout after its
 previous scope has exited and command custody confirms the checkout is idle.
+The worker can retain idle checkouts from overlapping scopes on the same
+scratch filesystem. Disk admission can reclaim idle checkouts on that
+filesystem until the requested writes fit above the host floor.
 The new command takes exclusive custody, restores the requested exact tree,
 clears leftover test output, and pins its compatible installation before
 running tests. Changes to tracked checkout attributes require fresh

@@ -10,6 +10,10 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createHappierTempDir, getHappierTempDirOwnerPath } from '@happier-dev/cli-common/tempDirs';
+import {
+  focusedIdleDirectories, focusedIdlePoolDirectory, focusedSourceDirectory, focusedSourceIndexFile,
+  focusedSourceScopeFile, publishFocusedWorktree,
+} from './focused_worktree_pool.mjs';
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { adoptDependencyInstallation } from '../proc/dependency_refresh.mjs';
 
@@ -419,6 +423,20 @@ test('worker admission reclaims a ready checkout only for a physical shortfall o
   await Promise.all([repoDir, cacheBaseDir, diskScratch, procRoot, idle]
     .map(path => mkdir(path, { recursive: true, mode: 0o700 })));
   await writeFile(join(idle, 'source'), Buffer.alloc(8192));
+  const commandParent = join(root, 'command');
+  const scope = 'happier-jobs-1-2.scope';
+  for (const revision of ['older', 'newer']) {
+    const scratch = join(commandParent, revision);
+    const source = focusedSourceDirectory(scratch);
+    await mkdir(join(source, '.git'), { recursive: true, mode: 0o700 });
+    await writeFile(join(source, 'revision'), revision);
+    await writeFile(join(source, 'source'), Buffer.alloc(8192));
+    await writeFile(focusedSourceIndexFile(scratch), revision);
+    await writeFile(focusedSourceScopeFile(scratch), scope + '\n');
+    assert.equal(publishFocusedWorktree(scratch, scope), true);
+  }
+  const slots = focusedIdleDirectories(commandParent).filter(path => path !== idle);
+  assert.equal(slots.length, 2);
   let checkoutTooLarge = false;
   const floor = 10e9;
   const options = { repoDir, cacheBaseDir, diskScratch, scratchRoot: join(root, 'command'), procRoot,
@@ -436,13 +454,47 @@ test('worker admission reclaims a ready checkout only for a physical shortfall o
   checkoutTooLarge = true;
   assert.equal((await admitWorkerDiskBudget(options)).admitted, false);
   await access(idle);
+  for (const slot of slots) await access(slot);
   // A checkout can relieve space only on the short device.
   options.observeFilesystem = () => ({ device: 'scratch', totalBytes: floor * 2,
     availableBytes: fs.existsSync(idle) ? floor - 1 : floor + measuredValidationScratchBytes });
   const recovered = await admitWorkerDiskBudget(options);
   assert.equal(recovered.admitted, true);
   assert.ok(recovered.reclaimedBytes >= 8192);
+  assert.equal(recovered.reclamation.length, 1);
   await assert.rejects(access(idle), { code: 'ENOENT' });
+  for (const slot of slots) await access(slot);
+
+  // The next shortfall needs just one of the pooled checkouts.
+  options.observeFilesystem = () => ({ device: 'scratch', totalBytes: floor * 2,
+    availableBytes: slots.every(path => fs.existsSync(path)) ? floor - 1 : floor + measuredValidationScratchBytes });
+  const pooled = await admitWorkerDiskBudget(options);
+  assert.equal(pooled.admitted, true);
+  assert.equal(pooled.reclamation.length, 1);
+  const [remaining] = focusedIdleDirectories(commandParent);
+  assert.ok(slots.includes(remaining));
+  assert.equal(focusedIdleDirectories(commandParent).length, 1);
+  const revision = await readFile(join(remaining, 'revision'), 'utf8');
+  assert.match(revision, /^(older|newer)$/u);
+
+  // An impossible request does no reclamation, regardless of spare entries.
+  options.observeFilesystem = () => ({ device: 'scratch', totalBytes: floor, availableBytes: floor });
+  const oversized = await admitWorkerDiskBudget(options);
+  assert.equal(oversized.capacityExceeded, true);
+  assert.deepEqual(oversized.reclamation, []);
+  await access(remaining);
+
+  // The existing age sweep retires the idle child while preserving the pool.
+  const old = new Date(Date.now() - 48 * 3600000);
+  for (const path of ['source', 'revision', '.git/index', '.git', '.']) {
+    await utimes(join(remaining, path), old, old);
+  }
+  options.observeFilesystem = () => ({ device: 'scratch', totalBytes: floor * 2,
+    availableBytes: floor + measuredValidationScratchBytes });
+  const maintenance = await admitWorkerDiskBudget({ ...options, maintenance: true });
+  assert.ok(maintenance.reclaimedBytes >= 8192);
+  await assert.rejects(access(remaining), { code: 'ENOENT' });
+  await access(focusedIdlePoolDirectory(commandParent));
 });
 
 test('disk maintenance sweeps nominated system scratch once and preserves fresh or unrelated data', async t => {

@@ -1,21 +1,44 @@
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
 
 const sourceName = 'focused-source';
 const scopeName = `${sourceName}.scope`;
 const indexName = `${sourceName}.index`;
-const idleName = process.platform === 'linux' ? `happier-focused-checkout-${process.getuid()}` : undefined;
+const linux = process.platform === 'linux';
+const idleSlotName = /^checkout-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const legacyIdleDirectory = (parent, uid) => join(parent, `happier-focused-checkout-${uid}`);
 const missingOrOccupied = error => ['ENOENT', 'EEXIST', 'ENOTEMPTY', 'EXDEV'].includes(error.code);
 
 export const focusedSourceDirectory = scratch => join(scratch, sourceName);
 export const focusedSourceScopeFile = scratch => join(scratch, scopeName);
 export const focusedSourceIndexFile = scratch => join(scratch, indexName);
-export const focusedIdleDirectory = parent => idleName && join(parent, idleName);
-const isOwnedDirectory = (path, privateOnly = false) => {
+// The previous historical sweeper recognizes broad happier-/hstack- names
+// as whole-job directories. Keep the shared container outside those prefixes.
+export const focusedIdlePoolDirectory = (parent, uid = process.getuid?.()) => linux ? join(parent, `focused-checkouts-${uid}`) : null;
+const isOwnedDirectory = (path, privateOnly = false, uid = process.getuid()) => {
   const info = lstatSync(path, { throwIfNoEntry: false });
-  return info?.isDirectory() && info.uid === process.getuid() && (!privateOnly || (info.mode & 0o077) === 0);
+  return info?.isDirectory() && info.uid === uid && (!privateOnly || (info.mode & 0o077) === 0);
 };
+
+export function focusedIdleDirectories(parent, uid = process.getuid?.()) {
+  if (!linux) return [];
+  const legacy = legacyIdleDirectory(parent, uid);
+  const idle = isOwnedDirectory(legacy, true, uid) ? [legacy] : [];
+  const pool = focusedIdlePoolDirectory(parent, uid);
+  if (!isOwnedDirectory(pool, true, uid)) return idle;
+  try {
+    for (const name of readdirSync(pool)) {
+      if (!idleSlotName.test(name)) continue;
+      const slot = join(pool, name);
+      if (isOwnedDirectory(slot, true, uid)) idle.push(slot);
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  return idle;
+}
 const isOwnedFile = path => {
   const info = lstatSync(path, { throwIfNoEntry: false });
   return info?.isFile() && info.uid === process.getuid();
@@ -36,32 +59,35 @@ function matchesWorkerStore(directory, repo) {
   }
 }
 
-function hasFocusedWorktree(scratch, repo) {
-  const idle = focusedIdleDirectory(dirname(scratch));
-  return Boolean(idle && isOwnedDirectory(scratch, true) && isOwnedDirectory(idle, true) && matchesWorkerStore(idle, repo));
-}
-
 export function claimFocusedWorktree(scratch, repo) {
-  if (!hasFocusedWorktree(scratch, repo)) return false;
-  const idle = focusedIdleDirectory(dirname(scratch));
+  if (!linux || !isOwnedDirectory(scratch, true)) return false;
   const source = focusedSourceDirectory(scratch);
-  try {
-    renameSync(idle, source);
+  for (const idle of focusedIdleDirectories(dirname(scratch))) {
+    if (!matchesWorkerStore(idle, repo)) continue;
+    try {
+      renameSync(idle, source);
+    } catch (error) {
+      if (error.code === 'ENOENT') continue; // Another command took this entry.
+      if (missingOrOccupied(error)) return false;
+      throw error;
+    }
     if (matchesWorkerStore(source, repo)) return true;
     if (!returnFocusedWorktree(scratch)) removeOwnedDirectorySync(source);
     return false;
-  } catch (error) {
-    if (missingOrOccupied(error)) return false;
-    throw error;
   }
+  return false;
 }
 
 function returnFocusedWorktree(scratch) {
   const source = focusedSourceDirectory(scratch);
   if (!isOwnedDirectory(source) || !isOwnedDirectory(join(source, '.git'))) return false;
   try {
+    const pool = focusedIdlePoolDirectory(dirname(scratch));
+    try { mkdirSync(pool, { mode: 0o700 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    if (!isOwnedDirectory(pool, true)) return false;
     chmodSync(source, 0o700);
-    renameSync(source, focusedIdleDirectory(dirname(scratch)));
+    renameSync(source, join(pool, `checkout-${randomUUID()}`));
     return true;
   } catch (error) {
     if (!missingOrOccupied(error)) throw error;
@@ -71,7 +97,7 @@ function returnFocusedWorktree(scratch) {
 
 /** Only completed command custody can call this after its process-reference census. */
 export function publishFocusedWorktree(scratch, scope) {
-  if (!idleName || !/^happier-jobs-\d+-\d+\.scope$/u.test(scope ?? '')) return false;
+  if (!linux || !/^happier-jobs-\d+-\d+\.scope$/u.test(scope ?? '')) return false;
   const scopeFile = focusedSourceScopeFile(scratch);
   const indexFile = focusedSourceIndexFile(scratch);
   const source = focusedSourceDirectory(scratch);
@@ -89,8 +115,11 @@ export function publishFocusedWorktree(scratch, scope) {
 
 /** Historical retirement and an admitted claimant both take the idle inode by rename. */
 export function retireHistoricalFocusedWorktree(directory, expected) {
-  if (basename(directory) !== idleName) return false;
-  const holding = mkdtempSync(join(dirname(directory), 'hstack-focused-retired-'));
+  if (!linux) return false;
+  const parent = dirname(directory);
+  const inPool = parent === focusedIdlePoolDirectory(dirname(parent), expected.uid) && idleSlotName.test(basename(directory));
+  if (!inPool && directory !== legacyIdleDirectory(parent, expected.uid)) return false;
+  const holding = mkdtempSync(join(inPool ? dirname(parent) : parent, 'hstack-focused-retired-'));
   const checkout = join(holding, sourceName);
   let removeHolding = true;
   try {

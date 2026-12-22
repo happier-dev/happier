@@ -6,7 +6,9 @@ import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOw
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
 import { linuxProcessPathnameTasks, visitLinuxProcessPathnameTask } from '../proc/process_pathnames.mjs';
 import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_paths.mjs';
-import { publishFocusedWorktree, retireHistoricalFocusedWorktree } from './focused_worktree_pool.mjs';
+import {
+  focusedIdleDirectories, focusedIdlePoolDirectory, publishFocusedWorktree, retireHistoricalFocusedWorktree,
+} from './focused_worktree_pool.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
 // A full day is the explicit margin, not an admission or execution deadline.
@@ -297,6 +299,13 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
     throw new Error('historical cleanup candidate must be a direct child name');
   }
   const directories = registeredDirectories ?? names.filter(name => name !== 'happier-commit-tree').map(name => join(parent, name));
+  const focusedPool = focusedIdlePoolDirectory(parent, ownerUid);
+  const expandFocusedPool = focusedPool && !registeredDirectories && (!candidateNames || candidateNames.includes(basename(focusedPool)));
+  if (expandFocusedPool) {
+    for (const directory of focusedIdleDirectories(parent, ownerUid)) {
+      if (dirname(directory) === focusedPool) directories.push(directory);
+    }
+  }
   const commitTrees = join(parent, 'happier-commit-tree', 'trees');
   const expandCommitTrees = !registeredDirectories && (!candidateNames || candidateNames.includes('happier-commit-tree'));
   if (expandCommitTrees) {
@@ -312,15 +321,17 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  const namespace = registeredDirectories && getHappierTempRootForUid(parent, ownerUid);
+  const namespaces = [parent, registeredDirectories && getHappierTempRootForUid(parent, ownerUid)];
+  if (expandCommitTrees) namespaces.push(commitTrees);
+  if (focusedPool && (expandFocusedPool || registeredDirectories)) namespaces.push(focusedPool);
   for (const directory of directories) {
-    if (!isChildName(basename(directory)) || ![parent, namespace, ...(expandCommitTrees ? [commitTrees] : [])].includes(dirname(directory))) {
+    if (!isChildName(basename(directory)) || !namespaces.includes(dirname(directory))) {
       throw new Error('historical cleanup candidate must be a child of its owning parent or scratch namespace');
     }
     try {
       // A shared SDK namespace is never a historical job root. Its creators'
       // markers own lifetime, including live JS-only publication references.
-      if (isHappierTempRootForUid(directory, ownerUid) || serviceRoot.test(basename(directory))) {
+      if (directory === focusedPool || isHappierTempRootForUid(directory, ownerUid) || serviceRoot.test(basename(directory))) {
         result.retainedRoots++;
         continue;
       }
