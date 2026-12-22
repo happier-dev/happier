@@ -2847,10 +2847,13 @@ warm checkout. If another command takes that checkout first, the request
 waits for capacity. A failed warm restore ends the attempt without a cold
 checkout. Older launchers keep the ordinary write turn.
 
-New scoped exact requests use the v15 controller on the coordinating checkout.
-It uses the worker broker's offer order when the worker publishes one. Older
-controllers keep their attached requests and older workers keep their existing
-ordering until they load the new broker.
+New scoped exact requests use the v16 controller on the coordinating checkout.
+It uses the worker broker's offer order when the worker publishes one. For an
+ordinary CLI request eligible for source-only preparation with a published
+installation, the controller can offer work to a worker with more room while
+its rotational writer is active. The worker confirms the installation and
+checkout at admission. Older controllers keep their attached requests and
+older workers keep their existing ordering until they load the new broker.
 If routing withdraws the last eligible worker from a queued phase, the controller
 keeps its arrival and waits for a compatible worker to return. Explicit pins
 still apply. A new submission with no eligible worker still fails immediately.

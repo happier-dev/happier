@@ -138,7 +138,7 @@ test('exact request status finds a draining resident after the new resident repo
   const address = controllerAddress(root, { exact: true });
   await mkdir(dirname(address), { recursive: true, mode: 0o700 });
   const residents = [
-    ...['v9', 'v10', 'v11', 'v12', 'v13', 'v14'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
+    ...['v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
       id: randomUUID(), turn: { phase: 'RED', state: 'pending' } })),
     { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
   ];
@@ -910,7 +910,9 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     : [first, aged, secondAged, routed, laterRouted, pair, suite, pair, aged + 2, integration]);
 });
 
-for (const [scenario, title, className, expectedWorker] of [
+const sourceOffer = { focusedWorktree: true, component: 'apps/cli', focusedSourceRepo: 'store/repo.git',
+  revisionInstall: { nodeAbi: '147', x64: 'a'.repeat(64) } };
+for (const [scenario, title, className, expectedWorker, admission] of [
   ['inactive', 'a worker can still grant while the nominee is waiting for its capacity edge', 'focused-validation'],
   ['reacquire', 'a ready nominee reacquires before a competing disk wake can repeat the offer', 'focused-validation'],
   ['placement', 'a compiler without a checkout write prefers available memory even when the writer is busy', 'compilation-cli', 'primary'],
@@ -918,6 +920,11 @@ for (const [scenario, title, className, expectedWorker] of [
   ['placement', 'an installed QA browser does not need the free checkout writer', 'qa-browser', 'primary'],
   ['placement', 'an older offer without a resource class still prefers a free writer', undefined, 'peer'],
   ['placement', 'a held writer cannot win an exact checkout on a class-default memory estimate', 'focused-validation-ui', 'peer'],
+  ['placement', 'an ordinary CLI checkout still needs a free writer', 'focused-validation-cli', 'peer',
+    { focusedWorktree: true, component: 'apps/cli' }],
+  ['placement', 'a source-only CLI checkout can try a roomier worker with a busy writer', 'focused-validation-cli', 'primary', sourceOffer],
+  ['placement', 'a declared validation class keeps writer precedence for CLI source tests', 'validation', 'peer', sourceOffer],
+  ['cold', 'a source-only CLI checkout falls through to the free writer when reuse is unavailable', 'focused-validation-cli', 'peer', sourceOffer],
   ['terminal', 'a terminal watch settles its interrupted offer while a granted sibling keeps the carrier open'],
   ['successor', 'cancelling an exact phase after broker succession drops its adopted turn and leaves a granted sibling running'],
   ['reopen', 'a later exact arrival reopens a retired worker while an older phase waits on a peer'],
@@ -964,7 +971,7 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const transfers = [];
   const submit = (id, arrivedAt, workers, phase = 'GREEN', signal = t.signal) => {
     const result = runScheduledExactPhase({ repo: fixture.root, signal,
-      request: { id, phase, arrivedAt, workers, queueFirst: scenario === 'reacquire', admission: { className } },
+      request: { id, phase, arrivedAt, workers, queueFirst: scenario === 'reacquire', admission: { className, ...(id === 'fresh' && admission) } },
       preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
     });
     // The test may fail before it reaches every caller's result.
@@ -1062,7 +1069,7 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     assert.deepEqual(transfers, ['primary', 'peer', 'older']);
     return;
   }
-  if (scenario === 'placement') {
+  if (scenario === 'placement' || scenario === 'cold') {
     // Only the peer can write a checkout. It can fit the measured UI case
     // below the cold default, but the other payloads need primary's memory.
     for (const [scope, writerBusy] of [[first, true], [alternate, false]]) {
@@ -1078,8 +1085,19 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     await transfer(alternate, peerAttempt);
     alternate.send({ kind: 'settled', attemptId: peerAttempt, status: 0 });
     assert.deepEqual(await barrier, { worker: 'peer', status: 0 });
-    const fresh = submit('fresh', Date.now(), [primary, peer]);
-    const { scope, frame } = await Promise.race(scopes.map(async scope => ({ scope, frame: await scope.next() })));
+    const now = Date.now();
+    const fresh = submit('fresh', now, [primary, peer]);
+    const nextOffer = async scope => ({ scope, frame: await scope.next() });
+    const peerOffer = nextOffer(alternate);
+    let { scope, frame } = await Promise.race([nextOffer(first), peerOffer]);
+    if (scenario === 'cold') {
+      assert.equal(scope.name, 'primary');
+      scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
+        preGrant: true, capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0, capacityHeadHeld: true });
+      assert.deepEqual(transfers, ['peer-only']);
+      ({ scope, frame } = await peerOffer);
+      assert.equal(frame.arrivedAt, now);
+    }
     assert.equal(scope.name, expectedWorker);
     assert.equal(frame.kind, 'offer');
     grant(scope, frame.attemptId);
@@ -3194,7 +3212,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v15-/u);
+  assert.match(exactStatus.socketPath, /\/v16-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

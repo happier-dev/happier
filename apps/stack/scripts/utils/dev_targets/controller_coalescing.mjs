@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
-// New requests use the resident that supports settlement after publication.
+// New requests use the resident that ranks claimable CLI source offers.
 // Older residents drain their existing requests on their own sockets.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v15' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v16' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -439,8 +439,11 @@ async function createExactPendingQueue(onIdle) {
     }
     // Rank offers only. The broker owns identity-specific pricing and the grant.
     // Older offers omitted the class and preferred the free checkout writer.
-    const { className } = call.admission;
-    const needsWriter = className === undefined || requiresAdmissionDiskWrite(className, 0, className);
+    const { className, focusedSourceRepo, revisionInstall } = call.admission;
+    // Let a source-only CLI offer try a roomier worker behind an active writer.
+    // Only the worker can confirm its published install and claim it at READY.
+    const mayReuseSource = className === 'focused-validation-cli' && focusedSourceRepo && revisionInstall;
+    const needsWriter = className === undefined || (!mayReuseSource && requiresAdmissionDiskWrite(className, 0, className));
     let pressure = first?.pressure;
     for (const candidate of call.workers.keys()) {
       if (candidate === worker || !selectable(candidate)) continue;
