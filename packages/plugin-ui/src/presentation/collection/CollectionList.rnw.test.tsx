@@ -467,7 +467,12 @@ describe('HappierCollectionList (list presentation)', () => {
 
       await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="folder" title="geometry" count={3}
         disclosure={{ expanded: false, onToggle: () => {}, alwaysShowChevron: true }} />);
-      expect(hiddenFrom('text-groupCount')).toBe(true);
+      // Folded, a folder says how many rows it hides; open, its rows are listed and no empty place parts name and chevron.
+      expect(hiddenFrom('text-groupCount')).toBe(false);
+      expect(hiddenFrom('folder:chevron')).toBe(false);
+      await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="folder" title="geometry" count={3}
+        disclosure={{ expanded: true, onToggle: () => {}, alwaysShowChevron: true }} />);
+      expect(mount.container.querySelector('[data-testid="text-groupCount"]')).toBeNull();
       expect(hiddenFrom('folder:chevron')).toBe(false);
 
       // A plain label says its count the same way.

@@ -1185,8 +1185,11 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   // words stay with assistive tech.
   const revealed = !precisePointer || hovered || focused || props.actionsHeld === true;
   const revealStyle = section || revealed ? null : groupLabelRevealHiddenStyle;
-  const count = props.count !== undefined ? (
-    <View style={revealStyle}>
+  // Beside a fold glyph that always shows, a hidden count would leave a hole. It speaks for the rows the group hides, as a
+  // disclosed row's count does: shown while folded, absent while its rows are listed.
+  const folder = props.disclosure?.alwaysShowChevron === true;
+  const count = props.count !== undefined && !(folder && props.disclosure?.expanded) ? (
+    <View style={folder ? null : revealStyle}>
       <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text>
     </View>
   ) : null;
