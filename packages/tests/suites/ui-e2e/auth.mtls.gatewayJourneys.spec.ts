@@ -3,28 +3,33 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { AccountMtlsIdentityConnectChallengeV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance/settings';
 import {
-  errors, expect, test, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page, type Request,
+  errors, expect, test, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page, type Request, type WebSocket,
 } from '@playwright/test';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createTestAccountRecoveryAuth, createTestAuth, type TestAuth, type TestSigningAuth } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { fetchJson } from '../../src/testkit/http';
+import { claimTestHomeOwner } from '../../src/testkit/homeOwner';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { createSession, createSessionWithCiphertexts } from '../../src/testkit/sessions';
 import { createStrictHomeGatewayFixture } from '../../src/testkit/tls/strictHomeGateway';
 import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGatewayClient';
+import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 import { buildAuthBootstrapStorageSnapshot, buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { gotoCommittedWithRetries, gotoDomContentLoadedWithRetries } from '../../src/testkit/uiE2e/pageNavigation';
 import { installAuthBootstrapStorageSnapshot, readLegacyAuthSecretFromLocalStorage } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
+import { normalizeUiStorageScope, scopedUiStorageId } from '../../src/testkit/uiE2e/uiWebStorageContract';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 
 test.use(secretBearingBrowserCapturePolicy);
@@ -32,11 +37,19 @@ test.use(secretBearingBrowserCapturePolicy);
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const suiteDir = run.testDir('auth-mtls-strict-gateway');
 const storageScope = `e2e-${run.runId}`;
+const storedProfilesKey = `${scopedUiStorageId('server-profiles', normalizeUiStorageScope(storageScope))}:server-state-v1`;
 const profilePath = '/v1/account/profile';
+const settingsGet = '/v1/home/settings/get';
+const settingsSet = '/v1/home/settings/set';
+const policySet = '/v1/home/policy/set';
+const certificateTest = '/v1/home/mtls/test';
 const directPath = '/v1/auth/mtls';
 const startPath = '/v1/auth/mtls/start';
 const completePath = '/v1/auth/mtls/complete';
 const claimPath = '/v1/auth/mtls/claim';
+const setupId = 'home-certificate-setup';
+const certificateId = 'home-sign-in-platform:certificate';
+const accountSettingsPath = '/settings/account';
 const disposablePlainAccountPolicy = {
   HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
   HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -84,14 +97,20 @@ test.beforeAll(async () => {
       webUrl: toLoopback(webPort),
       ordinaryWebUrl: toLoopback(webPort),
       nginxForwardedFormat: 'legacy_headers',
-    }).then(started => { gateway = started; }),
+    }).then(async started => {
+      gateway = started;
+      ordinary = await startServerLight({
+        testDir: join(suiteDir, 'ordinary'), dbProvider: 'sqlite', port: controlPort,
+        extraEnv: {
+          HAPPIER_CANONICAL_SERVER_URL: started.origins.ordinary,
+          HAPPIER_PUBLIC_SERVER_URL: started.origins.ordinary,
+        },
+      });
+    }),
     startUiWeb({
       testDir: join(suiteDir, 'web'), port: webPort,
       env: { ...uiEnv, EXPO_PUBLIC_HAPPY_SERVER_URL: endpoint },
     }).then(started => { renderer = started; }),
-    startServerLight({
-      testDir: join(suiteDir, 'ordinary'), dbProvider: 'sqlite', port: controlPort,
-    }).then(started => { ordinary = started; }),
   ]);
   const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
   if (failures.length) throw new AggregateError(failures, 'Certificate browser fixtures failed to start');
@@ -148,6 +167,14 @@ async function startHome(name: string, config: Record<string, string> = {}, reus
   });
 }
 
+async function readSettings(home: StartedServer, token: string) {
+  const response = await fetchJson<unknown>(`${home.baseUrl}${settingsGet}`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}',
+  });
+  expect(response.status).toBe(200);
+  return HomeSettingsProjectionV1Schema.parse(response.data);
+}
+
 async function useIndependentAccount(page: Page, auth: TestSigningAuth | TestAuth, serverIdentityId: string) {
   const credentials = 'accountMachineKey' in auth
     ? buildTestAccountCliAuthCredentials({ auth, mode: 'legacy' })
@@ -171,6 +198,22 @@ function readCertificateAccountRows(database: DatabaseSync) {
     accounts: database.prepare('SELECT id FROM Account ORDER BY id').all(),
     identities: database.prepare("SELECT accountId, providerUserId FROM AccountIdentity WHERE provider = 'mtls' ORDER BY accountId").all(),
   };
+}
+
+function diagnosticSideEffects(home: StartedServer) {
+  const database = new DatabaseSync(join(home.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+  try {
+    return {
+      ...readCertificateAccountRows(database),
+      sessions: database.prepare('SELECT id, seq FROM Session ORDER BY id').all(),
+      signIns: database.prepare('SELECT id FROM AccountSignIn ORDER BY id').all(),
+      replays: database.prepare('SELECT key FROM RepeatKey ORDER BY key').all(),
+      policy: database.prepare('SELECT id, revision FROM HomeGovernancePolicy ORDER BY id').all(),
+      audit: database.prepare('SELECT id FROM HomeAdministrationEvent ORDER BY id').all(),
+    };
+  } finally {
+    database.close();
+  }
 }
 
 function certificateSignInRequests(page: Page): Request[] {
@@ -197,11 +240,19 @@ async function requireCertificateEntry(control: Locator, reason: string, timeout
 }
 
 async function previewCertificateConnection(page: Page, intent: 'connect' | 'replace', identity: 'A' | 'B') {
-  const action = intent === 'connect' ? page.getByTestId('settings-account-identity-mtls-connect')
-    : page.getByRole('button', { name: 'Replace certificate' });
-  await action.click();
+  if (intent === 'replace') await page.getByTestId('settings-account-identity-mtls-options').click();
+  const action = page.getByTestId(intent === 'connect' ? 'settings-account-identity-mtls-connect' : 'replace');
+  const [proof] = await Promise.all([
+    page.waitForResponse(response => isHomeRequest(response.request(), directPath, 'POST')),
+    action.click(),
+  ]);
+  expect(proof.status()).toBe(200);
+  const { intent: verifiedIntent, identity: verifiedIdentity } = AccountMtlsIdentityConnectChallengeV1Schema.parse(await proof.json());
+  const subject = `CN=${identity}`;
+  expect(verifiedIntent).toBe(intent);
+  expect(verifiedIdentity.displayName).toBe(subject);
   const confirmation = page.getByRole('dialog');
-  await expect(confirmation.getByText(identity, { exact: true })).toBeVisible();
+  await expect(confirmation.getByText(subject, { exact: true })).toBeVisible();
   return confirmation;
 }
 
@@ -247,6 +298,274 @@ async function confirmCertificateSignIn(
   await expectSignedIn(page);
   return accountId;
 }
+
+async function readSavedBrowserHomes(page: Page) {
+  return page.evaluate(key => {
+    const state = JSON.parse(localStorage.getItem(key) ?? '{}') as { servers?: Record<string, { serverUrl: string }> };
+    return Object.entries(state.servers ?? {}).map(([id, profile]) => ({ id, url: profile.serverUrl }));
+  }, storedProfilesKey);
+}
+
+async function requireSavedBrowserHomeId(page: Page, url: string) {
+  let id: string | undefined;
+  await expect.poll(async () => {
+    id = (await readSavedBrowserHomes(page)).find(home => home.url === url)?.id;
+    return id;
+  }, { message: 'the browser saved the exact Home after sign-in' }).toBeTruthy();
+  if (!id) throw new Error('The saved browser Home has no profile id');
+  return id;
+}
+
+async function operatorCheckpoint<T>(name: string, runCheckpoint: () => Promise<T>): Promise<T> {
+  console.info(`[mtls-qa operator] Starting ${name}`);
+  const result = await test.step(name, runCheckpoint);
+  console.info(`[mtls-qa operator] Completed ${name}`);
+  return result;
+}
+
+test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and disable in Policies', async ({ browser }, testInfo) => {
+  test.setTimeout(300_000);
+  const navigationTimeout = testInfo.project.use.navigationTimeout;
+  let home = await startHome('operator', disposablePlainAccountPolicy);
+  const operatorBrowser = await gatewayBrowser(browser);
+  const loginBrowser = await gatewayBrowser(browser);
+  let operatorDiagnostics: (() => string) | undefined;
+  try {
+    const operator = await createTestAuth(home.baseUrl, { allowPlain: true });
+    if ('accountMachineKey' in operator) throw new Error('The Plain operator Account fixture unexpectedly requires a content key');
+    const accountId = readAccountIdFromToken(operator.token);
+    if (!accountId) throw new Error('The fixture owner credential has no Account identity');
+    const claimed = await claimTestHomeOwner({ server: home, accountId, dbProvider: 'sqlite', env: process.env });
+    expect(claimed.result.status).toBe('claimed');
+    const before = await readSettings(home, operator.token);
+    const page = await operatorBrowser.newPage();
+    operatorDiagnostics = collectBrowserDiagnostics({ page, metadataOnly: true });
+    await operatorCheckpoint('restore the Plain owner through the protected Home', () =>
+      restoreFixtureAccountThroughBrowser(page, operator, accountId, navigationTimeout));
+    const adminPath = await operatorCheckpoint('open Sign-in providers as the Home owner', async () => {
+      await requireSavedBrowserHomeId(page, endpoint);
+      const homeId = await resolveCanonicalServerIdForUi(home.baseUrl);
+      const ownerHome = page.getByTestId(`home-admin-home:${homeId}`);
+      const providersRail = page.getByTestId('home-console-rail:sign-in-providers');
+      const consoleMenu = page.getByTestId('home-console-menu.trigger');
+      const visibleConsole = providersRail.or(consoleMenu).filter({ visible: true }).first();
+      await open(page, '/settings/home?entry=settings');
+      await expect(ownerHome.or(visibleConsole).filter({ visible: true }).first(),
+        'the signed-in owner can choose the protected Home or enter its console').toBeVisible({ timeout: navigationTimeout });
+      if (await ownerHome.isVisible()) await ownerHome.click();
+      await expect(visibleConsole).toBeVisible({ timeout: navigationTimeout });
+      const path = new URL(page.url()).pathname;
+      expect(path).toBe(`/settings/home/${encodeURIComponent(homeId)}`);
+      if (await consoleMenu.isVisible()) {
+        await consoleMenu.click();
+        await page.getByTestId('home-console-menu:sign-in-providers').click();
+      } else {
+        await providersRail.click();
+      }
+      return path;
+    });
+    const providersPath = `${adminPath}/sign-in-providers`;
+    const writes: Request[] = [];
+    page.on('request', request => {
+      if ([settingsSet, policySet].some(path => isHomeRequest(request, path, 'POST'))) writes.push(request);
+    });
+
+    const part = (suffix: string) => page.getByTestId(`${setupId}.${suffix}`);
+    const certificateHeader = page.getByTestId(`${certificateId}.header`);
+    const startSetup = () => page.getByTestId(`${certificateId}.set-up`).click();
+    const next = () => part('continue').click();
+    const stageGatewayTrust = async () => {
+      await part('trust.proxies.add').click();
+      await part('trust.proxies.item.0').fill('127.0.0.1');
+      await part('trust.forwarded-trust').click();
+    };
+    await operatorCheckpoint('discard an unsaved gateway change without writing settings', async () => {
+      await certificateHeader.click();
+      await startSetup();
+      await next();
+      await stageGatewayTrust();
+      await part('back').click();
+      await part('cancel').click();
+      await page.getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(part('ready')).toBeHidden();
+      expect(writes).toHaveLength(0);
+      expect((await readSettings(home, operator.token)).revision).toBe(before.revision);
+    });
+    await operatorCheckpoint('open the Certificate card and stage the trust, identity and opening choices', async () => {
+      await startSetup();
+      await expect(part('ready')).toBeVisible();
+      await next();
+      await stageGatewayTrust();
+      await next();
+      await part('recognise.source:subject_cn').click();
+      await part('back').click();
+      await expect(part('trust.proxies.item.0')).toHaveValue('127.0.0.1');
+      await next();
+      await next();
+      await expect(part('opening')).toBeVisible();
+      expect(writes).toHaveLength(0);
+      expect((await readSettings(home, operator.token)).revision).toBe(before.revision);
+    });
+
+    const saved = await operatorCheckpoint('save exactly once at step 4 and observe the saved summary', async () => {
+      const saveResponse = page.waitForResponse(response => isHomeRequest(response.request(), settingsSet, 'POST'));
+      await part('save').click();
+      const savedResponse = await saveResponse;
+      expect(savedResponse.status()).toBe(200);
+      const projection = HomeSettingsProjectionV1Schema.parse(await savedResponse.json());
+      expect(projection.revision).toBe(before.revision + 1);
+      expect(projection.entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'HAPPIER_SERVER_TRUST_PROXY', value: '127.0.0.1' }),
+        expect.objectContaining({ key: 'HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE', value: 'subject_cn' }),
+        expect.objectContaining({ key: 'HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS', value: true }),
+      ]));
+      expect(writes.map(request => new URL(request.url()).pathname)).toEqual([`/home${settingsSet}`]);
+      await expect(part('summary.proxies')).toHaveText('127.0.0.1');
+      return projection;
+    });
+    const testButton = page.getByTestId(`${certificateId}.test`);
+    await operatorCheckpoint('make the declared proxy trust active', async () => {
+      const peer = saved.entries.find(entry => entry.key === 'HAPPIER_SERVER_TRUST_PROXY');
+      expect(peer, 'saved settings include the exact nginx peer boundary').toBeDefined();
+      if (peer?.applied?.pending) {
+        if (await testButton.isVisible()) await expect(testButton).toBeDisabled();
+        await home.stop();
+        home = await startHome('operator', disposablePlainAccountPolicy, true);
+        await open(page, providersPath);
+        const effectivePeer = (await readSettings(home, operator.token)).entries.find(entry => entry.key === peer.key);
+        expect(effectivePeer?.applied?.pending).toBe(false);
+      } else {
+        await part('finish').click();
+      }
+      const gatewaySection = page.getByTestId(`${certificateId}.section:gateway.header`);
+      if (!await gatewaySection.isVisible()) await certificateHeader.click();
+    });
+
+    await operatorCheckpoint('Test the verified certificate without changing any Home or Account state', async () => {
+      const beforeTest = diagnosticSideEffects(home);
+      await expect(testButton).toBeVisible({ timeout: navigationTimeout });
+      await expect(testButton).toBeEnabled({ timeout: navigationTimeout });
+      const requestPaths: string[] = [];
+      const observeTestRequest = (request: Request) => {
+        const path = [certificateTest, '/health', '/v1/features', settingsGet, settingsSet, policySet]
+          .find(candidate => isHomeRequest(request, candidate));
+        if (path) requestPaths.push(path);
+      };
+      page.on('request', observeTestRequest);
+      const diagnostic = page.waitForResponse(response => isHomeRequest(response.request(), certificateTest, 'POST'));
+      try {
+        const [, diagnosticResponse] = await Promise.all([testButton.click(), diagnostic]);
+        console.info(`[mtls-qa operator] The Test action returned HTTP ${diagnosticResponse.status()}`);
+        expect(diagnosticResponse.status()).toBe(200);
+        expect(await diagnosticResponse.json()).toMatchObject({
+          status: 'unavailable', reason: 'not_eligible',
+        });
+        await expect(page.getByTestId(`${certificateId}.answer`)).toBeVisible();
+        expect(requestPaths, 'Test uses one Home request without a discovery or settings wave').toEqual([certificateTest]);
+      } finally {
+        page.off('request', observeTestRequest);
+      }
+      await expect.poll(() => gateway?.observations()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ peer: 'A', route: 'prefixed_certificate_test', status: 200 }),
+      ]));
+      expect(diagnosticSideEffects(home)).toEqual(beforeTest);
+      expect((await readSettings(home, operator.token)).revision).toBe(saved.revision);
+      expect(writes).toHaveLength(1);
+    });
+
+    if (await part('finish').isVisible()) await part('finish').click();
+    await open(page, `${adminPath}/policies`);
+    const changePolicy = async (enable: boolean) => {
+      await page.getByTestId('home-policy-auth-method:mtls-switch').click();
+      const requestPolicyChange = async (button: Locator) => {
+        const beforePress = writes.length;
+        const [response] = await Promise.all([
+          page.waitForResponse(candidate => isHomeRequest(candidate.request(), policySet, 'POST')),
+          button.click(),
+        ]);
+        expect(writes.slice(beforePress).map(request => new URL(request.url()).pathname)).toEqual([`/home${policySet}`]);
+        return response;
+      };
+      const firstResponse = await requestPolicyChange(page.getByTestId('home-policy-auth-save'));
+      if (enable) {
+        expect(firstResponse.status()).toBe(409);
+        expect(await firstResponse.json()).toMatchObject({ error: 'home_policy_widening_unconfirmed' });
+        const applied = await requestPolicyChange(page.getByTestId('home-policy-auth-widening-confirm'));
+        expect(applied.status()).toBe(200);
+      } else {
+        expect(firstResponse.status()).toBe(200);
+      }
+    };
+    await changePolicy(true);
+
+    // Both routes must remain valid to exercise an allowed Policy disable.
+    const member = await createTestAuth(home.baseUrl, { allowPlain: true });
+    if ('accountMachineKey' in member) throw new Error('The plain certificate login fixture requires a content key');
+    const memberId = readAccountIdFromToken(member.token);
+    if (!memberId) throw new Error('The member credential has no Account identity');
+    const security = await loginBrowser.newPage();
+    await restoreFixtureAccountThroughBrowser(security, member, memberId, navigationTimeout);
+    await open(security, accountSettingsPath);
+    await expect(security.getByTestId('settings-account-email-password')).toBeVisible({ timeout: navigationTimeout });
+    await requireCertificateEntry(security.getByTestId('settings-account-identity-mtls-connect'),
+      'MTLS-ACCOUNT U3 must publish the signed-in connection entry', navigationTimeout);
+    await previewCertificateConnection(security, 'connect', 'A');
+    await confirmCertificateConnection(security, 'connect');
+    await expect.poll(() => certificateAccountState(home).identities).toEqual([{ accountId: memberId, providerUserId: 'A' }]);
+
+    const fresh = await gatewayBrowser(browser);
+    try {
+      const login = await fresh.newPage();
+      await open(login);
+      expect(await confirmCertificateSignIn(login, () => certificateChoice(login).click())).toBe(memberId);
+    } finally {
+      await fresh.close();
+    }
+
+    await open(page, providersPath);
+    await certificateHeader.click();
+    const newAccounts = page.getByTestId(`${certificateId}.section:newAccounts.header`);
+    await newAccounts.click();
+    await page.getByTestId(`${certificateId}.section:newAccounts.body.create-switch`).click();
+    const enrollmentPolicy = page.waitForResponse(response => isHomeRequest(response.request(), settingsSet, 'POST'));
+    await page.getByTestId(`${certificateId}.save`).click();
+    expect((await enrollmentPolicy).status()).toBe(200);
+    await open(page, `${adminPath}/policies`);
+    await changePolicy(false);
+    if (!gateway) throw new Error('The certificate browser gateway is unavailable');
+    const independentRoute = await connectToStrictHomeGateway(gateway, 'protected', 'A');
+    const recovered = await createTestAccountRecoveryAuth(endpoint, member, 'ed25519', independentRoute.requestJson);
+    expect(readAccountIdFromToken(recovered.token)).toBe(memberId);
+    const afterDisable = await gatewayBrowser(browser);
+    try {
+      const signedOut = await afterDisable.newPage();
+      const discovery = signedOut.waitForResponse(response =>
+        isHomeRequest(response.request(), '/v1/features', 'GET') && response.status() === 200);
+      await open(signedOut);
+      await discovery;
+      await waitForInitialAppUi({ page: signedOut, reloadOnFailure: false });
+      await expect(certificateChoice(signedOut)).toHaveCount(0);
+    } finally {
+      await afterDisable.close();
+    }
+    const control = await fetchJson<unknown>(`${home.baseUrl}${profilePath}`, {
+      headers: { authorization: `Bearer ${operator.token}` },
+    });
+    expect(control.status).toBe(200);
+    expect(control.data).toMatchObject({ id: accountId });
+  } catch (error) {
+    throw operatorDiagnostics ? appendBrowserDiagnostics(error, operatorDiagnostics()) : error;
+  } finally {
+    await Promise.all([operatorBrowser.close(), loginBrowser.close(), home.stop()]);
+  }
+});
+
+const automaticCertificateHome = {
+  ...configuredCertificateHome,
+  HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
+  HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '1',
+  HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: 'mtls',
+};
 
 test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives reload, and manual return is scoped', async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
@@ -443,16 +762,18 @@ async function openManualRecovery(page: Page): Promise<void> {
   await expect(input).toBeVisible();
 }
 
-async function submitManualRecovery(page: Page, recoveryKey: string) {
+async function submitManualRecovery(
+  page: Page, recoveryKey: string, homeEndpoint = endpoint, submit = page.getByTestId('restore-manual-submit'),
+) {
   const response = page.waitForResponse(async candidate => {
-    if (!isHomeRequest(candidate.request(), '/v1/auth', 'POST')) return false;
+    if (candidate.url() !== `${homeEndpoint}/v1/auth` || candidate.request().method() !== 'POST') return false;
     if (candidate.status() !== 401) return true;
     // The discovery suite can retry an invalid signature with the existing Account's legacy proof.
     const body = await candidate.json() as { error?: string };
     return body.error !== 'Invalid signature';
   });
   await page.getByTestId('restore-manual-secret-input').fill(recoveryKey);
-  await page.getByTestId('restore-manual-submit').click();
+  await submit.click();
   return response;
 }
 
@@ -468,12 +789,24 @@ async function refuseUnknownRecoveryKey(page: Page) {
   await expect(page.getByTestId('restore-manual-secret-input')).toBeVisible();
 }
 
-async function restoreWithIndependentKey(page: Page, recoveryKey: string, accountId: string) {
-  const response = await submitManualRecovery(page, recoveryKey);
+async function restoreWithIndependentKey(page: Page, recoveryKey: string, accountId: string, homeEndpoint = endpoint) {
+  const response = await submitManualRecovery(page, recoveryKey, homeEndpoint);
   expect(response.status()).toBe(200);
   const { token } = await response.json() as { token?: string };
   expect(token ? readAccountIdFromToken(token) : null).toBe(accountId);
   await expectSignedIn(page);
+}
+
+async function restoreFixtureAccountThroughBrowser(
+  page: Page, auth: TestSigningAuth, accountId: string, navigationTimeout: number | undefined, homeEndpoint = endpoint,
+) {
+  const manual = new URL('/restore/manual', homeEndpoint);
+  if (homeEndpoint !== endpoint) manual.searchParams.set('server', homeEndpoint);
+  await gotoDomContentLoadedWithRetries(page, manual.href, navigationTimeout, {
+    exactOrigin: manual.origin === origin,
+  });
+  await expect(page.getByTestId('restore-manual-secret-input')).toBeVisible({ timeout: navigationTimeout });
+  await restoreWithIndependentKey(page, formatRecoveryKey(auth.accountSigningSeed), accountId, homeEndpoint);
 }
 
 test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser needs its independent recovery key', async ({ browser }, testInfo) => {
@@ -563,5 +896,184 @@ test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser need
     });
   } finally {
     await Promise.all([enrollment.close(), fresh.close(), home.stop()]);
+  }
+});
+
+function observeHomeSockets(page: Page, endpointUrl: string, label: string) {
+  const updateUrl = new URL(`${endpointUrl}/v1/updates/`);
+  const matchesHome = (url: URL) => url.host === updateUrl.host && url.pathname === updateUrl.pathname;
+  const acknowledged = (packet: string) => packet === '40' || packet.startsWith('40{');
+  const pollingAcks = new Set<string>();
+  const upgraded = new Map<WebSocket, string>();
+  const directAcks = new Set<WebSocket>();
+  const opened: WebSocket[] = [];
+  const sessionUpdates = new Map<string, Set<WebSocket>>();
+  page.on('requestfinished', async request => {
+    const url = new URL(request.url());
+    const sid = url.searchParams.get('sid');
+    if (!matchesHome(url) || request.method() !== 'GET' || url.searchParams.get('transport') !== 'polling' || !sid) return;
+    const response = await request.response();
+    if (!response?.ok()) return;
+    const payload = await response.text().catch(() => null);
+    if (payload?.split('\x1e').some(acknowledged)) {
+      pollingAcks.add(sid);
+      console.info(`[mtls-qa F2] ${label} acknowledged Socket.IO connect over polling`);
+    }
+  });
+  page.on('websocket', socket => {
+    const url = new URL(socket.url());
+    if (!matchesHome(url)) return;
+    opened.push(socket);
+    const sid = url.searchParams.get('sid');
+    if (sid) {
+      socket.on('framesent', ({ payload }) => {
+        // Engine.IO keeps the original session ID when the browser completes the upgrade.
+        if (payload.toString() === '5') upgraded.set(socket, sid);
+      });
+    }
+    socket.on('framereceived', ({ payload }) => {
+      const frame = payload.toString();
+      if (acknowledged(frame)) {
+        directAcks.add(socket);
+        console.info(`[mtls-qa F2] ${label} acknowledged Socket.IO connect over WebSocket`);
+      }
+      if (!frame.startsWith('42[')) return;
+      const [event, update] = JSON.parse(frame.slice(2)) as [string, { body?: { t?: string; sid?: string } }?];
+      const body = update?.body;
+      if (event !== 'update' || body?.t !== 'new-session' || !body.sid) return;
+      const witnesses = sessionUpdates.get(body.sid) ?? new Set<WebSocket>();
+      witnesses.add(socket);
+      sessionUpdates.set(body.sid, witnesses);
+    });
+  });
+  return {
+    opened,
+    async waitForTransport() {
+      await expect.poll(() => opened.some(socket => {
+        const sid = upgraded.get(socket);
+        return !socket.isClosed() && (directAcks.has(socket) || (sid !== undefined && pollingAcks.has(sid)));
+      }), { timeout: 120_000, message: `${label} authenticated Socket.IO connection` }).toBe(true);
+    },
+    receivedOn(sessionId: string) {
+      return [...sessionUpdates.get(sessionId) ?? []];
+    },
+  };
+}
+
+test('Plan 1 F2 | web can forget the protected Home while the ordinary Home keeps its live socket', async ({ browser }, testInfo) => {
+  test.setTimeout(300_000);
+  const tlsGateway = gateway;
+  if (!tlsGateway || !ordinary) throw new Error('The ordinary Home control is unavailable');
+  const home = await startHome('forget-protected-home');
+  let client: BrowserContext | undefined;
+  try {
+    const previousGatewayEvents = (await tlsGateway.observations()).length;
+    const [protectedAuth, ordinaryAuth] = await Promise.all([
+      createTestAuth(home.baseUrl), createTestAuth(ordinary.baseUrl),
+    ]);
+    const ordinaryEndpoint = tlsGateway.origins.ordinary;
+    const protectedAccountId = readAccountIdFromToken(protectedAuth.token);
+    const ordinaryAccountId = readAccountIdFromToken(ordinaryAuth.token);
+    if (!protectedAccountId || !ordinaryAccountId) throw new Error('Either Home omitted its test Account ID');
+
+    client = await gatewayBrowser(browser);
+    const page = await client.newPage();
+    const navigationTimeout = testInfo.project.use.navigationTimeout;
+    const protectedSync = observeHomeSockets(page, endpoint, 'protected Home in its original tab');
+    await test.step('sign in to the protected Home with its independent recovery key', () =>
+      restoreFixtureAccountThroughBrowser(page, protectedAuth, protectedAccountId, navigationTimeout));
+
+    const otherTab = await client.newPage();
+    const ordinarySync = observeHomeSockets(otherTab, ordinaryEndpoint, 'ordinary Home in its original tab');
+    const protectedInOtherTab = observeHomeSockets(otherTab, endpoint, 'protected Home in the ordinary tab');
+    await test.step('add, sign in to, and open the ordinary Home in the second tab', async () => {
+      await open(otherTab, '/settings/server');
+      const addMenu = otherTab.getByTestId('settings.homes.addMenu.trigger');
+      await expect(addMenu).toBeVisible({ timeout: navigationTimeout });
+      await addMenu.click();
+      await otherTab.getByText('Add a Home', { exact: true }).click();
+      await otherTab.getByTestId('add-home-sheet.choice:direct').click();
+      await otherTab.getByTestId('already-use-happier.home-address').fill(ordinaryEndpoint);
+      const primary = otherTab.getByTestId('add-home-sheet.primary');
+      await primary.click();
+      const keyEntry = otherTab.getByTestId('welcome-way-key-entry');
+      await expect(keyEntry, 'the saved ordinary Home offers recovery-key sign-in').toBeVisible({ timeout: navigationTimeout });
+      await keyEntry.click();
+      const response = await submitManualRecovery(
+        otherTab, formatRecoveryKey(ordinaryAuth.accountSigningSeed), ordinaryEndpoint, primary,
+      );
+      expect(response.status()).toBe(200);
+      const { token } = await response.json() as { token?: string };
+      expect(token ? readAccountIdFromToken(token) : null).toBe(ordinaryAccountId);
+      const openHome = otherTab.getByTestId('add-home.open-home');
+      await openHome.click();
+      await expect(openHome).toBeHidden({ timeout: navigationTimeout });
+      await open(otherTab);
+      await expectSignedIn(otherTab);
+    });
+
+    await test.step('open the protected Home from the saved Homes collection', async () => {
+      const protectedId = await resolveCanonicalServerIdForUi(home.baseUrl);
+      await open(page, '/settings/server');
+      await page.getByTestId(`settings.homes.row.${protectedId}`).filter({ visible: true }).click();
+      await expect(page.getByTestId('settings.homes.home.header')).toContainText(endpoint);
+    });
+    await Promise.all([protectedSync.waitForTransport(), ordinarySync.waitForTransport()]);
+    const readStoredHomePresence = async () => {
+      const saved = await readSavedBrowserHomes(otherTab);
+      return { protected: saved.some(home => home.url === endpoint), ordinary: saved.some(home => home.url === ordinaryEndpoint) };
+    };
+    await expect.poll(readStoredHomePresence).toEqual({ protected: true, ordinary: true });
+    const [protectedWitness, ordinaryWitness] = await Promise.all([
+      createSession(home.baseUrl, protectedAuth.token), createSession(ordinary.baseUrl, ordinaryAuth.token),
+    ]);
+    const protectedLive = () => protectedSync.receivedOn(protectedWitness.sessionId).find(socket => !socket.isClosed());
+    const ordinaryLive = () => ordinarySync.receivedOn(ordinaryWitness.sessionId).find(socket => !socket.isClosed());
+    await Promise.all([
+      expect.poll(() => Boolean(protectedLive()), 'the protected Home socket carries its session update').toBe(true),
+      expect.poll(() => Boolean(ordinaryLive()), 'the ordinary Home socket carries its session update').toBe(true),
+    ]);
+    const protectedSocket = protectedLive();
+    const ordinarySocket = ordinaryLive();
+    if (!protectedSocket || !ordinarySocket) throw new Error('Either Home socket retired before the removal journey started');
+    console.info('[mtls-qa Plan 1 F2] Protected and ordinary sockets received their own Home session updates');
+    const protectedAttempts = () => [...protectedSync.opened, ...protectedInOtherTab.opened];
+    const attemptsBefore = protectedAttempts().length;
+    const verificationRequests: string[] = [];
+    for (const tab of [page, otherTab]) {
+      tab.on('request', request => {
+        const path = ['/health', '/v1/features'].find(candidate => isHomeRequest(request, candidate));
+        if (path) verificationRequests.push(path);
+      });
+    }
+
+    await page.getByTestId('settings.homes.home.menu.trigger').click();
+    await page.getByTestId('settings.homes.home.menu.remove').click();
+    await page.getByTestId('web-modal-cancel').click();
+    expect(protectedSocket.isClosed(), 'Cancel leaves the protected socket open').toBe(false);
+    expect(ordinarySocket.isClosed(), 'Cancel leaves the ordinary socket open').toBe(false);
+    expect(await readStoredHomePresence()).toEqual({ protected: true, ordinary: true });
+    expect(protectedAttempts()).toHaveLength(attemptsBefore);
+    expect(verificationRequests, 'Cancel does not verify the protected address again').toHaveLength(0);
+    console.info('[mtls-qa Plan 1 F2] Cancel kept both original sockets and saved Homes');
+
+    await page.getByTestId('settings.homes.home.menu.trigger').click();
+    await page.getByTestId('settings.homes.home.menu.remove').click();
+    await page.getByTestId('web-modal-confirm').click();
+    await expect.poll(readStoredHomePresence).toEqual({ protected: false, ordinary: true });
+    await expect.poll(() => protectedAttempts().every(socket => socket.isClosed())).toBe(true);
+    await expect.poll(async () => (await tlsGateway.observations()).slice(previousGatewayEvents), {
+      message: 'strict nginx recorded the protected Home upgrade for certificate A',
+    }).toEqual(expect.arrayContaining([
+      expect.objectContaining({ peer: 'A', route: 'prefixed_socket', transport: 'websocket', status: 101 }),
+    ]));
+    const { sessionId } = await createSession(ordinary.baseUrl, ordinaryAuth.token);
+    await expect.poll(() => ordinarySync.receivedOn(sessionId).includes(ordinarySocket),
+      'the ordinary Home publishes the new session on its original socket').toBe(true);
+    expect(protectedAttempts()).toHaveLength(attemptsBefore);
+    expect(verificationRequests, 'Removal does not verify the protected address again').toHaveLength(0);
+    expect(ordinarySocket.isClosed(), 'confirmed removal leaves the ordinary socket open').toBe(false);
+  } finally {
+    await Promise.all([client?.close(), home.stop()]);
   }
 });
