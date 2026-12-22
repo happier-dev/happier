@@ -196,15 +196,15 @@ export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir
     descriptors,
     executor: {
       target: 'source-runtime',
-      async build() {
+      async build({ sourceRevision } = {}) {
         await publishCommittedMigrationSelection({ repoDir, env });
-        const revision = await resolveSourceRevisionIdentity({ repoDir });
+        const revision = await resolveSourceRevisionIdentity({ repoDir, rev: sourceRevision?.rev });
         logger.error(`[source-producer] revision ${revision.revision}`);
         offerOptionalPublication(revision);
         if (placedLocalComponents.length) {
           const { prepareSourceRuntimeProducer } = await import('../../build/build_source_runtime.mjs');
           await prepareSourceRuntimeProducer({ repoDir, stackBaseDir, components: placedLocalComponents, env, signal,
-            sourceRevision: { rev: revision.revision }, logger });
+            sourceRevision: sourceRevision ?? { rev: revision.revision }, logger });
         }
       },
     },

@@ -2212,6 +2212,33 @@ test('an explicit forced target still revokes a completed generation before acti
   await onChange.watcher.close();
 });
 
+test('a committed publication admits one revision for both serving roles', async t => {
+  const fixture = await createTempFixture(t);
+  const eventPath = fixture.path('head');
+  await fs.writeFile(eventPath, 'first');
+  let head = 'first';
+  let reads = 0;
+  const phases = [];
+  const watcher = startDevReloadCoordinator({
+    descriptors: [{ id: 'published-revision', target: 'source-runtime', paths: [eventPath] }],
+    readSourceRevision: () => { reads++; return { rev: head }; },
+    executors: [
+      { target: 'source-runtime', build({ sourceRevision }) {
+        phases.push(['publish', sourceRevision.rev]);
+        head = 'next';
+      } },
+      ...['server', 'daemon'].map(target => ({ target, restart({ sourceRevision }) {
+        phases.push([target, sourceRevision.rev]);
+      } })),
+    ],
+    observeChanges: false,
+  });
+  t.after(() => watcher.close());
+  await watcher.requestReload('source-runtime');
+  assert.deepEqual(phases, [['publish', 'first'], ['server', 'first'], ['daemon', 'first']]);
+  assert.equal(reads, 1);
+});
+
 test('a committed app edit activates the first prepared server despite migration selection republication', async t => {
   const fixture = await createMinimalMonorepoFixture(t, { prefix: 'hstack-reload-committed-server-' });
   const serverDir = fixture.path('apps/server');

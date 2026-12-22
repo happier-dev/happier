@@ -1158,9 +1158,9 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               const { ensureDepsInstalled } = await import('../utils/proc/pm.mjs');
               await ensureDepsInstalled(repoDir, 'development stack', { env: preparationEnv, signal,
                 prepareComponentOutputs: false });
-              const components = {};
+              let components = {};
               let server;
-              const { buildSourceRuntimeBundle, admitSourceRuntimeReload, activatePreparedSourceRuntimeSelection } =
+              const { buildSourceRuntimeBundle, prepareSourceRuntimeProducer, admitSourceRuntimeReload, activatePreparedSourceRuntimeSelection } =
                 await import('../build/build_source_runtime.mjs');
               if (local.expo) {
                 const { prepareDevExpoRestartWorkspace } = await import('../utils/dev/expo_dev.mjs');
@@ -1169,16 +1169,24 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               // Dependency and Expo preparation write into the checkout. Refuse a serving
               // worktree they dirtied now, while the incumbent still serves.
               if (committed) await prepareCommittedStackWorktree({ worktreeDir: repoDir, env });
-              if (local.daemon) {
+              const serverComponentName = getServerComponentName({ kv, env });
+              if (committed && (local.server || local.daemon)) {
+                const { applyServerHostDatabaseProviderEnv } = await import('../utils/server/apply_runtime_server_database_env.mjs');
+                components = await prepareSourceRuntimeProducer({ repoDir, stackBaseDir: baseDir, env: preparationEnv,
+                  publishedOnly: true, pending: pendingDevSource, components: [
+                    ...(local.server ? [{ component: 'server', serverComponent: serverComponentName,
+                      dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...preparationEnv } }) }] : []),
+                    ...(local.daemon ? [{ component: 'daemon' }] : []),
+                  ] });
+              } else if (local.daemon) {
                 components.daemon = await buildSourceRuntimeBundle({ repoDir, stackBaseDir: baseDir,
                   component: 'daemon', env: preparationEnv, devStartup: true, pending: pendingDevSource });
               }
               if (local.server) {
-                const serverComponentName = getServerComponentName({ kv, env });
                 const { prepareDevServerRestartSource } = await import('../utils/dev/server.mjs');
                 server = await prepareDevServerRestartSource({ repoDir, stackBaseDir: baseDir,
                   serverComponentName, serverDir: getComponentDir(rootDir, serverComponentName, env),
-                  env: preparationEnv, pending: pendingDevSource });
+                  env: preparationEnv, pending: pendingDevSource, prepared: components.server });
                 components.server = server.built;
               }
               // The scratch health check has no MySQL backend. Its bundle and

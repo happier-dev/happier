@@ -346,12 +346,14 @@ export function createHappyCliReloadExecutor({
   });
   return {
     target: 'daemon',
-    async build() {
+    async build({ sourceRevision } = {}) {
       if (!startDaemon) return { skipped: true, reason: 'daemon-disabled' };
       successor = null;
       await workspacePreparation?.build();
       logger.log('[local] watch: happier-cli changed → preparing the daemon source generation...');
-      successor = await prepareDevDaemonSourceRuntimeImpl({ sourceRuntimeOptions, env });
+      successor = await prepareDevDaemonSourceRuntimeImpl({
+        sourceRuntimeOptions: sourceRevision ? { ...sourceRuntimeOptions, sourceRevision } : sourceRuntimeOptions, env,
+      });
       const ping = await pingDaemonImpl({
         cliHomeDir,
         serverUrl: internalServerUrl,

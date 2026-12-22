@@ -653,12 +653,12 @@ export async function stopStackOwnedServerForRestart(
   return { stopped: Boolean(stopPid), pid: recordedPid };
 }
 
-export async function prepareDevServerRestartSource({ repoDir, stackBaseDir, serverComponentName, serverDir, env, pending }) {
+export async function prepareDevServerRestartSource({ repoDir, stackBaseDir, serverComponentName, serverDir, env, pending, prepared }) {
   const serverEnv = { ...env, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1' };
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   applyDevServerLightDatabaseEnv({ serverComponentName, baseDir: stackBaseDir, serverDir, serverEnv, dbProvider });
   const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
-  const built = await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
+  const built = prepared ?? await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
     serverComponent: serverComponentName, dbProvider, env: serverEnv, devStartup: true });
   return {
     built,
@@ -2348,7 +2348,8 @@ export function createDevServerReloadExecutor({
           serverDir,
           serverComponentName,
           serverEnv,
-          ...(sourceRuntimeOptions ? { sourceRuntimeOptions } : {}),
+          ...(sourceRuntimeOptions ? { sourceRuntimeOptions: { ...sourceRuntimeOptions,
+            ...(context.sourceRevision ? { sourceRevision: context.sourceRevision } : {}) } } : {}),
           reloadMigrationMode: reloadPlan.migrationMode,
           consoleImpl: logger,
           logger,

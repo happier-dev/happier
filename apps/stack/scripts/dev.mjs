@@ -120,7 +120,7 @@ import {
   resolveMobileReachableServerUrl,
 } from './utils/server/mobile_api_url.mjs';
 import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
-import { prepareCommittedStackWorktree, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
+import { prepareCommittedStackWorktree, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
 import { formatSourceCaptureIdentity } from './runtime/shared/source_bundle_record.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
 
@@ -829,7 +829,19 @@ async function main() {
   let serverScript = null;
   let serverProc = null;
   let serverSourceRuntimeLaunchSpec = null;
-  const sourceRuntimeOptions = { repoDir, stackBaseDir: autostart.baseDir, signal: startupAbort.signal };
+  const sourceRuntimeOptions = { repoDir, stackBaseDir: autostart.baseDir, signal: startupAbort.signal,
+    ...(committedWorktree ? { publishedOnly: true } : {}) };
+  let committedStartup;
+  if (committedWorktree && !preparedRestart && (startupDecision.startServer || startupDecision.startDaemon)) {
+    const { prepareSourceRuntimeProducer } = await import('./build/build_source_runtime.mjs');
+    const { applyServerHostDatabaseProviderEnv } = await import('./utils/server/apply_runtime_server_database_env.mjs');
+    const components = [
+      ...(startupDecision.startServer ? [{ component: 'server', serverComponent: serverComponentName,
+        dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...baseEnv } }) }] : []),
+      ...(startupDecision.startDaemon ? [{ component: 'daemon' }] : []),
+    ];
+    committedStartup = await prepareSourceRuntimeProducer({ ...sourceRuntimeOptions, components, env: baseEnv });
+  }
   if (startServer && startupDecision.startServer) {
     ({ serverEnv, serverScript, serverProc, sourceRuntimeLaunchSpec: serverSourceRuntimeLaunchSpec } = await (async () => {
       if (!priorRuntimeServer.admitted) {
@@ -860,7 +872,7 @@ async function main() {
           restart,
           admitPriorBuildsImmediately: true,
           sourceRuntimeOptions,
-          preparedSourceIdentity: preparedRestart?.serverIdentity,
+          preparedSourceIdentity: preparedRestart?.serverIdentity ?? committedStartup?.server?.identity,
           preparedSourceMigrations: preparedRestart?.serverMigrations,
           priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
             ? priorRuntimeServer.launchSpec
@@ -932,7 +944,7 @@ async function main() {
       ? accountProbe.accountCount
       : null;
   const autoSeedEnabled = resolveAutoCopyFromMainEnabled({ env: baseEnv, stackName, isInteractive });
-  let preparedDaemonIdentity = preparedRestart?.daemonIdentity;
+  let preparedDaemonIdentity = preparedRestart?.daemonIdentity ?? committedStartup?.daemon?.identity;
 
   if (startServer) {
     await maybeRunInteractiveStackAuthSetup({
@@ -1175,6 +1187,7 @@ async function main() {
     debounceMs: 500,
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
+    ...(committedWorktree ? { readSourceRevision: async () => ({ rev: await readCommittedHead(repoDir), overlay: [] }) } : {}),
     logger: console,
   });
   if (reloadWatcher) watchers.push(reloadWatcher);

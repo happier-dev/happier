@@ -338,6 +338,7 @@ export function startDevReloadCoordinator(
     indexSources = true,
     ignorePath = isDevRuntimeReloadIgnoredPath,
     isShuttingDown,
+    readSourceRevision,
     logger = console,
   } = {},
   {
@@ -562,6 +563,10 @@ export function startDevReloadCoordinator(
     if (!targets.length) {
       return;
     }
+    if (readSourceRevision && targets.includes('source-runtime')) {
+      const committedTargets = new Set([...targets, 'server', 'daemon']);
+      targets = RESTART_ORDER.filter(target => committedTargets.has(target) && executorsByTarget.has(target));
+    }
 
     const episodeSignature = serializeDescriptorSignatures(normalizedDescriptors, nextSignatures);
     if (retryEpisodeState === 'immediate') {
@@ -582,6 +587,7 @@ export function startDevReloadCoordinator(
     const context = {
       cycle,
       generation: cycle,
+      ...(readSourceRevision ? { sourceRevision: await readSourceRevision() } : {}),
       targets,
       changedDescriptors,
       descriptorEvidenceConclusive,

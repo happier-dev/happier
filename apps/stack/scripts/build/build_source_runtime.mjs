@@ -25,7 +25,7 @@ import { EMBEDDED_FEATURE_POLICIES_OUTPUT, readWorkspaceBuildInputs, readSourceC
 import { readCachedFileDigestSync } from '../utils/fs/cached_file_digest.mjs';
 import { writeJsonAtomic } from '../utils/fs/json.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { redactFailureDiagnostic, run, runCapture } from '../utils/proc/proc.mjs';
+import { redactFailureDiagnostic, run, runCapture, runCaptureResult } from '../utils/proc/proc.mjs';
 import { BuildInputDriftError, assertBuildInputDependencies, captureBuildInputFiles, isTerminalBuildFailure, mountCapturedWorkspaceDependencies, mountInstalledNodeModules, readBuildInputDependencies, readBuildInputIdentity, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { assertSourceRuntimeDependenciesCurrent, sourceRuntimeDependencyIdentityMatches } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
@@ -1265,7 +1265,7 @@ export function sourceRuntimeProducerUnavailable(cause, context) {
 
 async function readCompletedProducerComponents({ repoDir, stackBaseDir, components, env, signal,
   sourceCapturedAfter, pending, reuseSelected, requireCurrentSource = false, captureFingerprints, onSibling,
-  requireLastGreen = false, revision, sharedSourceInputs, pinCheckout = false, select = true, allowSuperseded }) {
+  requireLastGreen = false, revision, sharedSourceInputs, pinCheckout = false, select = true, allowSuperseded, publishedOnly }) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   // A revision selects the exact revision build, or (by default) the latest
   // built revision; content-equal captures go through captureFingerprints.
@@ -1292,6 +1292,17 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
     return [matched, ...(distinct(mixed, matched) && distinct(mixed, current) ? [mixed] : []),
       ...(distinct(current, matched) ? [current] : [])];
   });
+  const followedRevision = publishedOnly && (await resolveSourceRevisionIdentity({ repoDir })).revision;
+  const ancestry = new Map();
+  function isAncestor(from, to) {
+    if (from === to) return true;
+    const key = `${from}:${to}`;
+    if (!ancestry.has(key)) {
+      ancestry.set(key, runCaptureResult('git', ['merge-base', '--is-ancestor', from, to],
+        { cwd: repoDir, env, signal }).then(result => result.ok));
+    }
+    return ancestry.get(key);
+  }
   let sibling;
   for (const candidates of candidateSets) {
     if (!onSibling && candidates.some(candidate => !candidate?.reuseFingerprint)) continue;
@@ -1312,17 +1323,20 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
       const outputDir = join(bundleRoot, candidate.outputName);
       // A legacy linked product cannot satisfy a pinned capture, even when
       // its authored revision is equal. The producer must materialize it once.
-      if (descriptor.component === 'daemon' && (revision || pinCheckout || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot')
+      if (descriptor.component === 'daemon' && (revision || publishedOnly || pinCheckout || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot')
         && record.runtimeDependencyClosure?.captured !== true) continue;
       // Without immutable revision inputs, require the original revision or
       // the alias already proved by a previous comparison.
       const capture = sourceRuntimeCandidateCapture(record, candidate);
+      if (publishedOnly && (!capture?.revision || capture.overlayDigest
+        || !await isAncestor(capture.revision, followedRevision)
+        || Object.values(prepared).some(built => built.sourceCapture.revision !== capture.revision))) continue;
       if (revision && !captureFingerprints && (exactRevision ? !sameSourceRevision(capture, revision)
         : !capture?.revision || capture.overlayDigest)) continue;
       const reusable = await readReusableSourceBundle({ outputDir, record, repoDir, env, serverComponent: 'happier-server-light',
         // Every component, single or paired (Systemic ruling 2026-11-13 12:43Z).
         ...descriptor, sharedSourceInputs, sourceCapturedAfter,
-        newestCompleted: revision && !captureFingerprints ? true : !requireCurrentSource });
+        newestCompleted: publishedOnly || Boolean(revision && !captureFingerprints) || !requireCurrentSource });
       if (!reusable) continue;
       await probePreparedSourceRuntimeBundle({ built: reusable.built, component: descriptor.component, repoDir, env, signal });
       prepared[descriptor.component] = revision && captureFingerprints
@@ -1343,7 +1357,15 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
     // A completed immutable product needs no producer/fingerprint lease.
     // Publication custody validates completion and pins the chosen product;
     // probes stay outside this short publication section.
-    await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'producer-adoption' }, async () => {
+    const adopted = await withSourceBundlePublicationCustody({ bundleRoot, signal, operation: 'producer-adoption' }, async () => {
+      if (publishedOnly) {
+        const [candidate] = Object.values(prepared);
+        for (const { component } of components) {
+          const selected = await readSelectedSourceRuntimeRecord({ stackBaseDir, component, required: false });
+          if (selected?.sourceCapture?.revision
+            && !await isAncestor(selected.sourceCapture.revision, candidate.sourceCapture.revision)) return false;
+        }
+      }
       if (captureFingerprints) for (const [index, descriptor] of components.entries()) {
         const outputDir = resolve(prepared[descriptor.component].runtimeDir, '../..');
         // A content-equal capture also serves this revision from now on.
@@ -1361,8 +1383,9 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
       }
       if (select) for (const [component, built] of Object.entries(prepared)) prepared[component] = await selectCompletedSourceRuntimeBundle({
         stackBaseDir, component, built, signal, reuseSelected, pendingRequestId: pending?.requestId, allowSuperseded });
+      return true;
     });
-    return prepared;
+    if (adopted) return prepared;
   }
   if (sibling) onSibling(sibling);
   return null;
@@ -1383,7 +1406,7 @@ async function withSourceRuntimeWorkerResult(run) {
 /** QA adopts completed products. Only this repository producer request enters
  * the compiler owner, under the execution host's shared admission locks. */
 export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, components, env = process.env,
-  signal, sourceCapturedAfter, pending, reuseSelected, requireLastGreen = false, sourceRevision, devStartup = false,
+  signal, sourceCapturedAfter, pending, reuseSelected, requireLastGreen = false, sourceRevision, devStartup = false, publishedOnly = false,
   requestBaseArchive, dependencyRootDir: selectedDependencyRoot, logger = console, stderrStream = process.stderr }) {
   const installPins = [];
   let stopForwardingAbort;
@@ -1403,9 +1426,9 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
   let revision;
   // The producer's own source-dev Stack keeps its live-checkout runtime; a revision it
   // builds for QA consumers is published to the store, never selected into that Stack.
-  const select = () => !(requireCurrentSource && revision);
+  const select = () => publishedOnly || !(requireCurrentSource && revision);
   const adopt = () => readCompletedProducerComponents({ repoDir, stackBaseDir, components, env: context.env,
-    signal, sourceCapturedAfter, pending, reuseSelected, requireCurrentSource, requireLastGreen, revision, pinCheckout, select: select() });
+    signal, sourceCapturedAfter, pending, reuseSelected, requireCurrentSource, requireLastGreen: publishedOnly || requireLastGreen, revision, pinCheckout, select: select(), publishedOnly });
   const report = prepared => {
     for (const [component, built] of Object.entries(prepared)) logger.error(`[source-bundle] adopted component=${component} producer=${context.producerStackName} rev=${built.sourceCapture?.revision ?? 'checkout'}${built.sourceCapture?.overlayDigest ? `+overlay:${built.sourceCapture.overlayDigest}` : ''} capturedAt=${built.sourceCapture?.capturedAt} inputIdentity=${built.sourceCapture?.inputIdentity}`);
     return prepared;
@@ -1413,7 +1436,17 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
   try {
     // QA consumers run a committed revision (+ declared overlay). The producer's own
     // development Stack keeps following its live checkout unless a revision is requested.
-    revision = sourceRevision || !requireCurrentSource ? await resolveProducerRevision({ repoDir, sourceRevision, env: context.env }) : null;
+    if (sourceRevision || (!publishedOnly && !requireCurrentSource)) {
+      revision = await resolveProducerRevision({ repoDir, sourceRevision, env: context.env });
+    }
+    if (publishedOnly) {
+      const completed = await adopt();
+      if (completed) return report(completed);
+      throw sourceRuntimeCaptureUnavailable({
+        message: `No compatible published source runtime${revision ? ` for ${revision.revision}` : ''}`,
+        nextAction: 'Publish the committed source runtime with the repository producer and retry',
+      });
+    }
     if (!revision && !requireCurrentSource) logger.error('[source-bundle] capture source=checkout: no revision descriptor reached this host; other lanes\' uncommitted edits can enter this capture');
     const completed = await adopt();
     const buildsCheckoutServer = !revision && components.some(component => component.component === 'server');
@@ -1500,7 +1533,7 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
     return report(response);
   } catch (cause) {
     if (signal?.aborted) signal.throwIfAborted();
-    if (cause instanceof SharedDatabaseMigrationError) throw cause;
+    if (cause instanceof SharedDatabaseMigrationError || (publishedOnly && cause.code === 'source_runtime_producer_capture_unavailable')) throw cause;
     throw sourceRuntimeProducerUnavailable(cause, context);
   }
   } finally {
@@ -1663,7 +1696,9 @@ async function buildSourceRuntimeBundlePass(options) {
   // daemon, with the same cold-start path when a live checkout has no selection.
   const liveDevStartup = developmentServerStartup && !options.sourceRevision
     && (options.env ?? process.env).HAPPIER_STACK_RUNTIME_MODE !== 'source-snapshot';
-  if (options.reuseSelected === 'recovery') {
+  if (options.publishedOnly && options.reuseSelected !== 'recovery') {
+    options = { ...options, reuseSelected: false };
+  } else if (options.reuseSelected === 'recovery') {
     options = { ...options, reuseSelected: liveDevStartup ? 'if-available' : true };
   } else if (liveDevStartup) {
     options = { ...options, reuseSelected: false };
