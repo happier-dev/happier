@@ -366,7 +366,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
       </ItemList>
     );
   }
-  const actionsLive = connection === 'live' && !!sessionOwner && props.active;
+  const actionsLive = connection === 'live' && props.active;
   return (
     <ItemList testID="session-resources">
       {head}
@@ -393,10 +393,10 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                           <View style={styles.actions}>
                             <View style={styles.buttons}>
                               <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
-                                disabled={!actionsLive} testID="session-resources-stop"
+                                disabled={!actionsLive || !sessionOwner || !controller.canStop(sessionOwner)} testID="session-resources-stop"
                                 onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
                               <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
-                                disabled={!actionsLive} testID="session-resources-kill-tree"
+                                disabled={!actionsLive || !sessionOwner?.rootRef} testID="session-resources-kill-tree"
                                 onPress={() => { if (sessionOwner) controller.killTree(sessionOwner); }} />
                             </View>
                             <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"

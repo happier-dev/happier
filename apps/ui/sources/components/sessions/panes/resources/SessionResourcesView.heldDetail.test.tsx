@@ -31,6 +31,35 @@ const hosted = (children: React.ReactNode) => <InjectedAuthProvider credentials=
     <PaneHeaderSlotProvider><PaneHeaderSlotScope slotKey="resources">{children}</PaneHeaderSlotScope></PaneHeaderSlotProvider>
 </DestinationInstanceHost></InjectedAuthProvider>;
 
+it('offers only Session Stop when the live Resources owner is hosted and has no native root', async () => {
+  const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
+  if (live?.state !== 'live' || !live.sessionOwner?.root) throw new Error('Expected a live Session and native root');
+  const { root: _nativeRoot, ...sessionOwner } = live.sessionOwner;
+  const renderBody = (detail: typeof live) => hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+      memoryTotal={null} cores={null} detail={detail} connection="live" active binding={null}
+      onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />);
+  const screen = await renderScreenWithHappierUi(renderBody(live));
+  const stop = () => screen.findHostByTestId('session-resources-stop');
+  const killTree = () => screen.findHostByTestId('session-resources-kill-tree');
+  try {
+    expect(stop()).not.toBeNull();
+    expect(killTree()).not.toBeNull();
+    expect(stop()?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(killTree()?.props.accessibilityState?.disabled).not.toBe(true);
+
+    // The daemon's scoped answer carries hostedSession without root for a member of its shared host.
+    await screen.update(renderBody({ ...live, sessionOwner: { ...sessionOwner, hostedSession: true } }));
+    expect(stop()?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(killTree()?.props.accessibilityState?.disabled).toBe(true);
+    expect(screen.findHostByTestId('session-resources-open-processes')).not.toBeNull();
+
+    await screen.update(renderBody({ ...live, sessionOwner }));
+    expect(stop()?.props.accessibilityState?.disabled).toBe(true);
+    expect(killTree()?.props.accessibilityState?.disabled).toBe(true);
+  } finally { await screen.unmount(); }
+});
+
 it('withdraws the CPU rate from an open Process Detail once the connection drops', async () => {
   const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
   const row = live?.state === 'live' ? live.sessionOwner?.members.find(member => member.name === 'vitest') : undefined;
