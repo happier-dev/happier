@@ -83,7 +83,7 @@ describe('core e2e: server retention session pruning', () => {
     server = null;
   });
 
-  it('advertises configured retention and prunes sessions after they become inactive past the cutoff', async () => {
+  it('keeps the Session readable after signed Leaving and prunes it after the notice floor elapses', async () => {
     const testDir = run.testDir('server-retention-session-pruning');
     const dayMs = 86_400_000;
     const startsAt = Date.now() - 3 * dayMs;
