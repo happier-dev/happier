@@ -117,6 +117,9 @@ import { registerAccountSettingsRoutes } from '@/app/api/routes/account/register
 import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProjectTrustRoutes';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
+import { registerMcpServerCatalogRoutes } from '@/app/account/mcp/registerMcpServerCatalogRoutes';
+import { mutateMcpServerCatalogRowInTx } from '@/app/account/mcp/serverRows';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { registerAccountSessionsSignOutEverywhereRoute } from '@/app/api/routes/auth/registerAccountSessionsSignOutEverywhereRoute';
 import { inTx } from '@/storage/inTx';
@@ -629,6 +632,81 @@ describe('signed Account Action transport purpose', () => {
     // A Machine-scoped Account-wide read keeps today's refusal.
     const scopedRead = await mintMachineScoped('mcp.servers.list');
     expect(await verify(scopedRead, 'mcp.servers.list', 'GET', '/v1/account/entity-rows/mcp')).toBeNull();
+  });
+
+  it('reopens the saved Account MCP catalog for its admitted Agent Session read', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/agent', happyHomeDir: '/home/agent/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(),
+      metadata: '{}', encryptionMode: 'plain' } });
+    await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
+    const catalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [{
+      id: 'mcp-parity', name: 'mcp-parity', transport: 'stdio', env: {}, stdio: { command: 'parity', args: [] },
+      createdAt: 1, updatedAt: 1,
+    }] });
+    const content = { t: 'plain' as const, v: catalog };
+    const written = await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId: account.id,
+      mutation: { content, expectedRevision: 'absent', sourceSettingsVersion: account.settingsVersion,
+        referencedSavedSecretIds: [], savedSecretRevisions: [] } }));
+    expect(written.status).toBe('updated');
+    if (written.status !== 'updated') throw new Error('Expected the saved MCP catalog');
+
+    const resolveCurrentSessionMachine = async () => machine.id;
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const actionId = 'mcp.servers.read';
+    const requestId = crypto.randomUUID();
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      authentication: { kind: 'terminal', tokenEpoch: account.tokenEpoch },
+      actionId, machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+      sessionActionSource: { machineId: machine.id, installationId },
+    }, { resolveCurrentSessionMachine });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+    enableAuthentication(app);
+    registerAccountEncryptionRoutes(app);
+    registerMcpServerCatalogRoutes(app);
+    registerAccountSettingsRoutes(app);
+    const request = (method: 'GET' | 'POST', path: string, body?: unknown) => app.inject({
+      method, url: path, ...(body === undefined ? {} : { payload: JSON.stringify(body) }), headers: {
+        ...currentAccountStoredContentCompatibilityHeaders,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: actionId, target, installationId, requestId, method, path, body, privateKey: keys.secretKey }),
+      },
+    });
+    try {
+      const currentness = await request('GET', '/v1/account/encryption/currentness');
+      expect(currentness.statusCode, currentness.body).toBe(200);
+      const response = await request('GET', MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
+      expect(response.statusCode, response.body).toBe(200);
+      const expected = { status: 'present', content, revision: written.revision };
+      expect(McpServerCatalogRowReadResponseV1Schema.parse(response.json())).toEqual(expected);
+
+      const settings = await request('GET', '/v2/account/settings');
+      expect(settings.statusCode, settings.body).toBe(401);
+      expect(settings.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+      const mutation = await request('POST', MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { content: null,
+        expectedRevision: written.revision, referencedSavedSecretIds: [], savedSecretRevisions: [] });
+      expect(mutation.statusCode, mutation.body).toBe(401);
+      expect(mutation.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+      const retained = await request('GET', MCP_SERVER_CATALOG_ROWS_ROUTE_V1);
+      expect(McpServerCatalogRowReadResponseV1Schema.parse(retained.json())).toEqual(expected);
+    } finally { await app.close(); }
   });
 
   it('settles the approved Hosted Remove effect under its original scoped Action credential', async () => {

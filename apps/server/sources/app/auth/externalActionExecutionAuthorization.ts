@@ -361,6 +361,7 @@ import { hasAdmittedExternalActionHandoffScope, projectAdmittedExternalActionHan
 import { readExternalActionDeploymentDomainPurpose, type DomainHttpPurpose } from './externalActionDeploymentDomainPurpose';
 import { isAcceptedDeploymentDomainTransitionInTx, readAcceptedDeploymentDomainInTx, readAcceptedDeploymentTeardownDomainContentInTx } from '@/app/deployments/deploymentDomainService';
 import { MCP_RULES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
+import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverActionIdsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
@@ -4199,14 +4200,19 @@ function isAdmittedReadRootRequesterGet(verified: VerifiedSignedChildRequest,
     const binding = verified.binding;
     const root = ActionIdSchema.safeParse(binding.actionId);
     if (!root.success || verified.effectActionId !== binding.actionId || !('authentication' in binding) || binding.discussionTask !== undefined
-        || verified.effectiveAuthority !== 'present_user'
-        || !isRequesterOwnMachineRequest(verified)) return false;
+        || !isRequesterOwnMachineRequest(verified) || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    const spec = getActionSpec(root.data);
+    if (spec.sideEffectClass !== 'read' || spec.executionPlacement !== 'account') return false;
+    if (verified.effectiveAuthority !== 'present_user') {
+        // Admitted Session catalog readers spend their own MCP row only. Retained
+        // Settings and catalog maintenance need a separate purpose.
+        return binding.sessionActionOrigin !== undefined && isMcpServerActionIdV1(root.data)
+            && proof.path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
+    }
     // A Deployment metadata root is admitted to one Environment, so its own purpose decides each Deployment
     // read (deployment_metadata_environment). Its content reads stay with the requester's own access.
-    if (isDeploymentEnvironmentMetadataReadActionIdV1(root.data) && proof.path.startsWith('/v1/deployments/')) return false;
-    const spec = getActionSpec(root.data);
-    return spec.sideEffectClass === 'read' && spec.executionPlacement === 'account'
-        && proof.method.toUpperCase() === 'GET' && proof.body === undefined;
+    return !(isDeploymentEnvironmentMetadataReadActionIdV1(root.data) && proof.path.startsWith('/v1/deployments/'));
 }
 
 async function isTaskDiscussionActionHttpPurpose(verified: VerifiedSignedChildRequest,
