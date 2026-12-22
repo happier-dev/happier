@@ -13,6 +13,7 @@ import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } fr
 import { HappierUiPaletteProvider } from '../environment/context.js';
 import { resolveHappierUiPalette } from '../environment/hostedRealmPalette.js';
 import { HAPPIER_RADIO_MARK_METRICS } from '../presentation/form/RadioMark.js';
+import { HAPPIER_MOTION_V1 } from '../presentation/interaction/motion.js';
 
 const ACTION_OPTIONS = [
   { id: 'phone', title: 'Add your phone', subtitle: 'Show a QR code', testID: 'action:phone' },
@@ -778,6 +779,24 @@ describe('SelectionTiles', () => {
     expect(gapOf()).toBe('10px');
     expect(gapOf('regular')).toBe('10px');
     expect(gapOf('tight')).toBe('8px');
+  });
+
+  it('lets the theme runtime settle a card outline and fill with the new palette instead of fading them', () => {
+    // A light/dark switch sets the shared hover-fade duration to 0 for its first paint (L191, ff0bd591016);
+    // a card that kept its own duration still faded its fill and outline while the text switched at once.
+    const mount = mountThroughReactNativeWeb(<HappierSelectionTiles
+      accessibilityLabel="Options" value="a" onChange={() => {}}
+      options={[{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }]}
+      colors={TILE_COLORS} renderText={({ text }) => <span>{text}</span>} renderGlyph={() => null}
+    />);
+    try {
+      const painted = [...mount.container.querySelectorAll<HTMLElement>('*')]
+        .filter((node) => node.style.transitionProperty === 'border-color, background-color');
+      expect(painted.length).toBeGreaterThan(0);
+      for (const node of painted) {
+        expect(node.style.transitionDuration).toBe(`var(--happier-hover-fade-duration, ${HAPPIER_MOTION_V1.hoverMs}ms)`);
+      }
+    } finally { mount.unmount(); }
   });
 
   it('draws a page-scrolled card group only near the page window, keeping the chosen card', async () => {

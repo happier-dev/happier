@@ -1,3 +1,4 @@
+import { HAPPIER_PAINT_FADE_DURATION_CSS } from '@happier-dev/plugin-ui/presentation';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { REFERENCE_CHIP_FILL_ALPHA } from './referenceChipFill';
 
@@ -42,7 +43,7 @@ const BOX = [
   'font-weight: 500',
   'text-decoration: none',
   `background-color: ${FILL}`,
-  `transition: background-color ${motionTokens.durationMs.hover}ms ${motionTokens.easingCss.standard}`,
+  `transition: background-color ${HAPPIER_PAINT_FADE_DURATION_CSS} ${motionTokens.easingCss.standard}`,
 ].join('; ');
 
 /** The glyph: a 14 px box painting the icon's drawing through a mask in the secondary ink. */

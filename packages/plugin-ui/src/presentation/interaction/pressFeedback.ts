@@ -18,6 +18,12 @@ import { HAPPIER_MOTION_V1 } from './motion.js';
  * - `pressMs` / `releaseMs`: press is fast enough to feel immediate under the
  *   finger; release is slower so a cancelled press eases back.
  */
+/**
+ * Web-only: how long a paint (fill or outline) eases toward its new colour. The theme runtime sets the variable to
+ * 0ms for the first paint after a palette switch, so every painted surface lands on the new palette with its ink.
+ */
+export const HAPPIER_PAINT_FADE_DURATION_CSS = `var(--happier-hover-fade-duration, ${HAPPIER_MOTION_V1.hoverMs}ms)`;
+
 export const HAPPIER_PRESS_FEEDBACK_V1 = Object.freeze({
   scale: 0.97,
   opacity: 0.7,
@@ -102,7 +108,7 @@ function buildInteractionTransition(
   const properties = hoverFade ? [...press, 'background-color'] : press;
   const durations: string[] = press.map(() => `${pressMs}ms`);
   if (hoverFade) {
-    durations.push(state.hovered || state.pressed ? '0ms' : `var(--happier-hover-fade-duration, ${HAPPIER_MOTION_V1.hoverMs}ms)`);
+    durations.push(state.hovered || state.pressed ? '0ms' : HAPPIER_PAINT_FADE_DURATION_CSS);
   }
   const transition: WebTransitionStyle = {
     transitionProperty: properties.join(', '),

@@ -11,7 +11,7 @@ import { HappierListItem } from '../collection/List.js';
 import { HappierChevron } from '../collection/DisclosureChevron.js';
 import { HappierPageSheet, useHappierPageSection, type HappierPageSheetProps } from '../layout/PageSection.js';
 import type { HappierPageRowMetrics } from '../layout/pageRowMetrics.js';
-import { HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
+import { HAPPIER_PAINT_FADE_DURATION_CSS, HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import { useHappierHitArea } from '../interaction/hitArea.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
@@ -1045,7 +1045,7 @@ const FILL_TILE_FRAME: ViewStyle = { width: '100%', maxWidth: '100%', minWidth: 
 /** A card's outline and its mark settle on the colour step of the motion scale; nothing in the card moves. */
 const CARD_PAINT_TRANSITION = Platform.OS === 'web' ? {
   transitionProperty: 'border-color, background-color',
-  transitionDuration: `${HAPPIER_MOTION_V1.hoverMs}ms`,
+  transitionDuration: HAPPIER_PAINT_FADE_DURATION_CSS,
   transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
 } as ViewStyle : null;
 
