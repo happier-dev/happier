@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -1795,17 +1795,6 @@ describe('sync.sendMessage optimistic thinking', () => {
         'persists selected-direct runtime RPC fallback durably with the same local id when %s',
         async (sessionRpcError) => {
             const sessionId = 's_active_selected_direct_fallback';
-            const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
-            resetServerFeaturesClientForTests();
-            const releasedFeatures = () => Response.json({ features: {
-                sharing: { pendingQueueV2: { enabled: true }, pendingDeliveryState: { enabled: false } },
-            } });
-            const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-            setRuntimeFetch(async (input) => new URL(String(input)).pathname === '/v1/features'
-                ? releasedFeatures() : new Response(null, { status: 404 }));
-            runtimeFetchWithServerReachabilityMock.mockImplementation(async ({ url }: { url: string }) =>
-                new URL(url).pathname === '/v1/features' ? releasedFeatures() : new Response(null, { status: 404 }));
-            onTestFinished(() => { resetRuntimeFetch(); resetServerFeaturesClientForTests(); });
             storage.getState().applySessions([createSession({ sessionId })]);
             const encryption = await Encryption.create(new Uint8Array(32).fill(9));
             await encryption.initializeSessions(new Map([[sessionId, null]]));
@@ -2448,7 +2437,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         sync.setMessageTransport({ emitWithAck, send: vi.fn() });
 
         await expect(sync.sendPendingMessageNow(sessionId, {
-            localId, createdAt: 111, rawRecord, text: rawRecord.content.text, deliveryIntent: 'interrupt_and_send',
+            localId, createdAt: 111, rawRecord, text: rawRecord.content.text,
         })).resolves.toEqual({ type: 'retry_scheduled' });
 
         expect(requestSpy.mock.calls.map(([path, init]) => [path, init?.method, JSON.parse(String(init?.body))])).toEqual([
@@ -2655,7 +2644,6 @@ describe('sync.sendMessage optimistic thinking', () => {
             createdAt: 111,
             rawRecord,
             text: 'wake from pending',
-            deliveryIntent: 'steer_now',
         });
 
         expect(ensureSessionRuntimeForPendingInputMock).toHaveBeenCalledTimes(1);
@@ -2899,7 +2887,6 @@ describe('sync.sendMessage optimistic thinking', () => {
             createdAt: pending.createdAt,
             rawRecord: pending.rawRecord,
             text: pending.text,
-            deliveryIntent: 'interrupt_and_send',
         })).resolves.toMatchObject({ type: 'retry_scheduled' });
 
         expect(requests).toEqual([{
@@ -3528,7 +3515,7 @@ describe('sync.sendMessage optimistic thinking', () => {
                 createdAt: 111,
                 rawRecord,
                 text: 'quarantined',
-                deliveryIntent: deliveryIntent ?? 'interrupt_and_send',
+                ...(deliveryIntent ? { deliveryIntent } : {}),
             })).rejects.toThrow('Persisted pending outbox row is quarantined');
 
             expect(sessionRpc).not.toHaveBeenCalled();
