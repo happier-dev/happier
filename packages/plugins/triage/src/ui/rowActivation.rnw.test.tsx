@@ -88,7 +88,7 @@ function instanceRow(): CorpusSourceInstanceRowV1 {
 const HEAD = 'a'.repeat(40);
 const repository = (name: string) => ({ kind: 'github' as const, deployment: 'https://github.com', repository: `example/${name}` });
 
-function createHarness(options: Readonly<{ scanFails?: boolean; previewRepos?: number; homeDenied?: boolean; receiptSha?: string }> = {}) {
+function createHarness(options: Readonly<{ scanFails?: boolean; previewRepos?: number; homeDenied?: boolean; receiptSha?: string; nativePreviews?: boolean }> = {}) {
     const homeReads: unknown[] = [];
     const previewRows = options.previewRepos === undefined ? [] : [
         { id: '18', repo: 'repository', title: 'A PR without a preview' },
@@ -97,6 +97,7 @@ function createHarness(options: Readonly<{ scanFails?: boolean; previewRepos?: n
     const previewSnapshot = (title: string, id: string) => ({
         ...testkitSnapshot({ title, reviewRevision: { baseSha: 'b'.repeat(40), headSha: HEAD, nativeRevision: HEAD } }),
         previewKey: id,
+        ...(options.nativePreviews ? { previewHead: { pullRequestNumber: Number(id), headBranch: `feature/${id}` } } : {}),
     });
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     control.sourceInstances.seed(toCorpusStoredValue(instanceRow()));
@@ -174,7 +175,8 @@ function createHarness(options: Readonly<{ scanFails?: boolean; previewRepos?: n
         });
     }
 
-    return { collections, executeAction, homeReads, receiptSha: options.receiptSha ?? HEAD, homeDenied: options.homeDenied };
+    return { collections, executeAction, homeReads, receiptSha: options.receiptSha ?? HEAD,
+        homeDenied: options.homeDenied, nativePreviews: options.nativePreviews };
 }
 
 type Harness = ReturnType<typeof createHarness>;
@@ -197,7 +199,12 @@ async function mountShell(harness: Harness): Promise<Readonly<{
             currentDeployment: { ...createDeploymentReceiptHeaderV1(), source: { kind: 'repository', sha: harness.receiptSha } },
             liveAddress: 'https://preview.example.test',
         }] : [];
-        const bytes = new TextEncoder().encode(JSON.stringify({ items }));
+        const refs = resource.input.findPreview?.pullRequests;
+        const nativePreviews = harness.nativePreviews && refs ? [{ environmentId: 'native-env', targetLinkId: 'native-link',
+            result: { v: 1, kind: 'batch', results: refs.map(({ key }) => ({ key, result: key === '18'
+                ? { v: 1, kind: 'matched', providerDeploymentId: 'provider-18', url: 'https://native.example.test' }
+                : { v: 1, kind: 'unmatched' } })) } }] : undefined;
+        const bytes = new TextEncoder().encode(JSON.stringify({ items, nativePreviews }));
         return { contentType: 'application/json', bytes, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
     }
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
@@ -237,6 +244,19 @@ afterEach(async () => {
 });
 
 describe('PR preview list badges', () => {
+    it('sends one native lookup for two visible PRs and retains the receipt badge', async () => {
+        const harness = createHarness({ previewRepos: 1, nativePreviews: true });
+        const { shell } = await mountShell(harness);
+        await expect(shell.getByText('Hosted preview')).resolves.toBeDefined();
+        await expect(shell.getByText('Preview ready')).resolves.toBeDefined();
+        expect(harness.homeReads).toEqual([expect.objectContaining({
+            projection: 'findPreview',
+            findPreview: { pullRequests: [
+                { key: '17', pullRequestNumber: 17, headBranch: 'feature/17', headSha: HEAD },
+                { key: '18', pullRequestNumber: 18, headBranch: 'feature/18', headSha: HEAD },
+            ] },
+        })]);
+    });
     it.each([1, 2])('batches the mounted list by repository (%i)', async (previewRepos) => {
         const harness = createHarness({ previewRepos });
         await harness.executeAction({ action: 'entries/list-v1', input: { v: 1, sources: { kind: 'allConfigured' }, limit: 3, order: 'smart' } });

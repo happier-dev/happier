@@ -4,7 +4,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { resolveApprovalRequestApproveAdmission } from '../actions/actionApprovalPresentation.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { describe, expect, it } from 'vitest';
-import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
+import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
   omitDeploymentEnvironmentPrivateContentPatchV1,
   DeploymentTargetLinkHeaderV1Schema, DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkIntentInputV1Schema, DeploymentTargetLinkResultV1Schema,
   DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
@@ -24,6 +24,7 @@ import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateSt
   DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentHeaderV1Schema } from './deploymentActionsV1.js';
 import { DeploymentChildRpcV1Schema, doesDeploymentChildInputMatchRootV1, readDeploymentChildRpcV1 } from './deploymentChildRpcV1.js';
 import { buildDeploymentPromoteInputV1 } from './promoteInput.js';
+import { buildDeploymentPreviewEnvironmentQueryV1 } from './deploymentPreviewProvenanceV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
 import { selectDeploymentReviewedChildPlanV1 } from '../actions/specs/deploymentPreparationScope.js';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
@@ -1611,7 +1612,7 @@ describe('deployments.environments.list previewHead projection (W97B-7)', () => 
       servingDeployments: [{
         v: 1, id: 'dep-1', environmentId: 'env-1', targetLinkId: 'link-1', revision: 1,
         operation: 'deploy', state: 'succeeded', requestKey: 'req-1', requestedByAccountId: 'acct-1',
-        requestedAtMs: 1, contentArtifactId: 'art-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+        actionOperationId: 'op-1', requestedAtMs: 1, contentArtifactId: 'art-1', contentHeaderVersion: 1, contentBodyVersion: 1,
         previewHead,
       }],
       nextCursor: null,
@@ -1766,5 +1767,22 @@ describe('deployments.environments.list previewHead projection (W97B-7)', () => 
       },
     };
     expect(DeploymentEnvironmentListInputV1Schema.parse(batchInput)).toEqual(batchInput);
+  });
+
+  it('binds the Triage preview collection as one keyed read with retained receipt artifacts', () => {
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/app' } as const;
+    const previewQuery = buildDeploymentPreviewEnvironmentQueryV1('home', repository, ['41', '42']);
+    const findPreview = { pullRequests: [
+      { key: '41', pullRequestNumber: 14, headBranch: 'feature/first', headSha: '1'.repeat(40) },
+      { key: '42', pullRequestNumber: 15, headBranch: 'feature/second', headSha: '2'.repeat(40) },
+    ] };
+    const transport = getActionSpec('deployments.environments.list').serverTransport!;
+    const input = { ...previewQuery, includeArtifacts: true, projection: 'findPreview', findPreview } as const;
+    expect(DeploymentEnvironmentListWithArtifactsInputV1Schema.safeParse(input).success).toBe(true);
+    const bound = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentListWithArtifactsInputV1Schema, input });
+    const query = new URL(bound.path, 'https://home.invalid').searchParams;
+    expect(query.get('includeDeleted')).toBe('true');
+    expect(query.getAll('previewPullRequestIds')).toEqual(['41', '42']);
+    expect(JSON.parse(query.get('findPreview')!)).toEqual(findPreview);
   });
 });

@@ -3,7 +3,12 @@ import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentEnvironmentListWithArtifactsInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { buildDeploymentPreviewEnvironmentQueryV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
@@ -318,6 +323,30 @@ describe('Home-hosted PF-02 nativePreviewAvailable opt-in & typed findPreview re
                     })),
                 },
             });
+            // The mounted App requests the receipt Artifacts and the native result on the same page.
+            const serverTransport = getActionSpec(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1).serverTransport;
+            if (!serverTransport) throw new Error('Missing Home transport for deployments.environments.list');
+            const bound = bindHomeDomainHttpRequestV1({
+                transport: serverTransport,
+                inputSchema: DeploymentEnvironmentListWithArtifactsInputV1Schema,
+                input: {
+                    ...buildDeploymentPreviewEnvironmentQueryV1(serverId, previewRepository, ['42']),
+                    projectSourceId: needsGit.source.id, includeArtifacts: true, projection: 'findPreview',
+                    findPreview: { environmentId: needsGit.environment.id,
+                        pullRequests: [{ key: '42', pullRequestNumber: 42, headBranch: 'feat/pf02', headSha }] },
+                },
+            });
+            const appLookup = await app.inject({
+                method: 'GET',
+                url: bound.path,
+                headers: { authorization: `Bearer ${needsGit.ownerToken}` },
+            });
+            expect(appLookup.statusCode, appLookup.body).toBe(200);
+            expect(appLookup.json()).toMatchObject({ ok: true, artifacts: [], nativePreviews: [{
+                environmentId: needsGit.environment.id, targetLinkId: needsGit.targetLink.id,
+                result: { v: 1, kind: 'needs_git_access' },
+            }] });
+
             let needsGitCalls = 0;
             const needsGitResult = await readHostedNativePreviewsForRepository({
                 serverId,

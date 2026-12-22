@@ -64,6 +64,7 @@ export type DeploymentPlatformTarget = Readonly<{
   /** The plugin's dated plan facts, printed as declared (Protocol DeploymentTargetPlanV1). */
   plans?: DeploymentRuntimeTargetV1['plans'];
   runtimeLogs?: true;
+  findPreview?: true;
   logFollow?: false;
   generatedDomains?: true;
   gitSource?: DeploymentRuntimeTargetV1['gitSource'];
@@ -193,6 +194,7 @@ export function readDeploymentPlatformTargets(
               ...(normalized.generatedDomains ? { generatedDomains: true as const } : {}),
               ...(normalized.logFollow === false ? { logFollow: false as const } : {}),
               ...(normalized.actions.rollback ? { rollback: true as const } : {}),
+              ...(normalized.actions.findPreview ? { findPreview: true as const } : {}),
             } : {};
           })(),
           ...(record(target.actions) && text(target.actions.teardown) ? { teardown: true as const,

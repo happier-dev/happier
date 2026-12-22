@@ -72,17 +72,17 @@ function collectionReadPosition(query: DeploymentCollectionQueryV1) {
         previewPullRequestIds: suppliedPreviewPullRequestIds, ...filters } = query;
     const environmentIds = suppliedEnvironmentIds === undefined ? undefined : [...new Set(suppliedEnvironmentIds)].sort();
     const previewPullRequestIds = suppliedPreviewPullRequestIds === undefined ? undefined : [...new Set(suppliedPreviewPullRequestIds)].sort();
-    const previewScopeKey = previewPullRequestIds !== undefined && filters.allPages === true && !filters.includeTotal
+    const previewScopeKey = previewPullRequestIds !== undefined && filters.allPages === true && !filters.includeTotal && filters.findPreview === undefined
         ? JSON.stringify(['collection-preview', filters.machineId ?? null, environmentIds ?? null,
             filters.previewRepositoryId ?? null, filters.previewTemplateEnvironmentId ?? null,
             filters.previewRepository ?? null, filters.limit ?? null, filters.includeDeleted ?? false,
-            filters.includeDatabaseMoveCandidates ?? false, filters.namesOnly ?? false])
+            filters.includeDatabaseMoveCandidates ?? false, filters.namesOnly ?? false, filters.includeNativePreviewAvailability ?? false])
         : undefined;
     const key = (cursor: string | undefined, option?: 'includeTotal') => JSON.stringify(['collection', cursor ?? null,
         filters.machineId ?? null, environmentIds ?? null, filters.previewRepositoryId ?? null, previewPullRequestIds ?? null,
         filters.previewTemplateEnvironmentId ?? null, filters.previewRepository ?? null, filters.allPages ?? false, filters.limit ?? null,
         filters.includeDeleted ?? false, filters.includeTotal ?? option ?? false, filters.includeDatabaseMoveCandidates ?? false,
-        filters.namesOnly ?? false]);
+        filters.namesOnly ?? false, filters.includeNativePreviewAvailability ?? false, filters.findPreview ?? null]);
     return { initialCursor, filters, environmentIds, previewPullRequestIds, previewScopeKey, key };
 }
 

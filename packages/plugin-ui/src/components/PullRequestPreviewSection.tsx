@@ -39,7 +39,14 @@ export type PullRequestPreviewChild<Failure = unknown> = Environment & (
 );
 
 export type PullRequestPreviewSectionProps<Failure, Child extends PullRequestPreviewChild<Failure>> = Readonly<{
-  result: Readonly<{ kind: 'preview'; headSha: string; previews: readonly Child[] }>
+  result: Readonly<{
+    kind: 'preview';
+    headSha: string;
+    previews: readonly Child[];
+    providerPreviews?: readonly Readonly<{ providerDeploymentId: string; url: string }>[];
+    providerFailures?: readonly Readonly<{ targetLinkId?: string; failure: Failure }>[];
+    providerGitAccess?: readonly Readonly<{ environmentId: string; targetLinkId: string; result: { kind: 'needs_git_access' } }>[];
+  }>
     | Readonly<{ kind: 'unavailable'; failure: Failure }>
     | null;
   closed: boolean;
@@ -236,14 +243,19 @@ export function PullRequestPreviewSection<Failure, Child extends PullRequestPrev
   props: PullRequestPreviewSectionProps<Failure, Child>,
 ): React.ReactElement | null {
   const { result, presentation = 'detail', text } = props;
-  if (result === null || (result.kind === 'preview' && result.previews.length === 0)) return null;
+  if (result === null) return null;
+  if (result.kind === 'preview' && result.previews.length === 0 && !result.providerPreviews?.length && !result.providerFailures?.length && !result.providerGitAccess?.length) return null;
   const lead = result.kind === 'preview'
-    ? result.previews.reduce((first, child) =>
-      LEAD_ORDER.indexOf(childPhase(child)) < LEAD_ORDER.indexOf(childPhase(first)) ? child : first)
+    ? result.previews.reduce<Child | null>((first, child) =>
+      first === null || LEAD_ORDER.indexOf(childPhase(child)) < LEAD_ORDER.indexOf(childPhase(first)) ? child : first, null)
     : null;
-  const label = lead ? previewSentence(text, lead) : text('preview.unavailable', 'Unavailable');
-  const phase = lead ? childPhase(lead) : 'unavailable';
+  const label = lead ? previewSentence(text, lead)
+    : result.kind === 'unavailable' ? text('preview.unavailable', 'Unavailable') : null;
+  const phase = lead ? childPhase(lead) : result.kind === 'unavailable' ? 'unavailable' : null;
   if (presentation === 'badge') {
+    if (phase === null) return result.kind === 'preview' && result.providerPreviews?.length
+      ? <Badge variant="tinted" tone="neutral" value={text('preview.badge.hosted', 'Hosted preview')} />
+      : null;
     const [key, fallback, tone] = BADGE[phase];
     return <Badge variant="tinted" tone={tone} value={text(key, fallback)} />;
   }
@@ -254,24 +266,29 @@ function PreviewDetail<Failure, Child extends PullRequestPreviewChild<Failure>>(
   result, serverId, retry, text, phase, label, ...childProps
 }: PullRequestPreviewSectionProps<Failure, Child> & Readonly<{
   result: NonNullable<PullRequestPreviewSectionProps<Failure, Child>['result']>;
-  phase: PreviewPhase;
-  label: string;
+  phase: PreviewPhase | null;
+  label: string | null;
 }>): React.ReactElement {
   const open = useOpenDeployment(serverId);
   const title = text('preview.title', 'Preview');
+  const readFailure = (failure: Failure) => <>
+    <Status tone="muted" label={text('preview.readFailed', 'Couldn’t read this pull request’s preview')}
+      value={childProps.describeFailure?.(failure)}
+      action={<Button variant="secondary" size="small" title={text('preview.retry', 'Retry')} onPress={retry} />} />
+    {childProps.renderFailureDetails?.(failure)}
+  </>;
   if (result.kind === 'unavailable') {
+    const unavailableLabel = label ?? text('preview.unavailable', 'Unavailable');
     return (
-      <Step title={title} marker={{ kind: 'state', state: 'open', label }}
-        trailing={<Text variant="meta" tone="secondary" value={label} />}>
-        <Status tone="muted" label={text('preview.readFailed', 'Couldn’t read this pull request’s preview')}
-          value={childProps.describeFailure?.(result.failure)}
-          action={<Button variant="secondary" size="small" title={text('preview.retry', 'Retry')} onPress={retry} />} />
-        {childProps.renderFailureDetails?.(result.failure)}
+      <Step title={title} marker={{ kind: 'state', state: 'open', label: unavailableLabel }}
+        trailing={<Text variant="meta" tone="secondary" value={unavailableLabel} />}>
+        {readFailure(result.failure)}
       </Step>
     );
   }
-  const grouped = result.previews.length > 1;
-  const trailing = grouped ? text('preview.count', '{count} previews', { count: result.previews.length }) : label;
+  const count = result.previews.length + (result.providerPreviews?.length ?? 0);
+  const grouped = count > 1;
+  const trailing = grouped ? text('preview.count', '{count} previews', { count }) : label;
   const rows = result.previews.map(child => previewRows({ ...childProps,
     child, grouped, headSha: result.headSha, serverId, text, open }));
   const details = result.previews.map(child => child.kind === 'unavailable' && childProps.renderFailureDetails
@@ -279,17 +296,29 @@ function PreviewDetail<Failure, Child extends PullRequestPreviewChild<Failure>>(
   const redeploys = result.previews.some(child => childPhase(child) === 'ready' && !needsCleanup(child, childProps.closed));
   const note = redeploys ? redeployNote(text, childProps.pullRequest) : null;
   // One bordered card per pull request (lab d5d/pr): each preview's rows, then what happens next, inside one edge.
-  const card = rows.some(row => row !== null) || note !== null;
+  const providerRows = result.providerPreviews?.map(({ providerDeploymentId, url }) =>
+    <PreviewAddress key={providerDeploymentId} url={url} facts={null} logs={null} text={text} />);
+  const card = rows.some(row => row !== null) || note !== null || Boolean(providerRows?.length);
   return (
-    <Step title={title} marker={{ kind: 'state', state: MARKER_STATE[phase], label }}
-      trailing={<Text variant="meta" tone={grouped ? 'secondary' : SENTENCE_TONE[phase]} value={trailing} />}>
+    <Step title={title} {...(phase && label ? { marker: { kind: 'state' as const, state: MARKER_STATE[phase], label } } : {})}
+      trailing={trailing === null ? undefined
+        : <Text variant="meta" tone={grouped || phase === null ? 'secondary' : SENTENCE_TONE[phase]} value={trailing} />}>
       {card ? (
         <ItemGroup surface="sheet">
           {rows}
+          {providerRows}
           {note === null ? null : <Item title={note} icon={<Icon name="check" size="small" tone="secondary" />} />}
         </ItemGroup>
       ) : null}
       {details}
+      {result.providerGitAccess?.map(({ environmentId, targetLinkId }) =>
+        <Status key={targetLinkId} tone="muted" label={text('preview.needsGitAccess', 'Hosted preview needs repository access')}
+          action={open === null ? undefined : <Button variant="secondary" size="small"
+            title={text('preview.openLinkSettings', 'Open link settings')}
+            onPress={() => open({ environmentId, tab: 'settings', section: 'servers-build' })} />} />)}
+      {result.providerFailures?.map(({ targetLinkId, failure }) => <React.Fragment key={targetLinkId ?? 'native-preview'}>
+        {readFailure(failure)}
+      </React.Fragment>)}
     </Step>
   );
 }
@@ -443,6 +472,12 @@ function PreviewAddressRow({
     child.services,
     text,
   );
+  return <PreviewAddress url={url} facts={facts} logs={logs} text={text} />;
+}
+
+function PreviewAddress({ url, facts, logs, text }: Readonly<{
+  url: string; facts: string | null; logs: React.ReactNode; text: PluginTranslate;
+}>): React.ReactElement {
   return (
     <Item
       title={previewHost(url)}

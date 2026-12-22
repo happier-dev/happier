@@ -474,7 +474,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             & Readonly<{ dataTargetLinks?: true; projection?: 'insights' }>,
         options: DeploymentReadOptionsV1, deliverDeploymentInventoryArtifacts?: DeploymentInventoryArtifactDelivery) => {
         const parsed = DeploymentEnvironmentListResultV1Schema.safeParse(await execute(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
-            { ...home, projectSourceId: scope.projectSourceId, ...query }, { signal: options.signal, deliverDeploymentInventoryArtifacts }));
+            { ...home, projectSourceId: scope.projectSourceId, ...query,
+                ...(query.findPreview === undefined ? {} : { projection: 'findPreview' as const }) },
+            { signal: options.signal, deliverDeploymentInventoryArtifacts }));
         if (!parsed.success) return failure('invalid_response');
         const page = parsed.data;
         if (!page.ok) return failure(page.error);
@@ -1271,6 +1273,8 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             }
             return { ok: true, value: { items, nextCursor: page.nextCursor,
                 ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }),
+                ...(page.nativePreviewAvailable === true ? { nativePreviewAvailable: true as const } : {}),
+                ...(page.nativePreviews === undefined ? {} : { nativePreviews: page.nativePreviews }),
                 ...(coverage === undefined ? {} : { coverage }) } };
         }),
         readEnvironment: (scope, environmentId, options) => scoped<DeploymentEnvironmentDetailV1>(scope, options, async account => {
@@ -1411,21 +1415,28 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         readTargetLinks: (scope, targetLinks, options) => scoped(scope, options, account =>
             openTargetLinks(account, targetLinks, options.signal)),
         async listEnvironments(scope, query, options) {
-        const { allPages, ...pageQuery } = query;
-        if (!allPages) return transport.listEnvironments(scope, pageQuery, options);
+        const { allPages, findPreview, ...pageQuery } = query;
+        if (!allPages) return transport.listEnvironments(scope, { ...pageQuery, findPreview }, options);
         const items: DeploymentEnvironmentCollectionV1['items'][number][] = [];
         let coverage: DeploymentEnvironmentCollectionV1['coverage'] = 'complete';
         let totalCount: number | undefined;
+        let nativePreviewAvailable: true | undefined;
+        let nativePreviews: DeploymentEnvironmentCollectionV1['nativePreviews'];
+        let nativeLookup = findPreview;
         let cursor = pageQuery.cursor;
         do {
-            const page = await transport.listEnvironments(scope, { ...pageQuery, cursor }, options);
+            const page = await transport.listEnvironments(scope, { ...pageQuery, cursor, findPreview: nativeLookup }, options);
+            nativeLookup = undefined;
             if (!page.ok) return page;
             if (totalCount === undefined) totalCount = page.value.totalCount;
             items.push(...page.value.items);
             if (coverage !== 'partial' && page.value.coverage !== 'complete') coverage = page.value.coverage;
+            nativePreviewAvailable ??= page.value.nativePreviewAvailable;
+            nativePreviews ??= page.value.nativePreviews;
             cursor = page.value.nextCursor ?? undefined;
         } while (cursor !== undefined);
         return { ok: true, value: { items, nextCursor: null, ...(totalCount === undefined ? {} : { totalCount }),
-            ...(coverage === undefined ? {} : { coverage }) } };
+            ...(coverage === undefined ? {} : { coverage }), ...(nativePreviewAvailable ? { nativePreviewAvailable } : {}),
+            ...(nativePreviews === undefined ? {} : { nativePreviews }) } };
     } };
 }

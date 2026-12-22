@@ -246,6 +246,8 @@ function toTriagePresentObservation(
       ...toTriageSnapshot(snapshot, observation.locator, observation.localRef.entryId),
       ...(scopeUnitId === null ? {} : { scopeUnitId }),
       ...(repository === null || snapshot.previewKey === undefined ? {} : { previewKey: snapshot.previewKey }),
+      ...(repository === null || snapshot.state.presentation !== 'active' || snapshot.previewHead === undefined
+        ? {} : { previewHead: snapshot.previewHead }),
     },
     viewer: toTriageViewerFacts(observation.viewer),
     ...(isEmittableInstant(snapshot.sourceUpdatedAtMs)

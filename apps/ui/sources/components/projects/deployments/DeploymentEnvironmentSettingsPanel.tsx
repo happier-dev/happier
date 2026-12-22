@@ -186,6 +186,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       onManageServers?: (() => void) | null;
       /** Opens the Add platform target sheet; null where this viewer cannot link one. */
       onAddPlatform?: (() => void) | null;
+      onCheckPreviewRepositoryAccess?: () => void;
       /** The backup the serving deploy kept before its migration, with the restore sheet that replaces data with it. */
       retainedBackup?: DeploymentRetainedBackup | null;
       onRestore?: (() => void) | null;
@@ -310,6 +311,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           ) : undefined}
         >
           {changeOutcome('servers-build')}
+          {props.onCheckPreviewRepositoryAccess && platformName ? <Item
+            testID={`${section('servers-build')}.checkRepositoryAccess`}
+            title={t('projects.deployments.platformLink.needsGit', { platform: platformName })}
+            onPress={props.onCheckPreviewRepositoryAccess} /> : null}
           {editing?.actions.updateWorkerBuilds && detail.runtimeTargetLink?.targetKind === 'cloudflare-workers' ? (
             <WorkerBuildsSettings key={`${detail.runtimeTargetLink.id}:${detail.runtimeTargetLink.revision}:${detail.environment.revision}`}
               environment={detail.environment} link={detail.runtimeTargetLink} update={editing.actions.updateWorkerBuilds} press={change.press} />

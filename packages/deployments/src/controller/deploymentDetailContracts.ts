@@ -9,7 +9,7 @@ import { DeploymentIdentifierV1Schema } from '../artifacts/deploymentIdentity.js
 import { DeploymentEnvironmentHealthAggregateV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DeploymentReviewRevisionV1Schema, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DeploymentCancellationConsequenceV1Schema, DeploymentNativeCancellationV1Schema, type DeploymentCancellationConsequenceV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { DeploymentControllerAvailabilityV1Schema, DeploymentEnvironmentInsightsV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptGetInputV1, type DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentControllerAvailabilityV1Schema, DeploymentEnvironmentInsightsV1Schema, DeploymentNativePreviewLinkResultV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptGetInputV1, type DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReceiptHistoryItemV1Schema } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -56,6 +56,9 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
     nextCursor: z.nullable(DeploymentIdentifierV1Schema),
     /** Canonical collection total when explicitly requested and available. */
     totalCount: z.optional(z.number().check(z.int(), z.nonnegative())),
+    /** Home admitted a native preview-capable link for the selected repository. */
+    nativePreviewAvailable: z.optional(z.literal(true)),
+    nativePreviews: z.optional(z.array(DeploymentNativePreviewLinkResultV1Schema)),
     coverage: collectionCoverage,
 });
 export type DeploymentEnvironmentCollectionV1 = z.infer<typeof DeploymentEnvironmentCollectionV1Schema>;

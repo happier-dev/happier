@@ -16,7 +16,7 @@ import type { GithubReviewDecisionV1 } from './mapping/facts.js';
 import { classifyGithubGraphqlError } from './mutations/graphql.js';
 import { buildGithubCollisionScope, readGithubRepositoryIdFromCollisionScope } from './identity.js';
 import type { GITHUB_CHECKS_CONDITION_STATES_V1 } from './types.js';
-import { projectGithubPullRequestReviewRevision } from './detail/overview.js';
+import { projectGithubPullRequestPreviewHead, projectGithubPullRequestReviewRevision } from './detail/overview.js';
 import { GithubViewerSubscriptionV1Schema } from './detail/contracts.js';
 
 export type GithubChecksConditionSnapshotV1 = Readonly<{
@@ -30,13 +30,14 @@ export type GithubChecksConditionSnapshotV1 = Readonly<{
   failure?: GithubResponseFailureV1;
 }>;
 
-// This batch carries the durable pull request ID and the head's outcome counts. GitHub states the counts for the whole
+// The list row reads the exact preview coordinates and the head's outcome counts. GitHub states the counts for the whole
 // rollup connection, so no context page, per-context isRequired evaluation or follow-up
 // cursor request is made (measured on the owner's account: 53 PRs 281 KB / ~9.7 s as
 // context pages, 38 KB / ~4 s as counts).
 const countsFields = `
     pullRequest(number: $number) {
     fullDatabaseId
+    headRefName
     headRefOid
     baseRefOid
     reviewDecision
@@ -206,6 +207,7 @@ function createChecksTraversal(input: ChecksInput) {
   let currentHeadSha: string | null = null;
   let reviewRevision: ReturnType<typeof projectGithubPullRequestReviewRevision> = null;
   let previewKey: string | null = null;
+  let previewHead: ReturnType<typeof projectGithubPullRequestPreviewHead>;
   let reviewDecision: GithubReviewDecisionV1 | null = null;
   let nativePullRequest: GithubNativePullRequestFactsV1 | undefined;
   let partial = false;
@@ -240,6 +242,7 @@ function createChecksTraversal(input: ChecksInput) {
       ...(nativePullRequest === undefined || selectedState === 'superseded' ? {} : { nativePullRequest }),
       ...(reviewRevision === null || selectedState === 'superseded' ? {} : { reviewRevision }),
       ...(previewKey === null || selectedState === 'superseded' ? {} : { previewKey }),
+      ...(previewHead === undefined || selectedState === 'superseded' ? {} : { previewHead }),
       reviewDecision: selectedState === 'superseded' ? null : reviewDecision,
       ...(headSha === null ? {} : { observation: {
       ...input.observation, headSha, currentHeadSha,
@@ -263,6 +266,7 @@ function createChecksTraversal(input: ChecksInput) {
     if (input.depth === 'counts') {
       reviewRevision = projectGithubPullRequestReviewRevision(pr.baseRefOid, currentHeadSha);
       previewKey = tryReadGithubPositiveDecimal(pr.fullDatabaseId);
+      if (reviewRevision !== null) previewHead = projectGithubPullRequestPreviewHead(input.observation.pullRequestNumber, pr.headRefName);
     }
     reviewDecision = decodeGithubReviewDecision(pr.reviewDecision) ?? null;
     if (cursor === null && input.includeStatus === true) nativePullRequest = decodeNativePullRequest(pr, repository);

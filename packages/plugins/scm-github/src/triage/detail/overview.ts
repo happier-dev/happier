@@ -1,5 +1,6 @@
 import { readGithubAbsoluteWebUrl } from '../locator.js';
-import type { GithubTriageReviewRevisionV1 } from '../types.js';
+import { normalizeScmBranchSourceRef } from '@happier-dev/plugin-sdk/scm';
+import type { GithubTriageEntrySnapshotV1, GithubTriageReviewRevisionV1 } from '../types.js';
 
 import type { GithubOverviewResultV1 } from './contracts.js';
 
@@ -48,6 +49,13 @@ export function projectGithubPullRequestReviewRevision(base: unknown, head: unkn
   const baseSha = readTrimmed(base);
   const headSha = readTrimmed(head);
   return baseSha === null || headSha === null ? null : Object.freeze({ baseSha, headSha, nativeRevision: headSha });
+}
+
+/** Preserve the exact Forge branch used to correlate the provider deployment. */
+export function projectGithubPullRequestPreviewHead(pullRequestNumber: number, headBranch: unknown): GithubTriageEntrySnapshotV1['previewHead'] {
+  if (typeof headBranch !== 'string') return undefined;
+  const branch = normalizeScmBranchSourceRef(headBranch);
+  return branch.ok ? { pullRequestNumber, headBranch: branch.sourceRef } : undefined;
 }
 
 /** Reads the provider's ordered name/login collection only when it supplied one. */

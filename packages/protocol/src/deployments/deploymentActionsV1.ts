@@ -971,12 +971,12 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
     { message: 'Preview head projection selects one preview template inventory page.' }),
   z.refine(input => (input.projection === 'findPreview') === (input.findPreview !== undefined)
     && (input.projection !== 'findPreview' || (input.previewRepository !== undefined && input.previewPullRequestIds !== undefined
-      && input.environmentIds === undefined && input.includeDeleted === undefined)),
+      && input.environmentIds === undefined)),
     { message: 'Native preview lookup requires projection: findPreview with exact previewRepository, previewPullRequestIds, and findPreview head coordinates.' })));
 /** Person-class Home inventory transport. Agent Actions continue to use the metadata contract. */
 export const DeploymentEnvironmentListWithArtifactsInputV1Schema = lazyZodSchema(() => z.safeExtend(
   DeploymentEnvironmentListInputV1Schema, { includeArtifacts: z.optional(z.literal(true)) },
-).check(z.refine(input => input.includeArtifacts !== true || input.projection === undefined)));
+).check(z.refine(input => input.includeArtifacts !== true || input.projection === undefined || input.projection === 'findPreview')));
 export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress,
   teardownRequestKey: z.optional(DeploymentReceiptMetadataV1Schema.shape.requestKey),

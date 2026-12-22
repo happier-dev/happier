@@ -86,6 +86,7 @@ export type GithubChecksSurfaceV1 = Readonly<{
   observation?: GithubChecksConditionSnapshotV1;
   reviewRevision?: GithubTriageReviewRevisionV1;
   previewKey?: GithubTriageEntrySnapshotV1['previewKey'];
+  previewHead?: GithubTriageEntrySnapshotV1['previewHead'];
   /** Scalar from the same head-qualified GraphQL read, never inferred from review rows. */
   reviewDecision?: GithubReviewDecisionV1 | null;
   nativePullRequest?: GithubNativePullRequestFactsV1;

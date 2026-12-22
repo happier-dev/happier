@@ -786,6 +786,62 @@ describe('deployment scoped read transport', () => {
         expect(await transport.listEnvironments(lifetime.scope, previewQuery, options)).toMatchObject({
             ok: true, value: { items: [{ liveAddress: 'https://app.example.test/' }] },
         });
+        respond({ items: [], currentDeployments: [], runtimeTargetLinks: [], servingDeployments: [], liveAddressDomains: [],
+            coverage: 'complete', nativePreviewAvailable: true });
+        const nativeQuery = { ...previewQuery, includeNativePreviewAvailability: true as const };
+        const providerOnly = await transport.listEnvironments(lifetime.scope, nativeQuery, options);
+        expect(providerOnly).toMatchObject({ ok: true, value: { items: [], nativePreviewAvailable: true } });
+        if (!providerOnly.ok) throw new Error(providerOnly.failure.code);
+        expect(DeploymentEnvironmentCollectionV1Schema.parse(providerOnly.value).nativePreviewAvailable).toBe(true);
+        homes.answer(serverId, root, { select: (_input, request) => {
+            const later = new URL(request.url).searchParams.has('cursor');
+            return { body: { ok: true, items: [], currentDeployments: [], runtimeTargetLinks: [], coverage: 'complete',
+                ...(later ? { nativePreviewAvailable: true } : {}), nextCursor: later ? null : 'native-later' } };
+        } });
+        const previewController = createDeploymentReadControllerV1({ scope: lifetime.scope, transport });
+        const previewLease = previewController.acquireCollection({ ...nativeQuery, allPages: true },
+            { mounted: true, visible: true, focused: true });
+        try {
+            await previewLease.refresh();
+            expect(previewLease.getSnapshot()).toMatchObject({ status: 'ready', value: {
+                items: [], coverage: 'complete', nativePreviewAvailable: true, hasNextPage: false,
+            } });
+        } finally { previewLease.release(); previewController.retire(); }
+        const legacyOptions: (string | null)[] = [];
+        homes.answer(serverId, root, { select: (_input, request) => {
+            const option = new URL(request.url).searchParams.get('includeNativePreviewAvailability');
+            legacyOptions.push(option);
+            return option === 'true' ? { status: 400, body: { ok: false, error: 'deployment_invalid' } }
+                : { body: base };
+        } });
+        expect(await transport.listEnvironments(lifetime.scope, nativeQuery, options))
+            .toMatchObject({ ok: true, value: { items: [{ environment: { id: detail.environment.id } }] } });
+        expect(legacyOptions).toEqual(['true', null]);
+        const nativePreviews = [{ environmentId: 'native-env', targetLinkId: 'native-link', result: { v: 1, kind: 'batch',
+            results: [{ key: '42', result: { v: 1, kind: 'matched', providerDeploymentId: 'native-preview', url: 'https://review.example.test/' } }],
+        } }];
+        const findPreview = { pullRequests: [{ key: '42', pullRequestNumber: 42, headBranch: 'feature', headSha: 'b'.repeat(40) }] };
+        const retainedPreview = createDeploymentEnvironmentHeaderV1({ ...detail.environment,
+            purpose: 'preview', previewPullRequestId: '42', previewRepositoryId: 'preview-repo',
+            previewTemplateEnvironmentId: 'preview-template', previewTargetLinkId: runtime.id });
+        const nativePages: Array<[string | null, string | null]> = [];
+        homes.answer(serverId, root, { select: (_input, request) => {
+            const params = new URL(request.url).searchParams;
+            nativePages.push([params.get('projection'), params.get('findPreview')]);
+            return params.has('cursor') ? { body: { ...base, items: [retainedPreview] } } : { body: { ...base,
+                items: [], currentDeployments: [], runtimeTargetLinks: [], servingDeployments: [], liveAddressDomains: [],
+                nativePreviews, nextCursor: 'second' } };
+        } });
+        const keyedCollection = createDeploymentReadControllerV1({ scope: lifetime.scope, transport });
+        const keyed = keyedCollection.acquireCollection({ ...previewQuery, findPreview, allPages: true },
+            { mounted: true, visible: true, focused: true });
+        try {
+            await keyed.refresh();
+            expect(nativePages).toEqual([['findPreview', JSON.stringify(findPreview)], [null, null]]);
+            expect(keyed.getSnapshot()).toMatchObject({ status: 'ready', value: {
+                nativePreviews, items: [{ environment: { id: retainedPreview.id, purpose: 'preview', previewPullRequestId: '42' } }],
+            } });
+        } finally { keyed.release(); keyedCollection.retire(); }
         respond({ currentDeployments: [active.deployment] });
         const servingBody = JSON.stringify(active.content);
         const parse = vi.spyOn(JSON, 'parse');
@@ -1158,9 +1214,9 @@ describe('deployment scoped read transport', () => {
         });
         for (const { environment, deployment } of rows) {
             await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
-                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id }, body: '{}' });
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id }, body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
             await account.createArtifactDocument({ artifactId: deployment.contentArtifactId ?? undefined,
-                header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: deployment.id }, body: '{}' });
+                header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: deployment.id }, body: JSON.stringify(createDeploymentReceiptDetailV1({ deployment }).content) });
         }
         homes.answer(serverId, '/v1/deployments/environments', { select: (_body, request) => {
             const later = new URL(request.url).searchParams.has('cursor');

@@ -317,6 +317,10 @@ choose another controller. Closing a pull request starts cleanup for the
 preview's owned resources. If cleanup fails, open the child Environment to
 inspect the recorded result and retry the remaining cleanup.
 
+For a linked Vercel or Cloudflare Pages project, **PRs & Issues** can also show
+the provider’s preview link when it matches the pull request’s current commit.
+The provider runs these deployments and updates their status on GitHub.
+
 Check **History** for the deployment result. The **Overview** shows services and
 health; use **Logs** to inspect build or runtime output. **Variables** holds
 values, Saved Secret bindings, and references used by the Environment. Changes

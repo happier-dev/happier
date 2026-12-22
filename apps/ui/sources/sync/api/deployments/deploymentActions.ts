@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DeploymentEnvironmentListWithArtifactsInputV1Schema,
     DeploymentEnvironmentListWithArtifactsResultV1Schema,
+    DeploymentInvalidV1Schema,
     DeploymentEnvironmentGetWithArtifactsInputV1Schema,
     DeploymentEnvironmentGetWithArtifactsResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -274,7 +275,8 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         account.assertCurrent();
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
         const spec = getActionSpec(actionId);
-        if (!spec.serverTransport) return failure('unsupported_action');
+        const serverTransport = spec.serverTransport;
+        if (!serverTransport) return failure('unsupported_action');
         const hostedIntent = !('contentArtifactId' in input) && 'hostedCredential' in input
             && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) ? input : null;
         const hostedCredential = hostedIntent?.hostedCredential;
@@ -284,7 +286,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const transportInput = { ...input, serverId: account.serverIdentityId ?? account.serverId,
             ...(deliverArtifacts ? { includeArtifacts: true as const } : {}),
             ...(hostedIntent ? { requestKey: hostedIntent.requestKey ?? context.actionRequestId } : {}) };
-        const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
+        const bound = bindHomeDomainHttpRequestV1({ transport: serverTransport,
             inputSchema: deliverListArtifacts ? DeploymentEnvironmentListWithArtifactsInputV1Schema
                 : deliverGetArtifacts ? DeploymentEnvironmentGetWithArtifactsInputV1Schema
                 : 'hostedTelemetryFunnel' in input ? DeploymentEnvironmentUpdateStorageInputV1Schema
@@ -336,8 +338,24 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             requestAuthority: { request: account.request,
                 assertCurrent: () => account.assertResultCurrent(spec.sideEffectClass) },
         };
+        const readInventory = async () => {
+            const availability = 'includeNativePreviewAvailability' in transportInput && transportInput.includeNativePreviewAvailability === true;
+            const nativePreview = 'findPreview' in transportInput && transportInput.projection === 'findPreview';
+            const nativeSelector = availability || nativePreview;
+            const options = { ...request, schema: DeploymentEnvironmentListWithArtifactsResultV1Schema,
+                ...(nativeSelector ? { errorSchema: DeploymentInvalidV1Schema.shape.error } : {}) };
+            const result = await requestHomeDomain(options);
+            // Strict older Homes reject the optional capability selector before opening the inventory.
+            if (!nativeSelector || result.ok || result.failure.httpStatus !== 400 || result.failure.code !== 'deployment_invalid') return result;
+            const { includeNativePreviewAvailability: _availability, findPreview: _preview, projection, ...ordinaryInput } =
+                DeploymentEnvironmentListWithArtifactsInputV1Schema.parse(transportInput);
+            const ordinary = bindHomeDomainHttpRequestV1({ transport: serverTransport,
+                inputSchema: DeploymentEnvironmentListWithArtifactsInputV1Schema,
+                input: { ...ordinaryInput, ...(projection === 'findPreview' ? {} : { projection }) } });
+            return requestHomeDomain({ ...options, path: ordinary.path });
+        };
         const response = deliverListArtifacts
-            ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentListWithArtifactsResultV1Schema }).then(result => {
+            ? await readInventory().then(result => {
                 if (!result.ok || !result.value.ok) return result;
                 const { artifacts, ...page } = result.value;
                 deliverListArtifacts(artifacts);

@@ -472,7 +472,7 @@ export default {
         { icon: 'cloud', href: '#multi-target', title: 'Your own servers, Vercel, Cloudflare & Railway', text: 'One Environment model across Docker Compose, single images, Vercel, Cloudflare, and Railway.' },
         { icon: 'apps', href: '#multi-target', title: 'Six-tab Environment workspace', text: 'Overview, History, Variables, Domains, Permissions, and Settings with immutable deployment receipts.' },
         { icon: 'server', href: '#multi-target', title: 'One app on several servers', text: 'Run one Environment on the servers you pick, with health and rollback tracked for each of them.' },
-        { icon: 'branch', href: '#previews-rollback', title: 'PR Previews with auto-cleanup', text: 'Every pull request gets its own preview URL, health check, and optional branched DB, torn down on close.' },
+        { icon: 'branch', href: '#previews-rollback', title: 'Pull request previews', text: 'Get automatic cleanup for previews you run yourself, and open matched Vercel or Cloudflare Pages previews from their pull requests.' },
         { icon: 'check', href: '#previews-rollback', title: 'Promote & one-step Rollback', text: 'Promote a verified staging build to Production, or roll back to any kept release from History.' },
         { icon: 'cube', href: '#app-catalog', title: 'Self-hosted App Catalog', text: 'Install PostgreSQL, Redis, MongoDB, Coder, or Coolify/Dokploy community templates on any VPS in minutes.' },
         { icon: 'browser', href: '#ops-tabs', title: 'Custom Domains & automatic Caddy TLS', text: 'Attach hostnames, redirects, path routing, basic auth, or wildcards with automatic HTTPS.' },
@@ -547,7 +547,7 @@ export default {
           flip: false,
           eyebrow: 'Previews and rollback',
           title: 'Preview every pull request, promote to Production, roll back in one step',
-          text: 'Configure a preview template Environment once and every eligible pull request gets its own live URL, health check, optional isolated or branched database, and status posted back to the PR, tearing down cleanly when the PR closes.',
+          text: 'On your own server, a preview template gives every eligible pull request its own URL, health check, and optional isolated database. Happier cleans up on close. Linked Vercel and Cloudflare Pages projects can show their provider preview URLs in the same pull request.',
           points: [
             '<strong>Safe fork defaults</strong>: Fork PR previews stay off by default, need your approval for each new commit, and never get production secrets.',
             '<strong>Promote verified builds</strong>: Move a tested release from Staging straight to Production without rebuilding from scratch.',

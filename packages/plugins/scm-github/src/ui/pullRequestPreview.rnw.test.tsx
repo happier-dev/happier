@@ -223,8 +223,8 @@ describe('the PR Overview Preview step', () => {
         } }] : [];
         return { items, coverage: 'complete', hasNextPage: false, hasPreviousPage: false };
       });
+    await vi.waitFor(() => expect(previewReads).toEqual([expect.objectContaining({ environmentIds: ['preview-child'] })]));
     await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
-    expect(previewReads).toEqual([expect.objectContaining({ environmentIds: ['preview-child'] })]);
   });
 
   it('opens the admitted persisted finding through the production PR summary and shared finding body', async () => {
@@ -536,7 +536,7 @@ describe('the PR Overview Preview step', () => {
   });
 
   it('skips readPreview when the UI environments collection is already complete and empty', async () => {
-    const { detail, previewReads } = await mountOverview(
+    const { detail, previewReads, resourceReads } = await mountOverview(
       { operation: 'deploy', domainState: 'active' },
       'srv_preview',
       false,
@@ -545,8 +545,62 @@ describe('the PR Overview Preview step', () => {
       undefined,
       { items: [], coverage: 'complete', hasNextPage: false, hasPreviousPage: false },
     );
-    await vi.waitFor(() => detail.getByText('The ask'));
+    await vi.waitFor(() => expect(resourceReads).toContainEqual(expect.objectContaining({ hostRead: 'deployments.environments.list' })));
+    await expect(detail.getByText('The ask')).resolves.toBeDefined();
     expect(previewReads).toHaveLength(0);
+  });
+
+  it('opens the native Preview step for an admitted provider when the collection has no Happier child', async () => {
+    const { detail, previewReads, requests, resourceReads } = await mountOverview(
+      { nativeProviderPreview: { v: 1, kind: 'matched', providerDeploymentId: 'native-preview',
+        url: 'https://native-preview.example.test/', state: 'succeeded' } },
+      'srv_preview', false, undefined, undefined, undefined,
+      { items: [], coverage: 'complete', hasNextPage: false, hasPreviousPage: false, nativePreviewAvailable: true },
+    );
+    await vi.waitFor(() => detail.getByText('native-preview.example.test'));
+    await expect(detail.getByRole('button', { name: 'Open' })).resolves.toBeDefined();
+    expect(previewReads).toEqual([expect.objectContaining({ environmentIds: [], nativePreviewAvailable: true })]);
+    expect(resourceReads).toContainEqual(expect.objectContaining({ hostRead: 'deployments.environments.list',
+      input: expect.objectContaining({ includeNativePreviewAvailability: true }) }));
+    expect(requests.some(request => request.method === 'POST' && new URL(request.url).pathname.endsWith(`/statuses/${OBSERVED_HEAD}`))).toBe(false);
+  });
+
+  it('watches the durable PR ID and preserves Own Server publication when a native preview is also available', async () => {
+    const pullRequestId = '987654321';
+    const { detail, previewReads, requests, controls } = await mountOverview({ pullRequestId, operation: 'deploy', domainState: 'active',
+      nativeProviderPreview: { v: 1, kind: 'matched', providerDeploymentId: 'native-preview', url: 'https://native-preview.example.test/' },
+    }, 'srv_preview', false, undefined, undefined, undefined, resource => {
+      const request = typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'deployments.environments.list'
+        ? resource.input as { previewPullRequestIds?: readonly string[] } : undefined;
+      const items = request?.previewPullRequestIds?.[0] === pullRequestId ? [{ environment: { id: 'preview-child', purpose: 'preview',
+        previewTemplateEnvironmentId: 'preview-template', previewRepositoryId: 'preview-source', previewPullRequestId: pullRequestId,
+        previewTargetLinkId: 'template-runtime' } }] : [];
+      return { items, coverage: 'complete', hasNextPage: false, hasPreviousPage: false, nativePreviewAvailable: true };
+    });
+    await vi.waitFor(() => detail.getByText('native-preview.example.test'));
+    await expect(detail.getByText('pr-1284.example.test')).resolves.toBeDefined();
+    await act(() => controls.press('Retry PR update'));
+    await vi.waitFor(() => detail.getByText('PR updated'));
+    expect(requests.filter(request => request.method === 'POST'
+      && new URL(request.url).pathname.endsWith(`/statuses/${OBSERVED_HEAD}`))).toHaveLength(1);
+    expect(previewReads).toHaveLength(1);
+  });
+
+  it('leaves the ordinary PR Overview in place when the admitted provider returns unmatched', async () => {
+    const { detail, previewReads } = await mountOverview(
+      { nativeProviderPreview: { v: 1, kind: 'unmatched' } }, 'srv_preview', false, undefined, undefined, undefined,
+      { items: [], coverage: 'complete', hasNextPage: false, hasPreviousPage: false, nativePreviewAvailable: true },
+    );
+    await vi.waitFor(() => expect(previewReads).toHaveLength(1));
+    await expect(detail.getByText('The ask')).resolves.toBeDefined();
+    await expect(detail.getByRole('button', { name: 'Open' })).rejects.toThrow();
+  });
+
+  it('keeps the ordinary preview and publication retry while a native provider read is refused', async () => {
+    const { detail } = await mountOverview({ nativeProviderFailure: 'refused', operation: 'deploy', domainState: 'active' });
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
+    await expect(detail.getByRole('button', { name: 'Retry PR update' })).resolves.toBeDefined();
+    await expect(detail.getByText('Couldn’t read this pull request’s preview')).resolves.toBeDefined();
   });
 
   it('projects Machine, health, and services from the existing receipt read and draws "Machine · health · services" under the preview host', async () => {

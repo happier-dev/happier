@@ -8,6 +8,7 @@ import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
+import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { REVEAL_DELAY_MS, useSettingReveal } from '@/components/settings/shell/SettingRow';
@@ -1118,6 +1119,10 @@ export const DeploymentEnvironmentDetail = React.memo(
         ...(props.onOpenRecoveryDestination ? { onOpenRecoveryDestination: props.onOpenRecoveryDestination } : {}),
       });
     } : null;
+    const previewRepository = readProjectSourceRepositoryIdentityV1(projectSource.source?.source.repository)
+      ?? props.workspaceRef?.repositoryIdentity;
+    const checkPreviewRepositoryAccess = openPlatform && platform && runtimeContent?.repositoryAccess?.status === 'needsGitAccess'
+      ? () => openPlatform(platform.key) : undefined;
     // Restore a backup: the pre-migration dump the serving deploy kept, read from the active receipt the page
     // already holds. The restore Action decides admission at each press.
     const servingReceipt = activeReceipt;
@@ -1815,8 +1820,12 @@ export const DeploymentEnvironmentDetail = React.memo(
               ) : null}
               <DeploymentPendingRequest pending={detail.pendingDeployment} serverId={props.serverId} />
               {detail.content.definition.kind === 'repository' ? <DeploymentPullRequestDeploy
-                key={`${props.serverId}:${props.accountId}:${detail.environment.projectSourceId}:${projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision}:${props.workspaceRef?.id}`}
+                key={`${props.serverId}:${props.accountId}:${environmentId}:${detail.environment.projectSourceId}:${projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision}:${props.workspaceRef?.id}`}
                 workspaceRef={props.workspaceRef} projectSourceId={detail.environment.projectSourceId}
+                hostedPreview={platform?.findPreview && runtime && previewRepository && detail.environment.purpose === 'standard'
+                  ? { environmentId, targetLinkId: runtime.id, platformName: platform.title,
+                    repository: previewRepository, controller: props.controller, demand: props.demand,
+                    ...(openPlatform ? { onCheckGitAccess: () => openPlatform(platform.key) } : {}) } : undefined}
                 checkoutLedByVersion={active.snapshot.value?.content?.sourceIntent?.kind === 'repository'}
                 sourceRevision={projectSource.source?.source.revision ?? props.workspaceRef?.source?.revision ?? null}
                 compose={detail.content.definition.compose} serverId={props.serverId} accountId={props.accountId}
@@ -2026,6 +2035,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               onChangeMachine={runtime?.source.kind === 'host' && runtime.state === 'configured'
                 && !activeId && hasNoDeploymentHistory(runtime.id) ? openLink : null}
               onAddPlatform={openPlatform}
+              onCheckPreviewRepositoryAccess={checkPreviewRepositoryAccess}
               retainedBackup={openRestore ? retainedBackup : null}
               onRestore={openRestore}
               review={review}

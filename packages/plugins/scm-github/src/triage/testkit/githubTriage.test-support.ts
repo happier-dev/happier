@@ -89,6 +89,7 @@ export function githubChecksBatchResponse(request: RecordedGithubRequest, input:
   pullRequest?: unknown;
   reviewDecision?: string;
   fullDatabaseId?: string | null;
+  headRefName?: string;
 }> = {}): StubHttpResponse {
   // The test HTTP boundary carries the exact GraphQL variables production serialized,
   // and answers the connection shape the query selected: node pages or state counts.
@@ -103,6 +104,7 @@ export function githubChecksBatchResponse(request: RecordedGithubRequest, input:
       ...(variables[`number${index}`] === undefined ? {} : { pullRequest: input.pullRequest === undefined ? {
         ...(input.reviewDecision === undefined ? {} : { reviewDecision: input.reviewDecision }),
         ...(query.includes('fullDatabaseId') && input.fullDatabaseId !== undefined ? { fullDatabaseId: input.fullDatabaseId } : {}),
+        ...(query.includes('headRefName') && input.headRefName !== undefined ? { headRefName: input.headRefName } : {}),
         headRefOid: 'a'.repeat(40), ...(query.includes('baseRefOid') ? { baseRefOid: 'b'.repeat(40) } : {}), commits: { nodes: [{ commit: {
           oid: 'a'.repeat(40), statusCheckRollup: { contexts: counts ? githubChecksRollupCounts(input.nodes ?? []) : {
             nodes: input.nodes ?? [], pageInfo: { hasNextPage: false, endCursor: null },

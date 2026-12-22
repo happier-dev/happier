@@ -1,3 +1,4 @@
+import type { DeploymentTargetFindPreviewResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -69,6 +70,8 @@ export function previewStatusTransport(options: Readonly<{
   providerPullRequestId?: string;
   replacementChild?: boolean;
   headSha?: string; foreignSource?: boolean; foreignReceipt?: boolean; artifactRevision?: number;
+  nativeProviderPreview?: ReturnType<typeof DeploymentTargetFindPreviewResultV1ProtocolSchema.parse>;
+  nativeProviderFailure?: 'refused' | 'unreachable'; legacyNativePreviewQuery?: 'deployment_invalid' | 'invalid_parameters';
   native?: boolean; loseResponse?: boolean; publicationNotObserved?: boolean; deny?: boolean; existing?: boolean;
   deletedChild?: boolean; deletedTemplate?: boolean; retiredLink?: boolean; advanceHeadAfterRead?: boolean; childId?: string;
   receiptState?: 'running' | 'failed' | 'cancelled'; operation?: 'deploy' | 'teardown'; pullRequestState?: 'open';
@@ -124,6 +127,29 @@ export function previewStatusTransport(options: Readonly<{
       if (actionId === 'deployments.environments.list') {
         if (JSON.stringify(request.previewPullRequestIds) !== JSON.stringify([pullRequestId])
           || JSON.stringify(request.previewRepository) !== JSON.stringify(repository)) throw new Error('Expected one exact repository/PR query');
+        if (request.projection === 'findPreview') {
+          const lookup = request.findPreview as Readonly<{ pullRequests?: Array<Record<string, unknown>> }> | undefined;
+          const findPreview = lookup?.pullRequests?.[0];
+          if (lookup?.pullRequests?.length !== 1 || findPreview?.key !== pullRequestId || findPreview.pullRequestNumber !== GITHUB_PULL_REQUEST_RESPONSE.number
+            || findPreview.headBranch !== GITHUB_PULL_REQUEST_RESPONSE.head.ref
+            || findPreview.headSha !== (options.headSha ?? OBSERVED_HEAD) || request.includeDeleted !== undefined) {
+            throw new Error('Expected the observed PR number, branch, and SHA for native lookup');
+          }
+          if (options.nativeProviderFailure === 'unreachable') throw new Error('Native preview transport unavailable');
+          return { ok: true, items: [], currentDeployments: [], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null,
+            nativePreviews: options.nativeProviderFailure === 'refused' ? [{ environmentId: 'native-environment', targetLinkId: 'native-target',
+              failure: { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', requestId: 'native-request' },
+            }] : options.nativeProviderPreview === undefined ? [] : [{
+              environmentId: 'native-environment', targetLinkId: 'native-target', result: options.nativeProviderPreview.kind === 'needs_git_access'
+                ? options.nativeProviderPreview : { v: 1, kind: 'batch', results: [
+                    { key: 'other-pr', result: { v: 1, kind: 'matched', providerDeploymentId: 'wrong', url: 'https://wrong.example.test/' } },
+                    { key: pullRequestId, result: options.nativeProviderPreview },
+                  ] },
+            }] };
+        }
+        if (options.legacyNativePreviewQuery && request.includeNativePreviewAvailability === true) {
+          return { ok: false, error: options.legacyNativePreviewQuery };
+        }
         if (options.previewQueryError) return { ok: false, error: options.previewQueryError };
         const secondPage = options.multiplePreviews && request.cursor === 'preview-next-page';
         return { ok: true, items: options.replacementChild ? [environment(childId, 'preview'), {
@@ -131,7 +157,9 @@ export function previewStatusTransport(options: Readonly<{
         }].filter(item => request.includeDeleted === true || item.deletedAtMs === undefined) : [secondPage ? { ...environment('preview-second', 'preview'),
           previewTemplateEnvironmentId: 'preview-second-template', previewTargetLinkId: 'preview-second-template-runtime',
           runtimeTargetLinkId: 'preview-second-runtime' } : environment(childId, 'preview')].filter(item => request.includeDeleted === true || item.deletedAtMs === undefined),
-          currentDeployments: [], runtimeTargetLinks: [], nextCursor: options.multiplePreviews && !secondPage ? 'preview-next-page' : null, coverage: 'complete' };
+          currentDeployments: [], runtimeTargetLinks: [], nextCursor: options.multiplePreviews && !secondPage ? 'preview-next-page' : null, coverage: 'complete',
+          ...(request.includeNativePreviewAvailability === true && (options.nativeProviderPreview !== undefined || options.nativeProviderFailure)
+            ? { nativePreviewAvailable: true } : {}) };
       }
       if (actionId === 'deployments.environments.get') {
         if (options.unavailableFirstPreview && request.environmentId === childId) return { ok: false, error: 'deployment_not_found' };
