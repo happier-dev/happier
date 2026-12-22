@@ -26,7 +26,7 @@ import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
   persistTerminalEnrollmentCredential,
-  registerAndPersistManagedTerminalEnrollmentCredential,
+  registerAndPersistTerminalEnrollmentCredential,
   registerTerminalEnrollmentMachine,
 } from '@/auth/persistTerminalEnrollmentCredential';
 import {
@@ -36,6 +36,7 @@ import {
 } from '@/features/serverFeaturesClient';
 import { retryHomeOperation, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
 import { configuration } from '@/configuration';
+import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
 import { adoptServerProfileHomeConnectionDescriptor, readExactServerProfileForHomeIdentity, setServerProfileEndpointsById, upsertServerProfileByUrl } from '@/server/serverProfiles';
 import { readSavedCliHomeProfile } from '@/server/homeTarget';
 import { stopDaemon } from '@/daemon/controlClient';
@@ -355,9 +356,11 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       throwIfStopped(params.signal, deadlineMs);
       const complete = async () => {
         throwIfStopped(params.signal, deadlineMs);
-        if (managedEnrollment) {
-          return await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
+        const approvedRePair = managedEnrollment ? null : await resolveApprovedMachineSignInRePair(token);
+        if (managedEnrollment || approvedRePair) {
+          return await registerAndPersistTerminalEnrollmentCredential({ token, opened,
             runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, managedEnrollment,
+            approvedRePairInstallation: approvedRePair?.installation, initialAdminAccess: params.initialAdminAccess,
             pairingMachineId: installationBindingCandidate.machineId,
             machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata, deploymentAppBinding: params.deploymentAppBinding,
             homeRetry,

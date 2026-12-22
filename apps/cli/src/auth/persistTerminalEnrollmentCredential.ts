@@ -1,6 +1,7 @@
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineAdminAccessFieldV1, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import tweetnacl from 'tweetnacl';
 import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readMachineRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
@@ -124,13 +125,18 @@ function createTerminalEnrollmentCredential(params: TerminalEnrollmentCredential
   };
 }
 
-/** Both normal enrollment lifetimes enforce managed admission before saving a bearer. */
-export async function registerAndPersistManagedTerminalEnrollmentCredential(params: Readonly<{
+/**
+ * Registers the Machine before saving its bearer: a managed enrollment the Home must still admit, or a computer paired
+ * again, whose working sign-in stays stored until the Home has moved the Machine to the new one.
+ */
+export async function registerAndPersistTerminalEnrollmentCredential(params: Readonly<{
   token: string;
   opened: OpenTerminalProvisioningResponseResult;
   runtimeOrigin: string;
   httpHomeIdentityId?: string;
-  managedEnrollment: MachineEnrollmentCorrelationV1;
+  managedEnrollment?: MachineEnrollmentCorrelationV1;
+  approvedRePairInstallation?: MachineInstallationIdentityV1;
+  initialAdminAccess?: MachineAdminAccessV1;
   pairingMachineId?: string;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
@@ -153,7 +159,8 @@ export async function registerAndPersistManagedTerminalEnrollmentCredential(para
   params.assertCurrent();
   const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment,
     params.homeRetry, { machineDisplayName: params.machineDisplayName, deploymentAppBinding: params.deploymentAppBinding,
-      enrollmentMetadata: params.initialMachineMetadata, pairingMachineId: params.pairingMachineId });
+      enrollmentMetadata: params.initialMachineMetadata, pairingMachineId: params.pairingMachineId,
+      initialAdminAccess: params.initialAdminAccess, approvedRePairInstallation: params.approvedRePairInstallation });
   params.assertCurrent();
   await prepared.persist();
   return { machineId, encryptionType: prepared.encryptionType };
@@ -170,9 +177,11 @@ export async function registerTerminalEnrollmentMachine(
     enrollmentMetadata?: ManagedEnrollmentMachineMetadataV1;
     pairingMachineId?: string;
     initialAdminAccess?: MachineAdminAccessV1;
+    approvedRePairInstallation?: MachineInstallationIdentityV1;
   }> = {},
 ): Promise<string> {
-  const { machineDisplayName, deploymentAppBinding, enrollmentMetadata, pairingMachineId, initialAdminAccess } = metadata;
+  const { machineDisplayName, deploymentAppBinding, enrollmentMetadata, pairingMachineId, initialAdminAccess,
+    approvedRePairInstallation } = metadata;
   const register = async () => await runWithServerHttpBaseUrl(runtimeOrigin, async () => {
     // Managed admission retains the Machine ID offered by this installation.
     const { machineId } = await ensureMachineIdForCredentials(credentials, { initialMachineId: pairingMachineId });
@@ -187,6 +196,7 @@ export async function registerTerminalEnrollmentMachine(
       },
       caller: 'auth.wait',
       ...(managedEnrollment ? { managedEnrollment } : {}),
+      ...(approvedRePairInstallation ? { approvedRePairInstallation } : {}),
     });
     if (enrollmentMetadata?.rolesV1) {
       // Startup applies this snapshot before the Machine can read Home or activate roles.

@@ -163,7 +163,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       return;
     }
 
-    if (existingCreds && !readiness.machineRegistered) {
+    if (existingCreds && !readiness.machineRegistered && !readiness.machineRegistrationReason) {
       const out = createOutputBuilder();
       out.line(warn('Credentials exist but machine ID is missing'));
       out.line(`  This can happen if --auth flag was used previously`);

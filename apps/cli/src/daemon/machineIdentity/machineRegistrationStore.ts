@@ -199,7 +199,7 @@ export async function ensureLocalMachineId(opts?: Readonly<{
     const registration = await updateMachineRegistration(current => {
         const previousMachineId = current.machineId?.trim();
         if (!accountId) return {
-            ...current, accountId: undefined, confirmedByServer: undefined,
+            ...current, accountId: undefined, confirmedByServer: undefined, signInRefusal: undefined,
             machineId: !opts?.forceNew && previousMachineId ? previousMachineId : randomUUID(),
         };
         const previousAccount = current.accountId?.trim();
@@ -211,7 +211,8 @@ export async function ensureLocalMachineId(opts?: Readonly<{
         return {
             ...current, machineId, accountId,
             machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: machineId },
-            confirmedByServer: previousMachineId === machineId && previousAccount === accountId ? current.confirmedByServer : undefined,
+            ...(previousMachineId === machineId && previousAccount === accountId ? {}
+                : { confirmedByServer: undefined, signInRefusal: undefined }),
         };
     });
     if (!registration.machineId) throw new Error('Failed to ensure local Machine registration');

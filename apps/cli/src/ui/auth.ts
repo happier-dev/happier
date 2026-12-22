@@ -1054,7 +1054,9 @@ export async function resolveMachineSignInRePairTarget(): Promise<MachineSignInR
     const accountId = registration.accountId?.trim();
     const machineId = resolveRegisteredMachineId(registration);
     const retained = await readStoredCredentialCustodyForServerId(serverId);
-    if (!accountId || !machineId || registration.machineId?.trim() !== machineId || registration.confirmedByServer !== true
+    // A Home that refused this Machine's sign-in knows the Machine as well as one that confirmed it.
+    if (!accountId || !machineId || registration.machineId?.trim() !== machineId
+        || (registration.confirmedByServer !== true && registration.signInRefusal === undefined)
         || (retained && readAccountIdFromToken(retained.token) !== accountId)) {
         throw new MachineSignInRePairUnavailableError('This Home has no matching, confirmed Machine registration on this computer.');
     }
@@ -1072,6 +1074,21 @@ export async function resolveMachineSignInRePairTarget(): Promise<MachineSignInR
 export function assertMachineSignInRePairMatches(rePair: MachineSignInRePairTarget, token: string): void {
     if (activeMachineRegistrationServerId() !== rePair.serverId || readAccountIdFromToken(token) !== rePair.accountId) {
         throw new MachineSignInRePairUnavailableError('Approve the request from the Account that owns this Machine on the selected Home.');
+    }
+}
+
+/**
+ * The Machine an approved pairing may move to its new sign-in: the one this installation already holds on the selected
+ * Home, approved from the same Account. Null leaves the pairing to ordinary registration.
+ */
+export async function resolveApprovedMachineSignInRePair(token: string): Promise<MachineSignInRePairTarget | null> {
+    try {
+        const rePair = await resolveMachineSignInRePairTarget();
+        assertMachineSignInRePairMatches(rePair, token);
+        return rePair;
+    } catch (error) {
+        if (error instanceof MachineSignInRePairUnavailableError) return null;
+        throw error;
     }
 }
 

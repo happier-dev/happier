@@ -8,6 +8,7 @@ import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { MACHINE_PAIR_AGAIN_MESSAGE } from '@/api/machine/machineRegistrationErrors';
 import { cmd, definitionList, fail, gray, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 
 export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal): Promise<void> {
@@ -101,6 +102,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
         encryption: { type: credentials.encryption?.type ?? 'none' },
         machineRegistered,
         machineRegistrationState: readiness.machineRegistrationState,
+        ...(readiness.machineRegistrationReason ? { machineRegistrationReason: readiness.machineRegistrationReason } : {}),
         accountLabel: readiness.accountLabel,
         ...(machineRegistered ? { machineId: machineId ?? '' } : {}),
         host: os.hostname(),
@@ -120,6 +122,10 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
   if (machineRegistered) {
     console.log(ok('Machine registered'));
+  } else if (readiness.machineRegistrationReason) {
+    console.log(warn('Machine not registered'));
+    console.log(gray(`  ${MACHINE_PAIR_AGAIN_MESSAGE}`));
+    console.log(gray(`  Reason: ${readiness.machineRegistrationReason}`));
   } else {
     console.log(warn('Machine not registered'));
     console.log(gray(`  Run ${cmd('happier auth login --force')} to fix this.`));

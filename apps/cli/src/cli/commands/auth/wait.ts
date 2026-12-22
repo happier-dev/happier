@@ -17,7 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import {
   persistTerminalEnrollmentCredential,
-  registerAndPersistManagedTerminalEnrollmentCredential,
+  registerAndPersistTerminalEnrollmentCredential,
   registerTerminalEnrollmentMachine,
 } from '@/auth/persistTerminalEnrollmentCredential';
 import {
@@ -36,6 +36,8 @@ import {
 } from '@/auth/terminalAuthEnrollmentClient';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { useServerProfile } from '@/server/serverProfiles';
+import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
+import { readMachineSignInRefusal } from '@/api/machine/machineRegistrationErrors';
 import { retryHomeOperation, TERMINAL_AUTH_POLL_INTERVAL_MS, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
 
 type PendingAuthState = Readonly<{
@@ -218,6 +220,8 @@ async function completeClaimedCredentialHandoff(params: Readonly<{
   try {
     return await registerTerminalEnrollmentMachine(params.credentials, params.runtimeOrigin, undefined, params.homeRetry);
   } catch (cause) {
+    // The Home's own refusal names the next step; this summary would replace it with one that fails the same way.
+    if (readMachineSignInRefusal(cause)) throw cause;
     throw new Error(
       'Authentication credentials were saved, but machine registration is incomplete. '
       + 'Run `happier auth login` to retry machine setup.',
@@ -371,13 +375,16 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
       signal?.throwIfAborted();
       let machineId: string;
       let encryptionType: 'dataKey' | 'tokenOnly';
-      if (state.managedEnrollment) {
+      const approvedRePair = state.managedEnrollment ? null : await resolveApprovedMachineSignInRePair(token);
+      if (state.managedEnrollment || approvedRePair) {
         // The normal server registration atomically validates the retained
         // admission and links this machine. Never persist its Account bearer
-        // when the managed row was canceled, replaced or otherwise retired.
+        // when the managed row was canceled, replaced or otherwise retired, or
+        // when the Home keeps this computer's Machine on its working sign-in.
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
-        ({ machineId, encryptionType } = await registerAndPersistManagedTerminalEnrollmentCredential({ token, opened,
+        ({ machineId, encryptionType } = await registerAndPersistTerminalEnrollmentCredential({ token, opened,
           runtimeOrigin: acquired.runtime.runtimeOrigin, httpHomeIdentityId, managedEnrollment: state.managedEnrollment,
+          approvedRePairInstallation: approvedRePair?.installation,
           pairingMachineId: state.pairingMachineId,
           machineDisplayName: state.machineDisplayName, initialMachineMetadata: state.initialMachineMetadata, deploymentAppBinding: state.deploymentAppBinding,
           homeRetry,
