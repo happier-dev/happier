@@ -487,13 +487,9 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             description: t('connectedServicesCollection.agentAccountsDescription'),
             action: props.renderAddAccount?.('agents'),
         });
-    const npmProfiles = props.onOpenNpmProfiles && (!needle || t('settingsPlugins.registriesTitle').toLowerCase().includes(needle)) ? <Item
-        testID="credentials:npm-registry-profiles"
-        title={t('settingsPlugins.registriesTitle')}
-        subtitle={t('settingsPlugins.registriesFooter')}
-        icon={<Icon name="package" size={18} color={theme.colors.text.secondary} />}
-        onPress={props.onOpenNpmProfiles}
-    /> : null;
+    const npmProfiles = props.onOpenNpmProfiles && (!needle || t('settingsPlugins.registriesTitle').toLowerCase().includes(needle))
+        ? <ConnectedServicesNpmProfilesEntry onPress={props.onOpenNpmProfiles} />
+        : null;
     const tools = kindCards
         ? renderKindCards({
             testID: 'connected-services-index:code-and-tools',
@@ -579,6 +575,17 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
         </ItemList>
     );
 });
+
+export function ConnectedServicesNpmProfilesEntry({ onPress }: Readonly<{ onPress: () => void }>) {
+    const { theme } = useUnistyles();
+    return <Item
+        testID="credentials:npm-registry-profiles"
+        title={t('settingsPlugins.registriesTitle')}
+        subtitle={t('settingsPlugins.registriesFooter')}
+        icon={<Icon name="package" size={18} color={theme.colors.text.secondary} />}
+        onPress={onPress}
+    />;
+}
 
 const styles = StyleSheet.create((theme) => ({
     details: {

@@ -44,7 +44,7 @@ import { buildAgentDefaultChoices } from './defaults/agentDefaultChoices';
 import { ConnectedAccountIndexLiveFacts } from './index/ConnectedAccountIndexRow';
 import { ConnectedServicePoolIndexItem } from './index/ConnectedServicePoolIndexItem';
 import { ConnectedServicesGatewaysGroup, useConnectedServicesGatewaysUnavailable } from './index/ConnectedServicesGatewaysGroup';
-import { ConnectedServicesIndexView, type ConnectedServicesIndexPresentation } from './index/ConnectedServicesIndexView';
+import { ConnectedServicesIndexView, ConnectedServicesNpmProfilesEntry, type ConnectedServicesIndexPresentation } from './index/ConnectedServicesIndexView';
 import { ConnectedServicesUsageFreshness } from './index/ConnectedServicesSummaryLine';
 import { NewPoolMenu, selectNewPoolServices } from './collection/NewPoolMenu';
 import { ConnectedServicesAddMenu } from './collection/ConnectedServicesAddMenu';
@@ -259,6 +259,11 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
     />
   );
 
+  const openNpmProfiles = () => {
+    fireAndForget(presentConnectSheet({ scope: activeAccountScope, service: { kind: 'npm-registry-profile' } }),
+      { tag: 'ConnectedServices.openNpmProfiles' });
+  };
+
   if (firstRun) {
     // First run (P0): no rail, the promise and the set-up blocks; nothing to add says why.
     const canAdd = projectionLoading || indexModel.connectable.some((service) => service.section === 'agents');
@@ -276,6 +281,9 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
             <ConnectedServicesEmptyState navigate={navigate} />
           </View>
         ) : null}
+        {compact ? <ItemGroup title={t('connectedServicesSettings.codeAndToolsTitle')} surface="none">
+          <ConnectedServicesNpmProfilesEntry onPress={openNpmProfiles} />
+        </ItemGroup> : null}
       </ItemList>
     );
   }
@@ -329,8 +337,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       // Composer gauge preferences live once, with the other usage-limit settings; Credentials leads there.
       composer={<CredentialsComposerGaugesGroup onOpen={() => navigate('/(app)/settings/session/provider-limits' as never, 'ConnectedServices.openUsageGauges')} />}
       secrets={<CredentialsSecretsGroup onOpen={(href) => navigate(href as never, 'ConnectedServices.openSecret')} />}
-      onOpenNpmProfiles={() => { fireAndForget(presentConnectSheet({ scope: activeAccountScope,
-        service: { kind: 'npm-registry-profile' } }), { tag: 'ConnectedServices.openNpmProfiles' }); }}
+      onOpenNpmProfiles={openNpmProfiles}
       renderAddAccount={(section) => (
         <ConnectedServicesAddMenu
           testID={`connected-services-index:add-${section}`}

@@ -658,6 +658,25 @@ describe('ConnectedServicesSettingsView', () => {
         }
     });
 
+    it('opens Machine npm profiles on a phone before connecting the first service', async () => {
+        profileState.connectedServicesV2 = [];
+        profileState.activeAccountScope = { serverId: 'server-1', accountId: 'account-1' };
+        phoneWindow.on = true;
+        try {
+            const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
+            const screen = await renderScreen(<ConnectedServicesSettingsView />);
+            expect(screen.findHostByTestId('connected-services-index:first-run-connect')).not.toBeNull();
+            await screen.pressByTestIdAsync('credentials:npm-registry-profiles');
+            const dialog = modalShowSpy.mock.calls.at(-1)?.[0];
+            const scope = storage.getState().profileScope;
+            if (!scope) throw new Error('Expected the restored Account scope');
+            expect(dialog?.props?.request).toEqual({ service: { kind: 'npm-registry-profile' }, scope });
+            await act(async () => dialog?.onRequestClose?.());
+        } finally {
+            phoneWindow.on = false;
+        }
+    });
+
     it('renders first-run setup blocks when agents have services to connect', async () => {
         profileState.connectedServicesV2 = [];
         const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
