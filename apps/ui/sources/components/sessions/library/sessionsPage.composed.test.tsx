@@ -89,6 +89,7 @@ it.each([
     try {
         const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
         const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
         const { SessionsListPaneContent } = await import('@/components/sessions/shell/SessionsListPaneContent');
         const { SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('@/components/sessions/shell/surface/sessionListSurfaceOwnership');
         const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
@@ -105,8 +106,10 @@ it.each([
         startConcurrentSessionCacheSync();
         try {
             const screen = await renderMountedCurrentUiContext(<CorePluginUiPresentationScope>
-                <SessionsListPaneContent fallbackGuidanceVariant="sidebar"
-                    surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, visible: true, interactive: true, dataActive: true }} />
+                <CommandPaletteProvider>
+                    <SessionsListPaneContent fallbackGuidanceVariant="sidebar"
+                        surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, visible: true, interactive: true, dataActive: true }} />
+                </CommandPaletteProvider>
             </CorePluginUiPresentationScope>, { withModalProvider: true });
             try {
                 const occurrence = buildSessionListIndexNodeId({ type: 'session', serverId: peer.id, sessionId: peerSession.id });
