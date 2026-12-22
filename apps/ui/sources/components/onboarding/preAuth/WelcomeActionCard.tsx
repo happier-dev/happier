@@ -4,7 +4,7 @@ import { Platform, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { StepRowWayButton } from '@/components/onboarding/unauthShell/stepBack';
+import { StepWayWell, StepWayWells, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -245,7 +245,12 @@ function WelcomeActionGround(props: Readonly<{ fill: string; radius: number }>) 
  * One way in on the ways row (direction A, owner 2026-11-19): a round mark without a caption; its title is the
  * tooltip on hover and focus and its accessible name, its subtitle the hint. Admitted like every welcome action.
  */
-export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Readonly<{
+export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: WelcomeWayButtonProps) {
+    const admission = React.useContext(WelcomeActionAdmissionContext);
+    return <StepWayWell way={admittedWelcomeWay(props, admission)} />;
+});
+
+type WelcomeWayButtonProps = Readonly<{
     testID: string;
     actionId?: string;
     title: string;
@@ -254,24 +259,23 @@ export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: Read
     disabled?: boolean;
     expanded?: boolean;
     onPress: () => Promise<void> | void;
-}>) {
-    const admission = React.useContext(WelcomeActionAdmissionContext);
-    const actionId = props.actionId ?? props.testID;
-    return (
-        <StepRowWayButton
-            testID={props.testID}
-            nativeID={Platform.OS === 'web' ? undefined : props.testID}
-            accessibilityLabel={props.title}
-            accessibilityHint={props.subtitle}
-            tooltip={props.title}
-            expanded={props.expanded}
-            iconName={props.iconName ?? 'arrow-right'}
-            disabled={props.disabled || admission.pendingActionId !== null}
-            busy={admission.pendingActionId === actionId}
-            onPress={() => admission.run(actionId, props.onPress)}
-        />
-    );
-});
+}>;
+
+/** A welcome way as a step way, admitted like every welcome action, whether it is drawn as a well or a row of More. */
+function admittedWelcomeWay(way: WelcomeWayButtonProps, admission: React.ContextType<typeof WelcomeActionAdmissionContext>): StepWay {
+    const actionId = way.actionId ?? way.testID;
+    return {
+        testID: way.testID,
+        nativeID: Platform.OS === 'web' ? undefined : way.testID,
+        title: way.title,
+        subtitle: way.subtitle,
+        iconName: way.iconName ?? 'arrow-right',
+        expanded: way.expanded,
+        disabled: way.disabled || admission.pendingActionId !== null,
+        busy: admission.pendingActionId === actionId,
+        onPress: () => admission.run(actionId, way.onPress),
+    };
+}
 
 /** One way in under the doors: a round mark in a row, or a named pill when it stands alone. */
 export type WelcomeSecondaryAction = Readonly<{
@@ -300,12 +304,14 @@ export type WelcomeWay = Readonly<{
  */
 export function WelcomeWays(props: Readonly<{
     ways: readonly WelcomeWay[];
-    leading?: React.ReactNode;
+    /** The step's own ways, first in the row (Back, the recovery key, a pairing link). */
+    leading?: readonly StepWay[];
     /** The row's group name for assistive technology. */
     label?: string;
     compact?: boolean;
     onPressedChange?: (pressed: boolean) => void;
 }>): React.ReactElement {
+    const admission = React.useContext(WelcomeActionAdmissionContext);
     const [opened, setOpened] = React.useState<string | null>(null);
     const wayId = (way: WelcomeWay) => way.actionId ?? way.testID;
     const selected = props.ways.find((way) => wayId(way) === opened && way.secondary);
@@ -319,20 +325,20 @@ export function WelcomeWays(props: Readonly<{
             <WelcomeActionCard {...selected.secondary} presentation="link" disabled={selected.disabled} />
         </View>
     ) : null;
-    const lone = props.leading == null && props.ways.length === 1 ? props.ways[0]! : null;
+    const lone = !props.leading?.length && props.ways.length === 1 ? props.ways[0]! : null;
     if (lone) {
         return <>
             <WelcomeActionCard {...lone} presentation="pill" primary={false} expanded={expanded(lone)} onPress={choose(lone)} onPressedChange={props.onPressedChange} />
             {detail}
         </>;
     }
+    const ways = [
+        ...(props.leading ?? []),
+        ...props.ways.map((way) => admittedWelcomeWay({ ...way, expanded: expanded(way), onPress: choose(way) }, admission)),
+    ];
     return (
         <>
-            <View role="group" aria-label={props.label} style={[stylesheet.waysRow, props.compact ? stylesheet.waysRowCompact : null]}>
-                {props.leading}
-                {props.ways.map(way => <WelcomeWayButton key={wayId(way)} testID={way.testID} actionId={way.actionId}
-                    title={way.title} subtitle={way.subtitle} iconName={way.iconName} disabled={way.disabled} expanded={expanded(way)} onPress={choose(way)} />)}
-            </View>
+            <StepWayWells ways={ways} label={props.label} spread={props.compact} />
             {detail}
         </>
     );
@@ -420,16 +426,4 @@ const stylesheet = StyleSheet.create((theme) => ({
     title: {  ...Typography.variant('heading'),  },
     rowTitle: {  ...Typography.variant('label'),  },
     subtitle: {  ...Typography.variant('body'),  },
-    waysRow: {
-        flexDirection: 'row',
-        alignSelf: 'center',
-        justifyContent: 'center',
-        gap: theme.space.s20,
-    },
-    // A phone spreads the row across the column (lab phone Approve), so every way fits on the one line.
-    waysRowCompact: {
-        alignSelf: 'stretch',
-        justifyContent: 'space-between',
-        gap: 0,
-    },
 }));

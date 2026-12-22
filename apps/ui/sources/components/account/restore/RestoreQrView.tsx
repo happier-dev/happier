@@ -35,7 +35,8 @@ import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthent
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { EnrolledComputerSetup } from './EnrolledComputerSetup';
 import { STEP_DOOR_WIDTH_PX, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
-import { StepRowBackButton, StepRowWayButton, useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
+import { useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
+import { stepRowBackWay, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 
 const RESTORE_MANUAL_TEST_ID = 'restore-open-manual';
 
@@ -207,7 +208,7 @@ export type RestoreQrViewProps = Readonly<{
     /** The welcome model's ways for this step, following the controls for the active pairing. */
     renderAdditionalSignInWays?: (
         onLeave?: () => void,
-        leading?: React.ReactNode,
+        leading?: readonly StepWay[],
         onOpenTerminalLink?: () => void,
         approvalVisible?: boolean,
     ) => React.ReactNode;
@@ -501,33 +502,29 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                         {/* The ways row (owner 2026-11-19): Back on a computer, the recovery key (its own step), the
                             code's pairing link, then the model's ways with "New account" last. Leaving cancels the code. */}
                         {(() => {
-                            const leading = <>
-                                {rowBack ? <StepRowBackButton disabled={approvalVisible} onPress={() => { void reversePairing.cancel(); rowBack(); }} /> : null}
-                                {!props.repairAccountId ? <StepRowWayButton
-                                    testID={RESTORE_MANUAL_TEST_ID}
-                                    nativeID={Platform.OS === 'web' ? undefined : RESTORE_MANUAL_TEST_ID}
-                                    accessibilityLabel={t('connect.secretKeyInputLabel')}
-                                    tooltip={t('connect.secretKeyInputLabel')}
-                                    iconName="key"
-                                    disabled={approvalVisible}
-                                    onPress={openSecretKeyLogin}
-                                /> : null}
-                                {/* Reserve the way during generation. The secret is only available while the code is ready. */}
-                                {pendingCode || pairing.phase === 'ready' ? (
-                                    <StepRowWayButton
-                                        testID="restore-requester-link-details"
-                                        accessibilityLabel={t('connect.showPairingLink')}
-                                        tooltip={t('connect.showPairingLink')}
-                                        iconName="link"
-                                        expanded={pairingLinkShown}
-                                        disabled={pendingCode}
-                                        onPress={() => setPairingLinkShown((shown) => !shown)}
-                                    />
-                                ) : null}
-                            </>;
+                            const leading: StepWay[] = [
+                                ...(rowBack ? [stepRowBackWay(() => { void reversePairing.cancel(); rowBack(); }, approvalVisible)] : []),
+                                ...(!props.repairAccountId ? [{
+                                    testID: RESTORE_MANUAL_TEST_ID,
+                                    nativeID: Platform.OS === 'web' ? undefined : RESTORE_MANUAL_TEST_ID,
+                                    title: t('connect.secretKeyInputLabel'),
+                                    iconName: 'key',
+                                    disabled: approvalVisible,
+                                    onPress: openSecretKeyLogin,
+                                } satisfies StepWay] : []),
+                                // Reserve the way during generation. The secret is only available while the code is ready.
+                                ...(pendingCode || pairing.phase === 'ready' ? [{
+                                    testID: 'restore-requester-link-details',
+                                    title: t('connect.showPairingLink'),
+                                    iconName: 'link',
+                                    expanded: pairingLinkShown,
+                                    disabled: pendingCode,
+                                    onPress: () => setPairingLinkShown((shown) => !shown),
+                                } satisfies StepWay] : []),
+                            ];
                             return props.renderAdditionalSignInWays
                                 ? props.renderAdditionalSignInWays(() => { void reversePairing.cancel(); }, leading, props.onOpenTerminalLink, approvalVisible)
-                                : <StepWaysRow>{leading}</StepWaysRow>;
+                                : <StepWaysRow ways={leading} />;
                         })()}
                     </View>
                 ) : null}

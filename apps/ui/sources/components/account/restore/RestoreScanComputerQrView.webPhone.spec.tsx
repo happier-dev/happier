@@ -70,6 +70,7 @@ const { openMarkdownLinkUrl } = await import('@/components/markdown/enriched/enr
 const { RestoreScanComputerQrView } = await import('./RestoreScanComputerQrView');
 const { QrCodeScannerView } = await import('@/components/qr/QrCodeScannerView');
 const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
+const { StepWaysRow } = await import('@/components/onboarding/unauthShell/StepFormParts');
 const { FIRST_RUN_WORKFLOW_LAYER, StepMotionLayer } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
 
 const home = HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_home_b',
@@ -322,7 +323,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
             entryIntent: 'enter_home',
             embedded: true,
             onOpenPairingLinkEntry,
-            renderAdditionalSignInWays: (_onLeave, ways) => <>{ways}</>,
+            renderAdditionalSignInWays: (_onLeave, ways) => <StepWaysRow ways={ways ?? []} />,
         });
 
         expect(screen.findByType('CameraView')).toBeTruthy();

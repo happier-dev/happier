@@ -21,6 +21,7 @@ import { Typography } from '@/constants/Typography';
 
 import { STEP_DOOR_WIDTH_PX, StepOrDivider, StepQuietActions } from '@/components/onboarding/unauthShell/StepFormParts';
 import { RelayRetentionDisclosure } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
+import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { ShellHeaderClearanceContext, ShellWelcomeOverflowContext, useShellCornerDoor, useShellCornerNote } from '@/components/onboarding/unauthShell/shellCorner';
 import { OrganizationPolicyInvalidHelp, OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
@@ -59,7 +60,7 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
     compact: boolean;
     interaction?: WelcomeEntryViewInteraction;
     /** Marks the host puts first on the ways row. They can remain visible during approval. */
-    waysLeading?: React.ReactNode;
+    waysLeading?: readonly StepWay[];
     /**
      * A ways list's chosen way (`model.ways`) and what it holds once chosen (its form), shown in its row. Choosing a
      * row is `interaction.onAction(index)`; the host keeps the choice and draws the step's primary.
@@ -127,7 +128,7 @@ function WelcomeDoors({
     model: WelcomeEntryViewModel;
     compact: boolean;
     interaction?: WelcomeEntryViewInteraction;
-    waysLeading?: React.ReactNode;
+    waysLeading?: readonly StepWay[];
 }>) {
     const styles = stylesheet;
     const [doorPressed, setDoorPressed] = React.useState(false);
@@ -160,7 +161,7 @@ function WelcomeDoors({
     const retentionInCorner = useShellCornerNote(model.retention
         ? { disclosure: model.retention, onRetry: interaction?.onRetryRetention }
         : null);
-    const hasWays = model.quietWays.length > 0 || waysLeading != null;
+    const hasWays = model.quietWays.length > 0 || (waysLeading?.length ?? 0) > 0;
     // The "or" only parts the ways from something above them: the doors, or a host's own content where the Welcome has
     // no heading.
     const waysParted = model.doors.length > 0 || model.primaryDoorPending === true || model.heading == null;

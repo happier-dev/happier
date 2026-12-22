@@ -3,6 +3,7 @@ import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { usePendingTerminalConnect } from '@/hooks/session/usePendingTerminalConnect';
 
+import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
@@ -42,7 +43,7 @@ export type WelcomeDecisionPanelProps = Readonly<{
     onLeaveRestore?: () => void;
     onOpenTerminalLink?: () => void;
     /** Marks Approve puts first on the ways row (Back on a computer, the recovery key). */
-    waysLeading?: React.ReactNode;
+    waysLeading?: readonly StepWay[];
     /**
      * Advertised methods of the exact effective sign-in service. These remain additive to any
      * usable Home methods and never retarget the Home authority.

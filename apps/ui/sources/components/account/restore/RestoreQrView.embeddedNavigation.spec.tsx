@@ -424,7 +424,7 @@ describe('RestoreQrView known-target requester QR', () => {
             }],
         };
         let reloadCatalog: () => void = () => {};
-        const Ways = ({ leading, approvalVisible }: { leading: React.ReactNode; approvalVisible?: boolean }) => {
+        const Ways = ({ leading, approvalVisible }: { leading?: React.ComponentProps<typeof WelcomeDecisionPanel>['waysLeading']; approvalVisible?: boolean }) => {
             const [reloading, setReloading] = React.useState(false);
             reloadCatalog = () => setReloading(true);
             return <WelcomeDecisionPanel showGreeting={false} restoreWays restoreApprovalVisible={approvalVisible} waysLeading={leading}

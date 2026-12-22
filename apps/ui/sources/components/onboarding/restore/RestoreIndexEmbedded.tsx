@@ -22,7 +22,8 @@ import { useOpenRequesterApprovalRoute } from '@/components/account/restore/useO
 
 import { resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
-import { StepRowWayButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import { useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
 import { t } from '@/text';
 
@@ -145,26 +146,20 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     autoFocus={!phone}
                 />
                 {(() => {
-                    const ways = <>
-                        {props.entryIntent === 'enter_home' ? (
-                            <StepRowWayButton testID="restore-open-manual" iconName="key"
-                                accessibilityLabel={t('connect.secretKeyInputLabel')} tooltip={t('connect.secretKeyInputLabel')}
-                                onPress={openSecretKeyLogin} />
-                        ) : null}
-                        {openScanner ? (
-                            <StepRowWayButton testID="restore-sign-in-use-camera" iconName="camera"
-                                accessibilityLabel={t('homesJourneys.useCamera')} tooltip={t('homesJourneys.useCamera')}
-                                onPress={openScanner} />
-                        ) : null}
-                        {openQr ? (
-                            <StepRowWayButton testID="restore-sign-in-show-qr" iconName="qr-code"
-                                accessibilityLabel={t('connect.signInShowQr')} tooltip={t('connect.signInShowQr')}
-                                onPress={openQr} />
-                        ) : null}
-                    </>;
+                    const ways: StepWay[] = [
+                        ...(props.entryIntent === 'enter_home' ? [{
+                            testID: 'restore-open-manual', title: t('connect.secretKeyInputLabel'), iconName: 'key', onPress: openSecretKeyLogin,
+                        } satisfies StepWay] : []),
+                        ...(openScanner ? [{
+                            testID: 'restore-sign-in-use-camera', title: t('homesJourneys.useCamera'), iconName: 'camera', onPress: openScanner,
+                        } satisfies StepWay] : []),
+                        ...(openQr ? [{
+                            testID: 'restore-sign-in-show-qr', title: t('connect.signInShowQr'), iconName: 'qr-code', onPress: openQr,
+                        } satisfies StepWay] : []),
+                    ];
                     return props.renderAdditionalSignInWays
                         ? props.renderAdditionalSignInWays(undefined, ways)
-                        : props.entryIntent === 'enter_home' || openScanner || openQr ? <StepWaysRow>{ways}</StepWaysRow> : null;
+                        : ways.length > 0 ? <StepWaysRow ways={ways} /> : null;
                 })()}
             </View>
         );

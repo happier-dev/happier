@@ -51,7 +51,8 @@ import { Typography } from '@/constants/Typography';
 import { QrCodeScannerView } from '@/components/qr/QrCodeScannerView';
 import { useHostedScannerPreviewHeight } from '@/components/qr/useHostedScannerPreviewHeight';
 import { PairingStatusPill, PairingStatusWaitingDot, pairingStatusStyles } from '@/components/auth/pairing/PairingStatusPill';
-import { StepPrimaryButton, StepRowBackButton, StepRowWayButton, useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
+import { StepPrimaryButton, useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
+import { stepRowBackWay, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { StepActions, StepProblemHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { StepQuietAction, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
@@ -294,7 +295,7 @@ export type RestoreScanComputerQrViewProps = Readonly<{
      * The step's other ways in (the model's ways row). Called with this view's own leading way (the recovery key, whose
      * view also takes a pairing link) for the live camera's row, and with none under the unavailable state.
      */
-    renderAdditionalSignInWays?: (onLeave?: () => void, leading?: React.ReactNode) => React.ReactNode;
+    renderAdditionalSignInWays?: (onLeave?: () => void, leading?: readonly StepWay[]) => React.ReactNode;
     /**
      * The host's heading follows this view: `camera` while the camera is live ("Point at your computer"), `result`
      * while this view draws a terminal answer as its own problem step (mark, heading, its one way on), so the host
@@ -1585,30 +1586,21 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         // The camera step (lab "Point at your computer"): the camera as a window on the column, its one status line,
         // then the same ways row as Approve, with this view's own ways leading it. A step host without the model's
         // ways (the standalone restore route) gets this view's own ways on the shared row.
-        const leading = <>
-            {rowBack ? <StepRowBackButton onPress={rowBack} /> : null}
-            {/* The recovery key opens its own step (lab direction A), as Approve's key does. */}
-            <StepRowWayButton
-                testID="restore-open-manual"
-                accessibilityLabel={t('connect.secretKeyInputLabel')}
-                tooltip={t('connect.secretKeyInputLabel')}
-                iconName="key"
-                onPress={openSecretKeyLogin}
-            />
-            {props.onOpenPairingLinkEntry ? (
-                <StepRowWayButton testID="restore-enter-pairing-link" iconName="link"
-                    accessibilityLabel={t('connect.pairingLinkPlaceholder')} tooltip={t('connect.pairingLinkPlaceholder')}
-                    onPress={props.onOpenPairingLinkEntry} />
-            ) : null}
-        </>;
-        const ownWays = <>
-            {leading}
-            {props.onShowQrInstead ? (
-                <StepRowWayButton testID="restore-show-qr-instead" iconName="qr-code"
-                    accessibilityLabel={t('connect.signInShowQr')} tooltip={t('connect.signInShowQr')}
-                    onPress={openShowQrInstead} />
-            ) : null}
-        </>;
+        const leading: StepWay[] = [
+            ...(rowBack ? [stepRowBackWay(rowBack)] : []),
+            // The recovery key opens its own step (lab direction A), as Approve's key does.
+            { testID: 'restore-open-manual', title: t('connect.secretKeyInputLabel'), iconName: 'key', onPress: openSecretKeyLogin },
+            ...(props.onOpenPairingLinkEntry ? [{
+                testID: 'restore-enter-pairing-link', title: t('connect.pairingLinkPlaceholder'), iconName: 'link',
+                onPress: props.onOpenPairingLinkEntry,
+            } satisfies StepWay] : []),
+        ];
+        const ownWays: StepWay[] = [
+            ...leading,
+            ...(props.onShowQrInstead ? [{
+                testID: 'restore-show-qr-instead', title: t('connect.signInShowQr'), iconName: 'qr-code', onPress: openShowQrInstead,
+            } satisfies StepWay] : []),
+        ];
         return (
             <View style={styles.cameraStep}>
                 <QrCodeScannerView
@@ -1636,7 +1628,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 />
                 {props.renderAdditionalSignInWays
                     ? props.renderAdditionalSignInWays(undefined, leading)
-                    : <StepWaysRow>{ownWays}</StepWaysRow>}
+                    : <StepWaysRow ways={ownWays} />}
             </View>
         );
     }
