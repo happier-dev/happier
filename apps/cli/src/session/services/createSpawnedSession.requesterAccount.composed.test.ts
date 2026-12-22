@@ -79,26 +79,27 @@ it.each([
   // The published Machine is Plain independently of the requester's Account mode.
   vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({
     emitWithAck: (event, payload) => new Promise(resolve => {
-      const method = payload && typeof payload === 'object' ? Reflect.get(payload, 'method') : null;
-      // The Machine's installed catalog and CLI probe are native transport facts.
-      if (event === 'rpc-call' && method === `machine-1:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
-        resolve({ ok: true, result: { protocolVersion: 1, projection: { v: 2, generation: 1,
-          familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex', capabilities: {
-            sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } } });
-        return;
-      }
-      if (event === 'rpc-call' && method === `machine-1:${RPC_METHODS.CAPABILITIES_DETECT}`) {
-        resolve({ ok: true, result: { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
-          installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
-          signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
-          install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } } });
-        return;
-      }
       if (!respondToExactMachineSessionSpawnRpc({ event, args: [payload, resolve], machineId: 'machine-1', sessionId })) {
         throw new Error(`Unexpected Machine socket event ${event}:${payload && typeof payload === 'object' ? Reflect.get(payload, 'method') : ''}`);
       }
     }),
   }) as ReturnType<typeof io>);
+  // An own-Machine Start reads the installed catalog and CLI probe through the daemon's local transport.
+  const localMachine = createLocalMachineActionTransportFixture('machine-1');
+  const machineActionDirectTargetTransport: typeof localMachine = { ...localMachine, invoke: async (method, ...args) => {
+    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+      return { protocolVersion: 1, projection: { v: 2, generation: 1,
+        familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex', capabilities: {
+          sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+    }
+    if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+      return { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
+        installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
+        signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+        install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+    }
+    return await localMachine.invoke(method, ...args);
+  } };
   const token = `e30.${Buffer.from(JSON.stringify({ sub: credentialAccountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
   const grant = { ...API_TOKEN_FULL_GRANT_V1,
@@ -245,7 +246,7 @@ it.each([
     serverId: 'home-a', serverIdentityId: 'home-a', serverHttpBaseUrl: 'https://home-a.example.test',
     externalActionMachineInstallationId: 'installation-1', externalActionMachineRequestPrivateKey: keys.secretKey,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
-    machineActionDirectTargetTransport: createLocalMachineActionTransportFixture('machine-1'),
+    machineActionDirectTargetTransport,
     sessionSpawnDirectTargetTransport: { machineId: 'machine-1',
       // The daemon supplies its already-opened local metadata at this boundary.
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
