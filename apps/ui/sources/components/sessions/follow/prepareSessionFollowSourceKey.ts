@@ -68,6 +68,7 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
     resolveContext: async (serverId, options) => {
         const context = await resolveServerAccountRequestContext({ serverId, preferScoped: true, signal: options?.signal });
         if (context.scope !== 'scoped') throw new Error('Expected scoped Follow preparation context');
+        const { encryption } = context;
         return {
             scope: 'scoped',
             serverId: context.targetServerId,
@@ -83,8 +84,12 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
                 readTransport: context.readTransport,
                 ...(options?.signal ? { signal: options.signal } : {}),
                 ...(options?.intent === 'retry' ? { explicitRetry: true } : {}),
-                ...(context.encryption ? {
-                    decryptEncryptionKey: (value: string) => context.encryption!.decryptEncryptionKey(value),
+                ...(encryption ? {
+                    // Follow can transfer the key to a Runner. Keep historical openings local.
+                    decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
+                        ...scope, serverId: context.targetServerId, accountId: context.targetAccountId,
+                        signal: options?.signal, currentDataKeyOnly: true,
+                    }),
                 } : {}),
             }),
             release: async () => { await context.release?.(); },
