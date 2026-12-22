@@ -18,7 +18,8 @@ async function setupRevisions(t) {
   git('init', '--quiet');
   const path = 'source.txt';
   await writeFile(fixture.path('repo', path), 'first revision');
-  git('add', path);
+  await writeFile(fixture.path('repo', 'pnpm-workspace.yaml'), 'packages: []\n');
+  git('add', path, 'pnpm-workspace.yaml');
   const commit = message => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
     '-c', 'commit.gpgSign=false', 'commit', '--quiet', '-am', message);
   commit('first');
@@ -96,6 +97,9 @@ test('committed dev attestations follow the captured bytes and omit a stale or d
   await publish('next revision');
   assert.deepEqual(await read(), { ...capture, revision: next.revision, overlayDigest: null });
   assert.notEqual(next.revision, first.revision);
+  const mirrorCapture = await readCommittedServerSourceCapture({ repoDir, built: launched,
+    env: { ...env, HAPPIER_STACK_SOURCE_MIRROR: '1' } });
+  assert.equal(mirrorCapture.revision, undefined);
   await writeFile(fixture.path('repo/source.txt'), 'overlay');
   await publish('overlay');
   assert.equal((await read()).revision, undefined, 'matching dirty bytes are not a committed revision');

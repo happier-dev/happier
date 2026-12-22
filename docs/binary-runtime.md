@@ -2205,10 +2205,11 @@ controller revision descriptor wins. If the ref is absent, one log line reports
 the fallback to the previous selection: the QA train's green record when eligible,
 then the latest local producer revision, then HEAD. `stack dev` keeps its live
 source-dev capture. Execution-host mirrors carry no Git metadata
-of the controller's (a `.git` there, such as one holding Session checkpoints, is
-unrelated history; the controller marks mirror Stacks and producers with
-`HAPPIER_STACK_SOURCE_MIRROR=1` and `canResolveSourceRevisions` never reads it),
-so the controller writes a finite revision description (revision tree listing,
+from the controller. The controller marks mirror Stacks and producers with
+`HAPPIER_STACK_SOURCE_MIRROR=1`. A direct command can select revisions from local
+Git only when HEAD contains `pnpm-workspace.yaml`. A mirror whose local Git
+contains only Session checkpoints uses the checkout capture path.
+For placed commands, the controller writes a finite revision description (revision tree listing,
 Git blobs for tracked paths within the selected workspace owners, untracked authored paths,
 overlay digests), and each host's worker deletes it after use. In committed-mode
 development, worker startup checks and flushes each target's primary checkout

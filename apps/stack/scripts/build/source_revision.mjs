@@ -63,11 +63,17 @@ function nulList(buffer) {
 /** Whether `repoDir` may select revisions from its own Git objects. Only the
  * controller's checkout may: execution-host mirrors never sync `.git`, and a
  * repository left in one (Sessions keep checkpoints there) holds unrelated
- * history, so a host selects only through the controller's description. The
- * controller marks every Stack and producer it runs in a mirror with
- * `HAPPIER_STACK_SOURCE_MIRROR=1`. */
-export function canResolveSourceRevisions({ repoDir, env = process.env }) {
-  return env.HAPPIER_STACK_SOURCE_MIRROR !== '1' && existsSync(join(repoDir, '.git'));
+ * history. The controller marks its worker launches, but a direct command on
+ * the mirror can also see that unrelated Git repository. The workspace file
+ * must belong to Git's HEAD before this checkout can select revisions. */
+export async function canResolveSourceRevisions({ repoDir, env = process.env }) {
+  if (env.HAPPIER_STACK_SOURCE_MIRROR === '1' || !existsSync(join(repoDir, '.git'))) return false;
+  try {
+    return (await git(repoDir, ['cat-file', '-t', 'HEAD:pnpm-workspace.yaml'])).toString().trim() === 'blob';
+  } catch (error) {
+    if (error.code === 128) return false;
+    throw error;
+  }
 }
 
 export function gitBlobId(bytes) {
@@ -157,7 +163,7 @@ export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', ove
 /** Attest a committed live checkout only while the producer's captured inputs
  * match it and its clean revision stays stable across that observation. */
 export async function resolveCommittedCheckoutCapture({ repoDir, env, matchesCheckout }) {
-  if (!canResolveSourceRevisions({ repoDir, env })) return null;
+  if (!await canResolveSourceRevisions({ repoDir, env })) return null;
   const readCleanRevision = async () => {
     const { revision } = await resolveSourceRevisionIdentity({ repoDir });
     const status = await git(repoDir, ['--no-optional-locks', 'status', '--porcelain=v1']);

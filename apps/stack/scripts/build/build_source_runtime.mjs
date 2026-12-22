@@ -333,7 +333,7 @@ async function resolveProducerRevision({ repoDir, sourceRevision, env }) {
     return { ...sourceRevisionIdentity(descriptor), overlay: descriptor.overlay,
       descriptorPath: sourceRevision.descriptorPath, latest: sourceRevision.latest === true };
   }
-  if (!canResolveSourceRevisions({ repoDir, env })) return null;
+  if (!await canResolveSourceRevisions({ repoDir, env })) return null;
   const overlay = parseSourceOverlayPaths(sourceRevision?.overlay ?? env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
   const identity = await resolveSourceRevisionIdentity({ repoDir, rev: sourceRevision?.rev ?? 'HEAD', overlay });
   return { ...identity, descriptorPath: null, latest: !sourceRevision?.rev && !overlay.length };

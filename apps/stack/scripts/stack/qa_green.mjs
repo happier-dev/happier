@@ -98,7 +98,7 @@ export async function readRetainedNamedQaCuts({ repoDir, stacksRoot, env = proce
   let verified = null;
   if (repoDir) {
     const { canResolveSourceRevisions } = await import('../build/source_revision.mjs');
-    if (canResolveSourceRevisions({ repoDir, env })) verified = await readVerifiedQaRevision({ repoDir, log: () => {} });
+    if (await canResolveSourceRevisions({ repoDir, env })) verified = await readVerifiedQaRevision({ repoDir, log: () => {} });
   }
   const { readdir } = await import('node:fs/promises');
   const stacks = await readdir(stacksRoot, { withFileTypes: true }).catch(error => {

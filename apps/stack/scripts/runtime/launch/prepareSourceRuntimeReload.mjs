@@ -78,8 +78,6 @@ export function resolveSourceRuntimeReloadArguments({ args }) {
  * plus `--overlay` / the Stack's `HAPPIER_STACK_SOURCE_OVERLAY`. An overlay layers on HEAD
  * unless `--rev` names another revision. Every host then prepares this exact revision. */
 async function resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green }) {
-  // Without the controller's Git there is no revision to select; the producer logs its checkout capture.
-  if (!canResolveSourceRevisions({ repoDir, env })) return null;
   const overlay = request.overlay ?? parseSourceOverlayPaths(env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
   const explicitRev = request.rev ?? (request.overlay !== undefined ? 'HEAD' : undefined);
   const verified = !explicitRev && !overlay.length ? await readVerifiedQaRevision({ repoDir }) : null;
@@ -98,7 +96,7 @@ export function selectReloadSourceRevision({ rev, overlay, verified, green, late
 /** The controller selects the proven cut for managed QA stacks and the QA train. */
 async function readReloadGreen({ request, repoDir, env }) {
   if (!isManagedQaSourceStack(env)) return null;
-  if (request.rev || request.revisionDescriptorPath || !canResolveSourceRevisions({ repoDir, env })) return null;
+  if (request.rev) return null;
   const { readQaGreen, resolveQaGreenStateDir } = await import('../../stack/qa_green.mjs');
   try { return await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir, env }) }); }
   catch (error) { console.error(`[reload] green pointer unreadable (${error?.code ?? error?.message}); selecting as before`); return null; }
@@ -167,12 +165,13 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     // waiting for an edit. This record carries logs and terminal outcomes.
     await writeJsonAtomic(statusPath, { logPath });
     await log('[reload] preparing replacement before runtime cutover');
-    const green = await readReloadGreen({ request, repoDir, env });
     const descriptor = request.revisionDescriptorPath
       ? await readSourceRevisionDescriptor(request.revisionDescriptorPath) : null;
+    const selectsLocalRevision = !descriptor && await canResolveSourceRevisions({ repoDir, env });
+    const green = selectsLocalRevision ? await readReloadGreen({ request, repoDir, env }) : null;
     const selectedRevision = descriptor
       ? sourceRevisionIdentity(descriptor)
-      : await resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green });
+      : selectsLocalRevision ? await resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green }) : null;
     // The controller records which runtime the worker must prepare.
     const sourceTree = descriptor ? descriptor.fullTree === true : selectsSourceTreeReload({ env,
       revisionPinned: resolveStackRuntimeMode({ argv: args, env }).mode === 'source-snapshot',
