@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_04ab8ed410e38608, ActionDtoShape_05b369cc3e141759, ActionDtoShape_06051575c2fe023e, ActionDtoShape_07c0998227292e80, ActionDtoShape_0952556bebd03fa6, ActionDtoShape_111b60d28bbb268a, ActionDtoShape_18216010620586ce, ActionDtoShape_1c6757e3e9cbec0c, ActionDtoShape_1cb70446344f51f2, ActionDtoShape_26d8359438bdaba0, ActionDtoShape_2e9ff5b125192bee, ActionDtoShape_30cce765543cbc7b, ActionDtoShape_35e92ee22845f27a, ActionDtoShape_3d9a69388000b500, ActionDtoShape_3eec608d806f747f, ActionDtoShape_498cf34395f17313, ActionDtoShape_4b14909fff008046, ActionDtoShape_4efca47fa0e3c0e2, ActionDtoShape_519ae847196f3da0, ActionDtoShape_51f70645dffab75f, ActionDtoShape_5d97d95ca68a192a, ActionDtoShape_64c348749a63a403, ActionDtoShape_6af8adee2be69840, ActionDtoShape_6ebefebd9fe5f287, ActionDtoShape_6ecb8ccbd5317322, ActionDtoShape_71fb49ab840a6486, ActionDtoShape_7ad0da9387df302c, ActionDtoShape_8052e7fb55384954, ActionDtoShape_994eac34721e1215, ActionDtoShape_9b0f5bcb480cd718, ActionDtoShape_9f5ba3a5ec147030, ActionDtoShape_a7adc49c3c46d868, ActionDtoShape_ab948ff1d00aa7ec, ActionDtoShape_b219889d3bedadb8, ActionDtoShape_b2a4f4152723f9c0, ActionDtoShape_b96a0cec64717ce5, ActionDtoShape_bd11bf5cce5cd917, ActionDtoShape_c5650123248754d2, ActionDtoShape_d49b48b264f9082c, ActionDtoShape_e03921329a60143b, ActionDtoShape_e29cc244f1469c58, ActionDtoShape_ea61a32d54aa62c3, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_f217bbbd61dff1d2 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_04ab8ed410e38608, ActionDtoShape_05b369cc3e141759, ActionDtoShape_06051575c2fe023e, ActionDtoShape_07c0998227292e80, ActionDtoShape_0952556bebd03fa6, ActionDtoShape_111b60d28bbb268a, ActionDtoShape_18216010620586ce, ActionDtoShape_1c6757e3e9cbec0c, ActionDtoShape_1cb70446344f51f2, ActionDtoShape_26d8359438bdaba0, ActionDtoShape_2d8cfb125f99673d, ActionDtoShape_2e9ff5b125192bee, ActionDtoShape_30cce765543cbc7b, ActionDtoShape_35e92ee22845f27a, ActionDtoShape_39557f93c52d4f44, ActionDtoShape_3d9a69388000b500, ActionDtoShape_3eec608d806f747f, ActionDtoShape_498cf34395f17313, ActionDtoShape_4b14909fff008046, ActionDtoShape_4efca47fa0e3c0e2, ActionDtoShape_519ae847196f3da0, ActionDtoShape_51f70645dffab75f, ActionDtoShape_5d97d95ca68a192a, ActionDtoShape_64c348749a63a403, ActionDtoShape_6ebefebd9fe5f287, ActionDtoShape_6ecb8ccbd5317322, ActionDtoShape_71fb49ab840a6486, ActionDtoShape_7ad0da9387df302c, ActionDtoShape_8052e7fb55384954, ActionDtoShape_994eac34721e1215, ActionDtoShape_9b0f5bcb480cd718, ActionDtoShape_a7adc49c3c46d868, ActionDtoShape_ab948ff1d00aa7ec, ActionDtoShape_b219889d3bedadb8, ActionDtoShape_b2a4f4152723f9c0, ActionDtoShape_b96a0cec64717ce5, ActionDtoShape_bd11bf5cce5cd917, ActionDtoShape_c5650123248754d2, ActionDtoShape_d49b48b264f9082c, ActionDtoShape_e03921329a60143b, ActionDtoShape_e29cc244f1469c58, ActionDtoShape_ea61a32d54aa62c3, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_f217bbbd61dff1d2 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionLifecycleActionInputById = {
@@ -175,7 +175,7 @@ export type SessionLifecycleActionInputById = {
         permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
         allowedTools?: string[] | undefined;
         unlistedTools?: 'ask' | 'deny' | undefined;
-    } | ActionDtoShape_9f5ba3a5ec147030;
+    } | ActionDtoShape_39557f93c52d4f44;
     readonly "workspace.sync.relationship.create": {
         v: 1;
         sourceWorkspaceRefId: string;
@@ -394,7 +394,7 @@ export type SessionLifecycleActionResultById = {
         status: ActionDtoShape_30cce765543cbc7b;
     };
     readonly "session.handoff.status.get": ActionDtoShape_018437f8f05070dd;
-    readonly "session.spawn_new": ActionDtoShape_6af8adee2be69840;
+    readonly "session.spawn_new": ActionDtoShape_2d8cfb125f99673d;
     readonly "workspace.sync.relationship.create": ActionDtoShape_ab948ff1d00aa7ec;
     readonly "workspace.sync.conflict.resolve": {
         endpoints: readonly ({
