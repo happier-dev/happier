@@ -8,6 +8,9 @@ import { promisify } from 'node:util';
 
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 
+import { databaseWorkbenchPostgresComposeBootstrap } from '../process/databaseWorkbenchPostgres.ts';
+import { serializePostgresPassfileEntry } from '../process/postgresPassfile.mjs';
+
 const execute = promisify(execFile);
 const imageDirectory = fileURLToPath(new URL('../../../../../apps/cli/src/deployments/testkit/telemetryApp/', import.meta.url));
 const enabled = { events: true, metrics: true, exceptions: true, appLlmCost: false };
@@ -40,7 +43,7 @@ async function docker(args) {
 
 /** Use the signed deployment and collector owners from the disposable Account. */
 export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, hosted, report, sourceOwner }, run) {
-    const { accountId, action, cli, homeId, installationId, signed } = fixture;
+    const { accountId, action, cli, homeId, installationId, signed, recordSignedRetirementFailure } = fixture;
     const machine = { serverId: homeId, machineId: signed.machineId };
     const key = randomUUID();
     const image = `happier-dbw-telemetry:${key}`;
@@ -52,10 +55,12 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
     const address = environmentId => ({ serverId: homeId, environmentId });
     const containers = (...filters) => docker(['ps', '-aq', '--filter', `label=${fixtureLabel}`, ...filters]);
     const volumes = () => docker(['volume', 'ls', '-q', '--filter', `label=${fixtureLabel}`]);
-    const retire = async (label, effect) => {
+    // signedResource names what the Account still owns when its signed removal did not settle.
+    const retire = async (label, effect, signedResource) => {
         try { await effect(); report('telemetry fixture cleanup', { label, ok: true }); }
         catch (error) {
             report('telemetry fixture cleanup', { label, ok: false, kind: error.name });
+            if (signedResource) recordSignedRetirementFailure?.(signedResource);
             process.exitCode = 1;
         }
     };
@@ -86,28 +91,45 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
 
         const web = {
             image, labels: [fixtureLabel], pull_policy: 'never',
-            environment: Object.fromEntries(['DATABASE_URL', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_PROTOCOL',
+            environment: Object.fromEntries(['OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_PROTOCOL',
                 'OTEL_EXPORTER_OTLP_HEADERS', 'OTEL_SERVICE_NAME', 'OTEL_RESOURCE_ATTRIBUTES', 'OTEL_METRICS_EXPORTER'].map(key => [key, null])),
             healthcheck: { test: ['CMD', 'node', '-e', 'fetch("http://127.0.0.1:3000/health").then(r=>process.exit(r.ok?0:1),()=>process.exit(1))'] },
         };
         const services = { web };
         const document = { services };
         const publicFiles = [];
+        // Credentials are Saved Secrets bound to runtime variables and mounted as Compose secret files:
+        // never in the stored definition, launch arguments or a container environment.
+        let runtimeSecrets;
         if (hosted) {
             web.command = ['node', '/app/qa.cjs'];
             web.volumes = [{ type: 'bind', source: './telemetry-qa.cjs', target: '/app/qa.cjs', read_only: true }];
+            web.environment.DATABASE_URL_FILE = '/run/secrets/dbw-database-url';
+            web.secrets = [{ source: 'databaseUrl', target: 'dbw-database-url', mode: 0o400 }];
+            document.secrets = { databaseUrl: { environment: 'DATABASE_URL' } };
             publicFiles.push({ path: 'telemetry-qa.cjs', content: await readFile(hosted.app, 'utf8') });
+            runtimeSecrets = { DATABASE_URL: hosted.databaseUrl };
         } else {
             const password = randomUUID();
-            web.environment.DATABASE_URL = `postgresql://fixture:${password}@db:5432/fixture`;
+            const bootstrap = await databaseWorkbenchPostgresComposeBootstrap();
+            const login = { host: 'db', port: '5432', database: 'fixture', user: 'fixture' };
+            web.environment.DATABASE_URL = `postgresql://${login.user}@${login.host}:${login.port}/${login.database}`;
+            web.environment.PGPASSFILE = '/run/secrets/dbw-postgres-pgpass';
+            web.secrets = [{ source: 'pgpass', target: 'dbw-postgres-pgpass', mode: 0o400 }];
             web.depends_on = { db: { condition: 'service_healthy' } };
             services.db = {
-                image: 'postgres:17', pull_policy: 'never', labels: [fixtureLabel],
-                volumes: ['fixture:/var/lib/postgresql/data'],
-                environment: { POSTGRES_USER: 'fixture', POSTGRES_PASSWORD: password, POSTGRES_DB: 'fixture' },
-                healthcheck: { test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'fixture', '-d', 'fixture'] },
+                image: 'postgres:17', pull_policy: 'never', labels: [fixtureLabel], entrypoint: bootstrap.entrypoint,
+                volumes: ['fixture:/var/lib/postgresql/data',
+                    { type: 'bind', source: `./${bootstrap.script.path}`, target: bootstrap.script.target, read_only: true }],
+                environment: { POSTGRES_USER: login.user, POSTGRES_DB: login.database },
+                secrets: [{ source: 'password', target: bootstrap.passwordSecretTarget, mode: 0o400 }],
+                healthcheck: { test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', login.user, '-d', login.database] },
             };
             document.volumes = { fixture: { labels: [fixtureLabel] } };
+            document.secrets = { password: { environment: 'DBW_POSTGRES_PASSWORD' }, pgpass: { environment: 'DBW_POSTGRES_PGPASS' } };
+            publicFiles.push({ path: bootstrap.script.path, content: bootstrap.script.content });
+            runtimeSecrets = { DBW_POSTGRES_PASSWORD: password,
+                DBW_POSTGRES_PGPASS: serializePostgresPassfileEntry({ ...login, password }).trimEnd() };
         }
         const created = await action('deployments.environments.create', {
             serverId: homeId, projectSourceId: sourceId, name, requestKey: randomUUID(), protection: 'nonProduction', purpose: 'standard',
@@ -118,20 +140,22 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
         environmentId = created.environmentId;
         assert.ok(environmentId);
 
-        if (hosted) {
-            const secretName = `DBW ${label} reader ${key}`;
-            await cli('create reader Saved Secret', ['actions', 'invoke', 'secrets.create', '--name', secretName,
-                '--server-id', signed.serverId, '--yes'], hosted.databaseUrl + '\n');
-            const { secrets } = await action('secrets.list', {}, { onMachine: false });
-            const secret = secrets.find(item => item.name === secretName);
-            assert.ok(secret?.secretRef);
-            await action('deployments.bindings.set', {
-                ...address(environmentId), expectedRevision: (await read()).revision, remove: [], set: [{
-                    purpose: 'variable', name: 'DATABASE_URL', phase: 'runtime',
-                    source: { kind: 'secret', ref: secret.secretRef, resourceRevision: secret.resourceRevision ?? secret.updatedAt },
-                }],
-            }, machineWrite);
+        const secretNames = Object.keys(runtimeSecrets).map(variable => [variable, `DBW ${label} ${variable} ${key}`]);
+        for (const [variable, secretName] of secretNames) {
+            // The value travels on stdin, never in launch arguments.
+            await cli(`create ${variable} Saved Secret`, ['actions', 'invoke', 'secrets.create', '--name', secretName,
+                '--server-id', signed.serverId, '--yes'], runtimeSecrets[variable] + '\n');
         }
+        const { secrets } = await action('secrets.list', {}, { onMachine: false });
+        await action('deployments.bindings.set', {
+            ...address(environmentId), expectedRevision: (await read()).revision, remove: [],
+            set: secretNames.map(([variable, secretName]) => {
+                const secret = secrets.find(item => item.name === secretName);
+                assert.ok(secret?.secretRef);
+                return { purpose: 'variable', name: variable, phase: 'runtime',
+                    source: { kind: 'secret', ref: secret.secretRef, resourceRevision: secret.resourceRevision ?? secret.updatedAt } };
+            }),
+        }, machineWrite);
 
         const roles = await action('machines.roles.get', machine);
         if (!roles.policy.active.includes(DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1)) await action('machines.roles.set', {
@@ -169,19 +193,22 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
         await run({ sourceId, environmentId, workload, initialTraceId });
     } finally {
         if (assigned) await retire('collector', () => setCollector(null, disabled));
-        if (environmentId) await retire('Environment and workload', async () => {
+        if (environmentId) await retire('Environment', async () => {
             const current = await read();
             if (current.runtimeTargetLinkId) {
-                await action('deployments.teardown', {
+                const removed = await action('deployments.teardown', {
                     ...address(environmentId), requestKey: randomUUID(), reason: 'manual', removeEnvironment: true,
                 }, deploymentWrite);
+                assert.equal(removed.environmentRemoved, true);
             } else {
-                await action('deployments.environments.delete', {
+                const deleted = await action('deployments.environments.delete', {
                     ...address(environmentId), expectedRevision: current.revision, requestKey: randomUUID(), detachKeepRunning: false,
                 }, machineWrite);
+                assert.equal(deleted.environmentId, environmentId);
+                assert.equal(deleted.detached, false);
             }
-            assert.equal(await containers(), '');
-        });
+        }, `Environment ${environmentId}`);
+        if (environmentId) await retire('workload containers', async () => assert.equal(await containers(), ''));
         if (!hosted && environmentId) await retire('disposable PostgreSQL volume', async () => {
             assert.equal(await containers(), '');
             const retained = (await volumes()).split('\n').filter(Boolean);
@@ -194,8 +221,9 @@ export async function withDatabaseWorkbenchTelemetryFixture(fixture, { label, ho
             assert.equal(current.source.id, sourceId);
             assert.equal(current.source.name, name);
             assert.equal(current.canManage, true);
-            await action('projects.sources.delete', { serverId: homeId, sourceId, expectedRevision: current.source.revision }, accountWrite);
-        });
+            const deleted = await action('projects.sources.delete', { serverId: homeId, sourceId, expectedRevision: current.source.revision }, accountWrite);
+            assert.equal(deleted.sourceId, sourceId);
+        }, `Project Source ${sourceId}`);
         if (built) await retire('image', () => docker(['image', 'rm', image]));
     }
 }

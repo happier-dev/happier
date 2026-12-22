@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -32,6 +32,19 @@ export async function prepareDatabaseWorkbenchPostgresBootstrap(root: string) {
     { source: passwordPath, target: containerPasswordPath },
     { source: scriptPath, target: containerBootstrapPath },
   ] };
+}
+
+/**
+ * The same bootstrap inside a stored Compose definition, whose files are public content: the script ships
+ * as a public file and the password arrives as a Compose secret at the path the script reads.
+ */
+export async function databaseWorkbenchPostgresComposeBootstrap() {
+  const secretsDirectory = '/run/secrets/';
+  return {
+    entrypoint: [...bootstrapEntrypoint], passwordSecretTarget: containerPasswordPath.slice(secretsDirectory.length),
+    script: { path: 'dbw-postgres-bootstrap.sh', target: containerBootstrapPath,
+      content: await readFile(new URL('./databaseWorkbenchPostgresBootstrap.sh', import.meta.url), 'utf8') },
+  };
 }
 
 export function databaseWorkbenchPostgresPassfile(root: string) {

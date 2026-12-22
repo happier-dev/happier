@@ -145,15 +145,16 @@ export async function createDatabaseWorkbenchAccountFixture() {
         throw error;
     }
     const cleanupFailures = [];
-    let environmentRetirementFailed = false;
-    function recordEnvironmentRetirementFailure(environmentId) {
-        environmentRetirementFailed = true;
-        cleanupFailures.push(`retire disposable Environment ${environmentId}`);
+    let signedRetirementFailed = false;
+    /** A signed resource the Account still owns keeps the Account and its signer for a later retirement. */
+    function recordSignedRetirementFailure(resource) {
+        signedRetirementFailed = true;
+        cleanupFailures.push(`retire disposable ${resource}`);
     }
     async function finish({ accountId, retireAccount, recoveryLocator }) {
         let accountRetirementFailed = Boolean(recoveryLocator && !accountId);
         if (accountRetirementFailed) cleanupFailures.push('Account provisioning unconfirmed');
-        if (retireAccount && !environmentRetirementFailed) {
+        if (retireAccount && !signedRetirementFailed) {
             try {
                 await retireAccount();
             } catch {
@@ -161,7 +162,7 @@ export async function createDatabaseWorkbenchAccountFixture() {
                 cleanupFailures.push('retire disposable Account');
             }
         }
-        if (environmentRetirementFailed || accountRetirementFailed) {
+        if (signedRetirementFailed || accountRetirementFailed) {
             console.error('Cleanup incomplete for disposable Account %s (signer directory %s): %s%s',
                 accountId ?? 'unknown', cliHome, cleanupFailures.join(', '),
                 recoveryLocator ? ` (recovery locator ${recoveryLocator})` : '');
@@ -181,7 +182,7 @@ export async function createDatabaseWorkbenchAccountFixture() {
         }
         return cleanupFailures.length === 0;
     }
-    return { testDir, cliHome, cleanupFailures, recordEnvironmentRetirementFailure, finish };
+    return { testDir, cliHome, cleanupFailures, recordSignedRetirementFailure, finish };
 }
 
 export async function readDatabaseWorkbenchDaemonCapture(values) {
@@ -320,7 +321,7 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         const { installationId } = JSON.parse(await readFile(join(cliHome, 'installation-identity.json'), 'utf8'));
         assert.ok(installationId);
         await run({ action, invokeAction, reviewed, cli, browserStep, signed, accountId, homeId, home, app, installationId, testDir, spec, env, capture, auth,
-            daemonState: daemon.state, recordEnvironmentRetirementFailure: fixture.recordEnvironmentRetirementFailure });
+            daemonState: daemon.state, recordSignedRetirementFailure: fixture.recordSignedRetirementFailure });
     } catch (error) {
         failed = true;
         throw error;
@@ -338,8 +339,9 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
 }
 
 export async function retireDatabaseWorkbenchEnvironment(
-    { action, accountId, homeId, signed, recordEnvironmentRetirementFailure }, { environmentId, sourceId, linkId },
+    { action, accountId, homeId, signed, recordSignedRetirementFailure }, { environmentId, sourceId, linkId },
 ) {
+    let outstanding = `Environment ${environmentId}`;
     try {
         const address = { serverId: homeId, environmentId };
         const { environment } = await action('deployments.environments.get', address);
@@ -354,6 +356,7 @@ export async function retireDatabaseWorkbenchEnvironment(
         const volumes = preview.volumes.map(({ name }) => ({ name, disposition: 'delete', confirmation: name }));
         const removed = await action('deployments.teardown', { ...request, volumes }, { change: true, wait: true });
         assert.equal(removed.environmentRemoved, true);
+        outstanding = `Project Source ${sourceId}`;
         const source = await action('projects.sources.read', { serverId: homeId, sourceId }, { onMachine: false });
         assert.equal(source.source.id, sourceId);
         assert.equal(source.canManage, true);
@@ -362,7 +365,7 @@ export async function retireDatabaseWorkbenchEnvironment(
             expectedRevision: source.source.revision }, { onMachine: false, change: true });
         assert.equal(deleted.sourceId, sourceId);
     } catch (error) {
-        recordEnvironmentRetirementFailure?.(environmentId);
+        recordSignedRetirementFailure?.(outstanding);
         throw error;
     }
 }

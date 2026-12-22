@@ -1,8 +1,9 @@
+const { readFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { randomBytes } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Pool } = require('pg');
-const postgres = new Pool({ connectionString: process.env.DATABASE_URL });
+const postgres = new Pool({ connectionString: readFileSync(process.env.DATABASE_URL_FILE, 'utf8').trim() });
 const query = 'SELECT label AS marker FROM public.dbw_invoices WHERE id=$1';
 const engines = { postgresql: {
     read: async () => (await postgres.query(query, [2])).rows,
