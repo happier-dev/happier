@@ -19,6 +19,7 @@ import type { Fastify } from "@/app/api/types";
 import { archiveAdmittedSession, resolveSessionArchiveAccessRefusal } from "@/app/session/archive/archiveAdmittedSession";
 import { isApiTokenSessionRouteGranted } from "@/app/api/utils/apiTokenRouteAdmission";
 import { runWithAdmittedInternalMcpDispatch } from "@/app/api/utils/enableAuthentication";
+import { testSavedMtlsConfiguration } from "@/app/auth/providers/mtls/testSavedMtlsConfiguration";
 import { executeAdmittedSessionSectionAction } from "./executeAdmittedSessionSectionAction";
 
 type HomeDomainActionResult =
@@ -33,7 +34,7 @@ function tryParseJson(raw: string): unknown {
     }
 }
 
-/** Reaches the bound Home route with the caller identity already admitted by its Action surface. */
+/** Executes a Home-domain Action after its surface admits the caller. */
 export async function executeAdmittedHomeDomainAction(
     app: Fastify,
     request: FastifyRequest,
@@ -95,6 +96,17 @@ export async function executeAdmittedHomeDomainAction(
         bound = bindHomeDomainActionHttpRequestV1(actionId, input);
     } catch (error) {
         return { ok: false, errorCode: "invalid_parameters", error: "invalid_parameters", message: error instanceof Error ? error.message : "Invalid action input" };
+    }
+    if (actionId === "home.mtls.test") {
+        // The diagnostic reads the admitted request's connection evidence, which an injected request cannot carry.
+        const result = await testSavedMtlsConfiguration({
+            actorAccountId: request.userId, raw: request.raw, headers: request.headers, requestIp: request.ip,
+        });
+        if (result === null) {
+            const error = "home_governance_forbidden";
+            return { ok: false, errorCode: error, error, details: { error } };
+        }
+        return { ok: true, result };
     }
     const effect = await executeBoundHomeDomainAction(app, request, actionId, bound);
     if (!effect?.ok || (actionId !== REVIEW_HUMAN_ACTION_IDS_V1.get && actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers)) {

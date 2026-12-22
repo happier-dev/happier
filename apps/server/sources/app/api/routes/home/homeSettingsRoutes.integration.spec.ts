@@ -26,6 +26,7 @@ import { registerHomeSettingsRoutes } from "./homeSettingsRoutes";
 import { registerHomeReachabilityRoutes } from './homeReachabilityRoutes';
 import { registerHomeRetentionRoutes } from './homeRetentionRoutes';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
+import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
 import { resolveRateLimitEnvKeysForId } from '../../utils/apiRateLimitDefaults';
 import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
@@ -181,6 +182,7 @@ describe("Home settings routes", () => {
             ]);
             const before = await readEffects();
             const app = createTestApp("certificate_gateway");
+            registerExternalActionRoutes(app);
             const result = await app.inject({
                 method: "POST",
                 url: "/v1/home/mtls/test",
@@ -193,6 +195,31 @@ describe("Home settings routes", () => {
             });
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toMatchObject({ status: "recognized", eligibility: "existing" });
+            const action = await app.inject({
+                method: "POST",
+                url: "/v1/actions/home.mtls.test",
+                headers: {
+                    authorization: `Bearer ${owner.token}`,
+                    "x-happier-client-cert-email": subject,
+                },
+                payload: { v: 1, input: {} },
+                remoteAddress: "127.0.0.1",
+            });
+            expect(action.statusCode, action.body).toBe(200);
+            expect(action.json()).toMatchObject({ execution: { ok: true, result: result.json() } });
+
+            const ordinary = createTestApp();
+            registerExternalActionRoutes(ordinary);
+            const withoutGateway = await ordinary.inject({
+                method: "POST",
+                url: "/v1/actions/home.mtls.test",
+                headers: { authorization: `Bearer ${owner.token}` },
+                payload: { v: 1, input: {} },
+            });
+            expect(withoutGateway.statusCode, withoutGateway.body).toBe(200);
+            expect(withoutGateway.json()).toMatchObject({
+                execution: { ok: true, result: { status: "unavailable", reason: "connection_required" } },
+            });
             expect(await readEffects()).toEqual(before);
         } finally {
             vi.unstubAllEnvs();
