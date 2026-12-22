@@ -243,6 +243,7 @@ export function DesignTouchTopBar(props: {
   /** A control in place of the title (Fill | Design on a parameterised Work). */
   center?: ReactNode;
   onBack?: () => void;
+  backLabel?: string;
   onShare?: () => void;
   onHistory?: () => void;
   onMore?: () => void;
@@ -252,7 +253,7 @@ export function DesignTouchTopBar(props: {
       {props.onBack ? <button
         type="button"
         className="dce-flt dce-tcirc"
-        aria-label="Back"
+        aria-label={props.backLabel ?? 'Back'}
         onClick={props.onBack}
       >
         <DesignIcon name="back" size={20} />

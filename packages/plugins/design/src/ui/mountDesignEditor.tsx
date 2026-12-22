@@ -230,7 +230,7 @@ export type DesignEditorMountInput = Readonly<{
   /** The viewer can edit this work (decides proposals); viewers comment and ask agents only. */
   canEdit?: boolean;
   appearance?: 'light' | 'dark';
-  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onBack' | 'onDuplicate'>;
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onBack' | 'backLabel' | 'onDuplicate'>;
   /** Check Refine against the full revision rendered by this editor. */
   onRefine?(displayedRevision: ArtifactRevisionV1): Promise<void>;
   onRefineNote?(displayedRevision: ArtifactRevisionV1, note: DesignRefinementNote): Promise<void>;

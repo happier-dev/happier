@@ -792,7 +792,7 @@ describe('mounted Design panel result', () => {
         });
         await act(async () => openCard(lifetime.signal));
         const button = (label: string) => [...element.querySelectorAll<HTMLButtonElement>('button:not([role="tab"])')]
-            .find(item => item.textContent?.trim() === label);
+            .find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label);
         expect(button('Refine'), element.querySelector('#status')?.textContent ?? '').toBeDefined();
         await act(async () => button('Refine')!.click());
         expect(openSideChat).not.toHaveBeenCalled();
@@ -1297,6 +1297,10 @@ describe('Design Panel journeys from the mounted card', () => {
                 Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, note);
                 field!.dispatchEvent(new Event('input', { bubbles: true }));
             });
+            // One way out of the editor, drawn by the editor itself.
+            const exits = [...page.element.querySelectorAll('button')]
+                .filter(item => /^(?:Back|Close feedback)$/.test(item.getAttribute('aria-label') ?? item.textContent ?? ''));
+            expect(exits.map(item => item.closest('.dce') !== null)).toEqual([true]);
             await page.click('Close feedback');
             await openPartMenu();
             await page.click(label);

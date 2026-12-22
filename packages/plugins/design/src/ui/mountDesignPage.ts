@@ -744,10 +744,8 @@ export async function mountDesignPage(context: RenderContext) {
         card.setAttribute('data-design-panel', '');
         const editor = document.createElement('section');
         const canvas = document.createElement('div');
-        const close = document.createElement('button');
-        close.type = 'button';
         editor.hidden = true;
-        editor.append(close, canvas);
+        editor.append(canvas);
         selected.replaceChildren(card, editor);
         let closeMountedEditor: (() => void) | undefined;
         let onCloseEditor: (() => void) | undefined;
@@ -760,14 +758,12 @@ export async function mountDesignPage(context: RenderContext) {
             onCloseEditor = undefined;
             if (!signal.aborted) restoreStatus?.();
         }
-        close.addEventListener('click', closePanelEditor, options);
         function openPanelEditor(label: string, input: Omit<Parameters<typeof mountWorkEditor>[0], 'element'>, onClose: () => void) {
             closePanelEditor();
             closeMountedEditor = mountWorkEditor({ ...input, element: canvas,
-                editorOptions: { ...input.editorOptions, onBack: closePanelEditor },
+                editorOptions: { ...input.editorOptions, onBack: closePanelEditor, backLabel: label },
             });
             onCloseEditor = onClose;
-            close.textContent = label;
             card.hidden = true;
             editor.hidden = false;
         }

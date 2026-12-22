@@ -262,6 +262,8 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Hide, show or delete one guest comment on the Work's preview link. */
   onModerateComment?: (thread: DesignCommentThread, messageId: string, change: DesignCommentModeration) => void;
   onBack?: () => void;
+  /** What Back leaves, for assistive tech and the tooltip: “Close feedback” on a Panel card. */
+  backLabel?: string;
   /**
    * The Machine this plugin runs on, from a host that lets Studio draw its chip (`context().page.machine`); `open`
    * asks the host to open its Machine picker at the chip's rect (desktop) or as a sheet (phone).
@@ -1793,7 +1795,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} data-main-page={mainPageOpen || undefined}
         style={touchHeaderInset}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
-        <DesignTouchTopBar title={props.title} onBack={props.onBack} onShare={shareNow && (() => shareNow())}
+        <DesignTouchTopBar title={props.title} onBack={props.onBack} backLabel={props.backLabel} onShare={shareNow && (() => shareNow())}
           onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
           onHistory={mainPageOpen && props.history ? () => setSheet('history') : undefined}
           {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} /> } : {})}
@@ -2047,6 +2049,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       ) : null}
       {chrome === 'details' ? (
         <header className="dce-dhead">
+          {props.onBack ? <button type="button" className="dce-ib" aria-label={props.backLabel ?? 'Back'} title={props.backLabel ?? 'Back'}
+            onClick={props.onBack}><DesignIcon name="back" /></button> : null}
           <button
             type="button"
             className={`dce-ib${drawer.layers ? ' on' : ''}`}
