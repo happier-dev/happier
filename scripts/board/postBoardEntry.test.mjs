@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from '../../apps/stack/scripts/utils/dev_targets/mutagen_ignore_paths.mjs';
 import { liveBoardArchives, postBoardEntry } from './postBoardEntry.mjs';
+import { watchBoard } from './watchBoard.mjs';
 
 const writer = fileURLToPath(new URL('./postBoardEntry.mjs', import.meta.url));
 const run = promisify(execFile);
@@ -654,6 +655,45 @@ test('action addressees with ended status are refused with their orchestrator', 
     /VOICE-PARKED.*PARKED.*Voice ORCH \(act\)/u);
   await refused(f, 'Writer → VOICE-REPORT (act) — ASK — refresh', /VOICE-REPORT.*PARKED.*Voice ORCH \(act\)/u);
   await post(f, 'Writer → VOICE-RESUMED (act), VOICE-DONE (info), Voice ORCH (act) — ASK — refresh');
+});
+
+test('rolling type attribution reaches its origin lane or live successor or orchestrator', { timeout: 10_000 }, async t => {
+  const now = Date.now();
+  const boardOwnerPost = `### ${utcHeading(now - 60_000)} UTC — PACKAGES-ORCH → P03 ORCH — CLAIM — coordinating packages\n\n`;
+  const parked = `### ${utcHeading(now - 120_000)} UTC — PACKAGES-PARKED → PACKAGES-ORCH — CLAIM — PARKED: handing back\n\n`;
+  const successor = `### ${utcHeading(now - 180_000)} UTC — PACKAGES-PARKED (fresh) → PACKAGES-ORCH — CLAIM — taking over\n\n`;
+  const f = await fixture(t, header + boardOwnerPost + parked + successor);
+  await seed(f.directory, {
+    '.project/plans/2026-10-26-implementation/ACTIVE-LEADS.md':
+      '# Active lanes\n\n## PACKAGES-ORCH\n\n- PACKAGES-DONE\n- PACKAGES-ACTIVE\n- PACKAGES-PARKED\n',
+    '.project/plans/program/lanes/PACKAGES-DONE.md': 'STATUS: DONE — handed back\n',
+  });
+  const routes = [
+    ['PACKAGES-ACTIVE', 'PACKAGES-ACTIVE', 'a'],
+    ['PACKAGES-DONE', 'PACKAGES-ORCH', 'b'],
+    ['PACKAGES-PARKED', 'PACKAGES-PARKED (fresh)', 'c'],
+  ];
+  const expectedDeliveries = [];
+  for (const [lane, expected, key] of routes) {
+    const heading = `### ${utcHeading(now)} UTC — ROLLING-VERIFIER-1208 → ${lane} — ASK — Please fix forward abcdef12345`;
+    const row = 'packages/leaf/src/index.ts(1,14): TS2322 wrong assignment';
+    await fs.writeFile(f.entryFile, `${heading}\n\n- ${lane}: fix forward: the rolling HEAD typecheck attributes an error.\n- ${row}\n\n<!-- rolling-verdict:${key.repeat(64)} -->\n`);
+    await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory });
+    const latest = (await fs.readFile(f.board, 'utf8')).split('\n### ')[1];
+    expectedDeliveries.unshift(heading.replace(`→ ${lane} —`, `→ ${expected} (act) —`));
+    assert.ok(latest.includes(row));
+    assert.ok(latest.includes(lane), 'the originating lane is kept in the notice');
+  }
+  const delivered = [];
+  const watcher = new AbortController();
+  const names = [...new Set(routes.flatMap(([origin, expected]) => [origin, expected]))];
+  await watchBoard(['--board', f.board, '--seen', path.join(f.directory, 'attribution-seen.jsonl'),
+    '--wake-on-backlog', '--action-only', ...names.flatMap(name => ['--name', name])], {
+    signal: AbortSignal.any([watcher.signal, t.signal]),
+    onActions: headings => { delivered.push(...headings); watcher.abort(); },
+  });
+  assert.deepEqual(delivered, expectedDeliveries);
+  await refused(f, 'Writer → PACKAGES-DONE — ASK — ordinary manual request', /PACKAGES-DONE.*ended/s);
 });
 
 test('the first post after a UTC day boundary archives posts before the previous UTC day, once', async t => {
