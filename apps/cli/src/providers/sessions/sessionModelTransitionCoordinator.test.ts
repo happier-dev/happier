@@ -1377,6 +1377,22 @@ describe('createSessionModelTransitionCoordinator', () => {
       expect(await harness.coordinator.readAppliedTarget()).toMatchObject(applied
         ? { status: 'applied', target: { selection: selectionFor(observedModel) } }
         : { status: 'unavailable', reason: 'runtime_model_unconfirmed' });
+      if (applied && observedModel === 'reported') {
+        // The Agent reports a different effective model from its configured one.
+        // Re-observing that same effective model still checks both bindings once.
+        observedEvents.length = 0;
+        observe(observedModel);
+        await vi.waitFor(async () => expect(await harness.coordinator.runWithStableActiveTarget(async () => undefined))
+          .toMatchObject({ status: 'completed' }));
+        expect(observedEvents).toEqual(['validate:configured', 'validate:reported']);
+        authorizationCurrent = false;
+        observedEvents.length = 0;
+        observe(observedModel);
+        await vi.waitFor(async () => expect(await harness.coordinator.runWithStableActiveTarget(async () => undefined))
+          .toMatchObject({ status: 'completed' }));
+        expect(observedEvents).toEqual(['validate:configured', 'revoke:reported']);
+        expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'unavailable', reason: 'runtime_model_unconfirmed' });
+      }
     } finally {
       await harness.coordinator.dispose();
     }

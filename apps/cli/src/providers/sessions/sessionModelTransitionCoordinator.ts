@@ -1883,26 +1883,28 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       };
       if (!sameSelection(target.selection, { ...configuredTarget.selection, modelId: observedModelId })
         || !runtimeModelIdReadbackCanProveTarget(basis, target)) return;
+      if (observedAppliedTarget && sameAuthorizedTarget(observedAppliedTarget, target)
+        && samePublishedActiveFacts(observedAppliedTarget, target)) target = observedAppliedTarget;
       const authorization = await readbackAuthorization(target);
       if (!authorization.current) {
         await withdrawReadbackProof(authorization.failureCause);
         return;
       }
       if (!observationStillCurrent()) return;
-      if (observedAppliedTarget && sameAuthorizedTarget(observedAppliedTarget, target)
-        && samePublishedActiveFacts(observedAppliedTarget, target)) target = observedAppliedTarget;
       // The same runtime model was already proven and published by this owner, and no other
       // publication has replaced that proof since: the readback changes no active facts.
       const alreadyPublished = publishedActiveProof?.target === target
         && publishedActiveProof.evidence === 'runtime_readback';
       try {
-        if (!alreadyPublished) await requireCurrentPublisherPermit(async () => {
-          if (observationStillCurrent()) await publishActive(target, 'runtime_readback');
-        });
-        const publicationAuthorization = await readbackAuthorization(target);
-        if (!publicationAuthorization.current) {
-          await withdrawReadbackProof(publicationAuthorization.failureCause);
-          return;
+        if (!alreadyPublished) {
+          await requireCurrentPublisherPermit(async () => {
+            if (observationStillCurrent()) await publishActive(target, 'runtime_readback');
+          });
+          const publicationAuthorization = await readbackAuthorization(target);
+          if (!publicationAuthorization.current) {
+            await withdrawReadbackProof(publicationAuthorization.failureCause);
+            return;
+          }
         }
         if (!observationStillCurrent()) return;
         observedAppliedTarget = target;
