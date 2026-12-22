@@ -330,7 +330,10 @@ describe('createCliActionDeps workflow boundary', () => {
           failureCause: { phase: 'workflow.run.encryption', errorCode: 'encryption_material_unavailable' } });
   });
 
-  it.each((['plain', 'e2ee'] as const).flatMap(mode => (['owner', 'cross_person'] as const).map(origin => ({ mode, origin }))))(
+  it.each([
+    ...(['plain', 'e2ee'] as const).flatMap(mode => (['owner', 'cross_person'] as const).map(origin => ({ mode, origin }))),
+    { mode: 'plain', origin: 'released_custody' } as const,
+  ])(
     'reads a plugin Start origin Session through the API-token requester custody, not the installed Account ($mode, $origin)', async ({ mode, origin }) => {
     // The requester (API token) and the installed daemon Account differ. The origin Session must be read
     // with the token root's signed Home request and opened with its admitted content, never a bearer.
@@ -376,6 +379,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
     if (!custody) throw new Error(`token_content_custody_required:${JSON.stringify(http.request.mock.calls.map(([request]) => request?.url))}`);
     onTestFinished(() => custody.dispose());
+    if (origin === 'released_custody') custody.dispose();
     const sessionDataKey = new Uint8Array(32).fill(41);
     const metadata = { machineId, path: tmpdir(), flavor: 'codex' };
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -421,9 +425,15 @@ describe('createCliActionDeps workflow boundary', () => {
       defaultSessionId: originSessionId, externalActionTarget: target,
       externalActionExecutionAuthorization: authorization, actionRequestId: root.binding.requestId } })
       .catch((error: unknown) => error);
-    expect(sessionReads).toHaveLength(1);
     // The installed Account's credentials never reach any request.
     expect(JSON.stringify([http.get.mock.calls, http.post.mock.calls, http.request.mock.calls])).not.toContain(installedToken);
+    if (origin === 'released_custody') {
+      expect(sessionReads).toHaveLength(0);
+      expect(result).toMatchObject({ ok: false, errorCode: 'run_access_denied', effectAttempted: false,
+        failureCause: { errorCode: 'credential_scope_denied' } });
+      return;
+    }
+    expect(sessionReads).toHaveLength(1);
     if (origin === 'cross_person') {
       expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       expect(JSON.stringify(result)).toContain('caller_workspace_unavailable');
