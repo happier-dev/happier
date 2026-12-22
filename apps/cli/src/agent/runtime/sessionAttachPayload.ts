@@ -43,7 +43,8 @@ export type CommittedLaunchTuple = z.infer<typeof CommittedLaunchTupleSchema>;
 export const RestrictedSessionSocketProofSchema = lazyZodSchema(() => z.object({
   [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: z.string().check(z.minLength(1)),
   [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: z.string().check(z.minLength(1)),
-  [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: z.literal('session.spawn_new'),
+  // The signed start or reopen's own Action: Home admits the proof only when it names that exact Action.
+  [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: z.string().check(z.minLength(1)),
   [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: z.string().check(z.minLength(1)),
 }));
 export type RestrictedSessionSocketProof = z.infer<typeof RestrictedSessionSocketProofSchema>;
