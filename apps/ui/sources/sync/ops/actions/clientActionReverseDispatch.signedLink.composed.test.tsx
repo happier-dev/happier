@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import axios from 'axios';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -71,8 +73,10 @@ describe('approved Agent document sharing delivery', () => {
         const artifactLink = mode !== 'template';
         const draftId = '7e23f798-230a-42f3-931f-e38b20736333';
         const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
-        const content = { v: 1 as const, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Grow herbs' },
-            skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+        const content = { v: 1 as const, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
         const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: 'home', sessionId: 'bot-session' },
             releaseArtifactId: releaseId, content, candidates: { skills: [], memoryRules: [] } };
         const sessionRow = createPlainSessionCurrentProjectionRecordFixture({ id: sharedSessionId });

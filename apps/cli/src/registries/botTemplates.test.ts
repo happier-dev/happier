@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,8 +22,10 @@ it.each(['happier-npm', 'happier-catalog'] as const)('cold-reads only the select
   const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
   const root = await mkdtemp(join(tmpdir(), 'happier-cold-template-')); roots.push(root);
   const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '2.0.0', releasedAtMs: 1, changelog: 'Garden update',
-    content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Use native plants.' },
-      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+    content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Use native plants.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+      memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
   const manifest = PluginManifestV2Schema.parse(createPluginManifestV2Fixture({ id: 'acme.garden', version: '1.0.0',
     contributes: { botTemplates: [{ id: 'garden', path: 'templates/garden.json' }, { id: 'future', path: 'templates/future.json' }] } }));
   const bytes = await createTestNpmTarball([
@@ -92,8 +96,10 @@ it.each(['happier-npm', 'happier-catalog'] as const)('keeps a selected preview p
   const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
   const releases = await Promise.all(['1.0.0', '2.0.0'].map(async version => {
     const release = BotTemplateReleaseV1Schema.parse({ v: 1, version, releasedAtMs: 1, changelog: '',
-      content: { v: 1, identity: { name: version, description: '' }, instructions: { markdown: version },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+      content: { v: 1, identity: { name: version, description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: version, createdAt: 1, updatedAt: 1 }),
+        role: { name: version, instructions: roleInstructionsFromTextV1(version), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
     const manifest = PluginManifestV2Schema.parse(createPluginManifestV2Fixture({ id: 'acme.updates', version,
       contributes: { botTemplates: [{ id: 'template', path: 'template.json' }] } }));
     const bytes = await createTestNpmTarball([

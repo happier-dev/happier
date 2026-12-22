@@ -6,7 +6,9 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
-import { TranscriptToolCallsSchema } from '../../sessions/metadata/transcriptToolCalls.js';
+import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
+import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
+import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
 import { MachineRecipeReferenceV1Schema } from '../../machines/setup/machineRecipeReferenceV1.js';
 import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
 import { PromptBundleActionEntryV1Schema, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
@@ -79,18 +81,27 @@ export type BotTemplateMcpNeedV1 = z.infer<typeof BotTemplateMcpNeedV1Schema>;
 const identity = lazyZodSchema(() => z.strictObject({ name: text(), description: z.string(),
   face: z.optional(SessionBotFaceV1Schema), madeFromName: z.optional(z.string()) }));
 const uniqueKeys = (items: readonly { key: string }[]) => new Set(items.map(item => item.key)).size === items.length;
+const BotTemplateStartsAsV1Schema = lazyZodSchema(() => z.strictObject({
+  preset: LaunchProfileV2Schema, role: RoleArtifactV1Schema, skills: z.array(BotTemplateSkillV1Schema),
+}));
+
+export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof BotTemplateStartsAsV1Schema>) {
+  const { preset: { startsAs: _authorRole, ...preset }, removed: presetOmissions } = projectPortablePresetV1(selection.preset);
+  const { role, removed: roleOmissions } = projectPortableRoleV1(selection.role);
+  return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
+}
+
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1), identity, pet: z.optional(z.strictObject({ name: text(), source: PetPortableImportSourceV1Schema })), instructions: z.strictObject({ markdown: z.string() }),
-  toolCalls: z.optional(TranscriptToolCallsSchema),
-  memoryRules: z.array(BotTemplateMemoryRuleV1Schema), skills: z.array(BotTemplateSkillV1Schema),
+  v: z.literal(1), identity, pet: z.optional(z.strictObject({ name: text(), source: PetPortableImportSourceV1Schema })), startsAs: BotTemplateStartsAsV1Schema,
+  memoryRules: z.array(BotTemplateMemoryRuleV1Schema),
   needs: z.strictObject({ software: z.array(BotTemplateSoftwareNeedV1Schema),
     connectedAccounts: z.array(BotTemplateAccountNeedV1Schema), mcpServers: z.array(BotTemplateMcpNeedV1Schema),
     channels: z.optional(z.array(BotTemplateChannelNeedV1Schema)) }),
   pausedWorkflows: z.optional(z.array(pausedWorkflowStarter).check(z.refine(
     workflows => workflows.filter(workflow => workflow.kind === 'memoryUpkeep').length <= 1, 'Memory upkeep may be suggested once'))),
   workedExample: z.optional(z.strictObject({ request: text(), reply: text() })),
-  suggestedAgent: z.optional(z.strictObject({ agentId: text(), modelId: z.optional(text()) })), firstTask: z.optional(z.string()),
-}).check(z.refine(value => [value.memoryRules, value.skills, value.needs.software,
+  firstTask: z.optional(z.string()),
+}).check(z.refine(value => [value.memoryRules, value.startsAs.skills, value.needs.software,
   value.needs.connectedAccounts, value.needs.mcpServers, value.needs.channels ?? [], value.pausedWorkflows ?? []].every(uniqueKeys), 'Template item keys must be unique within their section')));
 export type BotTemplateContentV1 = z.infer<typeof BotTemplateContentV1Schema>;
 /** Admission for draft/release authors; Artifact and preview reads remain structural. */
@@ -108,9 +119,11 @@ export function projectBotTemplateFaceV1(face: SessionBotFaceV1): SessionBotFace
 }
 
 export const BotTemplateCandidatesV1Schema = lazyZodSchema(() => z.strictObject({
+  roleSourceId: z.optional(text()),
   memoryRules: z.array(z.strictObject({ ...BotTemplateMemoryRuleV1Schema.shape,
     selected: z._default(z.boolean(), false), personal: z._default(z.boolean(), false), sourceRef: z.optional(text()) })),
   skills: z.array(z.strictObject({ ...BotTemplateSkillV1Schema.shape,
+    sourceSkillId: z.optional(text()),
     selection: z.enum(['private', 'as_is', 'general_copy']),
     generalCopy: z.optional(z.strictObject({ title: text(), entries: z.array(PromptBundleActionEntryV1Schema) })),
   }).check(z.refine(value => validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: value.bundleSchemaId,
@@ -122,7 +135,8 @@ export const BotTemplateDraftV1Schema = lazyZodSchema(() => z.strictObject({ v: 
   content: BotTemplateContentV1Schema, candidates: BotTemplateCandidatesV1Schema }));
 export type BotTemplateDraftV1 = z.infer<typeof BotTemplateDraftV1Schema>;
 export const BotTemplateReleaseV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), version: BotTemplateVersionV1Schema,
-  releasedAtMs: z.number().check(z.int(), z.nonnegative()), changelog: z.string(), content: BotTemplateContentV1Schema }));
+  releasedAtMs: z.number().check(z.int(), z.nonnegative()), changelog: z.string(), content: BotTemplateContentV1Schema,
+  omittedSetup: z.optional(z.array(PortableStartOmissionV1Schema)) }));
 export type BotTemplateReleaseV1 = z.infer<typeof BotTemplateReleaseV1Schema>;
 export const BotTemplateReleaseV1AuthoringSchema = lazyZodSchema(() => z.safeExtend(BotTemplateReleaseV1Schema, {
   content: BotTemplateContentV1AuthoringSchema,
@@ -189,13 +203,13 @@ export function resolveBotTemplateArtifactReleaseSourceV2(input: Readonly<{
 }
 
 /** Private candidates can replace, omit or generalize copied items. Only portable fields leave this owner. */
-export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTemplateContentV1 {
+export function projectBotTemplateDraftPublicationV1(draft: BotTemplateDraftV1) {
   const memory = new Map(draft.content.memoryRules.map(item => [item.key, item]));
   for (const candidate of draft.candidates.memoryRules) {
     if (!candidate.selected) { memory.delete(candidate.key); continue; }
     memory.set(candidate.key, { key: candidate.key, text: candidate.text, ...(candidate.topic === undefined ? {} : { topic: candidate.topic }) });
   }
-  const skills = new Map(draft.content.skills.map(item => [item.key, item]));
+  const skills = new Map(draft.content.startsAs.skills.map(item => [item.key, item]));
   for (const candidate of draft.candidates.skills) {
     if (candidate.selection === 'private') { skills.delete(candidate.key); continue; }
     const selected = candidate.selection === 'general_copy' ? candidate.generalCopy! : candidate;
@@ -203,13 +217,21 @@ export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTempl
       bundleSchemaId: candidate.bundleSchemaId, entries: selected.entries });
   }
   const face = draft.content.identity.face;
-  return { ...draft.content, identity: face ? { ...draft.content.identity, face: projectBotTemplateFaceV1(face) } : draft.content.identity,
-    memoryRules: [...memory.values()], skills: [...skills.values()] };
+  const { startsAs, removed } = projectPortableBotTemplateStartsAsV1({ ...draft.content.startsAs, skills: [...skills.values()] });
+  const content = { ...draft.content, identity: face ? { ...draft.content.identity, face: projectBotTemplateFaceV1(face) } : draft.content.identity,
+    memoryRules: [...memory.values()], startsAs };
+  return { content, removed };
+}
+
+export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTemplateContentV1 {
+  return projectBotTemplateDraftPublicationV1(draft).content;
 }
 
 export function projectBotTemplateReleaseV1(draft: BotTemplateDraftV1,
-  metadata: Omit<BotTemplateReleaseV1, 'v' | 'content'>): BotTemplateReleaseV1 {
-  return { v: 1, ...metadata, content: BotTemplateContentV1AuthoringSchema.parse(projectBotTemplateContentV1(draft)) };
+  metadata: Pick<BotTemplateReleaseV1, 'version' | 'releasedAtMs' | 'changelog'>): BotTemplateReleaseV1 {
+  const { content, removed } = projectBotTemplateDraftPublicationV1(draft);
+  return { v: 1, ...metadata, content: BotTemplateContentV1AuthoringSchema.parse(content),
+    ...(removed.length ? { omittedSetup: removed } : {}) };
 }
 
 export function projectBotTemplateArtifactHeaderV1(artifact: BotTemplateArtifactV1): BotTemplateArtifactHeaderV1 {

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { describe, expect, it, vi } from 'vitest';
 import { projectBotTemplateContentV1, type BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -5,8 +7,10 @@ import { createBotTemplateEditorBuffer, type BotTemplateSave } from './botTempla
 
 const draft: BotTemplateDraftV1 = {
     v: 1, state: 'draft', sourceSessionRef: { serverId: 'home', sessionId: 'source' }, releaseArtifactId: 'release',
-    content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Original' },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+    content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Original'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
     candidates: { memoryRules: [], skills: [] },
 };
 
@@ -77,12 +81,13 @@ describe('template editor committed edits', () => {
         const buffer = createBotTemplateEditorBuffer({ draft, revision: { headerVersion: 1, bodyVersion: 1 } });
         const save = vi.fn<BotTemplateSave>(async () => ({ ok: true as const, revision: { headerVersion: 2, bodyVersion: 2 } }));
         for (const markdown of ['N', 'Ne', 'New']) buffer.edit(current => ({ ...current,
-            content: { ...current.content, instructions: { markdown } } }));
+            content: { ...current.content, startsAs: { ...current.content.startsAs, role: { ...current.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1(markdown) } } } }));
         expect(save).not.toHaveBeenCalled();
         expect(buffer.getSnapshot().status).toBe('unsaved');
         await buffer.commit(save);
         expect(save).toHaveBeenCalledTimes(1);
-        expect(save.mock.calls[0]?.[0]).toMatchObject({ draft: { content: { instructions: { markdown: 'New' } } },
+        expect(save.mock.calls[0]?.[0]).toMatchObject({ draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('New') } } } },
             revision: { headerVersion: 1, bodyVersion: 1 } });
         expect(buffer.getSnapshot()).toMatchObject({ status: 'saved', revision: { headerVersion: 2, bodyVersion: 2 } });
         await buffer.commit(save);
@@ -91,12 +96,13 @@ describe('template editor committed edits', () => {
 
     it('keeps text after failure and conflict and never silently replaces it with the other revision', async () => {
         const buffer = createBotTemplateEditorBuffer({ draft, revision: { headerVersion: 1, bodyVersion: 1 } });
-        buffer.edit(current => ({ ...current, content: { ...current.content, instructions: { markdown: 'Keep this' } } }));
+        buffer.edit(current => ({ ...current, content: { ...current.content, startsAs: { ...current.content.startsAs, role: { ...current.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Keep this') } } } }));
         await buffer.commit(async () => ({ ok: false, code: 'network_error' }));
         expect(buffer.getSnapshot()).toMatchObject({ status: 'failed', errorCode: 'network_error',
-            draft: { content: { instructions: { markdown: 'Keep this' } } } });
+            draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Keep this') } } } } });
         await buffer.commit(async () => ({ ok: false, code: 'version_mismatch' }));
-        expect(buffer.getSnapshot()).toMatchObject({ status: 'conflict', draft: { content: { instructions: { markdown: 'Keep this' } } } });
+        expect(buffer.getSnapshot()).toMatchObject({ status: 'conflict', draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Keep this') } } } } });
     });
 
     it('shares an in-flight commit and preserves newer local typing after its earlier save settles', async () => {
@@ -121,13 +127,14 @@ describe('template editor committed edits', () => {
             .mockResolvedValueOnce({ ok: true, revision: { headerVersion: 3, bodyVersion: 3 } });
         buffer.edit(current => ({ ...current, content: { ...current.content, firstTask: 'Field A' } }));
         const first = buffer.commit(save);
-        buffer.edit(current => ({ ...current, content: { ...current.content, instructions: { markdown: 'Field B' } } }));
+        buffer.edit(current => ({ ...current, content: { ...current.content, startsAs: { ...current.content.startsAs, role: { ...current.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Field B') } } } }));
         const second = buffer.commit(save);
         settle({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } });
         await Promise.all([first, second]);
         expect(save).toHaveBeenCalledTimes(2);
         expect(save.mock.calls[1]?.[0]).toMatchObject({ revision: { headerVersion: 2, bodyVersion: 2 },
-            draft: { content: { firstTask: 'Field A', instructions: { markdown: 'Field B' } } } });
+            draft: { content: { firstTask: 'Field A', startsAs: { role: { instructions: roleInstructionsFromTextV1('Field B') } } } } });
         expect(buffer.getSnapshot()).toMatchObject({ status: 'saved', revision: { headerVersion: 3, bodyVersion: 3 } });
     });
 });

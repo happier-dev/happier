@@ -1,3 +1,4 @@
+import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -112,6 +113,7 @@ function DraftOutcome({
             leftOut.skills > 0
               ? t('botTemplates.leftOutSkills', { count: leftOut.skills })
               : null,
+            ...(leftOut.setup ?? []).map(portableSetupOmissionLabel),
             t('botTemplates.leftOutConversations'),
             t('botTemplates.leftOutMachines'),
           ]}

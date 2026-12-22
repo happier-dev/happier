@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -485,8 +487,10 @@ describe('actionCatalog action-definition adapter', () => {
   it.each(['agent', 'mcp'] as const)('publishes revision-free draft inputs and hints to %s while retaining UI snapshot CAS', surface => {
     const spec = getActionSpec('template.draft');
     const input = { sourceSessionRef: { serverId: 'home', sessionId: 'bot' }, content: {
-      v: 1, identity: { name: 'Helper', description: '' }, instructions: { markdown: 'Help.' },
-      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+      v: 1, identity: { name: 'Helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+      memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
     } };
     const reviewed = { ...input, expectedRevision: { headerVersion: 1, bodyVersion: 1 } };
     const definition = getActionDefinitionForCatalogSurface({ id: 'template.draft', surface })!;

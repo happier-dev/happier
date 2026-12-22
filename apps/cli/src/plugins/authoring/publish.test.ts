@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { RequestOptions } from 'node:https';
@@ -51,7 +53,9 @@ describe('generic plugin publication', () => {
   const templateSeed = (): PluginPublicationBotTemplate => ({ draftArtifactId: '8e60ee82-ac53-4f6f-b04c-ff7ef873b9c9',
     expectedRevision: { headerVersion: 1, bodyVersion: 2 }, release: { v: 1, version: '1.0.0', releasedAtMs: 100,
       changelog: 'Initial', content: { v: 1, identity: { name: 'Garden', description: 'Garden advice', madeFromName: 'Garden Bot' },
-        instructions: { markdown: 'Explain tradeoffs.' }, memoryRules: [], skills: [],
+        startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Explain tradeoffs.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
         needs: { software: [], connectedAccounts: [], mcpServers: [] } } } });
 
   function templatePublicationHost(botTemplate: PluginPublicationBotTemplate, options: Parameters<typeof publishPluginPublication>[1]) {

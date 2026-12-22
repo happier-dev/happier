@@ -3,6 +3,23 @@ import { createRegistryHostV1, type RegistrySourceDescriptorV1 } from '@happier-
 import { createUiRegistryHttpV1 } from './registryHttpV1';
 
 describe('UI registry HTTP boundary', () => {
+  it('revalidates a selected Community version and surfaces a newly imposed restriction', async () => {
+    const url = 'https://community.happier.dev/v1/community-index/listings/starlight/versions/2';
+    const source = { id: 'builtin:happier-community', title: 'Happier Community', format: 'happier-catalog',
+      kinds: ['theme'], url: 'https://community.happier.dev/v1/community-index/catalog.json', enabled: true, addedAt: 0 } as const;
+    const options = { source: { ...source, kinds: [...source.kinds] } };
+    let restricted = false;
+    const requests: (RequestCache | undefined)[] = [];
+    const http = createUiRegistryHttpV1(async (_url, init) => {
+      requests.push(init?.cache);
+      return restricted ? Response.json({ status: 'restricted', reason: 'Under review' }, { status: 403 }) : Response.json({ title: 'Starlight' });
+    });
+    await expect(http.getJson(url, options)).resolves.toMatchObject({ ok: true });
+    restricted = true;
+    await expect(http.getJson(url, options)).resolves.toMatchObject({ ok: false, status: { state: 'restricted', reason: 'Under review' } });
+    expect(requests).toEqual(['no-cache', 'no-cache']);
+  });
+
   it('posts form data through the same result projection as GET', async () => {
     let method = '';
     let body: BodyInit | null | undefined;

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -748,8 +750,10 @@ it('refreshes daemon-created sources in the UI and reads tokened sources through
         url: 'https://registry.example.test', enabled: true, addedAt: 0 };
     const botPointer = { sourceId: botSource.id, itemId: '@requester/helper', version: '1.0.0' };
     const botRelease = { v: 1, version: '2.0.0', releasedAtMs: 1, changelog: '', content: {
-        v: 1, identity: { name: 'Requester helper', description: '' }, instructions: { markdown: 'Help privately.' },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+        v: 1, identity: { name: 'Requester helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Requester helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Requester helper', instructions: roleInstructionsFromTextV1('Help privately.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
     } };
     const actionCalls: string[] = [];
     let appRevision = 3, appReadable = true, appUpstreamReads = 0, appAdmissionReads = 0;

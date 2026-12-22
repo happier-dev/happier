@@ -1685,6 +1685,7 @@
     "sources/components/profiles/migration/reviewedMapping.ts",
     "sources/components/profiles/migration/status.ts",
     "sources/components/profiles/migration/useLegacyProfileMigrationTarget.ts",
+    "sources/components/profiles/portableSetupOmissionLabel.ts",
     "sources/components/profiles/profilesTestHelpers.ts",
     "sources/components/projects/ProjectActionApprovalNotice.tsx",
     "sources/components/projects/ProjectDetailScreen.tsx",

@@ -16,27 +16,50 @@
         }
       }
     },
-    "instructions": {
-      "markdown": "Read the repository’s lockfile, package-manager declaration and update policy. Group compatible updates. Run the project’s tests and ask before opening a pull request."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "dependency-gardener",
+        "name": "Dependency gardener",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Dependency gardener",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Read the repository’s lockfile, package-manager declaration and update policy. Group compatible updates. Run the project’s tests and ask before opening a pull request."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "dependency-gardener",
+          "title": "Dependency gardener guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IGRlcGVuZGVuY3ktZ2FyZGVuZXIKZGVzY3JpcHRpb246IERlcGVuZGVuY3kgZ2FyZGVuZXIgb3BlcmF0aW5nIGd1aWRlCi0tLQoKUmVhZCB0aGUgcmVwb3NpdG9yeeKAmXMgbG9ja2ZpbGUsIHBhY2thZ2UtbWFuYWdlciBkZWNsYXJhdGlvbiBhbmQgdXBkYXRlIHBvbGljeS4gR3JvdXAgY29tcGF0aWJsZSB1cGRhdGVzLiBSdW4gdGhlIHByb2plY3TigJlzIHRlc3RzIGFuZCBhc2sgYmVmb3JlIG9wZW5pbmcgYSBwdWxsIHJlcXVlc3QuCg=="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Remember approved update groups, supported versions, and the repository’s validation commands."
-      }
-    ],
-    "skills": [
-      {
-        "key": "dependency-gardener",
-        "title": "Dependency gardener guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IGRlcGVuZGVuY3ktZ2FyZGVuZXIKZGVzY3JpcHRpb246IERlcGVuZGVuY3kgZ2FyZGVuZXIgb3BlcmF0aW5nIGd1aWRlCi0tLQoKUmVhZCB0aGUgcmVwb3NpdG9yeeKAmXMgbG9ja2ZpbGUsIHBhY2thZ2UtbWFuYWdlciBkZWNsYXJhdGlvbiBhbmQgdXBkYXRlIHBvbGljeS4gR3JvdXAgY29tcGF0aWJsZSB1cGRhdGVzLiBSdW4gdGhlIHByb2plY3TigJlzIHRlc3RzIGFuZCBhc2sgYmVmb3JlIG9wZW5pbmcgYSBwdWxsIHJlcXVlc3QuCg=="
-          }
-        ]
       }
     ],
     "needs": {

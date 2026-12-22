@@ -1,5 +1,6 @@
 import { PetImportOutcomeV1Schema } from '../../pets/importActionV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { PortableStartOmissionV1Schema } from '../../artifacts/portableStartArtifactsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
@@ -53,12 +54,23 @@ export const BotTemplateExportFileInputV1Schema = lazyZodSchema(() => z.strictOb
 export const BotTemplateExportFileResultV1Schema = lazyZodSchema(() => z.strictObject({
   fileName: z.string().check(z.minLength(1)), contentBase64: z.string(), contentKind: z.enum(['utf8', 'binary']) }));
 export type BotTemplateExportFileResultV1 = z.infer<typeof BotTemplateExportFileResultV1Schema>;
+export const BotTemplateSavedSetupV1Schema = lazyZodSchema(() => z.strictObject({
+  roleId: ArtifactCreateIdV1Schema, presetId: ArtifactCreateIdV1Schema,
+}));
+export type BotTemplateSavedSetupV1 = z.infer<typeof BotTemplateSavedSetupV1Schema>;
+
+/** A confirmed start refusal can leave the private setup ready for another launch attempt. */
+export const BotTemplateStartRefusalDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  savedSetup: BotTemplateSavedSetupV1Schema, refusal: z.optional(z.unknown()),
+}));
+
 /** Uses the existing ordinary creation vocabulary; the owner replaces first input and Bot identity. */
 export const BotTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
   source: BotTemplateReleaseSourceV2Schema, expectedVersion: BotTemplateVersionV1Schema,
   expectedRevision: z.optional(ArtifactRevisionV1Schema), creation: SessionSpawnNewMachineActionInputV2Schema,
   name: z.optional(z.string().check(z.trim(), z.minLength(1))), face: z.optional(SessionBotFaceV1AuthoringSchema),
   setup: z.optional(BotTemplateSetupSelectionsV1Schema),
+  savedSetup: z.optional(BotTemplateSavedSetupV1Schema),
 }));
 export type BotTemplateInstantiateInputV1 = z.infer<typeof BotTemplateInstantiateInputV1Schema>;
 /** Authenticated Agent Sessions inherit omitted Machine and Agent choices at the ordinary start owner. */
@@ -77,7 +89,8 @@ export const BotTemplateDraftResultV1Schema = lazyZodSchema(() => z.strictObject
     includes: z.strictObject({ memoryRules: z.number().check(z.int(), z.nonnegative()), skills: z.number().check(z.int(), z.nonnegative()),
       software: z.number().check(z.int(), z.nonnegative()), connectedAccounts: z.number().check(z.int(), z.nonnegative()),
       mcpServers: z.number().check(z.int(), z.nonnegative()) }),
-    leftOut: z.strictObject({ memoryRules: z.number().check(z.int(), z.nonnegative()), skills: z.number().check(z.int(), z.nonnegative()) }) }),
+    leftOut: z.strictObject({ memoryRules: z.number().check(z.int(), z.nonnegative()), skills: z.number().check(z.int(), z.nonnegative()),
+      setup: z.optional(z.array(PortableStartOmissionV1Schema)) }) }),
 }));
 export type BotTemplateDraftResultV1 = z.infer<typeof BotTemplateDraftResultV1Schema>;
 export const BotTemplateReleaseResultV1Schema = lazyZodSchema(() => z.strictObject({

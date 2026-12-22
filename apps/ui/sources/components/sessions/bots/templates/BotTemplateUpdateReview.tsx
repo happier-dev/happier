@@ -30,8 +30,6 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
-import { AGENT_IDS } from '@/agents/catalog/catalog';
-import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { t } from '@/text';
 import { BotTemplateHeader } from './BotTemplateHeader';
@@ -62,7 +60,7 @@ export function BotTemplateUpdateReview({ sessionRef }: Readonly<{ sessionRef: B
         action={update.errorCode ? { label: t('common.retry'), onPress: update.reload } : undefined} />;
     return <LoadedUpdateReview key={JSON.stringify([update.execution.binding?.scope, update.execution.binding?.revision,
         update.review.sessionRef, update.review.metadataRevision, update.review.upstream.revision,
-        update.review.upstream.release.version, update.review.instructions?.revision, update.review.skills.map(skill => [skill.key, skill.revision])])}
+        update.review.upstream.release.version, update.review.startsAs.role.revision, update.review.startsAs.preset.revision, update.review.skills.map(skill => [skill.key, skill.revision])])}
         review={update.review} update={update} />;
 }
 
@@ -92,15 +90,14 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
     const [skills, setSkills] = React.useState<Readonly<Partial<Record<string, SkillSelection>>>>({});
     const reviewedSkills = React.useMemo(() => reviewSkillSelections(review.skills, skills), [review.skills, skills]);
     const [takeIdentity, setTakeIdentity] = React.useState(false);
+    const [takePreset, setTakePreset] = React.useState(true);
+    const { role, preset } = review.startsAs;
     const edited = React.useRef<Readonly<{ source: string; markdown: string }> | null>(null);
     const editor = React.useRef<EditedControl | null>(null);
-    const preview = React.useMemo(() => review.instructions
-        ? resolveThreeWayTextV1(review.instructions.comparison, instructions) : '', [review.instructions, instructions]);
+    const preview = React.useMemo(() => resolveThreeWayTextV1(role.comparison, instructions), [role.comparison, instructions]);
     const accepted = review.acceptedSuggestions;
     const offered = review.upstream.release.content;
     const firstTaskChanged = accepted.firstTask !== offered.firstTask;
-    const agentChanged = accepted.suggestedAgent?.agentId !== offered.suggestedAgent?.agentId
-        || accepted.suggestedAgent?.modelId !== offered.suggestedAgent?.modelId;
     const templateFacts = React.useMemo(() => {
         const workflowLine = (workflow: NonNullable<typeof offered.pausedWorkflows>[number]) => {
             if (workflow.kind === 'memoryUpkeep') return t('botTemplateRecipient.memoryUpkeep');
@@ -120,17 +117,17 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
     }, [accepted, offered]);
     const busy = ['applying', 'skipping', 'stopping'].includes(update.mutation.kind);
     const finished = ['updated', 'skipped', 'stopped'].includes(update.mutation.kind);
-    const latest = React.useRef({ instructions, skills: reviewedSkills, takeIdentity, setup, preview, busy, finished });
-    latest.current = { instructions, skills: reviewedSkills, takeIdentity, setup, preview, busy, finished };
+    const latest = React.useRef({ instructions, skills: reviewedSkills, takeIdentity, takePreset, setup, preview, busy, finished });
+    latest.current = { instructions, skills: reviewedSkills, takeIdentity, takePreset, setup, preview, busy, finished };
     useBotTemplateDraftCommands({ kind: 'review', isCurrent,
         read: () => {
             const current = latest.current;
-            return { instructions: current.instructions, skills: current.skills, takeIdentity: current.takeIdentity,
+            return { instructions: current.instructions, skills: current.skills, takeIdentity: current.takeIdentity, takePreset: current.takePreset,
                 editedInstructions: edited.current?.source === current.preview ? edited.current.markdown : null,
                 selections: current.setup?.value ?? EMPTY_BOT_TEMPLATE_SETUP,
                 reviewContext: { sessionRef: review.sessionRef, metadataRevision: review.metadataRevision,
                     source: review.upstream.source, version: review.upstream.release.version, revision: review.upstream.revision ?? null,
-                    instructionsRevision: review.instructions?.revision ?? null,
+                    roleRevision: role.revision, presetRevision: preset.revision,
                     skills: review.skills.map(skill => ({ key: skill.key, status: skill.status, canTake: skill.canTake, revision: skill.revision ?? null })), needs: review.needs } };
         },
         patch: value => {
@@ -139,15 +136,15 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
             if (!parsed.success || current.busy || current.finished || review.offer !== 'available') return false;
             const next = parsed.data;
             if (next.selections !== undefined && !current.setup?.onChange) return false;
-            if (next.editedInstructions !== undefined && !review.instructions) return false;
             const nextInstructions = next.instructions ?? current.instructions;
-            const nextPreview = review.instructions ? resolveThreeWayTextV1(review.instructions.comparison, nextInstructions) : '';
+            const nextPreview = resolveThreeWayTextV1(role.comparison, nextInstructions);
             latest.current = { ...current, instructions: nextInstructions, skills: next.skills ? reviewSkillSelections(review.skills, next.skills) : current.skills,
-                takeIdentity: next.takeIdentity ?? current.takeIdentity, preview: nextPreview,
+                takeIdentity: next.takeIdentity ?? current.takeIdentity, takePreset: next.takePreset ?? current.takePreset, preview: nextPreview,
                 setup: next.selections !== undefined && current.setup ? { ...current.setup, value: next.selections } : current.setup };
             if (next.instructions !== undefined) setInstructions(next.instructions);
             if (next.skills !== undefined) setSkills(next.skills);
             if (next.takeIdentity !== undefined) setTakeIdentity(next.takeIdentity);
+            if (next.takePreset !== undefined) setTakePreset(next.takePreset);
             if (next.selections !== undefined) current.setup?.onChange?.(next.selections);
             if (next.editedInstructions !== undefined) {
                 edited.current = next.editedInstructions === null ? null : { source: nextPreview, markdown: next.editedInstructions };
@@ -160,12 +157,14 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
         const markdown = edited.current?.source === preview ? edited.current.markdown : undefined;
         void update.apply({ sessionRef: review.sessionRef, expectedVersion: review.upstream.release.version,
             ...(review.upstream.revision ? { expectedRevision: review.upstream.revision } : {}),
-            ...(review.instructions ? { instructions: { expectedRevision: review.instructions.revision,
-                choices: instructions, ...(markdown !== undefined ? { markdown } : {}) } } : {}),
+            startsAs: {
+                role: { expectedRevision: role.revision, choices: instructions, ...(markdown !== undefined ? { markdown } : {}) },
+                ...(takePreset ? { preset: { expectedRevision: preset.revision } } : {}),
+            },
             skills: reviewedSkills, takeIdentity, ...(setup ? { setup: setup.value } : {}) });
     };
     const choosing = review.offer === 'available' && !finished;
-    const conflicts = review.instructions?.comparison.segments.filter(segment => segment.kind === 'conflict').length ?? 0;
+    const conflicts = role.comparison.segments.filter(segment => segment.kind === 'conflict').length;
     const botIdentity = useRecipientBotIdentity(review);
     const author = review.upstream.presentation?.ownerDisplayName ?? t('capabilities.skillDetail.instructions.theirs');
     return <AuthorNameContext.Provider value={author}><View style={styles.page}>
@@ -205,12 +204,6 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                 <Item title={t('botTemplateRecipient.availableVersion', { version: review.upstream.release.version })}
                     subtitle={offered.firstTask || t('common.none')} subtitleLines={0} mode="info" showChevron={false} />
             </ItemGroup> : null}
-            {agentChanged ? <ItemGroup title={t('botTemplates.suggestedAgent')} description={t('botTemplateRecipient.suggestionsDoNotSwitchAgent')}>
-                <Item title={t('botTemplateRecipient.acceptedVersion', { version: review.instance.acceptedVersion })}
-                    subtitle={formatAgentSuggestion(accepted.suggestedAgent)} subtitleLines={0} mode="info" showChevron={false} />
-                <Item title={t('botTemplateRecipient.availableVersion', { version: review.upstream.release.version })}
-                    subtitle={formatAgentSuggestion(offered.suggestedAgent)} subtitleLines={0} mode="info" showChevron={false} />
-            </ItemGroup> : null}
             {templateFacts.map(fact => <ItemGroup key={fact.title} title={fact.title}
                 description={t('botTemplateRecipient.updateSetupSuggestions')}>
                 <Item title={t('botTemplateRecipient.acceptedVersion', { version: review.instance.acceptedVersion })}
@@ -220,16 +213,21 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
             </ItemGroup>)}
             {/* Only what changed: lines both sides edited ask for a choice, the author's other changes are taken and
                 fold into one row, and the whole resulting document waits behind its own disclosure. */}
-            <ItemGroup title={t('botTemplates.instructions')} description={conflicts > 0 ? t('botTemplates.changedLinesYouEdited') : undefined}>
-                {review.instructions ? <>
-                    <TextConflictChoices comparison={review.instructions.comparison} choices={instructions} onChange={setInstructions}
-                        testID="bot-template-update:instructions" disabled={busy} />
-                    <TakenChanges comparison={review.instructions.comparison} />
-                    <Disclosure testID="bot-template-update:preview-disclosure" title={t('botTemplateRecipient.resultPreview')}>
-                        <SectionContentRow><EditedPreview source={preview} edited={edited} control={editor} disabled={busy} /></SectionContentRow>
-                    </Disclosure>
-                </> : <SectionContentRow><Text style={styles.ink}>{t('botTemplateRecipient.detachedInstructions')}</Text></SectionContentRow>}
+            <ItemGroup title={role.name} description={conflicts > 0 ? t('botTemplates.changedLinesYouEdited') : undefined}>
+                <StartFieldChanges fields={role.fields} />
+                <TextConflictChoices comparison={role.comparison} choices={instructions} onChange={setInstructions}
+                    testID="bot-template-update:instructions" disabled={busy} />
+                <TakenChanges comparison={role.comparison} />
+                <Disclosure testID="bot-template-update:preview-disclosure" title={t('botTemplateRecipient.resultPreview')}>
+                    <SectionContentRow><EditedPreview source={preview} edited={edited} control={editor} disabled={busy} /></SectionContentRow>
+                </Disclosure>
             </ItemGroup>
+            {preset.fields.length > 0 ? <ItemGroup title={preset.name}>
+                <StartFieldChanges fields={preset.fields} />
+                <SegmentedChoiceItem title={t('common.update')} value={takePreset ? 'theirs' : 'mine'}
+                    options={textOptions(false)} disabled={busy} testIDPrefix="bot-template-update:preset"
+                    onChange={next => setTakePreset(next === 'theirs')} />
+            </ItemGroup> : null}
             {review.skills.length > 0 ? <ItemGroup title={t('botTemplateRecipient.skills')}>
                 {review.skills.map(skill => <UpdateSkill key={skill.key} skill={skill} selection={reviewedSkills[skill.key]!} disabled={busy}
                     onChange={selection => setSkills(previous => ({ ...previous, [skill.key]: selection }))} />)}
@@ -262,10 +260,12 @@ function AuthorNote(props: Readonly<{ author: string; releasedAtMs: number; note
     </View>;
 }
 
-function formatAgentSuggestion(suggestion: BotTemplateUpdateDiffResultV1['acceptedSuggestions']['suggestedAgent']) {
-    if (!suggestion) return t('common.none');
-    const name = resolveAgentCatalogProjection(suggestion.agentId, { enabledAgentIds: AGENT_IDS }).title;
-    return suggestion.modelId ? `${name} · ${suggestion.modelId}` : name;
+function StartFieldChanges({ fields }: Readonly<{ fields: BotTemplateUpdateDiffResultV1['startsAs']['preset']['fields'] }>) {
+    return <>{fields.map(({ field, choice }) => <Item key={field}
+        title={field.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^[a-z]/, letter => letter.toUpperCase())}
+        detail={t(choice === 'offered' ? 'capabilities.skillDetail.instructions.theirs'
+            : 'capabilities.skillDetail.instructions.keepMine')}
+        mode="info" showChevron={false} />)}</>;
 }
 
 function textOptions(both: boolean) {
@@ -413,7 +413,7 @@ function ResultRows(props: Readonly<{ resources: readonly string[]; review: BotT
     return <>{props.resources.filter(resource => resource !== 'settlement').map(resource => {
         const skill = resource.startsWith('skill:') ? props.review.skills.find(skill => skill.key === resource.slice(6)) : null;
         const mcp = resource.startsWith('mcp:') ? props.review.needs.mcpServers.find(need => need.key === resource.slice(4)) : null;
-        const title = resource === 'instructions' ? t('botTemplates.instructions') : resource === 'identity'
+        const title = resource === 'role' ? props.review.startsAs.role.name : resource === 'preset' ? props.review.startsAs.preset.name : resource === 'identity'
             ? t('botTemplateRecipient.updateIdentity') : resource === 'software' ? t('botTemplates.kindSoftware')
                 : resource === 'accounts' ? t('botTemplates.kindAccount') : skill?.title ?? mcp?.name ?? t('botTemplateRecipient.needs');
         return <Item key={resource} title={title} detail={props.outcome} mode="info" showChevron={false} />;

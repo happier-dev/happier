@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act, flushHookEffects, renderHook } from '@/dev/testkit';
@@ -72,6 +74,11 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
+    ProfileRecordV1Schema, ProfileRowReadRequestV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowPayloadV1Schema, ProjectAccountOrganizationV1Schema, PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import {
@@ -568,13 +575,16 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const sourceId = '80f7dabe-1f05-44b7-8e44-d98f2127f523';
         const baseId = '70f7dabe-1f05-44b7-8e44-d98f2127f523';
         const base = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
-            content: { v: 1, identity: { name: 'Helper', description: '' }, instructions: { markdown: 'one\ntwo\nthree\n' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+            content: { v: 1, identity: { name: 'Helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('one\ntwo\nthree\n'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const { skillFileFromBytesV1 } = await import('@happier-dev/protocol/prompts/library/skills/skillZipV1');
         const skill = (text: string) => ({ key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1' as const,
             entries: [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode(`---\nname: guide\ndescription: Review\n---\n${text}\n`))] });
-        const upstream = { ...base, version: '1.1.0', content: { ...base.content, instructions: { markdown: 'one\ntwo\nnew three\n' },
-            skills: mountedRecovery ? [skill('Old guide')] : [] } };
+        const upstream = { ...base, version: '1.1.0', content: { ...base.content, startsAs: { ...base.content.startsAs,
+            role: { ...base.content.startsAs.role, instructions: roleInstructionsFromTextV1('one\ntwo\nnew three\n') },
+            skills: mountedRecovery ? [skill('Old guide')] : [] } } };
         for (const [id, release] of [[sourceId, upstream], [baseId, base]] as const) {
             const envelope = { v: 1 as const, state: 'released' as const, release };
             homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id, isDecrypted: true, title: release.content.identity.name,
@@ -583,13 +593,30 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         }
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId };
         const executor = createDefaultActionExecutor();
-        const created = await executor.execute('prompt_doc.create', { title: 'Instructions', markdown: 'mine\ntwo\nthree\n' }, context);
+        const roleCreated = await executor.execute('roles.create', { role: { ...base.content.startsAs.role,
+            instructions: roleInstructionsFromTextV1('mine\ntwo\nthree\n') } }, context);
+        if (!roleCreated.ok) throw new Error(`Role creation failed: ${JSON.stringify(roleCreated)}`);
+        const role = RoleActionOutputSchemasV1['roles.create'].parse(roleCreated.result);
+        const presetId = randomUUID();
+        const preset = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+            definition: { kind: 'inline', profile: { ...base.content.startsAs.preset, id: presetId } } });
+        const presetContent = { t: 'plain', v: preset } as const;
+        homes.answer(serverId, PROFILE_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [{ id: presetId, revision: 1, content: presetContent }],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } });
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { select: input => ({
+            body: ProfileRowReadRequestV1Schema.parse(input).id === presetId
+                ? { status: 'present', revision: 1, content: presetContent } : { status: 'absent' },
+        }) });
+        homes.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { body: { status: 'ready', revision: 1 } });
+        homes.answer(serverId, PROFILE_TRANSFER_ROUTE_V1, { body: { status: 'absent' } });
+        const created = await executor.execute('prompt_doc.create', { title: 'Separate rules', markdown: 'Keep separate rules' }, context);
         expect(created).toMatchObject({ ok: true });
         if (!created.ok || !created.result || typeof created.result !== 'object'
             || !('artifactId' in created.result) || typeof created.result.artifactId !== 'string') throw new Error('Instructions creation failed');
         const instructionsId = created.result.artifactId;
         const instance = BotTemplateUpdateDiffResultV1Schema.shape.instance.parse({ v: 1, source: { kind: 'artifact', serverId, artifactId: sourceId },
-            acceptedVersion: '1.0.0', acceptedBase: { serverId, artifactId: baseId }, skillIds: {}, mcpServerIds: {}, follow: true });
+            acceptedVersion: '1.0.0', acceptedBase: { serverId, artifactId: baseId }, skillIds: {}, mcpServerIds: {}, follow: true,
+            installedRole: { id: role.roleId, revision: role.revision }, installedPreset: { id: presetId, revision: 1 } });
         const session = seedSession(false, { work: { templateInstance: instance, promptStack: [{ id: 'session.instructions',
             ref: { kind: 'doc', serverId, artifactId: instructionsId }, enabled: true, placement: 'system_append' }] } });
         let failInclusion = false;
@@ -606,7 +633,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const reviewed = await executor.execute('template.updates.diff', { sessionRef }, context);
         if (!reviewed.ok) throw new Error(`Template review failed: ${reviewed.errorCode}: ${reviewed.error}`);
         const review = BotTemplateUpdateDiffResultV1Schema.parse(reviewed.result);
-        expect(review.instructions?.comparison.text).toBe('mine\ntwo\nnew three\n');
+        expect(review.startsAs.role.comparison.text).toBe('mine\ntwo\nnew three\n');
         if (mountedRecovery) {
             const { useBotTemplateUpdate } = await import('@/components/sessions/bots/templates/useBotTemplateUpdate');
             const hook = await renderHook(() => useBotTemplateUpdate(sessionRef));
@@ -621,7 +648,8 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                 const { BotTemplateUpdateFailureDetailsV1Schema } = await import('@happier-dev/protocol/bots/templates/botTemplateActionsV1');
                 const retained = BotTemplateUpdateFailureDetailsV1Schema.parse(partial.result.details);
                 expect(retained.acceptedBaseId).toBeUndefined();
-                const release = { ...upstream, version: '1.2.0', content: { ...upstream.content, skills: [skill('New guide')] } };
+                const release = { ...upstream, version: '1.2.0', content: { ...upstream.content,
+                    startsAs: { ...upstream.content.startsAs, skills: [skill('New guide')] } } };
                 const envelope = { v: 1 as const, state: 'released' as const, release };
                 homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id: sourceId, isDecrypted: true,
                     title: release.content.identity.name, header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope),
@@ -643,14 +671,18 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             return;
         }
         const input = { sessionRef, expectedVersion: '1.1.0', expectedRevision: review.upstream.revision,
-            instructions: { expectedRevision: review.instructions!.revision } };
+            startsAs: { role: { expectedRevision: review.startsAs.role.revision } } };
         const applied = await executor.execute('template.updates.apply', input, { ...context,
             presentUserConfirmation: { actionId: 'template.updates.apply', inputDigest: computeActionInputApprovalDigestV1('template.updates.apply', input) } });
         if (!applied.ok) throw new Error(`Template apply failed: ${JSON.stringify(applied)}`);
         expect(applied).toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
         expect(homes.requestsFor('/v1/actions/template.updates.apply/execution-authorization')).toHaveLength(0);
+        const updatedRole = await executor.execute('roles.get', { roleId: role.roleId }, context);
+        if (!updatedRole.ok) throw new Error(`Role read failed: ${JSON.stringify(updatedRole)}`);
+        expect(readRoleInlineInstructionsV1(RoleActionOutputSchemasV1['roles.get'].parse(updatedRole.result).role.instructions))
+            .toBe('mine\ntwo\nnew three\n');
         expect(await executor.execute('prompt_doc.get', { artifactId: instructionsId }, context))
-            .toMatchObject({ ok: true, result: { markdown: 'mine\ntwo\nnew three\n' } });
+            .toMatchObject({ ok: true, result: { markdown: 'Keep separate rules' } });
         expect(persisted.readMetadata().work).toMatchObject({ templateInstance: { acceptedVersion: '1.1.0' },
             promptStack: [{ ref: { artifactId: instructionsId } }] });
     });

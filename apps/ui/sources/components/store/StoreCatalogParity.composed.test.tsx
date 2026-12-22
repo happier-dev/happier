@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -189,9 +191,11 @@ it('opens a Store Bot copy against its exact Community source', async () => {
             content: BotTemplateContentV1Schema.parse({
                 v: 1,
                 identity: { name: 'Garden Bot', description: 'Helps with gardens' },
-                instructions: { markdown: 'Use native plants.' },
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden Bot', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden Bot', instructions: roleInstructionsFromTextV1('Use native plants.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
                 memoryRules: [],
-                skills: [],
+
                 needs: { software: [], connectedAccounts: [], mcpServers: [] },
             }),
         },

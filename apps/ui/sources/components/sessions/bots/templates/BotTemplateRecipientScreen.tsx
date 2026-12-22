@@ -11,6 +11,8 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { NEW_BOT_SEED } from '@/components/sessions/bots/newBotDraft';
+import { roleEngineToSessionSelectionV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveAgentExecutionTargetForPersistedSelection } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
@@ -100,9 +102,11 @@ export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<
             openDraft({ draftId });
             return;
         }
-        // The template's suggested Agent is the copy's starting choice; the composer still says when it isn't ready here.
-        const suggested = preview.release.content.suggestedAgent;
-        const agentTarget = suggested ? resolveAgentExecutionTargetForPersistedSelection({ backendTarget: null, fallbackAgentId: suggested.agentId }) : null;
+        const { role, preset } = preview.release.content.startsAs;
+        const agentTarget = roleEngineToSessionSelectionV1(role.engine).agentTarget
+            ?? (preset.preferredAgentTargetKey ? resolveAgentExecutionTargetForPersistedSelection({
+                backendTarget: readBackendTargetRefV2(preset.preferredAgentTargetKey),
+            }) : null);
         await openSessionAuthoringSeed({
             seed: { ...NEW_BOT_SEED, sessionName: preview.release.content.identity.name, ...(agentTarget ? { agentTarget } : {}),
                 initialSessionFacts: { ...NEW_BOT_SEED.initialSessionFacts,

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod/mini';
@@ -75,7 +77,9 @@ it('acknowledges the persisted agent template draft through real CLI Action and 
         credentials: { token: home.token, encryption: null }, sessionId: sourceSessionRef.sessionId,
         mode: 'plain', ctx: null, serverId: sourceSessionRef.serverId, serverHttpBaseUrl: home.serverUrl }));
       const content = { v: 1 as const, identity: { name: 'Draft acknowledgement', description: 'Reusable helper' },
-        instructions: { markdown: 'Help with work.' }, memoryRules: [], skills: [],
+        startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Draft acknowledgement', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Draft acknowledgement', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
         needs: { software: [], connectedAccounts: [], mcpServers: [] } };
       const drafted = await executor.execute('template.draft', { sourceSessionRef, content }, {
         surface: 'agent', authority: 'account_automation', serverId: sourceSessionRef.serverId });

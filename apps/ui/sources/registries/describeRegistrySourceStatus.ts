@@ -24,6 +24,7 @@ export function describeRegistrySourceStatus(status: RegistrySourceStatusV1): st
         case 'unreachable': return t('promptLibrary.registriesStatus.unreachable');
         case 'github_account_required': return t('settings.connectGithubAccount');
         case 'auth_failed': return t('promptLibrary.registriesStatus.authFailed');
+        case 'restricted': return status.reason;
         case 'needs_machine': return t('promptLibrary.registriesStatus.needsMachine');
         case 'machine_update_required': return t('session.staleRunner.banner.updateDaemonBody');
         case 'newer_format': return t('promptLibrary.registriesStatus.newerFormat');

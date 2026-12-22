@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -434,8 +436,10 @@ describe('mounted plugin publisher', () => {
     });
     it('opens a Bot template listing with the template identity before any Machine is inspected', async () => {
         const release: BotTemplateReleaseV1 = { v: 1, version: '1.2.0', changelog: 'First release', releasedAtMs: 123,
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Grow herbs' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
         const hook = await renderHook(() => usePluginPublish({ projectRoot: '',
             botTemplate: { draftArtifactId: '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d', expectedRevision: { headerVersion: 2, bodyVersion: 3 }, release } }));
         expect(hook.getCurrent().draft.getState().fields).toMatchObject({
@@ -456,8 +460,10 @@ describe('mounted plugin publisher', () => {
     });
     it('prepares a saved Bot template after its original Account target resolves with one version and changelog', async () => {
         const release: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: 'Seed', releasedAtMs: 123,
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Grow herbs' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
         const botTemplate = { draftArtifactId: '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d',
             expectedRevision: { headerVersion: 2, bodyVersion: 3 }, release };
         await activateAccount();
@@ -478,8 +484,10 @@ describe('mounted plugin publisher', () => {
     });
     it('reuses the known template timestamp across publisher mounts and keeps a fresh timestamp for an edited version', async () => {
         const previousRelease: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: 'Seed', releasedAtMs: 123,
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Grow herbs' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
         const existingPublication = { ...publication, version: previousRelease.version, changelog: previousRelease.changelog };
         answer('plugins.dev.publication.inspect', { status: 'ready', publication: existingPublication, profiles: [profile] });
         answer('plugins.dev.publication.prepare', { ...report, version: existingPublication.version, publication: existingPublication });
@@ -511,8 +519,10 @@ describe('mounted plugin publisher', () => {
     });
     it('publishes a rootless Bot package with a deliberately selected GitHub release repository', async () => {
         const release: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: 'Seed', releasedAtMs: 123,
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Grow herbs' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
         const botTemplate = { draftArtifactId: '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d',
             expectedRevision: { headerVersion: 2, bodyVersion: 3 }, release };
         const selected = { ...publication, version: '2.0.0', changelog: 'More herbs' };

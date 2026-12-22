@@ -783,6 +783,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1': () => import('../../artifacts/artifactWorkspaceFileV1.js'),
     '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1': () => import('../../artifacts/deploymentArtifactKindsV1.js'),
     '@happier-dev/protocol/artifacts/idScope': () => import('../../artifacts/idScope.js'),
+    '@happier-dev/protocol/artifacts/portableStartArtifactsV1': () => import('../../artifacts/portableStartArtifactsV1.js'),
     '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff': () => import('../../artifacts/scheduledMediaKeyHandoff.js'),
     '@happier-dev/protocol/auth/accountAdmission': () => import('../../auth/accountAdmission.js'),
     '@happier-dev/protocol/auth/accountApiTokenCredentialV1': () => import('../../auth/accountApiTokenCredentialV1.js'),

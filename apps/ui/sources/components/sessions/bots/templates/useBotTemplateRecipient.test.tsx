@@ -1,3 +1,6 @@
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { act, renderHook } from '@/dev/testkit';
@@ -18,8 +21,10 @@ describe('mounted template release reader', () => {
     it('opens one addressed release without creating anything and retains it when an explicit refresh fails', async () => {
         home = await createPlainArtifactHomeFixture('https://template-preview.test', { currentAccount: true });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
-            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Grow herbs' },
-                skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+            content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         home.boundary.replaceStoredRow({ id: 'released-template', ownerAccountId: 'artifact-account', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -29,7 +34,7 @@ describe('mounted template release reader', () => {
         const source = { kind: 'artifact' as const, serverId: home.home.id, artifactId: 'released-template' };
         const hook = await renderHook(() => useBotTemplateRecipient(source, home!.home.id));
         await vi.waitFor(() => expect(hook.getCurrent().execution.ready).toBe(true));
-        await vi.waitFor(() => expect(hook.getCurrent().preview?.release.content.instructions.markdown).toBe('Grow herbs'));
+        await vi.waitFor(() => expect(readRoleInlineInstructionsV1(hook.getCurrent().preview?.release.content.startsAs.role.instructions ?? [])).toBe('Grow herbs'));
         expect(home.boundary.list()).toHaveLength(1);
         const loaded = hook.getCurrent().preview;
         home.boundary.clear();

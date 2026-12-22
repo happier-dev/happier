@@ -1,8 +1,15 @@
+import type { SessionSetupBodyV1 } from '../../sessions/creation/sessionSetupBodyV1.js';
 import type { SessionAuthoringExecutionTargetV2 } from '../../sessions/authoring/fieldCatalog.js';
 import type { SessionAuthoringCheckoutCreationDraftV1 } from '../../sessions/authoring/creationFieldsV1.js';
 import type { SessionDirectoryIntentV1 } from '../../sessions/creation/sessionDirectoryIntentV1.js';
 import type { ManagedCreationSelectionV1 } from '../../machines/managed/managedConfigurationV1.js';
 import type { LaunchProfileCheckoutPreferenceV1, LaunchProfilePlacementPreferenceV1 } from '../launchPreferencesV1.js';
+
+export function projectReusableSessionConfigurationV1(configuration: SessionSetupBodyV1['configuration']) {
+    if (!configuration || (!configuration.providerEnvironment && !configuration.providerSessionResume)) return configuration;
+    const { providerEnvironment: _environment, providerSessionResume: _resume, ...setup } = configuration;
+    return setup;
+}
 
 export type LaunchProfileAuthoringPreferencesV1 =
     | Readonly<{ status: 'supported'; placement: LaunchProfilePlacementPreferenceV1; checkout: LaunchProfileCheckoutPreferenceV1 }>

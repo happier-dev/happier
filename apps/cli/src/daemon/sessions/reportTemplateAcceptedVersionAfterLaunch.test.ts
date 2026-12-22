@@ -12,7 +12,7 @@ describe('accepted-version reporting after native launch settlement', () => {
     const ownerMetadata: SessionOwnerMetadataV1 = { v: 1, work: { templateInstance: {
         v: 1, source: { kind: 'artifact', serverId: 'recipient-home', artifactId: 'released-template' },
         acceptedVersion: '1.2.0', acceptedBase: { serverId: 'recipient-home', artifactId: 'private-base' },
-        skillIds: {}, mcpServerIds: {}, follow: false,
+        installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: false,
     } } };
     const requester = () => ({ credentials: { token: 'recipient-account-token', encryption: null }, serverHttpBaseUrl });
     beforeEach(async () => {

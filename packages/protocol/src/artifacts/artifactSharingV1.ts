@@ -1,3 +1,4 @@
+import { projectPortablePresetV1, projectPortableRoleV1, type PortableStartOmissionV1 } from './portableStartArtifactsV1.js';
 import type { ArtifactAccessGrantsListResponseV1, ArtifactCallerAccessV1, ArtifactReadAudienceV1 } from './artifactAccessV1.js';
 import type { ArtifactPublicAudienceV1 } from './artifactActionsV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
@@ -21,7 +22,7 @@ import { roleArtifactSharingAdapterV1 } from '../prompts/roles/roleArtifactShari
 import { buildLaunchProfileArtifactHeaderV1, launchProfileArtifactSharingAdapterV1, readLaunchProfileArtifactV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 import { approvalProfileArtifactSharingAdapterV1, buildApprovalProfileArtifactHeaderV1, readApprovalProfileArtifactV1 } from '../actions/approvalProfileArtifactV1.js';
 import { botTemplateArtifactSharingAdapterV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
-import { BotTemplateArtifactHeaderV1Schema, projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1 } from '../bots/templates/botTemplateV1.js';
+import { BotTemplateArtifactHeaderV1Schema, projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1, projectPortableBotTemplateStartsAsV1 } from '../bots/templates/botTemplateV1.js';
 import { freezeWorkBoardForStoreV1, readWorkBoardArtifactV1, WORK_BOARD_ARTIFACT_KIND_V1 } from '../boards/workBoardArtifactV1.js';
 import { getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
 import { buildWidgetDefinitionArtifactHeaderV1, readWidgetDefinitionArtifactV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
@@ -346,7 +347,7 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
  */
 export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKindV1, input: Readonly<{
   artifactId?: string; header: Readonly<Record<string, unknown>>; body: string;
-}>): Readonly<{ header: Readonly<Record<string, unknown>>; body: string }> | null {
+}>): Readonly<{ header: Readonly<Record<string, unknown>>; body: string; removed?: readonly PortableStartOmissionV1[] }> | null {
   const policy = kindPolicies.find(row => row.kind === input.header.kind);
   if (!policy?.storePublishAllowed || policy.registryKind !== kind) return null;
   try {
@@ -371,7 +372,13 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
       }
       case 'botTemplate': {
         const bot = readBotTemplateArtifactV1(resource);
-        return bot?.state === 'released' ? document(projectBotTemplateArtifactHeaderV1(bot), bot) : null;
+        if (bot?.state !== 'released') return null;
+        const projected = projectPortableBotTemplateStartsAsV1(bot.release.content.startsAs);
+        const removed = [...new Set([...(bot.release.omittedSetup ?? []), ...projected.removed])];
+        const portable = { ...bot, release: { ...bot.release, content: { ...bot.release.content, startsAs: projected.startsAs },
+          ...(removed.length ? { omittedSetup: removed } : {}) } };
+        if (listSavedSecretReferenceCarrierPathsV1(portable).length) return null;
+        return { ...document(projectBotTemplateArtifactHeaderV1(portable), portable), ...(removed.length ? { removed } : {}) };
       }
       case 'prompt': {
         const { folderId: _folder, tags: _tags, favorite: _favorite, ...header } = PromptDocArtifactHeaderV1Schema.parse(input.header);
@@ -387,19 +394,19 @@ export function freezeWave2StoreArtifactContentV1(kind: Wave2CommunityArtifactKi
       case 'role': {
         const source = readStoredRoleBodyV1(resource.body);
         if (!source) return null;
-        const { engine, ...role } = source;
-        const { providerConnectionId, modelId, ...agent } = engine ?? {};
-        const portable = { ...role, ...(engine ? { engine: { ...agent, agentTargetKey: engine.agentTargetKey,
-          ...(!providerConnectionId && modelId ? { modelId } : {}) } } : {}) };
-        return document(buildRoleArtifactHeaderV1(portable), portable);
+        const { role, removed } = projectPortableRoleV1(source);
+        return { ...document(buildRoleArtifactHeaderV1(role), role), ...(removed.length ? { removed } : {}) };
       }
       case 'launchProfile': {
         const source = readLaunchProfileArtifactV1(resource);
         if (!source) return null;
         const { profile, kind: artifactKind } = source;
-        const portable = { kind: artifactKind, profile, secretBindings: {} };
-        return listSavedSecretReferenceCarrierPathsV1(portable).length ? null
-          : document(buildLaunchProfileArtifactHeaderV1(portable), portable);
+        const projected = 'v' in profile ? projectPortablePresetV1(profile) : { preset: profile, removed: [] };
+        const removed: PortableStartOmissionV1[] = [...projected.removed];
+        if (Object.keys(source.secretBindings).length) removed.push('secrets');
+        const portable = { kind: artifactKind, profile: projected.preset, secretBindings: {} };
+        if (listSavedSecretReferenceCarrierPathsV1(portable).length) return null;
+        return { ...document(buildLaunchProfileArtifactHeaderV1(portable), portable), ...(removed.length ? { removed } : {}) };
       }
       case 'approvalProfile': {
         const profile = readApprovalProfileArtifactV1(resource);

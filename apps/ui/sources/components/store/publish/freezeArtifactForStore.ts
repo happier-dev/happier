@@ -1,4 +1,5 @@
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import {
   projectBotTemplateArtifactHeaderV1,
@@ -135,6 +136,7 @@ export async function freezeArtifactForStore(
     const { registryKind } = policy;
     const body = artifact.body;
     const version = String(artifact.bodyVersion);
+    let removed: StorePublication['removed'];
     let payload: StorePublication['payload'] | null;
     if (registryKind === 'workflow') {
       payload = await freezeWorkflow(account, artifact, version, signal);
@@ -191,7 +193,13 @@ export async function freezeArtifactForStore(
         }
       }
       const portable = freezeWave2StoreArtifactContentV1(registryKind, candidate);
-      payload = portable ? { kind: registryKind, version, artifactKind: header.kind, ...portable } : null;
+      if (portable) {
+        const { removed: omitted, ...content } = portable;
+        payload = { kind: registryKind, version, artifactKind: header.kind, ...content };
+        removed = omitted?.map(field => ({ label: portableSetupOmissionLabel(field) }));
+      } else {
+        payload = null;
+      }
     } else {
       return null;
     }
@@ -199,7 +207,7 @@ export async function freezeArtifactForStore(
     const publishedAs = readArtifactPublishedAs(header);
     return payload ? {
       name: artifact.title ?? '',
-      publication: { registryKind, payload, ...(registryKind === 'asset' ? { removed: [] } : {}) },
+      publication: { registryKind, payload, ...(registryKind === 'asset' || removed ? { removed: removed ?? [] } : {}) },
       ...(publishedAs ? { publishedAs } : {}),
     } : null;
   } finally { account.dispose(); }

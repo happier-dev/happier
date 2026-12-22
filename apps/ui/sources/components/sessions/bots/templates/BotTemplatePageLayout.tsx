@@ -107,7 +107,7 @@ export function BotTemplateWhatItDoes({
 export function BotTemplateWhatYouGet({
   content,
 }: Readonly<{ content: BotTemplateContentV1 }>) {
-  const skills = content.skills.map((skill) => skill.title).join(', ');
+  const skills = content.startsAs.skills.map((skill) => skill.title).join(', ');
   return (
     <ItemGroup
       testID="bot-template-what-you-get"
@@ -143,11 +143,11 @@ export function BotTemplateWhatYouGet({
                 })}
               />
             ) : null}
-            {content.skills.length > 0 ? (
+            {content.startsAs.skills.length > 0 ? (
               <Fact
                 icon="lightbulb"
                 strong={t('botTemplates.asideSkills', {
-                  count: content.skills.length,
+                  count: content.startsAs.skills.length,
                 })}
                 rest={skills}
               />

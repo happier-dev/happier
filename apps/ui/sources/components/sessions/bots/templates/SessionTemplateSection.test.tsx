@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
@@ -53,7 +55,7 @@ describe('Template Info slot', () => {
                 work: { templateInstance: { v: 1, source: { ...bundled.source,
                     registryItem: { ...bundled.source.registryItem, version: acceptedVersion } }, acceptedVersion,
                     acceptedBase: { serverId: home.home.id, artifactId: 'accepted-bundled-template' },
-                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const screen = await renderScreen(<SessionTemplateSection session={session} serverId={home.home.id} />);
             await screen.pressByTestIdAsync('bot-template-recipient-row');
             expect(screen.findByTestId('bot-template-source')).not.toBeNull();
@@ -75,7 +77,7 @@ describe('Template Info slot', () => {
             const original = createSessionFixture();
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source, acceptedVersion: release.version,
-                    acceptedBase, skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const openAutomations = vi.fn();
             const screen = await renderScreen(<BotTemplateFinishSetup session={session} serverId={home.home.id}
                 onOpenAutomations={openAutomations} />);
@@ -94,8 +96,10 @@ describe('Template Info slot', () => {
         try {
             const acceptedBase = { serverId: home.home.id, artifactId: 'accepted' };
             const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: {
-                v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
-                skills: [], memoryRules: [], needs: { software: [], mcpServers: [{
+                v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], mcpServers: [{
                     key: 'tools', name: 'Test tools', requirement: 'required', purpose: 'Read CI results', skipConsequence: 'Use the logs',
                     definition: { name: 'test-tools', transport: 'stdio', env: {}, inputs: [],
                         stdio: { command: { kind: 'literal', value: 'check-results' }, args: [] } },
@@ -111,7 +115,7 @@ describe('Template Info slot', () => {
             const original = createSessionFixture();
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source: { kind: 'artifact', ...acceptedBase }, acceptedVersion: '1.0.0',
-                    acceptedBase, skillIds: {}, mcpServerIds: { tools: 'session-tools' }, follow: false } } } });
+                    acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: { tools: 'session-tools' }, follow: false } } } });
             const openConnections = vi.fn();
             const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id}
                 onOpenConnections={openConnections} />;
@@ -236,8 +240,10 @@ describe('Template Info slot', () => {
         const machine = createMachineFixture({ id: 'garden-carrier', activeAt: Date.now() });
         const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'artifact-account', machine });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version, releasedAtMs: 1, changelog: '', content: {
-            v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
-            skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+            v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
         } });
         const previewSources: unknown[] = [];
         await adoptHomeProfile({ descriptor: { serverUrl, homeServerIdentityId: identity, displayName: 'Garden' },
@@ -285,7 +291,7 @@ describe('Template Info slot', () => {
                 const original = createSessionFixture();
                 const session = createSessionFixture({ ...original, id: 'recipient', metadata: { ...original.metadata!, bot: { kind: 'bot' }, work: { templateInstance: { v: 1, source,
                     acceptedVersion: '1.0.0', skippedVersion: '1.1.0', acceptedBase: { serverId: home.home.id, artifactId: 'base' },
-                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
                 return <InjectedAuthProvider credentials={credentials}><AppShellPluginUiProjectionValueProvider value={shell}>
                     <SessionTemplateSection session={session} serverId={account.serverId} />
                 </AppShellPluginUiProjectionValueProvider></InjectedAuthProvider>;
@@ -327,7 +333,7 @@ describe('Template Info slot', () => {
         try {
             const source = { kind: 'plugin' as const, registryItem: { sourceId, itemId: 'garden.bot', version: '9.0.0' }, contributionId: 'gardener' };
             const screen = await renderScreen(<BotTemplateRecipientInfo instance={{ v: 1, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }} />);
             await vi.waitFor(() => expect(screen.findByTestId('bot-template-review-updates')).toBeNull());
             expect(home.requests.some(request => request.path === '/catalog.json')).toBe(true);
@@ -345,7 +351,7 @@ describe('Template Info slot', () => {
                     description: '', version: '1.0.0', changelog: '' }, headerVersion: 1, bodyVersion: 1,
                 body: 'Content must stay unread', seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
             const screen = await renderScreen(<BotTemplateRecipientInfo instance={{ v: 1, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }} />);
             await vi.waitFor(() => expect(screen.findByTestId('bot-template-review-updates')).toBeNull());
             const reads = home.requests.filter(request => request.path.startsWith('/v1/artifacts/'));
@@ -365,7 +371,7 @@ describe('Template Info slot', () => {
                     } } }, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }); });
             const sessionRef = { serverId: home.home.id, sessionId: 'recipient' };
             const screen = await renderScreen(<BotTemplateRecipientInfo instance={{ v: 1, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={sessionRef} />);
             expect(screen.findByTestId('bot-template-review-updates')).not.toBeNull();
             await screen.pressByTestIdAsync('bot-template-review-updates');
@@ -381,8 +387,10 @@ describe('Template Info slot', () => {
         const sourceId = deriveMarketplaceSourceId(sourceUrl);
         const pointer = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.1.0', releasedAtMs: 1, changelog: '', content: {
-            v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
-            skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+            v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Care for herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
         } });
         const { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
         const artifact = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release });
@@ -417,7 +425,7 @@ describe('Template Info slot', () => {
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             let availableVersion: string | null = null;
             const recipient = <InjectedAuthProvider credentials={credentials}><BotTemplateRecipientInfo instance={{ v: 2, source, acceptedVersion: '1.0.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true }}
                 serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }}
                 renderTemplate={facts => { availableVersion = facts.availableVersion; return facts.details; }} /></InjectedAuthProvider>;
             const screen = await renderScreen(recipient);
@@ -446,7 +454,7 @@ describe('Template Info slot', () => {
         try {
             const source = { kind: 'artifact' as const, serverId: home.home.id, artifactId: 'follow-source' };
             const instance = { v: 1 as const, source, acceptedVersion: '1.0.0', skippedVersion: '1.1.0',
-                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true };
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true };
             const header = (version: string) => ({ id: source.artifactId, sourceServerId: home.home.id, isDecrypted: true as const,
                 title: 'Garden', header: { v: 1, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, state: 'released', title: 'Garden', description: '', version, changelog: '' },
                 headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
@@ -474,7 +482,7 @@ describe('Template Info slot', () => {
         const original = createSessionFixture();
         const instance = { v: 1 as const, source: { kind: 'artifact' as const, serverId: 'unavailable-home', artifactId: 'missing-source' },
             acceptedVersion: '1.2.0', acceptedBase: { serverId: 'unavailable-home', artifactId: 'accepted' },
-            skillIds: {}, mcpServerIds: {}, follow: true };
+            installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true };
         const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
             work: { templateInstance: instance } } });
         const metadata = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
@@ -518,7 +526,7 @@ describe('Template Info slot', () => {
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source: { kind: 'artifact', serverId: home.home.id, artifactId: 'source' },
                     acceptedVersion: '1.2.0', acceptedBase: { serverId: home.home.id, artifactId: 'accepted' },
-                    skillIds: {}, mcpServerIds: {}, follow: false } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: false } } } });
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
                 <WorkSectionPlacementProvider value="setup">
@@ -546,7 +554,7 @@ describe('Template Info slot', () => {
             const original = createSessionFixture();
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source, acceptedVersion: '1.0.0', acceptedBase: { serverId: home.home.id, artifactId: 'base' },
-                    skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                    installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const screen = await renderScreen(<SessionTemplateSection session={session} serverId={home.home.id} />);
             expect(screen.getTextContent()).toContain('botTemplates.authorsTemplate(author=Leeroy Brun)');
             expect(screen.getTextContent()).toContain('v1.0.0');
@@ -558,7 +566,7 @@ describe('Template Info slot', () => {
         const original = createSessionFixture();
         const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
             work: { templateInstance: { v: 1, source: { kind: 'artifact', serverId: 'source-home', artifactId: 'source' },
-                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
+                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
         const screen = await renderScreen(<WorkSectionPlacementProvider value="setup">
             <WorkSectionSetupDisclosureProvider value={{ isExpanded: () => true, setExpanded: () => {} }}>
                 <SessionTemplateSection session={session} serverId="home" />
@@ -580,7 +588,7 @@ describe('Template Info slot', () => {
         const original = createSessionFixture();
         const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
             work: { templateInstance: { v: 1, source: { kind: 'artifact', serverId: 'home', artifactId: 'source' },
-                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, skillIds: {}, mcpServerIds: {}, follow: false } } } });
+                acceptedVersion: '1.2.0', acceptedBase: { serverId: 'home', artifactId: 'accepted' }, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: false } } } });
         const screen = await renderScreen(<WorkSectionPlacementProvider value="setup">
             <WorkSectionSetupDisclosureProvider value={{ isExpanded: () => true, setExpanded: () => {} }}>
                 <SessionTemplateSection session={session} serverId="home" />

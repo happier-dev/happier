@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
@@ -48,9 +50,11 @@ describe('freezeArtifactForStore Wave 2 Bot projection (R9)', () => {
           pet: { kind: 'accountPet', accountPetId: 'private-pet-id' },
         },
       },
-      instructions: { markdown: 'Explain the tradeoffs.' },
+      startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden Bot', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden Bot', instructions: roleInstructionsFromTextV1('Explain the tradeoffs.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
       memoryRules: [],
-      skills: [],
+
       needs: { software: [], connectedAccounts: [], mcpServers: [] },
     });
     const draft = BotTemplateArtifactV1Schema.parse({
@@ -120,7 +124,7 @@ describe('freezeArtifactForStore Wave 2 Bot projection (R9)', () => {
     expect(parsed?.state).toBe('released');
     if (parsed?.state !== 'released') throw new Error('Expected released bot template');
     expect(parsed.release.content.memoryRules).toEqual([{ key: 'selected-rule', text: 'Prefer native plants' }]);
-    expect(parsed.release.content.skills.map(s => s.title)).toEqual(['Generalized Skill']);
+    expect(parsed.release.content.startsAs.skills.map(s => s.title)).toEqual(['Generalized Skill']);
     expect(parsed.release.content.identity.face?.pet).toBeUndefined();
   });
 });

@@ -111,7 +111,7 @@ export function PluginPublishPackageSection({ controller, botTemplate }: Readonl
             subtitle={report?.sdkVersion ? `SDK ${report.sdkVersion}` : undefined} mode="info" showChevron={false} />
         {botTemplate ? <Item testID="plugin-publish.template-check" title={t('botTemplates.templateCheck')}
             subtitle={t('botTemplates.templateCheckDescription')}
-            detail={[t('botTemplates.getsSkills', { count: botTemplate.release.content.skills.length }),
+            detail={[t('botTemplates.getsSkills', { count: botTemplate.release.content.startsAs.skills.length }),
                 t('botTemplates.getsMemory', { count: botTemplate.release.content.memoryRules.length })].join(' · ')}
             mode="info" showChevron={false} /> : null}
         {report ? <ExpandableItem expanded={filesOpen} onExpandedChange={setFilesOpen} testID="plugin-publish.files"

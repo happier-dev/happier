@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -1603,7 +1605,9 @@ describe('DocumentShareSheet', () => {
     it('manages a released template link through signed-in create and revoke without anonymous options', async () => {
         const release = { v: 1 as const, state: 'released' as const, release: { v: 1 as const, version: '1.0.0', releasedAtMs: 1,
             changelog: '', content: { v: 1 as const, identity: { name: 'Garden', description: 'Garden advice' },
-                instructions: { markdown: 'Grow herbs' }, skills: [], memoryRules: [],
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } } } };
         host.document = { header: projectBotTemplateArtifactHeaderV1(release), body: JSON.stringify(release) };
         host.signedInListError = 'artifact_access_forbidden';

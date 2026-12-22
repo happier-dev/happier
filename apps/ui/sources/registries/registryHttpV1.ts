@@ -1,6 +1,6 @@
 import type { RegistryHttpV1, RegistryHttpResultV1 } from '@happier-dev/protocol/registries';
 import type { RegistrySourceV1 } from '@happier-dev/protocol/registries';
-import { isCommunityIndexExactReadUrlV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
+import { isCommunityIndexExactReadUrlV1, readCommunityIndexHttpRefusalV1, readGitHubRepositoryV1, readRegistryHttpRateLimitV1 } from '@happier-dev/protocol/registries';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 type RegistryFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -14,7 +14,7 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
     const repoPath = repo ? `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}` : undefined;
     const read = async <T>(url: string, opts: { source?: RegistrySourceV1 } | undefined,
         decode: (response: Response) => Promise<T>, request: Readonly<{
-            signal?: AbortSignal; init?: RequestInit;
+            signal?: AbortSignal; init?: RequestInit; communityExact?: boolean;
         }> = {}): Promise<RegistryHttpResultV1<T>> => {
         const requestSignal = request.signal ?? signal;
         requestSignal?.throwIfAborted();
@@ -26,7 +26,8 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
             return { ok: false, status: { state: 'rate_limited', retryAt: limitedUntil } };
         }
         // TypeError stays intact: only protocol's ordered fetch plan may move to a daemon.
-        const response = await fetch(url, { ...request.init, credentials: 'omit', ...(requestSignal ? { signal: requestSignal } : {}) });
+        const communityExact = request.communityExact ?? isCommunityIndexExactReadUrlV1(url, opts?.source);
+        const response = await fetch(url, { ...request.init, credentials: 'omit', ...(communityExact ? { cache: 'no-cache' } : {}), ...(requestSignal ? { signal: requestSignal } : {}) });
         requestSignal?.throwIfAborted();
         if (!response.ok) {
             const rateLimit = readRegistryHttpRateLimitV1({ status: response.status, headers: response.headers, nowMs: nowMs() });
@@ -38,6 +39,11 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
                 && ((origin === 'https://api.github.com' && (pathname === `/repos${repoPath}` || pathname.startsWith(`/repos${repoPath}/`)))
                     || (origin === 'https://raw.githubusercontent.com' && pathname.startsWith(`${repoPath}/`)))) {
                 return { ok: false, status: { state: 'github_account_required' } };
+            }
+            if (communityExact) {
+                const refusal = await readCommunityIndexHttpRefusalV1(response);
+                requestSignal?.throwIfAborted();
+                if (refusal) return { ok: false, status: refusal };
             }
             return { ok: false, status: { state: response.status === 401 || response.status === 403 ? 'auth_failed'
                 : response.status === 404 ? 'invalid_source' : 'unreachable' } };
@@ -55,9 +61,9 @@ export function createUiRegistryHttpV1(fetch: RegistryFetch, signal?: AbortSigna
     return {
         getJson: (url, opts) => {
             const communityExact = isCommunityIndexExactReadUrlV1(url, opts?.source);
-            if (!jsonReadScope || communityExact) return read(url, opts, decodeJson);
+            if (!jsonReadScope || communityExact) return read(url, opts, decodeJson, { communityExact });
             return pendingJsonReads.run(JSON.stringify([url, opts?.source, configuredGitHubUrl]),
-                signal => read(url, opts, decodeJson, { signal }), { scope: jsonReadScope, signal });
+                signal => read(url, opts, decodeJson, { signal, communityExact }), { scope: jsonReadScope, signal });
         },
         getText: (url, opts) => read(url, opts, response => response.text()),
         getBytes: (url, opts) => read(url, opts, async response => new Uint8Array(await response.arrayBuffer())),

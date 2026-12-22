@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -24,8 +26,10 @@ it.each([
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(21) };
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const input = actionId === 'template.draft' ? { sourceSessionRef: { serverId: 'srv_evidence_home', sessionId: 'main' },
-    content: { v: 1, identity: { name: 'Own draft', description: '' }, instructions: { markdown: '' },
-      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+    content: { v: 1, identity: { name: 'Own draft', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Own draft', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Own draft', instructions: roleInstructionsFromTextV1(''), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+      memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
   } : { artifactId: 'own-draft', expectedRevision: { headerVersion: 1, bodyVersion: 1 } };
   const args = { actionId, input, requestId: 'evidence-request', target,
     machineId: 'machine', accountId: 'requester', accountEncryptionMode: mode, tokenEpochHint: 1, token,

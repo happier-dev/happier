@@ -1,10 +1,12 @@
 import * as React from 'react';
+import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { View } from 'react-native';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import { BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { projectBotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateHeader } from './BotTemplateHeader';
-import { BotTemplateInstructions } from './BotTemplatePreview';
+import { BotTemplateDisclosure } from './BotTemplatePreview';
 import { BotTemplatePinnedFooter, BotTemplateWhatYouGet } from './BotTemplatePageLayout';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -12,7 +14,7 @@ import { showDocumentShareSheet } from '@/components/sharing/documents/showDocum
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { BotTemplatePublishButton } from './BotTemplatePublishButton';
-import { useBotTemplateEditor, useBotTemplateEditorValue } from './useBotTemplateEditor';
+import { useBotTemplateEditor, useBotTemplateEditorValue, useBotTemplateInstructionDifferences } from './useBotTemplateEditor';
 import type { BotTemplateEditorBuffer, BotTemplateSave } from './botTemplateEditorBuffer';
 import { buildBotTemplateEditorRoute } from './botTemplateEditorDestination';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -149,25 +151,28 @@ function EditorLeaveGuard({ buffer, save }: Pick<LoadedProps, 'buffer' | 'save'>
 
 function EditorSections(props: LoadedProps) {
     return <>
-        <TemplateField buffer={props.buffer} save={props.save} field="instructions" />
+        <BotTemplateAgentSection buffer={props.buffer} save={props.save} execute={props.execute}
+            instructions={<TemplateField buffer={props.buffer} save={props.save} execute={props.execute} field="instructions" />}>
+            <BotTemplateSkillsSection buffer={props.buffer} save={props.save} scope={props.scope} />
+            <BotTemplateToolCalls buffer={props.buffer} save={props.save} />
+        </BotTemplateAgentSection>
         <BotTemplateMemorySection buffer={props.buffer} save={props.save} />
-        <BotTemplateSkillsSection buffer={props.buffer} save={props.save} />
         <BotTemplateNeedsSection buffer={props.buffer} save={props.save} scope={props.scope} />
-        <BotTemplateAgentSection buffer={props.buffer} save={props.save} />
-        <BotTemplateToolCalls buffer={props.buffer} save={props.save} />
         <TemplateField buffer={props.buffer} save={props.save} field="firstTask" />
     </>;
 }
 
 function BotTemplateToolCalls({ buffer, save }: Pick<LoadedProps, 'buffer' | 'save'>) {
-    const toolCalls = useBotTemplateEditorValue(buffer, (state) => state.draft.content.toolCalls);
+    const toolCalls = useBotTemplateEditorValue(buffer, (state) => state.draft.content.startsAs.preset.toolCalls);
     return <SegmentedChoiceItem
         title={t('session.toolCallActions.title')}
         options={transcriptToolCallsOptionsWithDefault()}
         value={toolCalls ?? 'default'}
         onChange={(choice) => {
             buffer.edit((draft) => ({ ...draft, content: {
-                ...draft.content, toolCalls: choice === 'default' ? undefined : choice,
+                ...draft.content, startsAs: { ...draft.content.startsAs,
+                    preset: { ...draft.content.startsAs.preset, toolCalls: choice === 'default' ? undefined : choice },
+                },
             } }));
             void buffer.commit(save);
         }}
@@ -215,17 +220,29 @@ function EditorIdentity(props: BodyProps) {
         </>} />;
 }
 
-function TemplateField(props: Readonly<{ buffer: BotTemplateEditorBuffer; save: BotTemplateSave; field: 'instructions' | 'firstTask' }>) {
+function TemplateField(props: Readonly<{ buffer: BotTemplateEditorBuffer; save: BotTemplateSave }> & (
+    | Readonly<{ field: 'instructions'; execute: LoadedProps['execute'] }>
+    | Readonly<{ field: 'firstTask'; execute?: never }>
+)) {
     const value = useBotTemplateEditorValue(props.buffer, state => props.field === 'instructions'
-        ? state.draft.content.instructions.markdown : state.draft.content.firstTask ?? '');
+        ? readRoleInlineInstructionsV1(state.draft.content.startsAs.role.instructions) : state.draft.content.firstTask ?? '');
+    const differenceCount = useBotTemplateInstructionDifferences(props.buffer, props.execute, value);
     const label = t(props.field === 'instructions' ? 'botTemplates.instructions' : 'botTemplates.firstTask');
     const field = <SectionContentRow><InlineTextField multiline style={styles.field} editor={{ value,
         placeholder: label, accessibilityLabel: label, testID: `bot-template-${props.field}`,
         onChangeText: text => props.buffer.edit(draft => ({ ...draft, content: { ...draft.content,
-            ...(props.field === 'instructions' ? { instructions: { markdown: text } } : { firstTask: text }) } })),
+            ...(props.field === 'instructions' ? { startsAs: { ...draft.content.startsAs,
+                role: { ...draft.content.startsAs.role,
+                    instructions: replaceRoleInlineInstructionsV1(draft.content.startsAs.role.instructions, text) },
+            } } : { firstTask: text }) } })),
         onCommit: () => { void props.buffer.commit(props.save); } }} /></SectionContentRow>;
     return props.field === 'instructions'
-        ? <BotTemplateInstructions description={t('botTemplates.copiedInstructions')}>{field}</BotTemplateInstructions>
+        // A row of the Starts as group: the copy's instructions open in place under its Role.
+        ? <BotTemplateDisclosure testID="bot-template-instructions-disclosure" title={label}
+            detail={joinHappierFacts(t('botTemplates.generalCopyDetail'),
+                differenceCount ? t('botTemplates.instructionLinesDiffer', { count: differenceCount }) : undefined)}>
+            {field}
+        </BotTemplateDisclosure>
         : <ItemGroup title={label}>{field}</ItemGroup>;
 }
 
@@ -246,7 +263,7 @@ function SaveState(props: BodyProps) {
             const { draft: other, revision } = await readUiBotTemplateAuthorDraft({ serverId: props.serverId,
                 artifactId: props.artifactId, expectedAccountId: props.scope.accountId });
             const useBase = await Modal.confirm(t('botTemplates.reviewOther'),
-                `${other.content.identity.name}\n\n${other.content.instructions.markdown}\n\n${other.content.firstTask ?? ''}`,
+                `${other.content.identity.name}\n\n${readRoleInlineInstructionsV1(other.content.startsAs.role.instructions)}\n\n${other.content.firstTask ?? ''}`,
                 { confirmText: t('botTemplates.useOtherBase') });
             if (useBase) props.buffer.useRevision(revision);
         } catch { await Modal.alert(t('common.error'), t('botTemplates.unavailable')); }

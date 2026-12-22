@@ -11,6 +11,7 @@ import { RoleActionInputSchemasV1, type RoleActionEntryV1, type RoleSourceDiagno
 import type { PluginRoleContributionV1 } from './rolesV1.js';
 import type { RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { RPC_ERROR_CODES } from '../../rpc/errors.js';
 
 export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'create'> & Readonly<{
@@ -311,9 +312,14 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
       const request = RoleActionInputSchemasV1[actionId].parse(input);
       const roleId = request.roleId ?? params.generateId();
       if (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:')) refuse('role_read_only');
-      const created = await params.artifactStore.create({ artifactId: roleId,
-        header: buildRoleArtifactHeaderV1(request.role), body: JSON.stringify(request.role), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
-      return { roleId: created.artifactId, revision: created.revision };
+      try {
+        const created = await params.artifactStore.create({ artifactId: roleId,
+          header: buildRoleArtifactHeaderV1(request.role), body: JSON.stringify(request.role), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
+        return { roleId: created.artifactId, revision: created.revision };
+      } catch (error) {
+        if (readRecord(error).code === 'conflict') refuse('currentness_conflict');
+        throw error;
+      }
     }
     if (actionId === 'roles.delete') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);

@@ -16,11 +16,10 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { createProfileDuplicateDraftV1 } from '@happier-dev/protocol/profiles/profileOperations';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
-import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -248,9 +247,22 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
         let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
         let original: ReturnType<typeof BotTemplateDraftResultV1Schema.parse>;
         let nativeLog: string;
-        const content = { v: 1, identity: { name: 'Release evidence Bot', description: '' },
-            instructions: { markdown: 'Read the release evidence before reporting.' }, memoryRules: [], skills: [],
-            needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+        const content = {
+            v: 1,
+            identity: { name: 'Release evidence Bot', description: '' },
+            startsAs: {
+                preset: LaunchProfileV2Schema.parse({
+                    v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Release evidence Bot', createdAt: 1, updatedAt: 1,
+                }),
+                role: {
+                    name: 'Release evidence Bot', instructions: roleInstructionsFromTextV1('Read the release evidence before reporting.'),
+                    runsAs: { kind: 'session' as const }, workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true,
+                },
+                skills: [],
+            },
+            memoryRules: [],
+            needs: { software: [], connectedAccounts: [], mcpServers: [] },
+        };
 
         async function startDraftSource() {
             const started = await author.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
@@ -345,7 +357,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 sessionId: sourceSessionRef.sessionId, kind: 'skill', id: chosen.skillId, state: 'on',
             })).toMatchObject({ ok: true, state: 'on' });
             const recreated = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
-                sourceSessionRef, content,
+                sourceSessionRef, content: { ...content, firstTask: "Read the saved Skill before reporting." },
             }));
             expect(recreated.summary.includes.skills).toBe(1);
 
@@ -360,11 +372,15 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             const reopened = await author.withPersonActionClient(() => readUiBotTemplateAuthorDraft({
                 serverId: sourceSessionRef.serverId, artifactId: recreated.draftArtifactId, expectedAccountId: authorId,
             }));
-            expect(reopened.draft.candidates.skills.map(skill => skill.title)).toEqual(['saved-recreate-skill']);
+            expect(reopened.draft.candidates.skills.map(({ title, sourceSkillId }) => ({ title, sourceSkillId })))
+                .toEqual([{ title: 'saved-recreate-skill', sourceSkillId: chosen.skillId }]);
             const released = BotTemplateReleaseResultV1Schema.parse(await reviewed(author, 'template.release', {
                 draftArtifactId: recreated.draftArtifactId, expectedRevision: reopened.revision, version: '1.0.0', changelog: '',
             }));
             const source = { kind: 'artifact' as const, serverId: fixture.serverId, artifactId: released.artifactId };
+            const preview = BotTemplatePreviewResultV1Schema.parse(await reviewed(author, 'template.preview', { source }));
+            expect(preview.release.content.startsAs.skills.map(skill => skill.title)).toEqual(['saved-recreate-skill']);
+            expect(JSON.stringify(preview.release)).not.toContain(chosen.skillId);
             const after = Date.now();
             const birth = await startReleasedBot(author, { draft: recreated, released, source });
             expect(birth.sessionId).not.toBe(sourceSessionRef.sessionId);
@@ -403,16 +419,26 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
 
             const sessionRef = { serverId: fixture.serverId, sessionId: birth.sessionId };
             const current = BotTemplateUpdateDiffResultV1Schema.parse(await reviewed(reader, 'template.updates.diff', { sessionRef }));
-            if (!current.instructions) throw new Error('The Bot did not retain its installed instructions');
-            const { ref, title, revision } = current.instructions;
+            const roleId = instance.installedRole.id;
+            const readRole = async () => RoleActionOutputSchemasV1['roles.get'].parse(await reviewed(reader, 'roles.get', { roleId }));
+            const installed = await readRole();
+            expect(current.startsAs.role).toMatchObject({ id: roleId, revision: installed.revision });
             const mine = 'Check the recipient evidence before reporting.';
-            await reviewed(reader, 'prompt_doc.update', { artifactId: ref.artifactId, title, expectedRevision: revision, markdown: mine });
+            await reviewed(reader, 'roles.update', {
+                roleId, expectedRevision: installed.revision,
+                role: { ...installed.role, instructions: roleInstructionsFromTextV1(mine) },
+            });
 
             const nextTask = 'Check the release evidence and flag changes since the last review.';
             const theirs = 'Read the release evidence and summarize changes before reporting.';
             const edited = BotTemplateDraftResultV1Schema.parse(await reviewed(author, BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
                 sourceSessionRef: offer.draft.sourceSessionRef, draftArtifactId: offer.draft.draftArtifactId,
-                expectedRevision: offer.draft.revision, content: { ...content, instructions: { markdown: theirs }, firstTask: nextTask },
+                expectedRevision: offer.draft.revision,
+                content: {
+                    ...content,
+                    startsAs: { ...content.startsAs, role: { ...content.startsAs.role, instructions: roleInstructionsFromTextV1(theirs) } },
+                    firstTask: nextTask,
+                },
             }));
             const updated = BotTemplateReleaseResultV1Schema.parse(await reviewed(author, 'template.release', {
                 draftArtifactId: edited.draftArtifactId, expectedRevision: edited.revision, version: '1.1.0', changelog: 'Review changes.',
@@ -428,19 +454,22 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 (['PATCH', 'PUT', 'DELETE'].includes(method) && path.startsWith('/v1/artifacts/'))
             ))).toEqual([]);
 
-            const instructions = review.instructions;
-            if (!instructions) throw new Error('The release review lost the installed instructions');
-            const conflict = instructions.comparison.segments.find(segment => segment.kind === 'conflict');
+            const roleReview = review.startsAs.role;
+            const conflict = roleReview.comparison.segments.find(segment => segment.kind === 'conflict');
             if (!conflict) throw new Error('Review did not show the conflicting recipient and author edits');
-            expect(conflict).toMatchObject({ base: content.instructions.markdown, mine, theirs });
+            expect(conflict).toMatchObject({ base: readRoleInlineInstructionsV1(content.startsAs.role.instructions), mine, theirs });
             const applied = BotTemplateUpdateApplyResultV1Schema.parse(await reviewed(reader, 'template.updates.apply', {
                 sessionRef, expectedVersion: review.upstream.release.version, expectedRevision: review.upstream.revision,
-                instructions: { expectedRevision: instructions.revision, choices: { [String(conflict.index)]: 'mine' } },
+                startsAs: { role: { expectedRevision: roleReview.revision, choices: { [String(conflict.index)]: 'mine' } } },
             }));
-            expect(applied).toMatchObject({ acceptedVersion: updated.release.version, kept: ['instructions'] });
-            expect(await readBotInstance(reader, birth.sessionId)).toMatchObject({ acceptedVersion: updated.release.version });
-            expect(PromptDocReadResultV1Schema.parse(await reviewed(reader, 'prompt_doc.get', { artifactId: ref.artifactId })))
-                .toMatchObject({ markdown: mine, revision: instructions.revision });
+            expect(applied).toMatchObject({ acceptedVersion: updated.release.version, kept: ['role'] });
+            expect(await readBotInstance(reader, birth.sessionId)).toMatchObject({
+                acceptedVersion: updated.release.version,
+                installedRole: { id: roleId, revision: roleReview.revision },
+            });
+            const kept = await readRole();
+            expect(kept.revision).toEqual(roleReview.revision);
+            expect(readRoleInlineInstructionsV1(kept.role.instructions)).toBe(mine);
         });
 
         it('delivers the released first-task choice to the native Bot onboarding turn', async () => {

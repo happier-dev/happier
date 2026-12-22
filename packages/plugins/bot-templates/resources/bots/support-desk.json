@@ -16,27 +16,50 @@
         }
       }
     },
-    "instructions": {
-      "markdown": "Use approved help material. Draft brief answers with links, separate reproducible bugs from questions, and ask before posting externally."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "support-desk",
+        "name": "Support desk",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Support desk",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Use approved help material. Draft brief answers with links, separate reproducible bugs from questions, and ask before posting externally."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "support-desk",
+          "title": "Support desk guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IHN1cHBvcnQtZGVzawpkZXNjcmlwdGlvbjogU3VwcG9ydCBkZXNrIG9wZXJhdGluZyBndWlkZQotLS0KClVzZSBhcHByb3ZlZCBoZWxwIG1hdGVyaWFsLiBEcmFmdCBicmllZiBhbnN3ZXJzIHdpdGggbGlua3MsIHNlcGFyYXRlIHJlcHJvZHVjaWJsZSBidWdzIGZyb20gcXVlc3Rpb25zLCBhbmQgYXNrIGJlZm9yZSBwb3N0aW5nIGV4dGVybmFsbHkuCg=="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Remember verified public answers and escalation routes. Leave customer details in the original conversation."
-      }
-    ],
-    "skills": [
-      {
-        "key": "support-desk",
-        "title": "Support desk guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IHN1cHBvcnQtZGVzawpkZXNjcmlwdGlvbjogU3VwcG9ydCBkZXNrIG9wZXJhdGluZyBndWlkZQotLS0KClVzZSBhcHByb3ZlZCBoZWxwIG1hdGVyaWFsLiBEcmFmdCBicmllZiBhbnN3ZXJzIHdpdGggbGlua3MsIHNlcGFyYXRlIHJlcHJvZHVjaWJsZSBidWdzIGZyb20gcXVlc3Rpb25zLCBhbmQgYXNrIGJlZm9yZSBwb3N0aW5nIGV4dGVybmFsbHkuCg=="
-          }
-        ]
       }
     ],
     "needs": {

@@ -12,27 +12,50 @@
         "seed": "Standup writer"
       }
     },
-    "instructions": {
-      "markdown": "Use yesterday’s Sessions and pull requests. Separate finished work, today’s plan and blockers. Ask before sending the standup to a conversation."
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "standup-writer",
+        "name": "Standup writer",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Standup writer",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Use yesterday’s Sessions and pull requests. Separate finished work, today’s plan and blockers. Ask before sending the standup to a conversation."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "standup-writer",
+          "title": "Standup writer guide",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IHN0YW5kdXAtd3JpdGVyCmRlc2NyaXB0aW9uOiBTdGFuZHVwIHdyaXRlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpVc2UgeWVzdGVyZGF54oCZcyBTZXNzaW9ucyBhbmQgcHVsbCByZXF1ZXN0cy4gU2VwYXJhdGUgZmluaXNoZWQgd29yaywgdG9kYXnigJlzIHBsYW4gYW5kIGJsb2NrZXJzLiBBc2sgYmVmb3JlIHNlbmRpbmcgdGhlIHN0YW5kdXAgdG8gYSBjb252ZXJzYXRpb24uCg=="
+            }
+          ]
+        }
+      ]
     },
     "memoryRules": [
       {
         "key": "job-context",
         "text": "Remember the team’s standup format and timezone."
-      }
-    ],
-    "skills": [
-      {
-        "key": "standup-writer",
-        "title": "Standup writer guide",
-        "bundleSchemaId": "skills.skill_md_v1",
-        "entries": [
-          {
-            "path": "SKILL.md",
-            "contentKind": "utf8",
-            "contentBase64": "LS0tCm5hbWU6IHN0YW5kdXAtd3JpdGVyCmRlc2NyaXB0aW9uOiBTdGFuZHVwIHdyaXRlciBvcGVyYXRpbmcgZ3VpZGUKLS0tCgpVc2UgeWVzdGVyZGF54oCZcyBTZXNzaW9ucyBhbmQgcHVsbCByZXF1ZXN0cy4gU2VwYXJhdGUgZmluaXNoZWQgd29yaywgdG9kYXnigJlzIHBsYW4gYW5kIGJsb2NrZXJzLiBBc2sgYmVmb3JlIHNlbmRpbmcgdGhlIHN0YW5kdXAgdG8gYSBjb252ZXJzYXRpb24uCg=="
-          }
-        ]
       }
     ],
     "needs": {

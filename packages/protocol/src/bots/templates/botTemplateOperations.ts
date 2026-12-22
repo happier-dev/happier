@@ -13,7 +13,7 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessio
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateContentV1,
+import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
   BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2,
   type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
@@ -153,12 +153,13 @@ export async function resolveBotTemplateReleaseV1(port: BotTemplateOperationPort
   } };
 }
 function summary(draft: BotTemplateDraftV1): BotTemplateDraftResultV1['summary'] {
-  const content = projectBotTemplateContentV1(draft);
-  return { identity: content.identity, includes: { memoryRules: content.memoryRules.length, skills: content.skills.length,
+  const { content, removed } = projectBotTemplateDraftPublicationV1(draft);
+  return { identity: content.identity, includes: { memoryRules: content.memoryRules.length, skills: content.startsAs.skills.length,
     software: draft.content.needs.software.length, connectedAccounts: draft.content.needs.connectedAccounts.length,
     mcpServers: draft.content.needs.mcpServers.length },
     leftOut: { memoryRules: draft.candidates.memoryRules.filter(item => !item.selected).length,
-      skills: draft.candidates.skills.filter(item => item.selection === 'private').length } };
+      skills: draft.candidates.skills.filter(item => item.selection === 'private').length,
+      ...(removed.length ? { setup: removed } : {}) } };
 }
 
 async function readRecreatedDraftSkills(port: BotTemplateOperationPortV1, metadata: Readonly<Record<string, unknown>>,
@@ -176,14 +177,14 @@ async function readRecreatedDraftSkills(port: BotTemplateOperationPortV1, metada
     if (refused) throw refused;
     const skill = SkillReadResultV1Schema.safeParse(raw);
     if (!skill.success || !skill.data.fileContents) return failure('invalid_result');
-    return { key: `skill-${index + 1}`, title: skill.data.name, bundleSchemaId: 'skills.skill_md_v1',
+    return { key: `skill-${index + 1}`, title: skill.data.name, sourceSkillId: skillId, bundleSchemaId: 'skills.skill_md_v1',
       entries: skill.data.fileContents, selection: 'as_is' } satisfies BotTemplateDraftV1['candidates']['skills'][number];
   }));
 }
 
 /** The admitted release supplies the same download bytes for granted and one-time link previews. */
 export function readBotTemplateReleaseFileV1(release: BotTemplateReleaseV1, skillKey: string, path: string): BotTemplateExportFileResultV1 {
-  const file = release.content.skills.find(skill => skill.key === skillKey)?.entries.find(entry => entry.path === path);
+  const file = release.content.startsAs.skills.find(skill => skill.key === skillKey)?.entries.find(entry => entry.path === path);
   if (!file) return failure('not_found');
   return { fileName: file.path.split('/').at(-1)!, contentBase64: file.contentBase64, contentKind: file.contentKind };
 }
@@ -229,7 +230,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         if (existing && input.expectedRevision && !sameStrictJsonValue(existing.revision, input.expectedRevision)) return failure('version_mismatch');
         let candidates = input.candidates ?? previous?.candidates ?? { memoryRules: [], skills: [] };
         // A dangling ref is Recreate. Existing drafts and explicitly supplied Skill content keep their authored values.
-        if (ref && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.skills.length) {
+        if (ref && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.startsAs.skills.length) {
           candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
         }
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: input.sourceSessionRef,
@@ -269,7 +270,8 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       const reused = previous?.state === 'released' && previous.release.version === release.version
         && previous.release.changelog === release.changelog
         && (input.releasedAtMs === undefined || previous.release.releasedAtMs === input.releasedAtMs)
-        && sameStrictJsonValue(previous.release.content, release.content);
+        && sameStrictJsonValue(previous.release.content, release.content)
+        && sameStrictJsonValue(previous.release.omittedSetup, release.omittedSetup);
       let revision;
       if (reused && previous?.state === 'released' && current) { release = previous.release; revision = current.revision; }
       else {

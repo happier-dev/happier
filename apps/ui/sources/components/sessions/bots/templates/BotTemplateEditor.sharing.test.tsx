@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
@@ -7,8 +9,22 @@ import { BotTemplateEditor } from './BotTemplateEditor';
 import { ReviewedDocumentShareSheet } from '@/components/sharing/documents/ReviewedDocumentShareSheet';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { seedSkillsIntoBoundary } from '@/dev/testkit/harness/skillsSurfaceHarness';
+import { createPromptRegistrySkillFixture } from '@/dev/testkit/harness/promptMachineTransferBoundary';
+import { createUiRegistryHttpV1 } from '@/registries/registryHttpV1';
+import { BUILT_IN_REGISTRY_SOURCES_V1, checkRegistryUpstreamV1, HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { buildRoleArtifactHeaderV1, RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -35,7 +51,9 @@ describe('reviewed template release from the editor', () => {
                     recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } }) : null });
         const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: home.home.id, sessionId: 'source' },
             releaseArtifactId: releaseId, content: { v: 1 as const, identity: { name: 'Garden', description: 'Plant care' },
-                instructions: { markdown: 'Grow herbs' }, skills: [], memoryRules: [],
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } }, candidates: { skills: [], memoryRules: [] } };
         home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: draftId, title: 'Garden', isDecrypted: true,
             header: projectBotTemplateArtifactHeaderV1(draft), body: JSON.stringify(draft), access: 'owner', publicAudience: 'none',
@@ -73,4 +91,185 @@ describe('reviewed template release from the editor', () => {
         expect(home.requests.filter(request => request.path === '/v1/artifacts' && request.method === 'POST')).toHaveLength(1);
         await screen.unmount();
     });
+});
+
+describe('the Role carried by a Bot template', () => {
+    it('can choose another Role and compare previously edited instructions after reopening the Bot template draft', async () => {
+        const draftId = 'c01b2650-9e97-4a75-91ac-33f699e6ea60';
+        const releaseId = '814622b7-2c00-4f90-bd7f-4efb76dc2ed5';
+        const pickedId = 'f7d7172a-b10c-4bfd-8927-b5d251c6fa0e';
+        const serverUrl = 'https://bot-template-role-authoring.test';
+        const homeServerIdentityId = 'srv_bot_template_role_authoring';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ descriptor: { serverUrl, homeServerIdentityId, displayName: 'Role authoring' },
+            source: 'manual', suggestedName: 'Role authoring' });
+        const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } } });
+        const catalog = createPromptLibraryCatalogBoundary();
+        let source: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
+        const sourceReads = createSessionReadBatchFetchBoundary(async input =>
+            new URL(String(input)).pathname === '/v2/sessions/source' && source ? Response.json(source) : null);
+        home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true, serverFeatures: features,
+            handleRequest: async (path, init) => {
+                if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+                const url = new URL(path, serverUrl);
+                return await catalog.handle(url.pathname, init) ?? await sourceReads(`${serverUrl}${path}`, init);
+            },
+        });
+        await home.hydrateAccountSettings();
+        const serverId = home.home.id;
+        source = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'source',
+            metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId, artifactId: draftId } } } }));
+        const previousRole = RoleArtifactV1Schema.parse({ name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'),
+            runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+        const picked = RoleArtifactV1Schema.parse({ ...previousRole, name: 'Release notes',
+            instructions: roleInstructionsFromTextV1('Check the tag.\nDescribe what shipped.') });
+        const changedText = 'Use the latest tag.\nDescribe what shipped.';
+        const previouslyEdited = { ...picked, instructions: roleInstructionsFromTextV1(changedText) };
+        const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId, sessionId: 'source' },
+            releaseArtifactId: releaseId, content: { v: 1 as const, identity: { name: 'Garden', description: 'Plant care' },
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+                    role: previousRole, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+            candidates: { skills: [], memoryRules: [] } };
+        const seedRow = (id: string, title: string, header: Record<string, unknown>, body: unknown) =>
+            home!.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title, isDecrypted: true,
+                header, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+        seedRow(draftId, 'Garden', projectBotTemplateArtifactHeaderV1(draft), draft);
+        seedRow(pickedId, picked.name, buildRoleArtifactHeaderV1(picked), picked);
+        const { ModalProvider } = await import('@/modal');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+        const authoring = <InjectedAuthProvider credentials={credentials}><ModalProvider>
+            <AppPaneProvider><BotTemplateEditor artifactId={draftId} serverId={serverId} /></AppPaneProvider>
+        </ModalProvider></InjectedAuthProvider>;
+        const screen = await renderScreen(authoring);
+        let closed = false;
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-role'), 'the addressed Bot draft exposes its Role picker').not.toBeNull());
+            await screen.pressByTestIdAsync('bot-template-role');
+            const pick = `roles-rail-option:${pickedId}`;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(pick),
+                `the open Roles rail offers the Role seeded on this Home. Render: ${screen.getTextContent().slice(0, 700)}`).not.toBeNull());
+            vi.mocked(Modal.alert).mockClear();
+            await screen.pressByTestIdAsync(pick);
+            expect(Modal.alert, 'the current Home admits reading the picked Role and saving the addressed draft').not.toHaveBeenCalled();
+            const expectSavedRole = (role: typeof picked) => expect(JSON.parse(home!.boundary.readPlainBody(draftId)!),
+                'the acknowledged Home draft contains the chosen Role and the current instructions').toMatchObject({
+                candidates: { roleSourceId: pickedId }, content: { startsAs: { role } },
+            });
+            await waitForHomeGovernance(() => expectSavedRole(picked));
+            await screen.pressByTestIdAsync('bot-template-instructions-disclosure');
+            expect(screen.findByTestId('bot-template-instructions')?.props.value).toBe('Check the tag.\nDescribe what shipped.');
+            const editor = screen.find(node => node.props.testID === 'bot-template-instructions'
+                && typeof node.props.onFocus === 'function' && typeof node.props.onBlur === 'function');
+            await act(async () => { editor.props.onFocus(); });
+            await act(async () => { screen.changeTextByTestId('bot-template-instructions', changedText); });
+            await act(async () => { editor.props.onBlur(); });
+            await waitForHomeGovernance(() => expectSavedRole(previouslyEdited));
+
+            await screen.unmount();
+            closed = true;
+            const reopened = await renderScreen(authoring);
+            try {
+                await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(picked.name));
+                await waitForHomeGovernance(() => expect(reopened.getTextContent(),
+                    'the closed Instructions row compares the acknowledged draft with the original Role').toContain('2 lines differ from yours'));
+                await reopened.pressByTestIdAsync('bot-template-instructions-disclosure');
+                expect(reopened.findByTestId('bot-template-instructions')?.props.value).toBe(changedText);
+            } finally {
+                await reopened.unmount();
+            }
+            expect(JSON.parse(home.boundary.readPlainBody(pickedId)!)).toEqual(picked);
+            expect(home.boundary.readPlainBody(releaseId)).toBeNull();
+        } finally {
+            if (!closed) await screen.unmount();
+        }
+    });
+});
+
+it('offers Leave out for a Skill the Store withdrew and keeps the installed Skill untouched', async () => {
+    const draftId = 'c25f8d1d-c7f6-4d60-a120-67660f6807b9';
+    const releaseId = '6a0655f9-2ba4-4e16-b7c7-e640645e873d';
+    const skillId = '73956ced-ecd9-423a-b154-2b593c896530';
+    const localId = '57f59910-a477-4955-af3a-6432a1c94ac5';
+    const serverUrl = 'https://bot-template-withdrawn-skill.test';
+    const homeServerIdentityId = 'srv_bot_template_withdrawn_skill';
+    const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+    await adoptHomeProfile({ descriptor: { serverUrl, homeServerIdentityId, displayName: 'Skill authoring' },
+        source: 'manual', suggestedName: 'Skill authoring' });
+    const catalog = createPromptLibraryCatalogBoundary();
+    let sourceSession: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
+    const sessionReads = createSessionReadBatchFetchBoundary(async input =>
+        new URL(String(input)).pathname === '/v2/sessions/source' && sourceSession ? Response.json(sourceSession) : null);
+    home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true,
+        serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } } }),
+        handleRequest: async (path, init) => {
+            if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+            return await catalog.handle(new URL(path, serverUrl).pathname, init) ?? await sessionReads(`${serverUrl}${path}`, init);
+        },
+    });
+    await home.hydrateAccountSettings();
+    const serverId = home.home.id;
+    sourceSession = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'source',
+        metadata: { path: '/release', host: 'author', work: { templateDraftRef: { serverId, artifactId: draftId } } } }));
+    const markdown = '---\nname: release-guide\ndescription: Help with releases\n---\nReview the release notes.';
+    const curated = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === HAPPIER_PICKS_SOURCE_ID);
+    if (!curated || !('url' in curated) || typeof curated.url !== 'string') throw new Error('Expected the curated Skill source');
+    const fixture = createPromptRegistrySkillFixture({ sourceId: curated.id, itemId: 'release-guide', title: 'Release guide',
+        files: [{ path: 'SKILL.md', content: markdown }] });
+    if (fixture.item.payload.kind !== 'skill') throw new Error('Expected the Skill fixture');
+    const registry = { sourceId: curated.id, sourceUrl: curated.url, format: curated.format, itemId: 'release-guide',
+        importedAt: 1, ref: fixture.item.payload.skill.ref };
+    const listing = MarketplaceIndexSourceSnapshotV1Schema.parse({ source: { id: curated.id, title: curated.title,
+        kind: 'curated', sourceUrl: curated.url }, freshness: { state: 'fresh', fetchedAtMs: 1 }, entries: [], diagnostics: [], picks: [] });
+    const http = createUiRegistryHttpV1(async request => {
+        expect(String(request)).toBe(curated.url);
+        return Response.json(listing);
+    });
+    const upstream = (await checkRegistryUpstreamV1({ http }, { sources: [curated],
+        items: [{ key: skillId, provenance: registry }] })).get(skillId);
+    expect(upstream).toEqual({ state: 'removed_from_source' });
+    await seedSkillsIntoBoundary(home.boundary, [
+        { id: skillId, text: markdown, header: { skillLock: { provenance: { kind: 'registry', registry }, updatePolicy: 'manual', upstream } } },
+        { id: localId, text: markdown.replaceAll('release-guide', 'local-guide') },
+    ]);
+    const entry = { path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: encodeBase64(new TextEncoder().encode(markdown)) };
+    const candidates = { memoryRules: [], skills: [
+        { key: 'release-guide', title: 'Release guide', bundleSchemaId: 'skills.skill_md_v1' as const, selection: 'as_is' as const,
+            entries: [entry], sourceSkillId: skillId },
+        { key: 'local-guide', title: 'Local guide', bundleSchemaId: 'skills.skill_md_v1' as const, selection: 'as_is' as const,
+            entries: [entry], sourceSkillId: localId },
+    ] };
+    const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId, sessionId: 'source' }, releaseArtifactId: releaseId,
+        content: { v: 1 as const, identity: { name: 'Release Bot', description: '' },
+            startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Release Bot', createdAt: 1, updatedAt: 1 }),
+                role: RoleArtifactV1Schema.parse({ name: 'Release Bot', instructions: [], runsAs: { kind: 'session' },
+                    workspaceWrites: 'deny', secondOpinion: 'off', enabled: true }), skills: [] }, memoryRules: [],
+            needs: { software: [], connectedAccounts: [], mcpServers: [] } }, candidates };
+    home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: draftId, title: 'Release Bot', isDecrypted: true,
+        header: projectBotTemplateArtifactHeaderV1(draft), body: JSON.stringify(draft), access: 'owner', publicAudience: 'none',
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+    const initialSkill = home.boundary.readPlainBody(skillId);
+    expect(initialSkill).not.toBeNull();
+    const { ModalProvider } = await import('@/modal');
+    const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ModalProvider>
+        <AppPaneProvider><BotTemplateEditor artifactId={draftId} serverId={serverId} /></AppPaneProvider>
+    </ModalProvider></InjectedAuthProvider>);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-tools'), 'the addressed draft mounts').not.toBeNull());
+        const leaveOut = 'bot-template-skill:release-guide:leave-out';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(leaveOut),
+            'the closed Tools row offers Leave out for the installed Skill with a confirmed Store withdrawal').not.toBeNull());
+        expect(screen.findByTestId('bot-template-skill:local-guide:leave-out')).toBeNull();
+        expect(JSON.parse(home.boundary.readPlainBody(draftId)!).candidates.skills).toEqual(candidates.skills);
+        await screen.pressByTestIdAsync(leaveOut);
+        await waitForHomeGovernance(() => expect(JSON.parse(home!.boundary.readPlainBody(draftId)!).candidates.skills).toMatchObject([
+            { key: 'release-guide', selection: 'private', entries: [entry] }, { key: 'local-guide', selection: 'as_is' },
+        ]));
+        expect(home.boundary.readPlainBody(skillId)).toBe(initialSkill);
+        expect(home.boundary.readPlainBody(releaseId)).toBeNull();
+    } finally { await screen.unmount(); }
 });

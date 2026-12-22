@@ -12,6 +12,7 @@ import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { Buffer } from 'buffer';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
+import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -619,6 +620,8 @@ export function createArtifactStoreBoundary(params: Readonly<{
 export async function createPlainArtifactHomeFixture(serverUrl: string, options?: Readonly<{
     accountId?: string;
     accountSettingsVersion?: number;
+    /** Explicit starting vault value for credential lifecycle journeys. */
+    credentials?: AuthCredentials;
     /** Models the current authenticated Account instead of a retained legacy bearer. */
     currentAccount?: boolean;
     /** Optional real wire payload for feature-gated consumers using this Home fixture. */
@@ -677,7 +680,7 @@ export async function createPlainArtifactHomeFixture(serverUrl: string, options?
     let home: Awaited<ReturnType<typeof upsertServerProfileOnly>>;
     try {
         home = await upsertServerProfileOnly({ serverUrl });
-        credentialWrite = await TokenStorage.setCredentialsForServerUrlWithRollback(serverUrl, { serverId: home.id }, { token });
+        credentialWrite = await TokenStorage.setCredentialsForServerUrlWithRollback(serverUrl, { serverId: home.id }, options?.credentials ?? { token });
         if (!credentialWrite) throw new Error('Artifact Home credentials could not be stored');
         await setActiveServer({ serverId: home.id, scope: 'device' });
         // Explicit fixture inputs model an admitted plain Account/Home. This is

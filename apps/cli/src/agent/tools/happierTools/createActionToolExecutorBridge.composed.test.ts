@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { AccountSettingsSchema, ActionsSettingsV1Schema, ApprovalRequestSchema, createRoleSourceReaderV1, SessionAgentSpawnPolicyV1StrictSchema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol';
@@ -61,8 +63,10 @@ describe('createActionToolExecutorBridge composed host policy', () => {
     const artifactId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
     const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
     const release: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
-      content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help.' },
-        memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+      content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+        memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
     const envelope = { v: 1 as const, state: 'released' as const, release };
     const forbiddenEffect = async (): Promise<never> => { throw new Error('Copy effects require person approval'); };
     // Only Artifact/Session persistence and native launch are system boundaries.

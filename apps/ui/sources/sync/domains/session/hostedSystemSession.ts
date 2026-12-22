@@ -284,6 +284,7 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
     const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, responsePayload);
     if (scopeDenial) throw new HappyError(scopeDenial.error, false, {
         status: response.status, kind: 'auth', code: scopeDenial.errorCode,
+        cause: { ...scopeDenial, effectAttempted: false },
     });
     if (response.status === 409 && responsePayload && typeof responsePayload === 'object'
         && Reflect.get(responsePayload, 'error') === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -28,16 +30,23 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 function reviewFixture() {
     return BotTemplateUpdateDiffResultV1Schema.parse({ sessionRef: { serverId: 'home', sessionId: 'garden' }, metadataRevision: 7,
         instance: { v: 1, source: { kind: 'artifact', serverId: 'home', artifactId: 'source' }, acceptedVersion: '1.0.0',
-            acceptedBase: { serverId: 'home', artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }, offer: 'available',
+            acceptedBase: { serverId: 'home', artifactId: 'base' },
+            installedRole: { id: 'my-role', revision: { headerVersion: 2, bodyVersion: 4 } },
+            installedPreset: { id: 'my-preset', revision: 3 }, skillIds: {}, mcpServerIds: {}, follow: true }, offer: 'available',
         upstream: { source: { kind: 'artifact', serverId: 'home', artifactId: 'source' }, revision: { headerVersion: 1, bodyVersion: 2 },
             presentation: { ownerDisplayName: 'Ana', shared: true },
             release: { v: 1, version: '1.1.0', releasedAtMs: 1, changelog: 'Care for herbs',
-                content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, instructions: { markdown: 'Author\nNew section\n' },
-                    skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } } },
+                content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Author\nNew section\n'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                    memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } } },
         acceptedSuggestions: {},
-        instructions: { title: 'Garden instructions', ref: { serverId: 'home', artifactId: 'instructions' }, revision: { headerVersion: 2, bodyVersion: 4 },
-            comparison: { segments: [{ index: 0, kind: 'conflict', base: 'Base\n', mine: 'Mine\n', theirs: 'Author\n' },
-                { index: 1, kind: 'theirs', base: '', mine: '', theirs: 'New section\n' }], text: 'Mine\nNew section\n' } },
+        startsAs: {
+            role: { id: 'my-role', name: 'Garden Role', fields: [], revision: { headerVersion: 2, bodyVersion: 4 },
+                comparison: { segments: [{ index: 0, kind: 'conflict', base: 'Base\n', mine: 'Mine\n', theirs: 'Author\n' },
+                    { index: 1, kind: 'theirs', base: '', mine: '', theirs: 'New section\n' }], text: 'Mine\nNew section\n' } },
+            preset: { id: 'my-preset', name: 'Garden Preset', fields: [], revision: 3 },
+        },
         skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } });
 }
 
@@ -77,43 +86,42 @@ describe('template update review', () => {
         expect(screen.findByTestId('bot-template-update:preview-read')).toBeNull();
         await screen.unmount();
     });
-    it('shows changed first-task and Agent suggestions as review-only values through Update', async () => {
-        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(),
-            acceptedSuggestions: { firstTask: 'Sort the harvest', suggestedAgent: { agentId: 'claude', modelId: 'old-model' } },
-            upstream: { ...reviewFixture().upstream, release: { ...reviewFixture().upstream.release,
-                content: { ...reviewFixture().upstream.release.content, firstTask: 'Plan the planting',
-                    suggestedAgent: { agentId: 'codex', modelId: 'new-model' } } } } });
+    it('shows the changed first task and reviews the installed Preset separately', async () => {
+        const fixture = reviewFixture();
+        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...fixture,
+            acceptedSuggestions: { firstTask: 'Sort the harvest' },
+            upstream: { ...fixture.upstream, release: { ...fixture.upstream.release,
+                content: { ...fixture.upstream.release.content, firstTask: 'Plan the planting' } } },
+            startsAs: { ...fixture.startsAs, preset: { ...fixture.startsAs.preset,
+                fields: [{ field: 'toolCalls', choice: 'offered' }] } } });
         let submitted: BotTemplateUpdateApplyInputV1 | undefined;
         const screen = await renderScreen(<BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' },
             errorCode: null, reload: async () => {}, skip: async () => {}, stop: async () => {},
             apply: async input => { submitted = BotTemplateUpdateApplyInputV1Schema.parse(input); } }} />);
         expect(screen.getTextContent()).toContain('Sort the harvest');
         expect(screen.getTextContent()).toContain('Plan the planting');
-        expect(screen.getTextContent()).toContain('Claude · old-model');
-        expect(screen.getTextContent()).toContain('Codex · new-model');
+        expect(screen.getTextContent()).toContain('Garden Preset');
+        await screen.pressByTestIdAsync('bot-template-update:preset:mine');
         await screen.pressByTestIdAsync('bot-template-update:apply');
-        expect(submitted).toBeDefined();
+        expect(submitted?.startsAs?.role?.expectedRevision).toEqual({ headerVersion: 2, bodyVersion: 4 });
+        expect(submitted?.startsAs?.preset).toBeUndefined();
         expect(submitted).not.toHaveProperty('firstTask');
-        expect(submitted).not.toHaveProperty('suggestedAgent');
         await screen.unmount();
     });
-    it('keeps unchanged suggestions quiet and shows removed suggestions explicitly', async () => {
+    it('keeps unchanged first tasks quiet and shows removal explicitly', async () => {
         const update = { mutation: { kind: 'idle' as const }, errorCode: null, reload: async () => {},
             skip: async () => {}, stop: async () => {}, apply: async () => {} };
-        const unchangedReview = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(),
-            acceptedSuggestions: { firstTask: 'Sort the harvest', suggestedAgent: { agentId: 'claude' } },
-            upstream: { ...reviewFixture().upstream, release: { ...reviewFixture().upstream.release,
-                content: { ...reviewFixture().upstream.release.content, firstTask: 'Sort the harvest',
-                    suggestedAgent: { agentId: 'claude' } } } } });
+        const fixture = reviewFixture();
+        const acceptedSuggestions = { firstTask: 'Sort the harvest' };
+        const unchangedReview = BotTemplateUpdateDiffResultV1Schema.parse({ ...fixture, acceptedSuggestions,
+            upstream: { ...fixture.upstream, release: { ...fixture.upstream.release,
+                content: { ...fixture.upstream.release.content, ...acceptedSuggestions } } } });
         const unchanged = await renderScreen(<BotTemplateUpdateForm review={unchangedReview} ready update={update} />);
         expect(unchanged.getTextContent()).not.toContain('botTemplates.firstTask');
-        expect(unchanged.getTextContent()).not.toContain('botTemplates.suggestedAgent');
         await unchanged.unmount();
-        const removedReview = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(),
-            acceptedSuggestions: { firstTask: 'Sort the harvest', suggestedAgent: { agentId: 'claude' } } });
-        const removed = await renderScreen(<BotTemplateUpdateForm review={removedReview} ready update={update} />);
+        const removed = await renderScreen(<BotTemplateUpdateForm
+            review={{ ...fixture, acceptedSuggestions }} ready update={update} />);
         expect(removed.getTextContent()).toContain('Sort the harvest');
-        expect(removed.getTextContent()).toContain('Claude');
         expect(removed.getTextContent()).toContain('common.none');
         await removed.unmount();
     });
@@ -193,7 +201,7 @@ describe('template update review', () => {
                 .toMatchObject({ ok: true, result: { value: { editedInstructions: 'UI reviewed prose\n' } } });
             await screen.pressByTestIdAsync('bot-template-update:apply');
             expect(submitted).toMatchObject({
-                instructions: { choices: { '0': 'both' }, markdown: 'UI reviewed prose\n', expectedRevision: { headerVersion: 2, bodyVersion: 4 } } });
+                startsAs: { role: { choices: { '0': 'both' }, markdown: 'UI reviewed prose\n', expectedRevision: { headerVersion: 2, bodyVersion: 4 } } } });
         } finally {
             await screen.unmount(); unregister?.(); retireActiveServerAccountScopeLifetime(); await home.dispose();
         }
@@ -234,12 +242,12 @@ describe('template update review', () => {
         await act(async () => { screen.changeTextByTestId('bot-template-update:preview', 'Reviewed prose\nNew section\n'); });
         await screen.pressByTestIdAsync('bot-template-update:apply');
         expect(submitted).toMatchObject({ sessionRef: review.sessionRef, expectedVersion: '1.1.0',
-            expectedRevision: { headerVersion: 1, bodyVersion: 2 }, instructions: { expectedRevision: { headerVersion: 2, bodyVersion: 4 },
-                choices: { '0': 'both' }, markdown: 'Reviewed prose\nNew section\n' }, takeIdentity: false });
+            expectedRevision: { headerVersion: 1, bodyVersion: 2 }, startsAs: { role: { expectedRevision: { headerVersion: 2, bodyVersion: 4 },
+                choices: { '0': 'both' }, markdown: 'Reviewed prose\nNew section\n' } }, takeIdentity: false });
         await screen.pressByTestIdAsync('bot-template-update:instructions:0:mine');
         await screen.pressByTestIdAsync('bot-template-update:instructions:0:both');
         await screen.pressByTestIdAsync('bot-template-update:apply');
-        expect(submitted?.instructions?.markdown).toBeUndefined();
+        expect(submitted?.startsAs?.role?.markdown).toBeUndefined();
         await screen.unmount();
     });
 
@@ -258,14 +266,14 @@ describe('template update review', () => {
         expect(stops).toBe(0);
         await screen.update(<BotTemplateUpdateForm review={review} ready update={{ ...controls, mutation: {
             kind: 'failed', result: { ok: false, errorCode: 'revision_conflict', error: 'revision_conflict',
-                details: { applied: ['skill:herbs'], remaining: ['instructions'], resourceIds: ['skill-herbs'] } } } }} />);
+                details: { applied: ['skill:herbs'], remaining: ['role'], resourceIds: ['skill-herbs'] } } } }} />);
         expect(screen.findByTestId('bot-template-update:apply')).not.toBeNull();
         expect(screen.getTextContent()).toContain('botTemplateRecipient.updateFailed');
         expect(screen.getTextContent()).toContain('botTemplateRecipient.remainingChanges');
         expect(screen.getTextContent()).toContain('botTemplateRecipient.appliedChanges');
         expect(screen.getTextContent()).not.toContain('botTemplateRecipient.updated');
         await screen.update(<BotTemplateUpdateForm review={review} ready update={{ ...controls,
-            mutation: { kind: 'updated', result: { acceptedVersion: '1.1.0', applied: ['instructions'], kept: ['skill:herbs'], resourceIds: [] } } }} />);
+            mutation: { kind: 'updated', result: { acceptedVersion: '1.1.0', applied: ['role'], kept: ['skill:herbs'], resourceIds: [] } } }} />);
         expect(screen.getTextContent()).toContain('botTemplateRecipient.updated');
         expect(screen.findByTestId('bot-template-update:apply')).toBeNull();
         await screen.unmount();

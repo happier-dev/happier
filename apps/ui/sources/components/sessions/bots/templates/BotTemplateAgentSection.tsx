@@ -1,50 +1,70 @@
 import * as React from 'react';
-import { botTemplateEditorStyles as styles } from './botTemplateEditorStyles';
-import { AGENT_IDS } from '@/agents/catalog/catalog';
-import { getResolvedAgentCatalogEntries } from '@/agents/backendCatalog/agentCatalogProjection';
-import { useSessionAgentCatalogIdentity } from '@/agents/registry/useSessionAgentCatalogIdentity';
-import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { useSessionSelector } from '@/sync/store/hooks';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
+import { ITEM_ICON_GLYPH_SIZE } from '@/components/ui/lists/itemDensityMetrics';
+import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { t } from '@/text';
-import { useBotTemplateEditorValue } from './useBotTemplateEditor';
+import { RolesRailDetail } from '@/components/roles/rail/RolesRailDetail';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readBotTemplateRole } from './openBotTemplate';
+import { type useBotTemplateEditor, useBotTemplateEditorValue } from './useBotTemplateEditor';
 import type { BotTemplateEditorBuffer, BotTemplateSave } from './botTemplateEditorBuffer';
 
-export function BotTemplateAgentSection({ buffer, save }: Readonly<{ buffer: BotTemplateEditorBuffer; save: BotTemplateSave }>) {
-    const suggestion = useBotTemplateEditorValue(buffer, state => state.draft.content.suggestedAgent);
-    const [open, setOpen] = React.useState(false);
-    const source = buffer.getSnapshot().draft.sourceSessionRef;
-    const machineId = useSessionSelector(source.sessionId, source.serverId,
-        session => session ? readSessionOwnerMetadataView(session)?.machineId ?? null : null);
-    // Closing the picker keeps its display binding, but only opening it demands catalog data.
-    const catalog = useDaemonMergedProjectionInputs({ machineId, serverId: source.serverId, load: open, sections: ['agentsById'] });
-    const selected = useSessionAgentCatalogIdentity({ agentId: suggestion?.agentId ?? '', machineId, serverId: source.serverId });
-    const entries = open ? getResolvedAgentCatalogEntries({ enabledAgentIds: AGENT_IDS,
-        mergedBackendProjectionById: catalog.inputs?.mergedBackendProjectionById,
-        mergedProviderProjectionById: catalog.inputs?.mergedProviderProjectionById }) : [];
-    // "Choose an agent" asks for a value; it is never the checked current one.
-    const items: DropdownMenuItem[] = [{ id: '', title: t('botTemplates.chooseAgent'), prompt: true }, ...entries.map(entry => ({ id: entry.agentId, title: entry.title }))];
-    if (suggestion && !items.some(item => item.id === suggestion.agentId)) items.push({ id: suggestion.agentId,
-        title: selected.entry.title });
-    // The section names the suggestion; its rows name what they set (Agent, Model), never the section again.
-    return <ItemGroup title={t('botTemplates.suggestedAgent')}>
-        <DropdownMenu testID="bot-template-agent" open={open} onOpenChange={setOpen} items={items} selectedId={suggestion?.agentId ?? ''}
-            itemTrigger={{ title: t('newSession.wizardSection.agent'), itemProps: { testID: 'bot-template-agent-trigger' } }} onSelect={agentId => {
-                buffer.edit(draft => {
-                    const { suggestedAgent: _previous, ...content } = draft.content;
-                    return { ...draft, content: { ...content, ...(agentId ? { suggestedAgent: { agentId } } : {}) } };
-                });
-                void buffer.commit(save);
-            }} />
-        {suggestion ? <Item title={t('newSession.wizardSection.model')} rightElement={<InlineTextField style={styles.field} editor={{
-            value: suggestion.modelId ?? '', placeholder: t('botTemplates.modelSuggestion'), accessibilityLabel: t('botTemplates.modelSuggestion'),
-            testID: 'bot-template-model', onChangeText: modelId => buffer.edit(draft => ({ ...draft,
-                content: { ...draft.content, suggestedAgent: { agentId: suggestion.agentId, ...(modelId ? { modelId } : {}) } } })),
-            onCommit: () => { void buffer.commit(save); },
-        }} />} /> : null}
+/**
+ * Starts as: the Role a copy runs as, its suggested Agent and model, and its tools, in the order a preset shows them.
+ * Instructions sit under the Role they belong to; the tool rows follow the Agent that uses them.
+ */
+export function BotTemplateAgentSection({ buffer, save, execute, instructions, children }: Readonly<{
+    buffer: BotTemplateEditorBuffer;
+    save: BotTemplateSave;
+    execute: ReturnType<typeof useBotTemplateEditor>['execute'];
+    instructions?: React.ReactNode;
+    children?: React.ReactNode;
+}>) {
+    const [choosingRole, setChoosingRole] = React.useState(false);
+    const roleSourceId = useBotTemplateEditorValue(buffer, state => state.draft.candidates.roleSourceId);
+    const chooseRole = async (roleId: string) => {
+        setChoosingRole(false);
+        if (roleId === roleSourceId) return;
+        const source = await readBotTemplateRole(execute, roleId);
+        if (!source.ok) {
+            Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(source, t('botTemplates.unavailable'), { closedCodesOnly: true }));
+            return;
+        }
+        buffer.edit(draft => ({ ...draft, candidates: { ...draft.candidates, roleSourceId: roleId },
+            content: { ...draft.content, startsAs: { ...draft.content.startsAs, role: source.role } } }));
+        await buffer.commit(save);
+    };
+    const roleName = useBotTemplateEditorValue(buffer, state => state.draft.content.startsAs.role.name);
+    const engine = useBotTemplateEditorValue(buffer, state => state.draft.content.startsAs.role.engine);
+    const runsAs = useBotTemplateEditorValue(buffer, state => state.draft.content.startsAs.role.runsAs);
+    const { serverId } = buffer.getSnapshot().draft.sourceSessionRef;
+    const roleMark = useRoleMark(serverId)({ engine, runsAs }, ITEM_ICON_GLYPH_SIZE.cozy);
+    const presentEngine = useRoleEnginePresentation(serverId);
+    const presentation = presentEngine(engine);
+    const writeEngine = React.useCallback((next: RoleEngineV1) => {
+        buffer.edit(draft => ({ ...draft, content: { ...draft.content, startsAs: {
+            ...draft.content.startsAs, role: { ...draft.content.startsAs.role, engine: next },
+        } } }));
+        void buffer.commit(save);
+    }, [buffer, save]);
+    return <ItemGroup title={t('botTemplates.startsAs')} description={t('botTemplates.startsAsDescription')}>
+        <ExpandableItem expanded={choosingRole} onExpandedChange={setChoosingRole}
+            header={({ headerProps }) => <Item {...headerProps} testID="bot-template-role" title={t('botTemplates.role')}
+                subtitle={t('botTemplates.roleGeneralCopy', { name: roleName })} icon={roleMark} />}>
+            {choosingRole ? <RolesRailDetail serverId={serverId} value={roleSourceId ?? null} onChange={chooseRole} /> : null}
+        </ExpandableItem>
+        {instructions}
+        <Item title={t('botTemplates.agentAndModel')} subtitle={t('botTemplates.aSuggestion')} icon={presentation.icon}
+            accessoryLayout="adaptive" showChevron={false}
+            // The row's mark names the agent; the field says agent and model in words, as the lab's value does.
+            rightElement={<RoleEngineField serverId={serverId} engine={engine} label={presentation.label}
+                pending={presentation.pending} onChange={writeEngine} testID="bot-template-agent-trigger" />} />
+        {children}
     </ItemGroup>;
 }

@@ -782,6 +782,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1': () => require('@happier-dev/protocol/artifacts/artifactWorkspaceFileV1'),
     '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1': () => require('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1'),
     '@happier-dev/protocol/artifacts/idScope': () => require('@happier-dev/protocol/artifacts/idScope'),
+    '@happier-dev/protocol/artifacts/portableStartArtifactsV1': () => require('@happier-dev/protocol/artifacts/portableStartArtifactsV1'),
     '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff': () => require('@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff'),
     '@happier-dev/protocol/auth/accountAdmission': () => require('@happier-dev/protocol/auth/accountAdmission'),
     '@happier-dev/protocol/auth/accountApiTokenCredentialV1': () => require('@happier-dev/protocol/auth/accountApiTokenCredentialV1'),

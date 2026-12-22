@@ -74,8 +74,6 @@ describe('Give a copy…', () => {
         // The mounted Action executor is the boundary: each call is a real Action request with its own result.
         const execute = vi.fn(async (actionId: string, input: unknown) => {
             calls.push({ actionId, input });
-            if (actionId === 'prompt_doc.get') return { ok: true as const, result: { ok: true, artifactId: 'garden-instructions',
-                title: 'Garden keeper instructions', markdown: '# Garden\n\nWater herbs.', revision: { bodyVersion: 1, headerVersion: 1 } } };
             if (actionId === 'template.draft') return { ok: true as const, result: { draftArtifactId: '6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f', revision: { bodyVersion: 1, headerVersion: 1 },
                 sourceSessionRef: { serverId: 'home', sessionId: 'garden-bot' }, summary: { identity: { name: 'Garden keeper', description: '' },
                     includes: { memoryRules: 0, skills: 0, software: 0, connectedAccounts: 0, mcpServers: 0 }, leftOut: { memoryRules: 0, skills: 0 } } } };
@@ -88,10 +86,39 @@ describe('Give a copy…', () => {
         const input = BotTemplateActionInputSchemasV1['template.draft'].parse(draft?.input);
         expect(input.sourceSessionRef).toEqual({ serverId: 'home', sessionId: 'garden-bot' });
         expect(input.content.identity).toMatchObject({ name: 'Garden keeper', face: { seed: 'garden-seed' } });
-        expect(input.content.instructions.markdown).toBe('# Garden\n\nWater herbs.');
-        // REAL-USER-PASS-2 G7: the editor started at "Choose…" although the Bot runs Codex.
-        expect(input.content.suggestedAgent).toEqual({ agentId: 'codex' });
+        expect(input.content.startsAs).toMatchObject({
+            role: { instructions: [], engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } },
+            skills: [],
+        });
+        expect(calls.some(({ actionId }) => actionId === 'prompt_doc.get')).toBe(false);
         expect(calls.at(-1)).toEqual({ actionId: 'template.open', input: { draftArtifactId: '6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f',
             sourceSessionRef: { serverId: 'home', sessionId: 'garden-bot' }, presentation: 'pane' } });
+    });
+
+    it('captures the named Role and Preset in Starts as without reading a persona document', async () => {
+        const role = { name: 'Researcher', instructions: [{ kind: 'inline', id: 'intro', scope: 'session', text: 'Check the source first.' }], runsAs: { kind: 'session' },
+            workspaceWrites: 'deny', secondOpinion: 'off', enabled: true };
+        const preset = { v: 3, id: 'my-research', name: 'Research setup', createdAt: 1, updatedAt: 1,
+            startsAs: { kind: 'role', roleId: 'my-role' }, toolCalls: 'hidden' };
+        const session = createSessionFixture({ id: 'research-bot', serverId: 'home', metadata: {
+            path: '/private', host: 'home', name: 'Research Bot', profileId: 'my-research', bot: { kind: 'bot' },
+            work: { sessionRolesV1: { roleId: 'my-role', overrides: {}, sessionRoles: {}, notes: '' } },
+        } as never });
+        let draft: unknown;
+        const execute = vi.fn(async (action: string, _input: unknown) => {
+            if (action === 'roles.get') return { ok: true as const, result: { roleId: 'my-role', role, shared: false,
+                viewOnly: false, migratedFromV0_2: false } };
+            if (action === 'launch_profiles.read') return { ok: true as const, result: { status: 'present', profile: preset,
+                location: { kind: 'builtin' } } };
+            if (action === 'template.draft') draft = _input;
+            return { ok: false as const, errorCode: 'test_draft_observed', error: 'test_draft_observed' };
+        });
+
+        await requestBotTemplateDraft(execute as never, session, 'home');
+
+        expect(draft).toMatchObject({ content: { startsAs: { role, preset, skills: [] } } });
+        expect(execute).toHaveBeenCalledWith('roles.get', { roleId: 'my-role' });
+        expect(execute).toHaveBeenCalledWith('launch_profiles.read', { id: 'my-research' });
+        expect(execute.mock.calls.some(([action]) => action === 'prompt_doc.get')).toBe(false);
     });
 });

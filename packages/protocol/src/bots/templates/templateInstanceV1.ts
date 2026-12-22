@@ -8,6 +8,10 @@ import { BotTemplateChannelNeedV1Schema, BotTemplateSourceWorkflowV1Schema, BotT
 const instanceFields = () => ({
   acceptedVersion: BotTemplateVersionV1Schema,
   acceptedBase: BotTemplateDraftRefV1Schema,
+  installedRole: z.strictObject({ id: z.string().check(z.minLength(1)),
+    revision: z.strictObject({ headerVersion: z.number().check(z.int(), z.nonnegative()),
+      bodyVersion: z.number().check(z.int(), z.nonnegative()) }) }),
+  installedPreset: z.strictObject({ id: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative()) }),
   skillIds: z.record(z.string().check(z.minLength(1)), z.string().check(z.minLength(1))),
   mcpServerIds: z.record(z.string().check(z.minLength(1)), z.string().check(z.minLength(1))),
   channelNeeds: z.optional(z.array(BotTemplateChannelNeedV1Schema)),

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, createSessionAccessFixture, createSessionFixture, createRootLayoutFeaturesResponse, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
@@ -53,7 +55,9 @@ it('deletes only the owner’s template draft after menu confirmation and hides 
     const source = createSessionFixture({ id: 'source', serverId: home.home.id,
         metadata: { path: '/Users/tester/project', host: 'tester.local', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId: home.home.id, artifactId: draftId } } } });
     const content = { v: 1 as const, identity: { name: 'Garden', description: 'Plant care' },
-        instructions: { markdown: 'Grow herbs' }, skills: [], memoryRules: [],
+        startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
         needs: { software: [], connectedAccounts: [], mcpServers: [] } };
     const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: home.home.id, sessionId: source.id },
         releaseArtifactId: releaseId, content, candidates: { skills: [], memoryRules: [] } };

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import * as artifactStoredContent from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -443,7 +445,9 @@ describe('scoped Account workflow Artifact operations', () => {
         const draftId = '7e23f798-230a-42f3-931f-e38b20736333';
         const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId: home.id, sessionId: 'source' }, releaseArtifactId: releaseId,
-            content: { v: 1, identity: { name: 'Helper', description: '' }, instructions: { markdown: 'Help' }, memoryRules: [], skills: [],
+            content: { v: 1, identity: { name: 'Helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } }, candidates: { memoryRules: [], skills: [] } };
         const release = { v: 1 as const, state: 'released' as const, release: projectBotTemplateReleaseV1(draft, { version: '1.0.0', releasedAtMs: 1, changelog: '' }) };
         const envelopes: [string, BotTemplateArtifactV1][] = [[draftId, draft], [releaseId, release]];

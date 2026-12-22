@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import {describe,expect,it} from 'vitest';
 import type { RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 import {createActionExecuteFailureError} from '../actions/actionExecutionResult.js';
@@ -107,7 +109,9 @@ describe('registry link operation',()=>{
     const publication = (version: string) => {
       const artifact = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release: { v: 1, version,
         releasedAtMs: 1, changelog: '', content: BotTemplateContentV1Schema.parse({ v: 1,
-          identity: { name: 'Garden Bot', description: '' }, instructions: { markdown: version }, memoryRules: [], skills: [],
+          identity: { name: 'Garden Bot', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden Bot', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden Bot', instructions: roleInstructionsFromTextV1(version), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
           needs: { software: [], connectedAccounts: [], mcpServers: [] },
         }) } });
       return { kind: 'botTemplate' as const, version, artifactKind: 'bot_template.v1' as const,

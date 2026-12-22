@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
@@ -19,8 +21,10 @@ import { createSignedDiscussionHttpFixture as signedFixture } from './discussion
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createExternalActionAuthorizedRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 
-const content = { v: 1, identity: { name: 'Helper', description: '' }, instructions: { markdown: 'Help.' },
-    memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+const content = { v: 1, identity: { name: 'Helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+    memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
 const createBody = (id: string) => ({ id, kind: deriveArtifactStoredKindV1({ kind: 'bot_template.v1' }),
     header: 'aA==', body: 'Yg==', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
 const updateBody = { header: 'aA==', body: 'Yg==', expectedHeaderVersion: 1, expectedBodyVersion: 1 };

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -63,8 +65,10 @@ describe('template pane and page Account buffer', () => {
             metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId, artifactId } } } }));
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'source' },
             releaseArtifactId: '08798d24-e9f7-4d6d-855d-400acfcf0296',
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Original' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Original'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
             candidates: { memoryRules: [], skills: [] } };
         home.boundary.replaceStoredRow({ id: artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none',
             encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -82,8 +86,8 @@ describe('template pane and page Account buffer', () => {
         const screen = await renderMountedCurrentUiContext(React.createElement(Editor));
         await vi.waitFor(() => expect(editor?.buffer).toBeTruthy());
         const buffer = editor!.buffer!;
-        await act(async () => { buffer.edit(current => ({ ...current, content: { ...current.content,
-            instructions: { markdown: 'Private changes' } } })); });
+        await act(async () => { buffer.edit(current => ({ ...current, content: { ...current.content, startsAs: { ...current.content.startsAs, role: { ...current.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Private changes') } } } })); });
         const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
         const command = await vi.waitFor(() => {
             const selected = readCurrentUiContextActionReader({ surface: 'agent' })?.readCurrentUiContext()?.commands
@@ -98,11 +102,11 @@ describe('template pane and page Account buffer', () => {
             actionRequestId: 'template-publish-dirty-agent',
         }); });
         expect(buffer.getSnapshot()).toMatchObject({ status: 'failed', errorCode: 'action_disabled' });
-        expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { instructions: { markdown: 'Original' } } });
+        expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Original') } } } });
         expect(push).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('bot-template-publish');
         await vi.waitFor(() => expect(buffer.getSnapshot().status).toBe('saved'));
-        expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { instructions: { markdown: 'Private changes' } } });
+        expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Private changes') } } } });
         expect(push).toHaveBeenCalled();
     });
 
@@ -113,8 +117,8 @@ describe('template pane and page Account buffer', () => {
         const serverIdentityId = 'srv_template_editor';
         const token = createAccountTokenForTests('artifact-account', { currentAccount: true });
         const successor = createAccountTokenForTests('artifact-account', { currentAccount: true, signInId: 'template-author' });
-        const credentials = { token, secret: encodeBase64(new Uint8Array(32).fill(7)) };
-        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        // This Plain Account retains its old recovery key for the Home key challenge.
+        const credentials = { token, secret: encodeBase64(new Uint8Array(32).fill(7)), custody: 'historical' as const };
         const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
         let sourceResponse: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
         const sourceReads = createSessionReadBatchFetchBoundary(async input =>
@@ -126,7 +130,7 @@ describe('template pane and page Account buffer', () => {
         const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } },
             capabilities: { serverIdentity: { serverIdentityId }, auth: { keyChallenge: { v2: true } } } });
         home = await createPlainArtifactHomeFixture(serverUrl, {
-            currentAccount: true,
+            credentials,
             serverFeatures: features,
             handleRequest: async (path, init) => {
                 if (path === '/v1/auth/challenge') return Response.json({
@@ -145,15 +149,16 @@ describe('template pane and page Account buffer', () => {
             },
         });
         const serverId = home.home.id;
-        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, credentials)).toBe(true);
         await home.hydrateAccountSettings();
         const artifactId = '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d';
         sourceResponse = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'source',
             metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId, artifactId } } } }));
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'source' },
             releaseArtifactId: '5bdb3f40-e1b4-4e6b-b079-3ae53c6f1db4',
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Original' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Original'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
             candidates: { memoryRules: [], skills: [] } };
         home.boundary.replaceStoredRow({ id: artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none',
             encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -164,7 +169,8 @@ describe('template pane and page Account buffer', () => {
         await expect.poll(() => ({ buffer: pane.getCurrent().buffer, errorCode: pane.getCurrent().errorCode }))
             .toMatchObject({ buffer: expect.objectContaining({ getSnapshot: expect.any(Function) }), errorCode: undefined });
         const buffer = pane.getCurrent().buffer!;
-        let redraft = { ...draft, content: { ...draft.content, instructions: { markdown: 'Bot redrafted this' } } };
+        let redraft = { ...draft, content: { ...draft.content, startsAs: { ...draft.content.startsAs, role: { ...draft.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Bot redrafted this') } } } };
         const stored = home.boundary.read(artifactId)!;
         home.boundary.replaceStoredRow({ ...stored, headerVersion: 2, bodyVersion: 2,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(redraft) }) });
@@ -172,21 +178,23 @@ describe('template pane and page Account buffer', () => {
             publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'], entityIds: [artifactId] }, 'socket');
         });
         await expect.poll(() => buffer.getSnapshot()).toMatchObject({ status: 'saved', revision: { headerVersion: 2, bodyVersion: 2 },
-            draft: { content: { instructions: { markdown: 'Bot redrafted this' } } } });
+            draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Bot redrafted this') } } } } });
         await pane.unmount();
-        redraft = { ...redraft, content: { ...redraft.content, instructions: { markdown: 'Redrafted while closed' } } };
+        redraft = { ...redraft, content: { ...redraft.content, startsAs: { ...redraft.content.startsAs, role: { ...redraft.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Redrafted while closed') } } } };
         home.boundary.replaceStoredRow({ ...stored, headerVersion: 3, bodyVersion: 3,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(redraft) }) });
         pane = await renderHook(() => useBotTemplateEditor(artifactId, serverId));
         await expect.poll(() => pane.getCurrent().buffer?.getSnapshot()).toMatchObject({ status: 'saved',
-            revision: { headerVersion: 3, bodyVersion: 3 }, draft: { content: { instructions: { markdown: 'Redrafted while closed' } } } });
+            revision: { headerVersion: 3, bodyVersion: 3 }, draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Redrafted while closed') } } } } });
         expect(pane.getCurrent().buffer).toBe(buffer);
-        redraft = { ...redraft, content: { ...redraft.content, instructions: { markdown: 'Retry reads current' } } };
+        redraft = { ...redraft, content: { ...redraft.content, startsAs: { ...redraft.content.startsAs, role: { ...redraft.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Retry reads current') } } } };
         home.boundary.replaceStoredRow({ ...stored, headerVersion: 4, bodyVersion: 4,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(redraft) }) });
         await act(async () => { pane.getCurrent().retry(); });
         await expect.poll(() => buffer.getSnapshot()).toMatchObject({ revision: { headerVersion: 4, bodyVersion: 4 },
-            draft: { content: { instructions: { markdown: 'Retry reads current' } } } });
+            draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retry reads current') } } } } });
         const reads = home.requests.filter(request => request.method === 'GET' && request.path === `/v1/artifacts/${artifactId}`).length;
         expect(reads).toBeGreaterThan(0);
         await act(async () => {
@@ -195,10 +203,12 @@ describe('template pane and page Account buffer', () => {
         });
         expect(home.requests.filter(request => request.method === 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toHaveLength(reads);
         await act(async () => {
-            buffer.edit(current => ({ ...current, content: { ...current.content, instructions: { markdown: 'Retain me' } } }));
+            buffer.edit(current => ({ ...current, content: { ...current.content, startsAs: { ...current.content.startsAs, role: { ...current.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Retain me') } } } }));
             buffer.editRelease({ version: '2.0.0', changelog: 'A careful edit' });
             buffer.editNeedAuthoring({ open: true, kind: 'mcpServers', name: 'Review helpers', endpoint: 'review-tools' });
-            redraft = { ...redraft, content: { ...redraft.content, instructions: { markdown: 'Concurrent Bot redraft' } } };
+            redraft = { ...redraft, content: { ...redraft.content, startsAs: { ...redraft.content.startsAs, role: { ...redraft.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('Concurrent Bot redraft') } } } };
             home!.boundary.replaceStoredRow({ ...stored, headerVersion: 5, bodyVersion: 5,
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify(redraft) }) });
             publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'], entityIds: [artifactId] }, 'socket');
@@ -211,7 +221,7 @@ describe('template pane and page Account buffer', () => {
         const page = await renderHook(() => useBotTemplateEditor(artifactId, serverId));
         await expect.poll(() => page.getCurrent().buffer?.getSnapshot()).toMatchObject({ status: 'unsaved',
             revision: { headerVersion: 4, bodyVersion: 4 },
-            draft: { content: { instructions: { markdown: 'Retain me' } } }, releaseOptions: { version: '2.0.0', changelog: 'A careful edit' },
+            draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } }, releaseOptions: { version: '2.0.0', changelog: 'A careful edit' },
             needAuthoring: { open: true, kind: 'mcpServers', name: 'Review helpers', endpoint: 'review-tools' } });
         expect(home.requests.filter(request => request.method === 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toHaveLength(reads);
         expect(home.boundary.readPlainBody(artifactId)).toBe(JSON.stringify(redraft));
@@ -219,7 +229,7 @@ describe('template pane and page Account buffer', () => {
         // publisher. It must not create a release or mutate the author skill library.
         await act(async () => { await buffer.commit(page.getCurrent().save); });
         expect(buffer.getSnapshot()).toMatchObject({ status: 'conflict', errorCode: 'version_mismatch',
-            draft: { content: { instructions: { markdown: 'Retain me' } } } });
+            draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } } });
         buffer.useRevision({ headerVersion: 5, bodyVersion: 5 });
         const { BotTemplatePublishButton } = await import('./BotTemplatePublishButton');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
@@ -230,7 +240,7 @@ describe('template pane and page Account buffer', () => {
         await expect.poll(() => ({ status: buffer.getSnapshot().status, errorCode: buffer.getSnapshot().errorCode }))
             .toEqual({ status: 'saved', errorCode: undefined });
         expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({
-            content: { instructions: { markdown: 'Retain me' } } });
+            content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Retain me') } } } });
         await vi.waitFor(() => expect(push).toHaveBeenCalled());
         expect(push.mock.calls.at(-1)?.[0]).toMatchObject({ pathname: '/settings/plugins/publish',
             params: { templateArtifactId: artifactId, templateServerId: serverId } });
@@ -303,8 +313,10 @@ describe('template pane and page Account buffer', () => {
             metadata: { path: '/garden', host: 'author', work: { templateDraftRef: { serverId, artifactId } } } }));
         const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'source' },
             releaseArtifactId: '9f2d86a4-2a3f-4e7c-8a45-0d2d3f4b5c66',
-            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Original' },
-                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Original'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
             candidates: { memoryRules: [], skills: [] } };
         home.boundary.replaceStoredRow({ id: artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none',
             encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -333,10 +345,13 @@ describe('template pane and page Account buffer', () => {
             if (transition === 'a replacement sign-in') {
                 await act(async () => {
                     buffer.edit(current => ({ ...current, content: {
-                        ...current.content, instructions: { markdown: 'Previous sign-in only' },
+                        ...current.content, startsAs: { ...current.content.startsAs, role: { ...current.content.startsAs.role,
+                            instructions: roleInstructionsFromTextV1('Previous sign-in only'),
+                        } },
                     } }));
                 });
-                expect(editor.getCurrent().buffer?.getSnapshot().draft.content.instructions.markdown).toBe('Previous sign-in only');
+                expect(editor.getCurrent().buffer?.getSnapshot().draft.content.startsAs.role.instructions)
+                    .toEqual(roleInstructionsFromTextV1('Previous sign-in only'));
                 await act(async () => {
                     expect(await TokenStorage.setCredentialsForServerUrl(url, { serverId: scopeId }, freshSignIn)).toBe(true);
                 });
@@ -345,12 +360,16 @@ describe('template pane and page Account buffer', () => {
                 expect(editor.getCurrent().buffer).toBeNull();
                 releaseFreshRead.resolve();
                 await expect.poll(() => editor.getCurrent().buffer?.getSnapshot()).toMatchObject({
-                    status: 'saved', draft: { content: { instructions: { markdown: 'Original' } } },
+                    status: 'saved', draft: { content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Original') } } } },
                 });
                 return;
             }
             await act(async () => {
-                buffer.edit(current => ({ ...current, content: { ...current.content, instructions: { markdown: 'Keep me' } } }));
+                buffer.edit(current => ({ ...current, content: { ...current.content, startsAs: {
+                    ...current.content.startsAs, role: { ...current.content.startsAs.role,
+                        instructions: roleInstructionsFromTextV1('Keep me'),
+                    },
+                } } }));
                 save = buffer.commit(editor.getCurrent().save);
             });
             await expect.poll(() => sourceStarted).toBe(true);
@@ -371,11 +390,11 @@ describe('template pane and page Account buffer', () => {
             if (transition === 'renewal') {
                 expect(buffer.getSnapshot()).toMatchObject({ status: 'saved', revision: { headerVersion: 2, bodyVersion: 2 } });
                 expect(savedWithSuccessor).toEqual([true]);
-                expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { instructions: { markdown: 'Keep me' } } });
+                expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Keep me') } } } });
             } else {
                 expect(editor.getCurrent().scope).toBeNull();
                 expect(savedWithSuccessor).toEqual([]);
-                expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { instructions: { markdown: 'Original' } } });
+                expect(JSON.parse(home.boundary.readPlainBody(artifactId)!)).toMatchObject({ content: { startsAs: { role: { instructions: roleInstructionsFromTextV1('Original') } } } });
             }
         } finally {
             unsubscribe();

@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { describe, expect, it } from 'vitest';
 
 import { ActionIdSchema } from './actionIds.js';
@@ -15,7 +17,9 @@ import { ActionsSettingsV1Schema } from './actionSettings.js';
 const botTemplate = { draftArtifactId: '8e60ee82-ac53-4f6f-b04c-ff7ef873b9c9', expectedRevision: { headerVersion: 1, bodyVersion: 2 },
   release: { v: 1, version: '1.0.0', releasedAtMs: 100, changelog: 'Initial release', content: { v: 1,
     identity: { name: 'Garden', description: 'Garden advice', madeFromName: 'Garden Bot' },
-    instructions: { markdown: 'Explain tradeoffs.' }, memoryRules: [], skills: [],
+    startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Explain tradeoffs.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
     needs: { software: [], connectedAccounts: [], mcpServers: [] } } } } as const;
 
 describe('plugin publication Action contracts', () => {

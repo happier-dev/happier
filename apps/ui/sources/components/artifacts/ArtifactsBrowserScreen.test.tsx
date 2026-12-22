@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import * as ReactNative from 'react-native';
 import { act } from 'react-test-renderer';
@@ -403,7 +405,9 @@ describe('Artifacts browser row operations', () => {
         const released = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release: {
             v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content: { v: 1,
                 identity: { name: 'Garden', description: '', madeFromName: 'Garden Bot' },
-                instructions: { markdown: 'Explain the tradeoffs.' }, memoryRules: [], skills: [],
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Explain the tradeoffs.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                 needs: { software: [], connectedAccounts: [], mcpServers: [] } },
         } });
         const artifact = artifactFixture('template', { access: 'owner',

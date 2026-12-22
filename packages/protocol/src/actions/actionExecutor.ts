@@ -6370,7 +6370,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const botTemplateActionId = isActionFamilyId(actionId, BotTemplateActionIdV1Schema) ? actionId : null;
       if (botTemplateActionId !== null) {
         if (!deps.botTemplateAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        const result = await deps.botTemplateAction({ actionId: botTemplateActionId, input: parsed.data, context: ctx, signal: ctx.signal });
+        const botContext = botTemplateActionId === 'template.updates.diff' ? withOrdinaryChildAction(ctx) : ctx;
+        const result = await deps.botTemplateAction({ actionId: botTemplateActionId, input: parsed.data, context: botContext, signal: ctx.signal });
         return readActionFailureEnvelope(result) ?? { ok: true, result: BotTemplateActionOutputSchemasV1[botTemplateActionId].parse(result) };
       }
       const cloudSocialPostActionId = isActionFamilyId(actionId, SocialScheduledPostActionIdV1Schema) ? actionId : null;

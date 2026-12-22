@@ -5,14 +5,17 @@ import { readActionFailureEnvelope } from '../../actions/executor/actionFailureE
 import { readRecord } from '../../inputs/inputRecords.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { compareThreeWayTextV1, resolveThreeWayTextV1 } from '../../diff/threeWayText.js';
-import { SessionPromptStackV1StoredSchema } from '../../sessions/context/sessionContextV1.js';
+import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
+import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1 } from '../../prompts/roles/roleInstructionsV1.js';
+import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '../../profiles/profileActionsV1.js';
+import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/skillActionSchemasV1.js';
 import { compareSkillUpdateFilesV1 } from '../../prompts/library/skills/skillUpdateFilesV1.js';
 import { decodeBase64 } from '../../crypto/base64.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
-import { PromptDocReadResultV1Schema } from '../../prompts/library/promptDocV2.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { MachineSetupPlanResultV1Schema, MachineSetupApplyResultV1Schema, machineSetupApplyTargetFromPlanV1,
   buildMachineSetupTargetApplyInput, waitForMachineSetupOperationV1 } from '../../machines/managed/actionsV1.js';
@@ -51,30 +54,75 @@ function changedNeeds(base: BotTemplateReleaseV1, upstream: BotTemplateReleaseV1
     ...(upstream.content.needs.channels ? { channels: changed(base.content.needs.channels ?? [], upstream.content.needs.channels) } : {}) };
 }
 
-/** A demanded review opens only the accepted release and bound recipient resources. Memory is never loaded. */
-export async function readBotTemplateUpdateDiffV1(port: BotTemplateOperationPortV1, input: unknown, context: ActionExecutorContext,
+const storedPreset = createStoredReadSchema(LaunchProfileV2Schema);
+type StartRead = (child: { action: 'roles.get' | 'launch_profiles.read'; role: string; input: { roleId: string } | { id: string } }) =>
+  Promise<ActionExecuteResult>;
+type FieldChange = BotTemplateUpdateDiffResultV1['startsAs']['preset']['fields'][number];
+
+function compareStartFields<T extends Record<string, unknown>>(base: T, mine: T, offered: T, excluded: readonly (keyof T)[]) {
+  const keys = new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(offered)]);
+  const merged: T = { ...mine };
+  const fields: FieldChange[] = [];
+  for (const key of keys as Set<keyof T & string>) {
+    if (excluded.includes(key)) continue;
+    const localChanged = !sameStrictJsonValue(mine[key], base[key]);
+    const offeredChanged = !sameStrictJsonValue(offered[key], base[key]);
+    if (!localChanged && !offeredChanged) continue;
+    if (!localChanged) {
+      if (key in offered) merged[key] = offered[key];
+      else delete merged[key];
+      fields.push({ field: key, choice: 'offered' });
+    } else {
+      fields.push({ field: key, choice: !offeredChanged ? 'mine'
+        : sameStrictJsonValue(mine[key], offered[key]) ? 'same' : 'conflict' });
+    }
+  }
+  return { merged, fields };
+}
+
+async function openedStartResource(invoke: StartRead, child: Parameters<StartRead>[0]): Promise<unknown> {
+  const result = await invoke(child);
+  if (!result.ok) throw result;
+  if (isDeferredApprovalResult(result)) return fail('approval_required');
+  return result.result;
+}
+
+/** A demanded review opens the accepted release and the recipient's bound resources. */
+async function prepareUpdateReview(port: BotTemplateOperationPortV1, input: unknown, context: ActionExecutorContext,
   resolve: (source: BotTemplateInstance['source'], context: ActionExecutorContext) => Promise<BotTemplatePreviewResultV1>,
-  opened?: Awaited<ReturnType<typeof readInstance>>): Promise<BotTemplateUpdateDiffResultV1> {
+  invoke?: StartRead, opened?: Awaited<ReturnType<typeof readInstance>>) {
   const { sessionRef } = BotTemplateUpdateDiffInputV1Schema.parse(input);
   const { recipient, snapshot, instance } = opened ?? await readInstance(port, sessionRef, context);
   const stored = await port.artifacts.read(instance.acceptedBase.artifactId, { signal: context.signal });
   const accepted = stored ? readBotTemplateArtifactV1(stored) : null;
   if (!accepted || accepted.state !== 'released' || accepted.release.version !== instance.acceptedVersion) return fail('template_base_unavailable');
   const upstream = await resolve(instance.source, context);
-  const stack = SessionPromptStackV1StoredSchema.parse(readRecord(snapshot.metadata.work).promptStack ?? []);
-  const instructionRef = stack.find(entry => entry.id === 'session.instructions')?.ref;
-  let instructions: BotTemplateUpdateDiffResultV1['instructions'] = null;
-  if (instructionRef?.kind === 'doc') {
-    const get = recipient.content?.promptDocGet ?? fail('unsupported_action');
-    const raw = await get({ artifactId: instructionRef.artifactId, signal: context.signal }, context);
-    const refused = readActionFailureEnvelope(raw); if (refused) throw refused;
-    if (readRecord(raw).ok === false) return fail('prompt_doc_unavailable');
-    const doc = PromptDocReadResultV1Schema.parse(raw);
-    instructions = { ref: { serverId: instructionRef.serverId ?? sessionRef.serverId, artifactId: instructionRef.artifactId }, title: doc.title, revision: doc.revision,
-      comparison: compareThreeWayTextV1(accepted.release.content.instructions.markdown, doc.markdown, upstream.release.content.instructions.markdown) };
-  }
-  const baseSkills = new Map(accepted.release.content.skills.map(skill => [skill.key, skill]));
-  const nextSkills = new Map(upstream.release.content.skills.map(skill => [skill.key, skill]));
+  const read = invoke ?? fail('admission_unavailable');
+  const role = RoleActionOutputSchemasV1['roles.get'].parse(await openedStartResource(read, {
+    action: 'roles.get', role: 'template_role_read', input: { roleId: instance.installedRole.id },
+  }));
+  if (role.shared || !role.revision) return fail('role_read_only');
+  const preset = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(await openedStartResource(read, {
+    action: 'launch_profiles.read', role: 'template_preset_read', input: { id: instance.installedPreset.id },
+  }));
+  if (preset.status !== 'present') return fail(preset.status === 'conflict' ? 'currentness_conflict' : preset.reason);
+  if (!('record' in preset) || preset.location.kind !== 'account_row' || preset.record.definition.kind !== 'inline') return fail('read-only');
+  const localPreset = storedPreset.safeParse(preset.record.definition.profile);
+  if (!localPreset.success) return fail('invalid-definition');
+
+  const baseStart = accepted.release.content.startsAs;
+  const offeredStart = upstream.release.content.startsAs;
+  const roleFields = compareStartFields(baseStart.role, role.role, offeredStart.role, ['instructions']);
+  const presetFields = compareStartFields(baseStart.preset, localPreset.data, offeredStart.preset, ['id', 'createdAt', 'updatedAt', 'startsAs']);
+  const comparison = compareThreeWayTextV1(readRoleInlineInstructionsV1(baseStart.role.instructions),
+    readRoleInlineInstructionsV1(role.role.instructions), readRoleInlineInstructionsV1(offeredStart.role.instructions));
+  const startsAs = {
+    role: { id: role.roleId, name: role.role.name, revision: role.revision, fields: roleFields.fields, comparison },
+    preset: { id: preset.record.id, name: localPreset.data.name, revision: preset.revision, fields: presetFields.fields },
+  };
+
+  const baseSkills = new Map(baseStart.skills.map(skill => [skill.key, skill]));
+  const nextSkills = new Map(offeredStart.skills.map(skill => [skill.key, skill]));
   const keys = [...new Set([...baseSkills.keys(), ...nextSkills.keys()])];
   const skills: BotTemplateUpdateDiffResultV1['skills'] = [];
   const capabilitySelection = readSessionCapabilitySelectionFromMetadataV1(snapshot.metadata);
@@ -103,17 +151,24 @@ export async function readBotTemplateUpdateDiffV1(port: BotTemplateOperationPort
     skills.push({ key, title, skillId, revision: result.revision, canTake: Boolean(next), status: next ? 'existing' : 'removed', files: result.files });
   }
   const previousContent = accepted.release.content;
-  return BotTemplateUpdateDiffResultV1Schema.parse({ sessionRef, metadataRevision: snapshot.revision, instance,
+  const review = BotTemplateUpdateDiffResultV1Schema.parse({ sessionRef, metadataRevision: snapshot.revision, instance,
     ...(snapshot.executionTarget ? { executionTarget: snapshot.executionTarget } : {}),
     ...(snapshot.metadata.connectedServices ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(snapshot.metadata.connectedServices) } : {}),
     offer: readBotTemplateUpdateOfferV1(instance, upstream.release.version), upstream,
     acceptedSuggestions: { ...(accepted.release.content.firstTask === undefined ? {} : { firstTask: accepted.release.content.firstTask }),
-      ...(previousContent.suggestedAgent === undefined ? {} : { suggestedAgent: previousContent.suggestedAgent }),
       ...(previousContent.needs.channels === undefined ? {} : { channels: previousContent.needs.channels }),
       ...(previousContent.pausedWorkflows === undefined ? {} : { pausedWorkflows: previousContent.pausedWorkflows }),
       ...(previousContent.workedExample === undefined ? {} : { workedExample: previousContent.workedExample }) },
-    instructions, skills,
+    startsAs, skills,
     needs: changedNeeds(accepted.release, upstream.release) });
+  return { review, localRole: role.role, localPreset: localPreset.data, mergedRole: roleFields.merged, mergedPreset: presetFields.merged };
+}
+
+export async function readBotTemplateUpdateDiffV1(port: BotTemplateOperationPortV1, input: unknown, context: ActionExecutorContext,
+  resolve: (source: BotTemplateInstance['source'], context: ActionExecutorContext) => Promise<BotTemplatePreviewResultV1>): Promise<BotTemplateUpdateDiffResultV1> {
+  const execute = context.executeOrdinaryChildAction ?? fail('admission_unavailable');
+  return (await prepareUpdateReview(port, input, context, resolve,
+    child => execute(child.action, child.input))).review;
 }
 
 /** Private follow intent is a targeted CAS, with no release, content or credential reads. */
@@ -138,12 +193,16 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
   try {
     const input = BotTemplateUpdateApplyInputV1Schema.parse(request.input);
     const opened = await readInstance(port, input.sessionRef, request.context);
-    const review = await readBotTemplateUpdateDiffV1(port, { sessionRef: input.sessionRef }, request.context, resolve, opened);
+    const start = await prepareUpdateReview(port, { sessionRef: input.sessionRef }, request.context, resolve, request.invokeChild, opened);
+    const { review } = start;
     if (review.offer !== 'available' && review.offer !== 'skipped') return fail('version_mismatch');
     if (review.upstream.release.version !== input.expectedVersion
       || review.upstream.source.kind === 'artifact' && !input.expectedRevision
       || input.expectedRevision && !sameStrictJsonValue(input.expectedRevision, review.upstream.revision)) return fail('version_mismatch');
-    if (input.instructions && (!review.instructions || !sameStrictJsonValue(input.instructions.expectedRevision, review.instructions.revision))) return fail('revision_conflict');
+    const roleSelection = input.startsAs?.role;
+    const presetSelection = input.startsAs?.preset;
+    if (roleSelection && !sameStrictJsonValue(roleSelection.expectedRevision, review.startsAs.role.revision)
+      || presetSelection && presetSelection.expectedRevision !== review.startsAs.preset.revision) return fail('revision_conflict');
     for (const [key, selection] of Object.entries(input.skills ?? {})) {
       const skill = review.skills.find(skill => skill.key === key) ?? fail('invalid_request');
       if (selection.choice === 'take' && !skill.canTake || selection.choice === 'remove' && skill.status !== 'removed') return fail('invalid_request');
@@ -176,7 +235,8 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
     const setupApply = setupPlan && setupTarget ? buildMachineSetupTargetApplyInput(machineSetupApplyTargetFromPlanV1(setupTarget, setupPlan)) : undefined;
     if (Object.keys(input.recovery?.mcpServerIds ?? {}).some(key => !setup.mcp.some(item => item.key === key))) return fail('invalid_request');
     const children: HostReviewedChildrenPreparationV1['children'] = [
-      ...(input.instructions && review.instructions ? [{ action: 'prompt_doc.update' as const, role: 'update_instructions' }] : []),
+      ...(roleSelection ? [{ action: 'roles.update' as const, role: 'update_template_role' }] : []),
+      ...(presetSelection ? [{ action: 'launch_profiles.save' as const, role: 'update_template_preset' }] : []),
       ...review.skills.flatMap((skill): HostReviewedChildrenPreparationV1['children'] => {
         const choice = input.skills?.[skill.key]?.choice;
         if (!choice || choice === 'skip' || choice === 'keep' || skill.status === 'deleted' && !skill.canTake) return [];
@@ -207,7 +267,9 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
         const createdSkillIds = { ...input.recovery?.skillIds };
         const createdMcpServerIds = { ...input.recovery?.mcpServerIds };
         let acceptedBaseId = input.recovery?.acceptedBaseId;
-        const remaining = [...(input.instructions ? ['instructions'] : []), ...review.skills.map(skill => `skill:${skill.key}`),
+        let installedRole = review.instance.installedRole;
+        let installedPreset = review.instance.installedPreset;
+        const remaining = [...(roleSelection ? ['role'] : []), ...(presetSelection ? ['preset'] : []), ...review.skills.map(skill => `skill:${skill.key}`),
           ...(input.takeIdentity ? ['identity'] : []), ...setup.mcp.map(item => `mcp:${item.key}`),
           ...(setup.machineSetup ? ['software'] : []), ...(setup.connectedServices ? ['accounts'] : []), 'settlement'];
         const invoke = async (action: HostReviewedChildrenPreparationV1['children'][number]['action'], role: string, value: unknown,
@@ -234,22 +296,37 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
             applied.push('accounts'); remaining.splice(remaining.indexOf('accounts'), 1);
           }
           context.operationProgress?.update({ phase: 'content' });
-          if (input.instructions && review.instructions) {
-            const markdown = input.instructions.markdown ?? resolveThreeWayTextV1(review.instructions.comparison, input.instructions.choices);
-            const mine = resolveThreeWayTextV1({ ...review.instructions.comparison, segments: review.instructions.comparison.segments.map(segment => ({ ...segment, kind: 'mine' })) });
-            if (markdown !== mine) {
-              await invoke('prompt_doc.update', 'update_instructions', { artifactId: review.instructions.ref.artifactId,
-                expectedRevision: input.instructions.expectedRevision, title: review.instructions.title, markdown });
-              applied.push('instructions');
-            } else kept.push('instructions');
-            remaining.splice(remaining.indexOf('instructions'), 1);
+          if (roleSelection) {
+            const markdown = roleSelection.markdown ?? resolveThreeWayTextV1(review.startsAs.role.comparison, roleSelection.choices);
+            const proposed = { ...start.mergedRole, instructions: replaceRoleInlineInstructionsV1(start.localRole.instructions, markdown) };
+            if (sameStrictJsonValue(proposed, start.localRole, { omitUndefinedObjectMembers: true })) kept.push('role');
+            else {
+              const stored = RoleActionOutputSchemasV1['roles.update'].parse(await invoke('roles.update', 'update_template_role', {
+                roleId: review.startsAs.role.id, expectedRevision: roleSelection.expectedRevision, role: proposed,
+              }));
+              installedRole = { id: stored.roleId, revision: stored.revision };
+              applied.push('role');
+            }
+            remaining.splice(remaining.indexOf('role'), 1);
+          }
+          if (presetSelection) {
+            if (sameStrictJsonValue(start.mergedPreset, start.localPreset, { omitUndefinedObjectMembers: true })) kept.push('preset');
+            else {
+              const stored = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.save'].parse(await invoke('launch_profiles.save', 'update_template_preset', {
+                id: review.startsAs.preset.id, expectedRevision: presetSelection.expectedRevision, profile: start.mergedPreset,
+              }));
+              if (stored.status !== 'updated') return fail(stored.status === 'conflict' ? 'currentness_conflict' : stored.reason);
+              installedPreset = { id: stored.id, revision: stored.revision };
+              applied.push('preset');
+            }
+            remaining.splice(remaining.indexOf('preset'), 1);
           }
           for (const skill of review.skills) {
             const selection = input.skills?.[skill.key];
             const key = `skill:${skill.key}`;
             if (!selection || selection.choice === 'keep' || selection.choice === 'skip' || skill.status === 'deleted' && !skill.canTake
               || skill.status === 'removed' && selection?.choice !== 'remove') { kept.push(key); remaining.splice(remaining.indexOf(key), 1); continue; }
-            const next = release.content.skills.find(item => item.key === skill.key);
+            const next = release.content.startsAs.skills.find(item => item.key === skill.key);
             if (createsSkill(skill)) {
               if (!createdSkillIds[skill.key]) {
                 const entry = next!.entries.find(file => file.path === 'SKILL.md')!;
@@ -320,7 +397,7 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
           }
           const { skippedVersion: _skipped, channelNeeds: _previousChannelNeeds,
             sourceWorkflowNeeds: _previousSourceWorkflowNeeds, ...previous } = review.instance;
-          const nextFields = { ...previous, acceptedVersion: release.version,
+          const nextFields = { ...previous, acceptedVersion: release.version, installedRole, installedPreset,
             ...projectBotTemplatePostBirthNeedsV1(release.content.needs, release.content.pausedWorkflows),
             acceptedBase: { serverId: input.sessionRef.serverId, artifactId: acceptedBaseId }, skillIds, mcpServerIds };
           const nextInstance: BotTemplateInstance = review.upstream.source.kind === 'registry'

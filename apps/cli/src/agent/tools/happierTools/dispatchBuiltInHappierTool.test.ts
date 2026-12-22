@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { describe, expect, it, vi } from 'vitest';
 import Ajv from 'ajv';
 import {
@@ -219,7 +221,9 @@ describe('built-in Happier tools', () => {
       const validateDraft = new Ajv({ strict: false, validateFormats: false }).compile(await readCompleteInputSchema(draftResult.result));
       const draftInput = { sourceSessionRef: { serverId: 'home', sessionId: 'sess-1' },
         content: { v: 1, identity: { name: 'Helper', description: 'Reusable helper' },
-          instructions: { markdown: 'Help with work.' }, memoryRules: [], skills: [],
+          startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('Help with work.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
           needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
       expect(validateDraft(draftInput), JSON.stringify(validateDraft.errors)).toBe(true);
       expect(validateDraft({ ...draftInput, expectedRevision: { headerVersion: 1, bodyVersion: 1 } })).toBe(false);

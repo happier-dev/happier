@@ -1,3 +1,12 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowReadRequestV1Schema,
+  sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { buildRoleArtifactHeaderV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
@@ -60,24 +69,50 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
   const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
-  const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, encryptionMode: mode });
+  const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
+  const settingsContent = prepareAccountSettingsV2Content({ writePolicy, credentials, raw: {},
+    envelopeKind: mode === 'e2ee' ? 'encrypted' : 'plain' });
+  const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, encryptionMode: mode, settingsContent,
+    ...(credentials.encryption ? { contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+      computeContentPublicKeyFingerprint(credentials.encryption.publicKey)) } : {}) });
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ...features,
     features: { ...features.features, bots: { enabled: true } } }));
   const artifacts = registerAccountArtifactRoutes(app, accountId, { encryptionMode: mode });
   const base: BotTemplateReleaseV1 = { v: 1, version: '1.0.0', changelog: '', releasedAtMs: 1,
-    content: { v: 1, identity: { name: 'Helper', description: '' }, instructions: { markdown: 'original' },
-      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
+    content: { v: 1, identity: { name: 'Helper', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Helper', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Helper', instructions: roleInstructionsFromTextV1('original'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+      memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } };
   const upstream: BotTemplateReleaseV1 = { ...base, version: '1.1.0',
-    content: { ...base.content, instructions: { markdown: 'updated instructions' } } };
+    content: { ...base.content, startsAs: { ...base.content.startsAs, role: { ...base.content.startsAs.role,
+                instructions: roleInstructionsFromTextV1('updated instructions') } } } };
   for (const [id, release] of [[baseId, base], [sourceId, upstream]] as const) {
     const content = { v: 1 as const, state: 'released' as const, release };
     artifacts.seed(id, encode(projectBotTemplateArtifactHeaderV1(content)), encode({ body: JSON.stringify(content) }),
       resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey,
       id === sourceId ? { ownerAccountId: 'upstream-author', access: 'view' } : undefined);
   }
+  const roleId = 'c0f7dabe-1f05-44b7-8e44-d98f2127f523';
+  const presetId = 'd0f7dabe-1f05-44b7-8e44-d98f2127f523';
+  const installedRole = base.content.startsAs.role;
+  artifacts.seed(roleId, encode(buildRoleArtifactHeaderV1(installedRole)), encode({ body: JSON.stringify(installedRole) }),
+    resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey);
+  const presetRecord = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+    definition: { kind: 'inline', profile: { ...base.content.startsAs.preset, id: presetId } } });
+  const presetContent = sealProfileRecordContentV1({ mode, writePolicy,
+    material: credentials.encryption ? { type: 'dataKey', machineKey } : null, record: presetRecord });
+  app.get(PROFILE_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [{ id: presetId, revision: 1, content: presetContent }],
+    nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } }));
+  app.post(PROFILE_RECORD_READ_ROUTE_V1, async request =>
+    ProfileRowReadRequestV1Schema.parse(request.body).id === presetId
+      ? { status: 'present', revision: 1, content: presetContent } : { status: 'absent' });
+  app.get(PROFILE_REFERENCE_GUARD_ROUTE_V1, async () => ({ status: 'ready', revision: 1 }));
+  app.get(PROFILE_TRANSFER_ROUTE_V1, async () => ({ status: 'absent' }));
   const metadata = createTestMetadata({ machineId, work: { templateInstance: { v: 1,
     source: { kind: 'artifact', serverId: homeId, artifactId: sourceId }, acceptedVersion: base.version,
-    acceptedBase: { serverId: homeId, artifactId: baseId }, skillIds: {}, mcpServerIds: {}, follow: true } } });
+    acceptedBase: { serverId: homeId, artifactId: baseId }, skillIds: {}, mcpServerIds: {}, follow: true,
+    installedRole: { id: roleId, revision: { headerVersion: 1, bodyVersion: 1 } },
+    installedPreset: { id: presetId, revision: 1 } } } });
   app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({ id: sessionId,
     encryptionMode: mode, metadata: resource.mode === 'plain' ? JSON.stringify(metadata) : encode(metadata),
     dataEncryptionKey: resource.mode === 'plain' ? null : resource.dataEncryptionKey,
@@ -144,6 +179,7 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
     expect(approval).toMatchObject({ actionId: 'template.updates.apply', createdBy: { surface: 'agent', sessionId } });
     expect(approval.preview).toMatchObject({ hostReviewedContent: { offer: 'available',
       upstream: { release: { version: '1.1.0' } }, instance: { acceptedVersion: '1.0.0' },
+      startsAs: { role: { id: roleId }, preset: { id: presetId } },
     } });
   } finally { lifetime.abort(); restore(); await app.close(); }
 });

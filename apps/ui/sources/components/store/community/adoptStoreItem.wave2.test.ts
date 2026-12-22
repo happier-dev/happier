@@ -1,3 +1,5 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { buildWorkBoardWidgetKeyV1, WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -183,9 +185,11 @@ describe('adoptStoreWave2Artifact (R9)', () => {
         content: BotTemplateContentV1Schema.parse({
           v: 1,
           identity: { name: 'Garden Bot', description: 'Helpful gardening advisor' },
-          instructions: { markdown: 'Give practical native-plant advice.' },
+          startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden Bot', createdAt: 1, updatedAt: 1 }),
+        role: { name: 'Garden Bot', instructions: roleInstructionsFromTextV1('Give practical native-plant advice.'), runsAs: { kind: 'session' as const },
+          workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
           memoryRules: [],
-          skills: [],
+
           needs: { software: [], connectedAccounts: [], mcpServers: [] },
         }),
       },
