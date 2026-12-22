@@ -7,6 +7,7 @@ import type {
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import type { CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
+import type { DeploymentAuthentication, DeploymentSourceAdmission } from '@/app/deployments/deploymentAdmission';
 import { inTx, type Tx } from '@/storage/inTx';
 
 const ADMITTED_SECRET_USE_BRAND = Symbol('happier.savedSecrets.admittedSecretUse');
@@ -113,8 +114,92 @@ type HostedTargetCheckScope = Readonly<{
     newProject?: import('@happier-dev/protocol/deployments/storedAppInputV1').DeploymentNewProjectV1;
     environmentId?: string;
     requesterAccountId: string;
-    authentication: import('@/app/deployments/deploymentAdmission').DeploymentAuthentication;
+    authentication: DeploymentAuthentication;
 }>;
+
+type HostedTargetCheckEnvironment = Readonly<{
+    id: string;
+    projectSourceId: string;
+    controllerMachineId: string | null;
+}>;
+
+export type PreAdmittedHostedTargetCheckSecretInput<
+    TEnvironment extends HostedTargetCheckEnvironment = HostedTargetCheckEnvironment,
+> = Readonly<{
+    projectSourceId: string;
+    admission: DeploymentSourceAdmission;
+    environment?: TEnvironment;
+    hostedCredential: Readonly<{ resourceId: string; resourceRevision: number }>;
+}>;
+
+type HostedTargetCheckSecretUseMintResult<TEnvironment extends HostedTargetCheckEnvironment> =
+    | Readonly<{
+        ok: true;
+        source: DeploymentSourceAdmission['source'];
+        repository: DeploymentSourceAdmission['source']['repository'];
+        owner: DeploymentSourceAdmission['owner'];
+        environment: TEnvironment | undefined;
+        use: AdmittedDeploymentTargetCheckSecretUse;
+    }>
+    | Readonly<{
+        ok: false;
+        error: 'deployment_unavailable' | 'deployment_access_denied' | 'unsupported_action';
+    }>;
+
+function authorizeHostedTargetCheckScope<TEnvironment extends HostedTargetCheckEnvironment>(
+    canAdmitHostedDeployment: typeof import('@/app/deployments/deploymentAdmission').canAdmitHostedDeployment,
+    input: Readonly<{
+        projectSourceId: string;
+        admission: DeploymentSourceAdmission;
+        environment: TEnvironment | undefined;
+        requesterAccountId: string;
+        authentication: DeploymentAuthentication;
+    }>,
+) {
+    if (!input.projectSourceId || input.admission.source.id !== input.projectSourceId) {
+        return { ok: false as const, error: 'deployment_unavailable' as const };
+    }
+    if (input.environment && input.environment.projectSourceId !== input.projectSourceId) {
+        return { ok: false as const, error: 'deployment_unavailable' as const };
+    }
+    if (!canAdmitHostedDeployment(input.admission.owner, input.requesterAccountId, input.authentication)) {
+        return { ok: false as const, error: 'deployment_access_denied' as const };
+    }
+    if (input.environment && input.environment.controllerMachineId !== null) {
+        return { ok: false as const, error: 'unsupported_action' as const };
+    }
+    return {
+        ok: true as const,
+        source: input.admission.source,
+        repository: input.admission.source.repository,
+        owner: input.admission.owner,
+        environment: input.environment,
+    };
+}
+
+function createDeploymentTargetCheckSecretUse(
+    tx: Tx,
+    input: Readonly<{
+        bindingId: string;
+        requestId: string;
+        requesterAccountId: string;
+        hostedCredential: Readonly<{ resourceId: string; resourceRevision: number }>;
+    }>,
+): AdmittedDeploymentTargetCheckSecretUse {
+    return Object.freeze({
+        [ADMITTED_SECRET_USE_BRAND]: true as const,
+        transaction: tx,
+        domainOwner: 'deployment_target_check',
+        workerIdentity: 'deployment_worker',
+        service: 'always_on',
+        purpose: 'api_deploy',
+        jobId: input.requestId,
+        bindingId: input.bindingId,
+        requesterAccountId: input.requesterAccountId,
+        resourceId: input.hostedCredential.resourceId,
+        expectedRevision: input.hostedCredential.resourceRevision,
+    });
+}
 
 /** Resolve the Home-side association scope for an immediate hosted target read. */
 export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheckScope) {
@@ -148,19 +233,13 @@ export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTarget
         tx, input.requesterAccountId, { serverId: input.serverId, projectSourceId: input.projectSourceId, includeDeletedSource: false }, input.authentication,
     );
     if (!loaded.ok) return loaded;
-    if (loaded.admission.source.id !== input.projectSourceId) return { ok: false as const, error: 'deployment_unavailable' as const };
-    if (!canAdmitHostedDeployment(loaded.admission.owner, input.requesterAccountId, input.authentication)) {
-        return { ok: false as const, error: 'deployment_access_denied' as const };
-    }
-    const environment = environmentRead?.row;
-    if (environment && environment.controllerMachineId !== null) return { ok: false as const, error: 'unsupported_action' as const };
-    return {
-        ok: true as const,
-        source: loaded.admission.source,
-        repository: loaded.admission.source.repository,
-        owner: loaded.admission.owner,
-        environment,
-    };
+    return authorizeHostedTargetCheckScope(canAdmitHostedDeployment, {
+        projectSourceId: input.projectSourceId,
+        admission: loaded.admission,
+        environment: environmentRead?.row,
+        requesterAccountId: input.requesterAccountId,
+        authentication: input.authentication,
+    });
 }
 
 /** Pin a Home-escrow credential open to the transaction that admits the target read. */
@@ -171,14 +250,54 @@ export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Host
     const scope = await readHostedTargetCheckScopeInTx(tx, input);
     if (!scope.ok) return scope;
     const bindingId = input.projectSourceId ?? `new-project:${input.newProject!.requestKey}`;
-    const use: AdmittedDeploymentTargetCheckSecretUse = Object.freeze({
-        [ADMITTED_SECRET_USE_BRAND]: true as const, transaction: tx,
-        domainOwner: 'deployment_target_check', workerIdentity: 'deployment_worker',
-        service: 'always_on', purpose: 'api_deploy', jobId: input.requestId, bindingId,
-        requesterAccountId: input.requesterAccountId, resourceId: input.hostedCredential.resourceId,
-        expectedRevision: input.hostedCredential.resourceRevision,
+    const use = createDeploymentTargetCheckSecretUse(tx, {
+        bindingId,
+        requestId: input.requestId,
+        requesterAccountId: input.requesterAccountId,
+        hostedCredential: input.hostedCredential,
     });
     return { ...scope, use };
+}
+
+/**
+ * Pin Home-escrow credential opens for pre-admitted `(admission, environment)` items in the same
+ * transaction, verifying `serverId` once and delegating to the canonical target-check scope owner.
+ */
+export async function mintDeploymentTargetCheckSecretUsesInTx<
+    TEnvironment extends HostedTargetCheckEnvironment = HostedTargetCheckEnvironment,
+>(
+    tx: Tx,
+    input: Readonly<{
+        serverId: string;
+        requesterAccountId: string;
+        requestId: string;
+        authentication: DeploymentAuthentication;
+        items: readonly PreAdmittedHostedTargetCheckSecretInput<TEnvironment>[];
+    }>,
+): Promise<readonly HostedTargetCheckSecretUseMintResult<TEnvironment>[]> {
+    if (input.items.length === 0) return [];
+    const { readCurrentServerIdentityId } = await import('@/app/serverIdentity/serverIdentity');
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
+        return input.items.map(() => ({ ok: false as const, error: 'deployment_unavailable' as const }));
+    }
+    const { canAdmitHostedDeployment } = await import('@/app/deployments/deploymentAdmission');
+    return input.items.map(item => {
+        const scope = authorizeHostedTargetCheckScope(canAdmitHostedDeployment, {
+            projectSourceId: item.projectSourceId,
+            admission: item.admission,
+            environment: item.environment,
+            requesterAccountId: input.requesterAccountId,
+            authentication: input.authentication,
+        });
+        if (!scope.ok) return scope;
+        const use = createDeploymentTargetCheckSecretUse(tx, {
+            bindingId: item.projectSourceId,
+            requestId: input.requestId,
+            requesterAccountId: input.requesterAccountId,
+            hostedCredential: item.hostedCredential,
+        });
+        return { ...scope, use };
+    });
 }
 
 function createAdmittedSecretUse<

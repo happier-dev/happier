@@ -9,7 +9,7 @@ import {
     type ScmHostingRepositoryIdentityV1,
 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
-import { mintDeploymentTargetCheckSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { mintDeploymentTargetCheckSecretUsesInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readHostedWorkerSavedSecretInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
@@ -21,16 +21,45 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { projectDeploymentSourceAdmission, type DeploymentAuthentication } from './deploymentAdmission';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 
+const HOSTED_NATIVE_PREVIEW_LOOKUP_CONCURRENCY = 4;
+
 type HostedNativePreviewCandidate = Readonly<{
     environmentId: string;
     targetLinkId: string;
     findInput: HostedApiFindPreviewInput;
 }>;
 
+async function lookupHostedNativePreviewCandidate(
+    candidate: HostedNativePreviewCandidate,
+    signal: AbortSignal,
+    fetchProvider: typeof fetch | undefined,
+): Promise<DeploymentNativePreviewLinkResultV1> {
+    signal.throwIfAborted();
+    try {
+        const result = await findHostedApiPreviewDeployment(candidate.findInput, signal, fetchProvider);
+        return { environmentId: candidate.environmentId, targetLinkId: candidate.targetLinkId, result };
+    } catch (error) {
+        if (signal.aborted) throw error;
+        const errorCode = isPluginError(error) ? error.code : 'provider_request_failed';
+        return {
+            environmentId: candidate.environmentId,
+            targetLinkId: candidate.targetLinkId,
+            failure: {
+                ok: false,
+                errorCode,
+                error: errorCode,
+                ...(isPluginError(error) && error.details !== undefined ? { details: error.details } : {}),
+                failureCause: projectActionFailureCauseV1(error, 'deployment.findPreview'),
+            },
+        };
+    }
+}
+
 /**
  * Resolve all Home-hosted standard runtime target links readable by `requesterAccountId`
- * for `repository`, open their admitted hosted credentials via `mintDeploymentTargetCheckSecretUseInTx`,
- * and run read-only `findHostedApiPreviewDeployment` for each eligible link.
+ * for `repository`, open their admitted hosted credentials via `mintDeploymentTargetCheckSecretUsesInTx`
+ * (deduplicating identical `(ownerAccountId, resourceId, resourceRevision)` reads within the transaction),
+ * and run read-only `findHostedApiPreviewDeployment` with bounded concurrency for each eligible link.
  */
 export async function readHostedNativePreviewsForRepository(input: Readonly<{
     serverId: string;
@@ -99,6 +128,7 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
                 id: true,
                 revision: true,
                 projectSourceId: true,
+                controllerMachineId: true,
                 runtimeTargetLink: {
                     select: {
                         id: true,
@@ -142,7 +172,17 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
 
         const prepared: HostedNativePreviewCandidate[] = [];
         const immediate: DeploymentNativePreviewLinkResultV1[] = [];
-        for (const [index, { env, targetKey }] of capableEnvs.entries()) {
+        type OpenedLinkContent = NonNullable<Extract<(typeof openedLinks)[number], { ok: true }>['content']>;
+        const eligible: Array<{
+            env: (typeof standardEnvs)[number];
+            targetKey: NonNullable<ReturnType<typeof readPlatformDeploymentTargetKey>>;
+            admission: ReturnType<typeof projectDeploymentSourceAdmission>;
+            link: NonNullable<(typeof standardEnvs)[number]['runtimeTargetLink']>;
+            content: OpenedLinkContent;
+            principal: HostedApiFindPreviewInput['credentialPrincipal'];
+            hostedCredential: Readonly<{ resourceId: string; resourceRevision: number }>;
+        }> = [];
+        for (const [index, { env, targetKey, admission }] of capableEnvs.entries()) {
             const opened = openedLinks[index];
             if (!opened?.ok || !opened.content) continue;
             const content = opened.content;
@@ -157,68 +197,91 @@ export async function readHostedNativePreviewsForRepository(input: Readonly<{
             if (principal.kind !== 'account' || principal.target.kind !== 'hosted'
                 || principal.accountId !== input.requesterAccountId) continue;
 
-            const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, {
+            eligible.push({
+                env,
+                targetKey,
+                admission,
+                link,
+                content,
+                principal,
+                hostedCredential: principal.target.hostedCredential,
+            });
+        }
+
+        if (eligible.length > 0) {
+            const admissions = await mintDeploymentTargetCheckSecretUsesInTx(tx, {
                 serverId: input.serverId,
-                projectSourceId: env.projectSourceId,
-                environmentId: env.id,
                 requesterAccountId: input.requesterAccountId,
                 requestId: input.requestId,
                 authentication: input.authentication,
-                hostedCredential: principal.target.hostedCredential,
+                items: eligible.map(({ env, admission, hostedCredential }) => ({
+                    projectSourceId: env.projectSourceId,
+                    admission,
+                    environment: env,
+                    hostedCredential,
+                })),
             });
-            if (!admitted.ok) continue;
-            const secret = await readHostedWorkerSavedSecretInTx(tx, admitted.use);
-            if (!secret.ok) continue;
+            // Within one transaction, an immutable (ownerAccountId, resourceId, resourceRevision)
+            // revision opens to the same admitted secret; read once per distinct key sequentially.
+            const openedSecretsByKey = new Map<string, Awaited<ReturnType<typeof readHostedWorkerSavedSecretInTx>>>();
+            for (const [index, { env, targetKey, link, content, principal }] of eligible.entries()) {
+                const admitted = admissions[index];
+                if (!admitted?.ok || admitted.owner.kind !== 'account') continue;
+                const secretKey = JSON.stringify([
+                    admitted.owner.accountId,
+                    admitted.use.resourceId,
+                    admitted.use.expectedRevision,
+                ]);
+                let secret = openedSecretsByKey.get(secretKey);
+                if (!secret) {
+                    secret = await readHostedWorkerSavedSecretInTx(tx, admitted.use);
+                    openedSecretsByKey.set(secretKey, secret);
+                }
+                if (!secret.ok) continue;
 
-            prepared.push({
-                environmentId: env.id,
-                targetLinkId: link.id,
-                findInput: {
-                    target: targetKey,
-                    secretValue: secret.value.secretValue,
-                    serverId: input.serverId,
+                prepared.push({
                     environmentId: env.id,
-                    expectedRevision: env.revision,
                     targetLinkId: link.id,
-                    expectedTargetLinkRevision: link.revision,
-                    credentialPrincipal: principal,
-                    providerIdentity: content.providerIdentity,
-                    providerEnvironment: content.providerEnvironment,
-                    ...(content.repositoryAccess ? { repositoryAccess: content.repositoryAccess } : {}),
-                    ...(content.preparedNative ? { preparedNative: content.preparedNative } : {}),
-                    repository: selectedRepository,
-                    ...(input.findPreview.pullRequestNumber === undefined ? {} : { pullRequestNumber: input.findPreview.pullRequestNumber }),
-                    ...(input.findPreview.headBranch === undefined ? {} : { headBranch: input.findPreview.headBranch }),
-                    ...(input.findPreview.headSha === undefined ? {} : { headSha: input.findPreview.headSha }),
-                    ...(input.findPreview.pullRequests === undefined ? {} : { pullRequests: input.findPreview.pullRequests }),
-                },
-            });
+                    findInput: {
+                        target: targetKey,
+                        secretValue: secret.value.secretValue,
+                        serverId: input.serverId,
+                        environmentId: env.id,
+                        expectedRevision: env.revision,
+                        targetLinkId: link.id,
+                        expectedTargetLinkRevision: link.revision,
+                        credentialPrincipal: principal,
+                        providerIdentity: content.providerIdentity,
+                        providerEnvironment: content.providerEnvironment,
+                        ...(content.repositoryAccess ? { repositoryAccess: content.repositoryAccess } : {}),
+                        ...(content.preparedNative ? { preparedNative: content.preparedNative } : {}),
+                        repository: selectedRepository,
+                        ...(input.findPreview.pullRequestNumber === undefined ? {} : { pullRequestNumber: input.findPreview.pullRequestNumber }),
+                        ...(input.findPreview.headBranch === undefined ? {} : { headBranch: input.findPreview.headBranch }),
+                        ...(input.findPreview.headSha === undefined ? {} : { headSha: input.findPreview.headSha }),
+                        ...(input.findPreview.pullRequests === undefined ? {} : { pullRequests: input.findPreview.pullRequests }),
+                    },
+                });
+            }
         }
         return { candidates: prepared, immediateResults: immediate };
     });
 
-    const results: DeploymentNativePreviewLinkResultV1[] = [...immediateResults];
-    if (candidates.length === 0) return results;
-    for (const candidate of candidates) {
-        input.signal.throwIfAborted();
-        try {
-            const result = await findHostedApiPreviewDeployment(candidate.findInput, input.signal, input.fetchProvider);
-            results.push({ environmentId: candidate.environmentId, targetLinkId: candidate.targetLinkId, result });
-        } catch (error) {
-            if (input.signal.aborted) throw error;
-            const errorCode = isPluginError(error) ? error.code : 'provider_request_failed';
-            results.push({
-                environmentId: candidate.environmentId,
-                targetLinkId: candidate.targetLinkId,
-                failure: {
-                    ok: false,
-                    errorCode,
-                    error: errorCode,
-                    ...(isPluginError(error) && error.details !== undefined ? { details: error.details } : {}),
-                    failureCause: projectActionFailureCauseV1(error, 'deployment.findPreview'),
-                },
-            });
+    if (candidates.length === 0) return [...immediateResults];
+    const lookupResults = new Array<DeploymentNativePreviewLinkResultV1>(candidates.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(HOSTED_NATIVE_PREVIEW_LOOKUP_CONCURRENCY, candidates.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < candidates.length) {
+            input.signal.throwIfAborted();
+            const index = nextIndex;
+            nextIndex += 1;
+            lookupResults[index] = await lookupHostedNativePreviewCandidate(
+                candidates[index]!,
+                input.signal,
+                input.fetchProvider,
+            );
         }
-    }
-    return results;
+    }));
+    return [...immediateResults, ...lookupResults];
 }
