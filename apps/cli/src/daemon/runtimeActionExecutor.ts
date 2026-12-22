@@ -44,7 +44,7 @@ export type BrowserUiAutomationRouteOwner = Readonly<{
 
 /**
  * Daemon-owned routes for runtime Action families. Consumers provide their current daemon route
- * owners; this module alone composes family fallbacks and refreshes their feature gates.
+ * owners; this module alone dispatches the families and refreshes their feature gates.
  */
 export type DaemonRuntimeActionRouteOwners = Readonly<{
   computer?: ComputerRoutes | null;
@@ -85,7 +85,7 @@ export type DaemonRuntimeActionExecutor = RuntimeActionExecute & Readonly<{
 
 /**
  * The canonical daemon runtime-Action composition. Physical browser ownership chooses the daemon
- * route or the exact mounted UI owner; feature decisions and family fallbacks stay here.
+ * route or the exact mounted UI owner; feature decisions stay with their owning executors.
  */
 export function createDaemonRuntimeActionExecutor(
   input: CreateDaemonRuntimeActionExecutorInput,
@@ -108,49 +108,52 @@ export function createDaemonRuntimeActionExecutor(
     args.context.signal?.throwIfAborted();
     // Native target availability/OS grants and consent have their own canonical owners;
     // browser/server feature bits do not decide native computer-use admission.
-    if (resolveRuntimeActionExecutionFamily(args.actionId) === 'computer') {
+    const family = resolveRuntimeActionExecutionFamily(args.actionId);
+    if (family === 'computer') {
       const routes = isRuntimeActionExecutorReal(args.actionId) ? input.resolveRouteOwners().computer : undefined;
       return routes ? await routes.dispatch(args.actionId, args.input, args.context, args.hostInternal) : unavailableRuntimeActionExecutor(args);
     }
-    // The browser executor falls back to local services, simulator, and peer mediation. Refresh all
-    // of their caches before selecting a leaf so every family remains fail-closed on server-disable.
-    // OS prerequisite recovery is not decided by unrelated server/browser availability.
-    if (args.actionId !== 'browser.sandbox.install') {
-      await Promise.all([
-        browserDaemonFeatureGate.refresh(),
-        localServicesDaemonFeatureGate.refresh(),
-        simulatorDaemonFeatureGate.refresh(),
-      ]);
+    switch (family) {
+      case 'browser':
+        // OS prerequisite recovery is independent of browser availability.
+        if (args.actionId !== 'browser.sandbox.install') await browserDaemonFeatureGate.refresh();
+        break;
+      case 'localServices':
+        await localServicesDaemonFeatureGate.refresh();
+        break;
+      case 'devices.simulator':
+        await simulatorDaemonFeatureGate.refresh();
+        break;
     }
     args.context.signal?.throwIfAborted();
 
     const routes = input.resolveRouteOwners();
-    const peerMediationObservabilityRuntimeActionExecutor = routes.peerMediationObservability
-      ? createPeerMediationObservabilityDaemonRuntimeActionExecutor({
-          store: routes.peerMediationObservability.store,
-          accountId: routes.peerMediationObservability.accountId,
-          machineId: routes.peerMediationObservability.machineId,
-          featurePayload: () => {
-            const snapshot = input.resolveServerFeaturesSnapshot();
-            return snapshot?.status === 'ready' ? snapshot.features : {};
-          },
-          fallback: unavailableRuntimeActionExecutor,
-        })
-      : unavailableRuntimeActionExecutor;
-    const simulatorRuntimeActionExecutor = routes.simulatorPreview
-      ? createSimulatorDaemonRuntimeActionExecutor({
-          routes: routes.simulatorPreview,
-          fallback: peerMediationObservabilityRuntimeActionExecutor,
-          featureGate: simulatorDaemonFeatureGate,
-        })
-      : peerMediationObservabilityRuntimeActionExecutor;
-    const localServicesRuntimeActionExecutor = routes.localServices
-      ? createLocalServicesDaemonRuntimeActionExecutor({
-          routes: routes.localServices,
-          fallback: simulatorRuntimeActionExecutor,
-          featureGate: localServicesDaemonFeatureGate,
-        })
-      : simulatorRuntimeActionExecutor;
+    if (family === 'peerMediation') {
+      if (!routes.peerMediationObservability) return unavailableRuntimeActionExecutor(args);
+      return createPeerMediationObservabilityDaemonRuntimeActionExecutor({
+        ...routes.peerMediationObservability,
+        featurePayload: () => {
+          const snapshot = input.resolveServerFeaturesSnapshot();
+          return snapshot?.status === 'ready' ? snapshot.features : {};
+        },
+        fallback: unavailableRuntimeActionExecutor,
+      })(args);
+    }
+    if (family === 'devices.simulator') {
+      if (!routes.simulatorPreview) return unavailableRuntimeActionExecutor(args);
+      return createSimulatorDaemonRuntimeActionExecutor({
+        routes: routes.simulatorPreview,
+        featureGate: simulatorDaemonFeatureGate,
+      })(args);
+    }
+    if (family === 'localServices') {
+      if (!routes.localServices) return unavailableRuntimeActionExecutor(args);
+      return createLocalServicesDaemonRuntimeActionExecutor({
+        routes: routes.localServices,
+        featureGate: localServicesDaemonFeatureGate,
+      })(args);
+    }
+
     const browserRecordingAttachToComposer = (
       routes.browserRecording && routes.attachBrowserRecordingToComposer
     )
@@ -179,7 +182,7 @@ export function createDaemonRuntimeActionExecutor(
       ...(browserRecordingActionRoutes ? { recording: browserRecordingActionRoutes } : {}),
       ...(browserRecordingAttachToComposer ? { recordingAttach: browserRecordingAttachToComposer } : {}),
       featureGate: browserDaemonFeatureGate,
-      fallback: localServicesRuntimeActionExecutor,
+      fallback: unavailableRuntimeActionExecutor,
     });
     // Once dispatched, the owning leaf settles cancellation and effect completion. Admission
     // aborts above must not overwrite an acknowledged or explicitly uncertain owner result.
