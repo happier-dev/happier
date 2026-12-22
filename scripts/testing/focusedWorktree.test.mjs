@@ -383,14 +383,13 @@ test('warm worker Git transport applies the lane delta before mounted UI and CLI
     const revision = new Map(workerGit('log', '-2', '--format=%T %H', ref).split('\n').map(line => line.split(' '))).get(tree);
     assert.ok(revision, 'the worker received the selected tree');
     const state = join(workerState, 'source');
-    const checkout = await prepareExactGateWorktree({ repo: remote, state, ref: revision, tree, signal: t.signal,
-      warm: join(workerState, 'idle-exact-source') });
+    await prepareExactGateWorktree({ repo: remote, state, ref: revision, tree, signal: t.signal });
     assert.equal(existsSync(join(state, 'packages/consumer/src/control/0.mjs')), false);
     symlinkSync(realpathSync(join(root, 'node_modules')), join(state, 'node_modules'), 'dir');
     const workerResult = () => runTest({ phase: 'GREEN', expected: 0, cwd: join(state, request.component),
       scratch: primary, tests: request.tests, command, component: request.component, env: fixtureEnvironment,
       signal: t.signal, literalTests: request.literalTests });
-    return { workerResult, checkout, ref, release: () => { checkout.release(); workerGit('update-ref', '-d', ref); } };
+    return { workerResult, release: () => { rmSync(state, { recursive: true }); workerGit('update-ref', '-d', ref); } };
   };
   const objects = () => {
     const observed = workerGit('count-objects', '-v');
@@ -406,7 +405,6 @@ test('warm worker Git transport applies the lane delta before mounted UI and CLI
   write(lane, 'packages/transitive/src/answer.mjs', 'export const answer = 3;\n');
   for (const app of ['ui', 'cli']) {
     const green = await stage(app);
-    assert.equal(green.checkout.reused, true);
     await green.workerResult();
     green.release();
   }

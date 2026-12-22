@@ -322,13 +322,10 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   await assertWorkerDisk(scratch);
   const started = performance.now();
   const workerStartedTick = reportTestStart && exactMonotonicMs();
-  let checkout;
   try {
-    checkout = await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal,
-      warm: join(dirname(repository), 'idle-exact-source') });
-    const { clone, materialize, policies, reused, warmSource } = checkout;
+    const { clone, materialize, policies } = await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
-      + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=${reused} warmSource=${warmSource}`);
+      + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=false`);
     const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native', request.literalTests);
     const unitFiles = flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration
       ? tests : undefined;
@@ -420,18 +417,10 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
       }
     });
   } finally {
-    // Keep at most one clean source per worker repository. A failed
-    // publication simply leaves the private tree for normal scratch cleanup.
     const cleanupStarted = performance.now();
-    let warmRelease = 'not-prepared';
-    try { if (checkout) warmRelease = checkout.release(); }
-    catch (error) {
-      warmRelease = 'failed';
-      console.error(`[exact-tree] source reuse skipped (${error.code ?? error.name})`);
-    }
     try { removeOwnedDirectorySync(source); }
     catch (error) { console.error(`[exact-tree] source cleanup failed (${error.code ?? error.name})`); }
-    console.log(`[exact-tree] ${name} cleanup=${seconds(performance.now() - cleanupStarted)}s warmRelease=${warmRelease}`);
+    console.log(`[exact-tree] ${name} cleanup=${seconds(performance.now() - cleanupStarted)}s`);
   }
 }
 

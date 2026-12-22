@@ -68,48 +68,36 @@ function fixture(t, { component = 'component', setupSource, changeLayout = true 
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
 
-test('warm exact checkout keeps untouched files private and drops prior payload changes', async t => {
+test('each exact checkout reads its selected tree independently of prior payload output', async t => {
   const { prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
-  const { repo, git, base, baseTree, expectedGreen, bytes } = fixture(t);
+  const { repo, git, base, baseTree, expectedGreen, bytes, source } = fixture(t);
   const green = git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', expectedGreen, '-m', 'Green');
-  const warm = join(repo, 'idle');
-  const checkout = async (name, ref = base, tree = baseTree) => {
-    const state = join(repo, name);
-    const result = await prepareExactGateWorktree({ repo, state, ref, tree, warm });
-    return { state, result, manifest: join(state, 'package.json') };
-  };
-  const first = await checkout('first');
-  assert.equal(first.result.warmSource, 'unavailable');
-  const before = statSync(first.manifest);
-  writeFileSync(join(first.state, '.gitignore'), 'leaked');
-  writeFileSync(join(first.state, 'leaked'), 'previous phase');
-  assert.equal(await first.result.release(), 'retained');
-  const next = await checkout('next', green, expectedGreen);
-  assert.equal(next.result.reused, true);
-  assert.equal(next.result.warmSource, 'reused');
-  assert.equal(statSync(next.manifest).ino, before.ino);
-  assert.equal(existsSync(join(next.state, 'leaked')), false);
-  assert.deepEqual(readFileSync(join(next.state, 'component/value')), bytes);
-  assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: next.state, encoding: 'utf8' }).trim(), green);
-  const concurrent = await checkout('concurrent');
-  assert.equal(concurrent.result.warmSource, 'unavailable');
-  assert.notEqual(statSync(concurrent.manifest).ino, before.ino);
-  writeFileSync(next.manifest, 'edited by payload');
-  execFileSync('git', ['add', 'package.json'], { cwd: next.state });
-  assert.equal(await next.result.release(), 'dirty');
-  const last = await checkout('last');
-  assert.equal(last.result.reused, false);
-  assert.equal(readFileSync(last.manifest, 'utf8'), '{"private":true}');
-  assert.equal(existsSync(join(last.state, 'component/alias')), false);
-  assert.equal(await concurrent.result.release(), 'retained');
-  assert.equal(await last.result.release(), 'occupied');
-  // A stale handle can still write after the earlier process has returned.
-  writeFileSync(join(warm, 'package.json'), 'late edit');
-  writeFileSync(join(warm, 'stale'), 'late output');
-  const recovered = await checkout('recovered');
-  assert.equal(recovered.result.warmSource, 'invalid');
-  assert.equal(readFileSync(recovered.manifest, 'utf8'), '{"private":true}');
-  assert.equal(existsSync(join(recovered.state, 'stale')), false);
+  const first = join(repo, 'first');
+  const second = join(repo, 'second');
+  await prepareExactGateWorktree({ repo, state: first, ref: base, tree: baseTree });
+  const firstManifest = join(first, 'package.json');
+  writeFileSync(firstManifest, 'edited by payload');
+  execFileSync('git', ['add', 'package.json'], { cwd: first });
+  const replaced = join(first, 'pnpm-workspace.yaml');
+  rmSync(replaced);
+  symlinkSync(source, replaced);
+  const generated = join(first, 'pnpm-lock.yaml');
+  rmSync(generated);
+  mkdirSync(generated);
+  writeFileSync(join(generated, 'generated'), 'previous phase');
+  rmSync(join(first, 'component/value'));
+  writeFileSync(join(first, 'untracked-output'), 'previous phase');
+
+  await prepareExactGateWorktree({ repo, state: second, ref: green, tree: expectedGreen });
+  const secondManifest = join(second, 'package.json');
+  assert.notEqual(statSync(firstManifest).ino, statSync(secondManifest).ino);
+  assert.equal(readFileSync(secondManifest, 'utf8'), '{"private":true}');
+  assert.equal(existsSync(join(second, 'untracked-output')), false);
+  assert.deepEqual(readFileSync(join(second, 'pnpm-lock.yaml')), readFileSync(join(repo, 'pnpm-lock.yaml')));
+  assert.deepEqual(readFileSync(join(second, 'component/value')), bytes);
+  assert.deepEqual(readFileSync(join(second, 'pnpm-workspace.yaml')), readFileSync(join(repo, 'pnpm-workspace.yaml')));
+  assert.equal(readFileSync(source, 'utf8'), 'unrelated dirty change\n');
+  assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: second, encoding: 'utf8' }).trim(), green);
 });
 
 test('an explicit repository selects the named checkout and its patched tree from another checkout', t => {
@@ -1103,6 +1091,161 @@ exit 0
   assert.deepEqual(await closed, [0, null], output);
 });
 
+async function assertExactSourceIsolation(t, separateScopes) {
+  const { once } = await import('node:events');
+  const { createServer } = await import('node:net');
+  const { createInterface } = await import('node:readline');
+  const scratch = mkdtempSync('/tmp/ha-cwd-');
+  const endpoint = join(scratch, 'observe.sock');
+  const sockets = new Set();
+  let previous;
+  let firstScope;
+  let secondScope;
+  const parked = Promise.withResolvers();
+  let previousResponded = false;
+  let overlap = false;
+  let observedGreen = false;
+  const server = createServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    const lines = createInterface({ input: socket });
+    lines.once('line', line => {
+      const [phase, inode, scope] = line.split(' ');
+      if (phase === 'HOLD') {
+        parked.resolve(socket);
+      } else if (phase === 'RED') {
+        firstScope = scope;
+        previous = { socket, lines, inode };
+        socket.once('close', () => { previous = undefined; });
+        socket.write('ready\n');
+      } else {
+        observedGreen = true;
+        secondScope = scope;
+        const end = () => socket.end();
+        if (!previous) return end();
+        const reader = previous;
+        reader.socket.once('close', end);
+        reader.lines.once('line', response => {
+          previousResponded = response === reader.inode;
+          overlap = response === inode;
+          end();
+        });
+        reader.socket.write('observe\n');
+      }
+    });
+  });
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  server.listen(endpoint);
+  await once(server, 'listening');
+
+  const { request, remote, git, repo, env, toolingTree } = await workerFixture(t, {
+    scoped: true,
+    inputCommand: ['--', process.execPath, 'observe-phase.mjs', endpoint],
+    setupSource(root) {
+      writeFileSync(join(root, 'component/observe-phase.mjs'), `
+        import { spawn } from 'node:child_process';
+        import { once } from 'node:events';
+        import { readFileSync, statSync } from 'node:fs';
+        import { createConnection } from 'node:net';
+        import { createInterface } from 'node:readline';
+        const endpoint = process.argv[2];
+        const scope = readFileSync('/proc/self/cgroup', 'utf8').trim().split('/').at(-1);
+        if (process.argv[3] === 'observe') {
+          const socket = createConnection(endpoint);
+          const lines = createInterface({ input: socket });
+          socket.once('connect', () => socket.write('RED ' + statSync('.').ino + ' ' + scope + '\\n'));
+          lines.on('line', line => {
+            if (line === 'ready') process.send('ready', () => process.disconnect());
+            if (line === 'observe') socket.end(String(statSync('.').ino) + '\\n');
+          });
+        } else if (readFileSync('value', 'utf8') === 'red\\n') {
+          const reader = spawn(process.execPath, ['observe-phase.mjs', endpoint, 'observe'],
+            { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+          await once(reader, 'message');
+          reader.unref();
+          process.exitCode = 1;
+        } else {
+          const socket = createConnection(endpoint);
+          socket.once('connect', () => socket.write('GREEN ' + statSync('.').ino + ' ' + scope + '\\n'));
+          await once(socket, 'end');
+        }
+      `);
+    },
+  });
+  warmExactToolingTip(git, remote);
+  writeFileSync(join(repo, 'ssh'), '#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 });
+  const original = { HOME: process.env.HOME, PATH: process.env.PATH };
+  t.after(() => { process.env.HOME = original.HOME; process.env.PATH = original.PATH; });
+  process.env.HOME = repo;
+  process.env.PATH = `${repo}:${original.PATH}`;
+  const workerEnv = { ...buildNativeAdmissionFixtureEnv(env), HOME: repo, PATH: process.env.PATH,
+    HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state'), HAPPIER_DEV_TARGET_EXECUTION: '1' };
+  const connection = { alias: 'fixture', config: '/dev/null', cliHomeDir: join(repo, 'cli'),
+    remotePath: process.env.PATH.split(':'), hostMemoryFloorKiB: 0, hostDiskFloorBytes: 0 };
+  const staged = [];
+  for (const phase of separateScopes ? ['RED', 'GREEN'] : ['PAIR']) {
+    staged.push(await stageExactTreePhase({ repo, request, id: randomUUID(), toolingTree },
+      { phase, worker: 'linux1', connection, signal: t.signal, env: workerEnv }));
+  }
+  let output = '';
+  if (separateScopes) {
+    const custody = new URL('../../apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh', import.meta.url).pathname;
+    const hold = `const socket = require('node:net').createConnection(process.argv[1]);
+      socket.once('connect', () => socket.write('HOLD 0 unused\\n'));
+      socket.once('end', () => {});`;
+    const start = ({ launch }, id, retainScope) => {
+      const child = spawn('/bin/bash', [custody, 'run', join(scratch, 'remote-exec', id + '.pid'), id,
+        '/bin/bash', '-c', retainScope ? '/bin/bash -c "$1"; result=$?; "$2" -e "$3" "$4"; exit "$result"' : 'exec /bin/bash -c "$1"',
+        'fixture', launch, process.execPath, hold, endpoint], {
+        signal: t.signal, env: { ...workerEnv, HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1' },
+      });
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
+      return once(child, 'close');
+    };
+    const first = start(staged[0], 'red', true);
+    const held = await Promise.race([parked.promise, first.then(() => assert.fail(output))]);
+    try {
+      const [status] = await start(staged[1], 'green', false);
+      await staged[1].cleanup({ status });
+      assert.equal(status, 0, output);
+    } finally { held.end(); }
+    const [redStatus] = await first;
+    await staged[0].cleanup({ status: redStatus });
+    assert.equal(redStatus, 0, output);
+    assert.match(firstScope, /^happier-jobs-.*\.scope$/u, output);
+    assert.match(secondScope, /^happier-jobs-.*\.scope$/u, output);
+    assert.notEqual(firstScope, secondScope, output);
+    t.diagnostic('two distinct real user-systemd attempt scopes observed');
+  } else {
+    const child = spawn('/bin/bash', ['-c', staged[0].launch], { signal: t.signal, env: workerEnv });
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
+    const [status] = await once(child, 'close');
+    await staged[0].cleanup({ status });
+    assert.equal(status, 0, output);
+  }
+  assert.equal(observedGreen, true, output);
+  assert.equal(previousResponded, true, 'the previous-phase reader was still alive during the next phase\n' + output);
+  assert.equal(overlap, false, 'a previous-phase reader could still access the active next-phase directory\n' + output);
+  const installs = [...output.matchAll(/uses the shared install for dependency identity ([a-f0-9]+)/gu)]
+    .map(match => match[1]);
+  assert.equal(installs.length, 2, output);
+  assert.equal(installs[0], installs[1], output);
+  for (const line of output.split('\n')) {
+    if (line.includes(' checkout=') || line.includes('uses the shared install for dependency identity')) t.diagnostic(line);
+  }
+}
+
+workerTest('a paired phase does not adopt a directory still held by the previous phase',
+  t => assertExactSourceIsolation(t, false));
+
+workerTest('independently scoped exact phases do not share exposed directories', {
+  skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, t => assertExactSourceIsolation(t, true));
+
 workerTest('a scoped pair runs isolated trees in order and preserves failed phase verdicts', async t => {
   const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url).href;
   const { request, remote, git, repo, env, toolingTree } = await workerFixture(t, {
@@ -2054,7 +2197,6 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   assert.equal(result.status, 0, output);
   assert.match(output, /PREP=fixture native owner ran\nPOLICY=red-policy\nBYTES=7265640a[\s\S]*PREP=fixture native owner ran\nPOLICY=green-policy\nBYTES=00ff100d0a/u);
   assert.equal(output.match(/^COLD_INSTALL_TOOLING_READY$/gmu)?.length, 2, output);
-  assert.match(output, /GREEN tree=[^\n]+ reused=true/u);
   for (const [phase, tree] of [['RED', request.red], ['GREEN', request.green]]) {
     assert.match(output, new RegExp(`\\[exact-tree\\] ${phase} wait=[^\\n]*\\n[\\s\\S]*?\\[exact-tree\\] ${phase} tree=${tree} checkout=`, 'u'));
     const records = output.split('\n').filter(line => line.startsWith(`[exact-tree] ${phase} `));
@@ -2062,8 +2204,8 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
     for (const stage of ['clone', 'materialize', 'policies']) {
       assert.match(checkout, new RegExp(` ${stage}=[0-9.]+s`, 'u'));
     }
-    assert.match(checkout, phase === 'RED' ? / warmSource=unavailable$/u : / warmSource=reused$/u);
-    assert.ok(records.some(line => / cleanup=[0-9.]+s warmRelease=retained$/u.test(line)), phase);
+    assert.match(checkout, / reused=false$/u);
+    assert.ok(records.some(line => / cleanup=[0-9.]+s$/u.test(line)), phase);
   }
   const scratch = output.match(/^SCRATCH=(.+)$/mu)?.[1];
   assert.ok(scratch, output);
