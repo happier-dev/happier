@@ -16,7 +16,7 @@ import { openSavedSecretResourceStoredContentV1,
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { StoredApprovalRequestSchema,
     ApprovalRequestV2Schema, type ApprovalRequestV2} from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretListOutputV1Schema,
@@ -205,7 +205,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
     let persistedMode = mode;
     // Server fixture material remains available when the client deliberately has token-only credentials.
     let serverCredentials = { token: credentials.token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
-    const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, ...(options.ask || options.askAgentUpdate ? { actions: {
+    const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, ...(options.ask || options.askAgentUpdate ? { actions: {
         'secrets.create': { approvalRequiredSurfaces: ['ui', 'agent'] },
         'secrets.update': { approvalRequiredSurfaces: ['ui', 'agent'] },
         'secrets.delete': { approvalRequiredSurfaces: ['ui', 'agent'] },
