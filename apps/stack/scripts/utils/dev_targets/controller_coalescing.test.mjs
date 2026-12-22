@@ -1203,7 +1203,9 @@ require('node:fs').appendFileSync(${JSON.stringify(dockerTrace)}, ${JSON.stringi
 require('node:fs').appendFileSync(${JSON.stringify(wireTrace)}, JSON.stringify({
   kind: 'docker-probe', worker: ${JSON.stringify(name)}, path: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP,
 }) + '\\n');
-process.exit(${name === 'nl1' ? 1 : 0});
+// Placement may start on either host. Only the peer has a working daemon.
+const first = require('node:fs').readFileSync(${JSON.stringify(dockerTrace)}, 'utf8').split('\\n')[0];
+process.exit(first === ${JSON.stringify(name)} ? 1 : 0);
 ` });
     const remotePath = [docker.binDir, dirname(process.execPath)];
     return { ...worker, proxyHook,
@@ -2554,6 +2556,9 @@ await Promise.all(lifetimes);
     await waitForWorkerSlotCount(diskWorker, 0, t.signal);
   }
 
+  // Undo the synthetic host pressure before testing Docker fallback. Either
+  // peer must fit the small payload when the other's daemon refuses it.
+  await observeHostMemory(totalMemoryKiB);
   assert.equal(await readFile(dockerTrace, 'utf8'), '', 'offers without Docker requirements do not probe the daemon');
   const toolStart = (await readWire()).length;
   const queryCountBeforeTool = (await endpointQueries()).length;
@@ -2565,19 +2570,21 @@ await Promise.all(lifetimes);
   assert.deepEqual(await withTool.closed, [0, null], withTool.output.join(''));
   assert.ok(Buffer.concat(withTool.output).includes(Buffer.from([0xff, 0x0a])));
   const toolWire = (await readWire()).slice(toolStart);
-  assert.equal(await readFile(dockerTrace, 'utf8'), 'nl1\nnl3\n', 'each offered worker checks its own Docker daemon');
   const toolOffers = toolWire.filter(row => row.kind === 'offer' && row.arrivedAt === arrival + count + 1);
-  assert.deepEqual(toolOffers.map(row => row.worker), ['nl1', 'nl3']);
+  const probes = await readFile(dockerTrace, 'utf8');
+  const offered = toolOffers.map(row => row.worker);
+  assert.deepEqual([...offered].sort(), ['nl1', 'nl3']);
+  assert.deepEqual(probes.trim().split('\n'), offered, 'each offered worker checks its own Docker daemon');
   assert.ok(toolWire.some(row => row.attemptId === toolOffers[0].attemptId && row.ineligible
     && row.code === 'HSTACK_COMMAND_REQUIREMENTS_MISSING'));
-  const refusedProbeScratch = toolWire.find(row => row.kind === 'docker-probe' && row.worker === 'nl1')?.path;
+  const refusedProbeScratch = toolWire.find(row => row.kind === 'docker-probe' && row.worker === offered[0])?.path;
   assert.ok(refusedProbeScratch, 'the external readiness probe receives command scratch');
   assert.ok(toolWire.some(row => row.kind === 'scratch-census' && row.path === refusedProbeScratch),
     'an external readiness probe keeps full scratch custody even when the offer cannot run');
   assert.equal(existsSync(refusedProbeScratch), false);
   assert.deepEqual(toolWire.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === arrival + count + 1)
-    .map(row => row.worker), ['nl3']);
-  assert.deepEqual(toolWire.filter(row => row.kind === 'git-push').map(row => row.worker), ['nl3']);
+    .map(row => row.worker), [offered[1]]);
+  assert.deepEqual(toolWire.filter(row => row.kind === 'git-push').map(row => row.worker), [offered[1]]);
   assert.deepEqual((await endpointQueries()).slice(queryCountBeforeTool),
     ['--execution-worker-endpoints=focused-validation']);
   assert.equal(await readFile(selectorTrace, 'utf8'), '');
@@ -2590,7 +2597,7 @@ await Promise.all(lifetimes);
   assert.deepEqual(allMissingWire.filter(row => row.ineligible).map(row => row.worker).sort(), ['nl1', 'nl3']);
   assert.equal(allMissingWire.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === arrival + count + 2).length, 0);
   assert.equal(allMissingWire.filter(row => ['git-push', 'payload', 'scope-start'].includes(row.kind)).length, 0);
-  assert.equal(await readFile(dockerTrace, 'utf8'), 'nl1\nnl3\n');
+  assert.equal(await readFile(dockerTrace, 'utf8'), probes);
   assert.equal((await readWire()).filter(row =>
     row.kind === 'offer' && row.worker === 'nl3' && row.arrivedAt === arrival + 2).length,
   0, 'a pinned request never broadens to nl3 after a typed refusal');
@@ -3084,7 +3091,7 @@ socket.resume();
   const connected = new Promise(resolveConnection => gate.once('connection', resolveConnection));
   t.after(() => gate.close());
   const caller = spawn(process.execPath, [owner, fixture.root, repoRoot, '0', '',
-    '"$HAPPIER_TEST_LAUNCHER" --local -- "$HAPPIER_TEST_NODE" "$HAPPIER_TEST_PAYLOAD" "$HAPPIER_TEST_GATE"'], {
+    '"$HAPPIER_TEST_LAUNCHER" --local --local-reason=fixture-owned-controller-socket -- "$HAPPIER_TEST_NODE" "$HAPPIER_TEST_PAYLOAD" "$HAPPIER_TEST_GATE"'], {
     env: { ...process.env, HAPPIER_TEST_LAUNCHER: join(repoRoot, 'apps/stack/bin/hstack-exec'),
       HAPPIER_TEST_NODE: process.execPath, HAPPIER_TEST_PAYLOAD: payload, HAPPIER_TEST_GATE: gatePath },
     stdio: ['ignore', 'pipe', 'pipe'],
