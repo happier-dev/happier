@@ -6,6 +6,7 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 
 /**
@@ -250,8 +251,7 @@ export function resolveEffectiveAccountLoginMethodsForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     facts: AccountLoginViabilityFacts,
 ): AccountLoginViability {
-    return resolveAccountAuthenticationRoutesForDecisions(decisions, facts, (action) =>
-        action.id === "login" && action.enabled);
+    return resolveAccountAuthenticationRoutesForDecisions(decisions, facts, "login");
 }
 
 function matchesAccountEncryptionMode(
@@ -264,13 +264,14 @@ function matchesAccountEncryptionMode(
 function resolveAccountAuthenticationRoutesForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     facts: AccountLoginViabilityFacts,
-    actionIsAvailable: (action: EffectiveAuthMethodDecision["actions"][number]) => boolean,
+    intent: "login" | "team_proof",
 ): AccountLoginViability {
     const routes: AccountLoginRoute[] = [];
     const lastHomeAdministratorUnknown = facts.isLastHomeAdministrator === undefined;
     const methodAvailable = (methodId: string): boolean => decisions.some((decision) =>
         decision.id === methodId.trim().toLowerCase()
-        && decision.actions.some((action) => actionIsAvailable(action)
+        && decision.actions.some((action) => action.enabled
+            && (action.id === "login" || intent === "team_proof" && action.id === "connect")
             && matchesAccountEncryptionMode(action, facts.encryptionMode)));
 
     if (!facts.accountActive) {
@@ -301,9 +302,10 @@ function resolveAccountAuthenticationRoutesForDecisions(
         const providerId = identity.providerId.trim().toLowerCase();
         if (!providerId) continue;
         if (providerId === "mtls") {
-            if (methodAvailable("mtls")) {
-                routes.push({ kind: "mtls" });
-            }
+            const admission = resolveMtlsHomeAdmissionForDecisions(decisions);
+            const available = intent === "team_proof" ? admission.teamProof[facts.encryptionMode]
+                : facts.encryptionMode === "plain" && admission.keylessLogin;
+            if (available) routes.push({ kind: "mtls" });
             continue;
         }
         if (methodAvailable(providerId)) {
@@ -333,11 +335,7 @@ export function resolveAvailableAccountAuthenticationMethodIdsForDecisions(
     decisions: readonly EffectiveAuthMethodDecision[],
     factsAfterMutation: AccountLoginViabilityFacts,
 ): readonly string[] {
-    const routes = resolveAccountAuthenticationRoutesForDecisions(
-        decisions,
-        factsAfterMutation,
-        (action) => action.enabled && (action.id === "login" || action.id === "connect"),
-    ).routes;
+    const routes = resolveAccountAuthenticationRoutesForDecisions(decisions, factsAfterMutation, "team_proof").routes;
     return Object.freeze([...new Set(routes.map(accountLoginRouteMethodId))]);
 }
 

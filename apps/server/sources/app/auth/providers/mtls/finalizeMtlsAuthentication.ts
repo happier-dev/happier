@@ -5,7 +5,7 @@ import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTea
 import { auth } from "@/app/auth/auth";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
-import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { resolveMtlsHomeAdmission } from "@/app/auth/methods/mtlsHomeAdmission";
 import { applyMtlsIdentityChangesInTx, linkIdentityInTx, MtlsIdentitySnapshotStaleError } from "@/app/auth/providers/accountIdentityLifecycle";
 import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, type MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
@@ -103,9 +103,16 @@ export async function finalizeMtlsAuthenticationInTx(
     const mapping = readMtlsMappingAdmission(env, settings);
     if (mapping === "changed") abort("not-eligible");
     if (params.expectedAccountId !== undefined && existingIdentity?.accountId !== params.expectedAccountId) abort("not-eligible");
+    const invitation = params.team?.invitation;
+    const admission = resolveMtlsHomeAdmission({
+        env,
+        homeAuthenticationPolicy: homeGovernancePolicy.authentication,
+        ...(invitation ? { admission: { kind: "team_invitation" } } : {}),
+    });
     const existingAccount = existingIdentity !== null;
     let accountId: string;
     if (existingIdentity) {
+        if (!admission.keylessLogin && !admission.restoreExisting) abort("not-eligible");
         if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity, settings)) abort("not-eligible");
         // Unchanged sign-ins keep the standard Account fence and leave the private profile untouched.
         const evidenceChanged = !isDeepStrictEqual(existingIdentity.profile, params.identity.profile)
@@ -120,13 +127,6 @@ export async function finalizeMtlsAuthenticationInTx(
         } else {
             await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existingIdentity.accountId], "content");
         }
-        if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-            env,
-            homeGovernancePolicy,
-            methodId: "mtls",
-            actionId: "login",
-            mode: "keyless",
-        })) abort("not-eligible");
         const account = await tx.account.findUnique({
             where: { id: existingIdentity.accountId },
             select: {
@@ -141,20 +141,12 @@ export async function finalizeMtlsAuthenticationInTx(
         if (account.status !== "active") abort("account-disabled");
         const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
         if (currentness.status === "inconsistent" || currentness.currentness.encryptionMode === "e2ee") {
-            abort("restore-required");
+            abort(admission.restoreExisting ? "restore-required" : "not-eligible");
         }
+        if (!admission.keylessLogin) abort("not-eligible");
         accountId = existingIdentity.accountId;
     } else {
-        const invitation = params.team?.invitation;
-        if (!settings.autoProvision
-            || !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                env,
-                homeGovernancePolicy,
-                methodId: "mtls",
-                actionId: "provision",
-                mode: "keyless",
-                ...(invitation ? { admission: { kind: "team_invitation" as const } } : {}),
-            })
+        if (!admission.provision.plain
             || (!invitation && shouldDenyPublicSignupProvisioningAction({
                 env,
                 requestIp: params.requestIp,
@@ -197,7 +189,6 @@ export async function finalizeMtlsAuthenticationInTx(
         if (qualification.status !== "satisfied") abort("not-eligible");
     }
 
-    const invitation = params.team?.invitation;
     let pendingSeat = false;
     if (invitation) {
         if (!team || team.admissionMode !== "invite_only") abort("not-eligible");

@@ -1,3 +1,4 @@
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1, AuthEntryProjectionV1Schema, type AuthEntryProjectionV1, type AuthEntryProviderPresentationV1, type AuthEntryProviderUnavailableReasonV1, type AuthEntryRequestV1, type TeamEntryUnavailableReasonV1 } from '@happier-dev/protocol/auth/entry';
 import { type TeamInvitationPreviewV1 } from '@happier-dev/protocol/teams/invitation';
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
@@ -265,7 +266,7 @@ function projectHomeAuthenticationActions(
             ui,
             providerKind: ui?.providerKind,
         });
-        return decision.actions.flatMap((action) => {
+        const actions = decision.actions.flatMap((action) => {
             if (!action.enabled) return [];
             // `connect` attaches a method to the caller's existing Account; a
             // request without a principal has nothing to attach it to, and its
@@ -307,6 +308,14 @@ function projectHomeAuthenticationActions(
                 presentation,
             }];
         });
+        if (methodId === 'mtls' && request.principal === null
+            && resolveMtlsHomeAdmissionForDecisions([decision]).restoreExisting
+            && !actions.some(action => action.action === 'login' || action.action === 'provision' && action.mode === 'keyed')) {
+            // The keyed sign-in action identifies a returning Account and sends it
+            // to Restore. Ordinary login and fresh enrollment already do so.
+            actions.push({ kind: 'authenticate', methodId, action: 'login', mode: 'keyed', origin: 'home', presentation });
+        }
+        return actions;
     });
 }
 

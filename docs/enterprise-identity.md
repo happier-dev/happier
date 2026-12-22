@@ -225,6 +225,12 @@ it never becomes an authentication or membership mutation.
 Team, and invitation choices from `/v1/features`. It is public, stateless, `no-store`, and
 grants no authority: every executable start route resolves its method and provider again.
 
+A Home can still offer Certificate to someone whose encrypted Account is already linked
+when it closes new certificate enrollment. That method identifies the returning Account
+and opens Restore, which still requires the Account's own recovery credential. Signed-in
+Certificate Connect can satisfy a Team's certificate policy independently of fresh
+Account enrollment or keyless sign-in.
+
 Three request scopes are implemented:
 
 | Scope | Request | Ready state |

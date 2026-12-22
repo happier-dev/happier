@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { auth } from '@/app/auth/auth';
 import { qualifyTeamAuthenticationInTx } from '@/app/auth/entry/qualifyTeamAuthentication';
 import { readAccountContinuationProof } from '@/app/auth/keyChallengeV2';
-import { isEffectiveHomeAuthMethodActionEnabledInTx } from '@/app/auth/methods/effectiveHomeAuthMethods';
+import { resolveMtlsHomeAdmission } from "@/app/auth/methods/mtlsHomeAdmission";
 import { linkIdentityInTx, ProviderAlreadyLinkedError } from '@/app/auth/providers/accountIdentityLifecycle';
 import { provisionFreshAccountInTx } from '@/app/auth/provisionFreshAccountInTx';
 import { deriveAccountEncryptionCurrentnessFromRow, verifyAccountContentKeyBinding, type VerifiedAccountContentKeyBinding } from '@/app/encryption/accountContentKeyAdmission';
@@ -42,6 +42,11 @@ export async function resolveMtlsAccountEnrollmentInTx(
     const settings = readAuthMtlsFeatureEnv(env);
     const mapping = readMtlsMappingAdmission(env, settings);
     if (mapping === 'changed') throw new MtlsFinalizationAbort('not-eligible');
+    const admission = resolveMtlsHomeAdmission({
+        env,
+        homeAuthenticationPolicy: homeGovernancePolicy.authentication,
+        ...(invitation ? { admission: { kind: 'team_invitation' } } : {}),
+    });
     const existing = await tx.accountIdentity.findFirst({
         where: { provider: 'mtls', providerUserId: identity.providerUserId },
         select: { accountId: true, profile: true, providerUserId: true, eligibilityStatus: true },
@@ -57,18 +62,13 @@ export async function resolveMtlsAccountEnrollmentInTx(
         if (account.status !== 'active') throw new MtlsFinalizationAbort('account-disabled');
         const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
         if (currentness.status === 'inconsistent' || currentness.currentness.encryptionMode === 'e2ee') {
-            if (await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-                env, homeGovernancePolicy, methodId: 'mtls', actionId: 'connect', mode: 'keyed',
-            })) throw new MtlsFinalizationAbort('restore-required');
+            if (admission.restoreExisting) throw new MtlsFinalizationAbort('restore-required');
             throw new MtlsFinalizationAbort('not-eligible');
         }
         return { kind: 'existing_plain', accountId: existing.accountId };
     }
 
-    if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-        env, homeGovernancePolicy, methodId: 'mtls', actionId: 'provision', mode: 'keyed',
-        ...(invitation ? { admission: { kind: 'team_invitation' as const } } : {}),
-    }) || (!invitation && shouldDenyPublicSignupProvisioningAction({
+    if (!admission.provision.e2ee || (!invitation && shouldDenyPublicSignupProvisioningAction({
         env, requestIp, methodId: 'mtls', mode: 'keyed',
     }))) throw new MtlsFinalizationAbort('not-eligible');
 

@@ -1,3 +1,4 @@
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { createHash } from "node:crypto";
 import type { HomeMtlsMappingReviewV1 } from "@happier-dev/protocol/home/governance";
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from "@happier-dev/protocol/home/governance";
@@ -9,6 +10,7 @@ import {
 import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
     readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx,
+    resolveAvailableAccountAuthenticationMethodIdsForDecisions,
     resolveEffectiveAccountLoginMethodsForDecisions,
 } from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { type MtlsIdentityChange } from "@/app/auth/providers/accountIdentityLifecycle";
@@ -140,31 +142,33 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         accountIds: rows.map(row => row.accountId), env: input.currentEnv,
         excludedProviderId: null, identityEligibility: "current",
     });
-    const accountsLosingCertificate: string[] = [];
+    const accountsLosingTeamProof: string[] = [];
     for (const [accountId, entry] of impactByAccount) {
         const facts = readFacts.get(accountId);
         if (!facts) continue;
         const before = resolveEffectiveAccountLoginMethodsForDecisions(currentDecisions, facts);
-        const after = resolveEffectiveAccountLoginMethodsForDecisions(proposedDecisions, entry.next ? facts : {
+        const proposedFacts = entry.next ? facts : {
             ...facts, providerIdentities: facts.providerIdentities.filter(identity => identity.providerId !== "mtls"),
-        });
-        if (before.routes.some(route => route.kind === "mtls") && !after.routes.some(route => route.kind === "mtls")) {
-            accountsLosingCertificate.push(accountId);
+        };
+        const after = resolveEffectiveAccountLoginMethodsForDecisions(proposedDecisions, proposedFacts);
+        if (resolveAvailableAccountAuthenticationMethodIdsForDecisions(currentDecisions, facts).includes("mtls")
+            && !resolveAvailableAccountAuthenticationMethodIdsForDecisions(proposedDecisions, proposedFacts).includes("mtls")) {
+            accountsLosingTeamProof.push(accountId);
         }
         if (entry.status !== "blocked" && before.viable && !after.viable) {
             impactByAccount.set(accountId, { ...entry, status: "blocked", reason: "last_login", next: null });
         }
     }
 
-    const withdrawsMethod = currentDecisions.some(method => method.id === "mtls" && method.actions.some(action => action.enabled))
-        && !proposedDecisions.some(method => method.id === "mtls" && method.actions.some(action => action.enabled));
+    const withdrawsMethod = resolveMtlsHomeAdmissionForDecisions(currentDecisions).teamProof.available
+        && !resolveMtlsHomeAdmissionForDecisions(proposedDecisions).teamProof.available;
     let blocksTeam = false;
-    if (withdrawsMethod || accountsLosingCertificate.length > 0) {
+    if (withdrawsMethod || accountsLosingTeamProof.length > 0) {
         const uses = (await readTeamsUsingHomeIdentityMethodsInTx(tx, ["mtls"])).get("mtls") ?? [];
         blocksTeam = withdrawsMethod && uses.length > 0;
         const teams = new Set(uses.map(use => use.teamId));
         if (teams.size > 0) {
-            for (const accountIds of portableQueryChunks({ values: accountsLosingCertificate, bindingsPerValue: 1, fixedBindings: 1 })) {
+            for (const accountIds of portableQueryChunks({ values: accountsLosingTeamProof, bindingsPerValue: 1, fixedBindings: 1 })) {
                 const memberships = await tx.teamMembership.findMany({
                     where: { accountId: { in: [...accountIds] }, status: "active" },
                     select: { accountId: true, teamId: true },

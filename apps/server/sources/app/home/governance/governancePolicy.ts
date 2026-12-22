@@ -25,6 +25,7 @@ import {
 } from "./homeAuthenticationPolicyEnv";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 import type { ProviderCatalogContext } from "@/app/auth/providers/providerReference";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
@@ -296,18 +297,17 @@ async function assessAuthenticationPolicyChangeInTx(
         && !effective.decisions.some((decision) =>
             decision.allowedProvisionModes.includes(policy.recommendedProvisioningMode!))) return { valid: false };
     const currentDecisions = current.status === "ready" ? current.decisions : [];
-    const offersCertificateLogin = (decisions: readonly EffectiveAuthMethodDecision[]) => decisions.some(
-        decision => decision.id === "mtls" && decision.actions.some(action => action.id === "login" && action.enabled),
-    );
-    const withdrawsCertificateLogin = offersCertificateLogin(currentDecisions) && !offersCertificateLogin(effective.decisions);
+    const currentCertificate = resolveMtlsHomeAdmissionForDecisions(currentDecisions);
+    const prospectiveCertificate = resolveMtlsHomeAdmissionForDecisions(effective.decisions);
+    const withdrawsCertificateLogin = currentCertificate.keylessLogin && !prospectiveCertificate.keylessLogin;
+    const withdrawsCertificateTeamProof = currentCertificate.teamProof.available && !prospectiveCertificate.teamProof.available;
     const retainsEntry = effective.decisions.some(decision => decision.actions.some(action =>
         action.enabled && (action.id === "login" || action.id === "provision")));
-    if (!retainsEntry && !withdrawsCertificateLogin) return { valid: false };
-
-    if (withdrawsCertificateLogin) {
+    if (withdrawsCertificateTeamProof) {
         const teams = await readTeamsUsingHomeIdentityMethodsInTx(tx, ["mtls"]);
         if (teams.get("mtls")?.length) return { valid: false, code: "home_policy_certificate_required_by_team" };
     }
+    if (!retainsEntry && !withdrawsCertificateLogin) return { valid: false };
     const loginStranding = await checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(tx, {
         env,
         currentDecisions,

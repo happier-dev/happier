@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { resolveEffectiveAuthMethodDecisions } from "@/app/auth/methods/effectiveAuthMethods";
+import { resolveMtlsHomeAdmission } from "@/app/auth/methods/mtlsHomeAdmission";
 import { inTx, type Tx } from "@/storage/inTx";
 import { z } from "zod/mini";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -18,7 +18,7 @@ import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, isMtlsLoginEnabled, readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import {
     applySignedInMtlsIdentityInTx,
@@ -47,7 +47,6 @@ import {
 } from "./mtlsClaimCode";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { readHomeConfigEnvAndPolicyInTx } from "@/app/home/settings/homeSettings";
-import { isEffectiveHomeAuthMethodActionEnabled, isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
     resolveTeamInvitationFreshAccountAdmissionReferenceInTx,
     TeamInvitationFreshAccountAdmissionAbort,
@@ -136,13 +135,11 @@ async function canConnectMtlsIdentityInTx(tx: Tx, input: Readonly<{ env: NodeJS.
         where: { id: input.accountId },
         select: { status: true, encryptionMode: true },
     });
-    return account?.status === "active" && await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
-        env: input.env,
-        homeGovernancePolicy: input.homeGovernancePolicy,
-        methodId: "mtls",
-        actionId: "connect",
-        mode: account.encryptionMode === "e2ee" ? "keyed" : "keyless",
+    if (account?.status !== "active") return false;
+    const admission = resolveMtlsHomeAdmission({
+        env: input.env, homeAuthenticationPolicy: input.homeGovernancePolicy.authentication,
     });
+    return admission.connect[account.encryptionMode === "e2ee" ? "e2ee" : "plain"];
 }
 
 function effectivePort(url: URL): string {
@@ -249,32 +246,26 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
         await readRequestHomeLoginEligibilityEnv(request);
     };
 
-    const requireLiveMethod = async (request: FastifyRequest, reply: FastifyReply) => {
+    const requireCertificateEntry = async (request: FastifyRequest, reply: FastifyReply) => {
         const env = await readRequestHomeLoginEligibilityEnv(request);
-        if (!isMtlsLoginEnabled(env)) return reply.callNotFound();
+        if (!isMtlsForwardedAuthenticationEnabled(env)) return reply.callNotFound();
         const { authentication } = await readRequestHomeGovernancePolicy(request);
-        const live = resolveEffectiveAuthMethodDecisions({ env, homeAuthenticationPolicy: authentication })
-            .some(method => method.id === "mtls" && method.actions.some(action => action.id === "login" && action.enabled));
-        if (!live) {
+        const admission = resolveMtlsHomeAdmission({ env, homeAuthenticationPolicy: authentication });
+        const input = request.method === "POST" ? request.body : request.query;
+        const offered = isEnrollmentPurpose(input)
+            ? admission.provision.e2ee || admission.restoreExisting
+            : admission.keylessLogin || admission.restoreExisting;
+        if (!offered) {
             if (request.routeOptions.url === "/v1/auth/mtls") return reply.code(403).send({ error: "not-eligible" });
             return reply.callNotFound();
         }
-    };
-
-    const requireBrowserMethod = async (request: FastifyRequest, reply: FastifyReply) => {
-        const input = request.method === "POST" ? request.body : request.query;
-        if (!isEnrollmentPurpose(input)) {
-            return await requireLiveMethod(request, reply);
-        }
-        const env = await readRequestHomeLoginEligibilityEnv(request);
-        if (!isMtlsForwardedAuthenticationEnabled(env)) return reply.callNotFound();
     };
 
     app.post(
         "/v1/auth/mtls/start",
         {
             onRequest: captureIngressHomePolicy,
-            preHandler: requireBrowserMethod,
+            preHandler: requireCertificateEntry,
             schema: {
                 body: z.strictObject({
                     returnTo: z.string(),
@@ -348,7 +339,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
     app.get(
         "/v1/auth/mtls/start",
         {
-            onRequest: requireBrowserMethod,
+            onRequest: requireCertificateEntry,
             schema: {
                 querystring: z.object({
                     purpose: z.optional(MtlsEnrollmentClaimPurposeSchema),
@@ -400,7 +391,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
     app.get(
         "/v1/auth/mtls/complete",
         {
-            onRequest: requireBrowserMethod,
+            onRequest: requireCertificateEntry,
             schema: {
                 querystring: z.object({
                     purpose: z.optional(MtlsEnrollmentClaimPurposeSchema),
@@ -456,7 +447,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             preHandler: async (request, reply) => {
                 if (isIdentityPurpose(request.body)) return await authenticateIdentityOperation(request, reply);
                 if (isEnrollmentPurpose(request.body)) return;
-                await requireLiveMethod(request, reply);
+                await requireCertificateEntry(request, reply);
                 if (reply.sent) return;
                 if (["account_encryption_first_key", "account_password_enrollment"].includes(String(
                     (request.body as { purpose?: unknown } | undefined)?.purpose ?? "",
@@ -634,13 +625,10 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     || !isTrulyKeylessPlainAccountRow(
                         account,
                     )
-                    || !await isEffectiveHomeAuthMethodActionEnabled({
+                    || !resolveMtlsHomeAdmission({
                         env: requestHomeEnv,
-                        homeGovernancePolicy: await readRequestHomeGovernancePolicy(request),
-                        methodId: "mtls",
-                        actionId: "login",
-                        mode: "keyless",
-                    })
+                        homeAuthenticationPolicy: (await readRequestHomeGovernancePolicy(request)).authentication,
+                    }).keylessLogin
                 ) {
                     return reply
                         .code(403)
@@ -718,7 +706,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             preHandler: async (request, reply) => {
                 if (request.validationError || isEnrollmentPurpose(request.body)) return;
                 if (isIdentityPurpose(request.body)) return await authenticateIdentityOperation(request, reply);
-                return await requireLiveMethod(request, reply);
+                return await requireCertificateEntry(request, reply);
             },
             schema: {
                 body: MTLS_CLAIM_REQUEST_SCHEMA,

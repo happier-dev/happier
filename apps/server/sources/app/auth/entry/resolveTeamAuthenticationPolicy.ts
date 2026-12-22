@@ -1,3 +1,4 @@
+import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema, type TeamAcceptedAuthenticationV1 } from '@happier-dev/protocol/auth/entry';
 import { captureHomeAuthenticationAvailabilityInTx, type HomeAuthenticationAvailabilityCapture } from "@/app/auth/methods/effectiveHomeAuthMethods";
@@ -272,6 +273,7 @@ export async function captureTeamAuthenticationPolicyFactsBatchInTx(
         descriptor,
     ]));
     const effectiveHomeById = new Map(effectiveHome.decisions.map((decision) => [normalizeAuthMethodId(decision.id), decision]));
+    const certificateTeamProof = resolveMtlsHomeAdmissionForDecisions(effectiveHome.decisions).teamProof.available;
 
     for (const index of restrictedIndices) {
         const team = input.teams[index]!;
@@ -286,7 +288,8 @@ export async function captureTeamAuthenticationPolicyFactsBatchInTx(
         const homeMethodAvailability = teamAcceptedHomeMethodIds.map((id) => [id, resolveTeamAcceptedChoiceAvailability({
             kind: "home_method",
             native: nativeMethodIds.has(id),
-            offered: effectiveHomeById.get(id)?.actions.some((action) => action.enabled) === true,
+            offered: id === "mtls" ? certificateTeamProof
+                : effectiveHomeById.get(id)?.actions.some((action) => action.enabled) === true,
             instanceUnreadable: instances.get(id)?.status === "unreadable",
             descriptorOffered: homeDescriptorById.has(id),
         })] as const);
