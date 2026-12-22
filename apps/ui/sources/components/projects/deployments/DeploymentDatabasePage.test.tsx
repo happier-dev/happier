@@ -2047,20 +2047,23 @@ describe('Environment → Data → Add (P10)', () => {
     } finally { await screen.unmount(); account.dispose(); }
   });
 
-  it.each([{ outcome: 'applied', update: false, choices: false }, { outcome: 'template_service_conflict', update: false, choices: false },
+  it.each([{ outcome: 'applied', update: false, choices: false },
+    { outcome: 'applied', update: false, choices: false, firstRun: true }, { outcome: 'template_service_conflict', update: false, choices: false },
     { outcome: 'deployment_conflict', update: false, choices: false },
     { outcome: 'partial', update: false, choices: false }, { outcome: 'applied', update: true, choices: false },
     { outcome: 'applied', update: false, choices: true }, { outcome: 'applied', update: false, choices: false, repository: true },
     { outcome: 'partial', update: false, choices: false, repository: true },
-    { outcome: 'partial', update: true, choices: false, repository: true }] as const)('applies the reviewed template through the confirmed Action front door ($outcome, update=$update, choices=$choices, repository=$repository)', async testCase => {
+    { outcome: 'partial', update: true, choices: false, repository: true }] as const)('applies the reviewed template through the confirmed Action front door ($outcome, update=$update, choices=$choices, repository=$repository, firstRun=$firstRun)', async testCase => {
     const { outcome, update, choices } = testCase;
     const repository = 'repository' in testCase && testCase.repository;
+    const firstRun = 'firstRun' in testCase && testCase.firstRun;
+    const itemId = firstRun ? 'first-run-monitor' : 'postgresql';
     const { showDeploymentAddSheet, showDeploymentTemplateUpdateSheet } = await import('./DeploymentDatabasePage');
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
-    const serverUrl = `https://database-add-${outcome}.test`;
+    const serverUrl = `https://database-add-${firstRun ? 'first-run' : outcome}.test`;
     const catalogUrl = `${serverUrl}/apps.json`;
     const sourceId = deriveMarketplaceSourceId(catalogUrl);
-    const serverIdentityId = 'srv_database_add';
+    const serverIdentityId = firstRun ? 'srv_database_add_first_run' : 'srv_database_add';
     const serverId = await homes.addHome({ name: 'Database Add', serverUrl, serverIdentityId,
       accountId: 'account-owner', currentAccount: true });
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
@@ -2074,9 +2077,18 @@ describe('Environment → Data → Add (P10)', () => {
     const entry: unknown = bundled.apps.find((value: { itemId: string }) => value.itemId === 'postgresql');
     if (!entry || typeof entry !== 'object' || !('app' in entry)) throw new Error('Expected bundled PostgreSQL');
     const listed = DeploymentTemplateV1Schema.parse(entry.app);
-    const app = DeploymentTemplateV1Schema.parse({ ...listed,
+    const app = DeploymentTemplateV1Schema.parse(firstRun ? {
+      schemaVersion: 1,
+      title: 'First-run monitor',
+      category: listed.category,
+      compose: { document: 'services:\n  monitor:\n    image: nginx:1.28\n', profiles: [], services: ['monitor'] },
+      variables: [], generatedSecrets: [], domains: [], volumes: [], firstRunSetup: true,
+    } : { ...listed,
       domains: [{ key: 'web', service: listed.compose.services[0], containerPort: 5432, protocol: 'https', required: false }] });
-    homes.answer(serverId, '/apps.json', { body: { schemaVersion: 1, apps: [{ itemId: 'postgresql', app }] } });
+    const appCatalog = { schemaVersion: 1 as const, apps: [{ itemId, app }] };
+    const listedItem = listHappierAppCatalogV1({ sourceId, catalog: appCatalog, fetchedAt: 1 }).items[0];
+    expect(listedItem?.appMetadata?.category).toBe(listed.category);
+    homes.answer(serverId, '/apps.json', { body: appCatalog });
     const account = await captureLazyActionAccountContext(serverId);
     const { storage } = await import('@/sync/domains/state/storage');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -2124,7 +2136,8 @@ describe('Environment → Data → Add (P10)', () => {
         if (input.mode === 'preview') {
           previews.push(input);
           return DeploymentTemplateInstantiateResultV1Schema.parse({ kind: 'preview',
-          review: { templateRef: input.templateRef, connectToServices: ['app'], document: 'services:\n  app:\n    image: app:2\n', profiles: app.compose.profiles, services: app.compose.services, bindings: [],
+          review: { templateRef: input.templateRef, connectToServices: ['app'], document: firstRun ? app.compose.document : 'services:\n  app:\n    image: app:2\n',
+            profiles: app.compose.profiles, services: app.compose.services, bindings: [], firstRunSetup: app.firstRunSetup,
             generatedSecrets: app.generatedSecrets.map(secret => ({ name: secret.key, phase: 'runtime', key: secret.key, profile: secret.profile })),
             domains: [], ...(input.deploy ? { deploy: input.deploy } : {}),
             ...(input.destination.kind === 'repositoryPullRequest' ? { repositoryChange: { ...input.destination,
@@ -2199,11 +2212,11 @@ describe('Environment → Data → Add (P10)', () => {
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {
       await act(async () => update ? showDeploymentTemplateUpdateSheet({ detail, review, machineName: () => 'vps-2',
-        catalogFilters: {}, lifetime: account.accountLifetime, template: { sourceId, itemId: 'postgresql' },
+        catalogFilters: {}, lifetime: account.accountLifetime, template: { sourceId, itemId },
         onOpenRecovery: destination => opened.push(destination), onNavigate: navigate })
         : showDeploymentAddSheet({ detail, review, machineName: () => 'vps-2',
           catalogFilters: {}, lifetime: account.accountLifetime, onOpenRecovery: destination => opened.push(destination), onNavigate: navigate }));
-      const rowId = `store.kind.app.row.app|${sourceId}|postgresql`;
+      const rowId = `store.kind.app.row.app|${sourceId}|${itemId}`;
       if (repository) {
         await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.workspace')).not.toBeNull());
         const choice = screen.findAll(node => node.props.testID === 'project-deployments.add.workspace' && typeof node.props.onSelect === 'function')[0];
@@ -2211,18 +2224,22 @@ describe('Environment → Data → Add (P10)', () => {
         await act(async () => { choice.props.onSelect(serverId + ':checkout'); });
       }
       if (!update) {
-        await waitForHomeGovernance(() => expect(screen.findByTestId(rowId)).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId(rowId),
+          `catalog row ${itemId}: ${screen.getTextContent()}`).not.toBeNull());
         await screen.pressByTestIdAsync(rowId);
       }
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.confirm')?.props.disabled,
         screen.getTextContent()).toBe(false));
+      expect(applied).toEqual([]);
+      expect(previews.at(-1)?.templateRef).toMatchObject({ sourceId, itemId });
+      expect(Boolean(screen.findByTestId('project-deployments.add.firstRun')), 'review discloses first-admin setup before Apply').toBe(firstRun);
       const domainField = 'project-deployments.add.choices.domain.web';
-      if (repository || update) {
+      if (repository || update || firstRun) {
         expect(screen.findHostByTestId(domainField)).toBeNull();
       } else {
         expect(screen.findHostByTestId(domainField)).not.toBeNull();
       }
-      const selectsDomain = outcome === 'applied' && !repository && !update && !choices;
+      const selectsDomain = outcome === 'applied' && !repository && !update && !choices && !firstRun;
       const before = previews.length;
       if (selectsDomain) {
         await act(async () => { changeTextTestInstance(screen.findHostByTestId(domainField)!, 'db.example.test'); });
@@ -2278,13 +2295,16 @@ describe('Environment → Data → Add (P10)', () => {
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.added')
         ?? screen.findByTestId('project-deployments.add.refused')
         ?? screen.findByTestId('project-deployments.add.progress')).not.toBeNull());
+      if (outcome === 'applied') {
+        expect(Boolean(screen.findByTestId('project-deployments.add.firstRun'))).toBe(firstRun);
+      }
       expect(receivedApplyResults).toEqual([outcome === 'template_service_conflict' || outcome === 'deployment_conflict'
         ? { ok: false, errorCode: outcome } : { ok: true }]);
       expect(applied).toEqual([expect.objectContaining({ mode: 'apply', ...(update ? {} : { intent: 'add' }), environment: { kind: 'existing',
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision },
-        templateRef: expect.objectContaining({ sourceId, itemId: 'postgresql' }),
-        bindings: update ? [] : [...(choices ? [{ purpose: 'variable', name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'alice' } }] : []), { purpose: 'variable', name: 'DB_PASSWORD', phase: 'runtime', source: { kind: 'generated', key: 'DB_PASSWORD' } }],
-        ...(update ? {} : { generatedSecretAudience: { accountGrants: [], teamGrants: [], groupGrants: [] } }) })]);
+        templateRef: expect.objectContaining({ sourceId, itemId }),
+        bindings: update || firstRun ? [] : [...(choices ? [{ purpose: 'variable', name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'alice' } }] : []), { purpose: 'variable', name: 'DB_PASSWORD', phase: 'runtime', source: { kind: 'generated', key: 'DB_PASSWORD' } }],
+        ...(update || firstRun ? {} : { generatedSecretAudience: { accountGrants: [], teamGrants: [], groupGrants: [] } }) })]);
       if (choices) expect(applied[0]).toMatchObject({ connectTo: { service: 'app' }, replace: ['DATABASE_URL', 'DIRECT_URL'],
         volumeBindings: [{ templateVolumeId: 'postgres-data', source: 'chosen-data' }] });
       if (selectsDomain) expect(applied[0]).toMatchObject({ domainBindings: selectedDomain, deploy: reviewedDeployment });

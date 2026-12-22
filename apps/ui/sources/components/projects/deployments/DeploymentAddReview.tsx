@@ -224,16 +224,10 @@ export function DeploymentAddReview(props: Readonly<{
     <ListPresentationProvider value="page" pageInsets="contained">
       <View testID="project-deployments.add.review" style={deploymentSheetStyles.body}>
         {added ? (
-          <>
-            <SurfaceStateCard testID="project-deployments.add.added" size="details" layout="inline" kind="success"
-              title={pullRequestUrl ? t('projects.deployments.overviewStatus.catalogRepositoryOpened') : props.update ? t('projects.deployments.overviewStatus.catalogUpdateSaved') : t('projects.deployments.addAdded', { name: title })}
-              {...(pullRequestUrl ? { reason: t('projects.deployments.overviewStatus.catalogRepositoryBody'),
-                action: { label: pullRequestUrl, onPress: () => { void requestOpenExternalUrl(pullRequestUrl); }, testID: 'project-deployments.add.pullRequest' } } : {})} />
-            {preflight.status === 'ready' && preflight.firstRun ? (
-              <SurfaceStateCard testID="project-deployments.add.firstRun" size="details" layout="inline" kind="empty"
-                title={t('projects.deployments.addFirstRunTitle')} reason={t('projects.deployments.addFirstRunBody')} />
-            ) : null}
-          </>
+          <SurfaceStateCard testID="project-deployments.add.added" size="details" layout="inline" kind="success"
+            title={pullRequestUrl ? t('projects.deployments.overviewStatus.catalogRepositoryOpened') : props.update ? t('projects.deployments.overviewStatus.catalogUpdateSaved') : t('projects.deployments.addAdded', { name: title })}
+            {...(pullRequestUrl ? { reason: t('projects.deployments.overviewStatus.catalogRepositoryBody'),
+              action: { label: pullRequestUrl, onPress: () => { void requestOpenExternalUrl(pullRequestUrl); }, testID: 'project-deployments.add.pullRequest' } } : {})} />
         ) : (
           <>
             <Text style={deploymentSheetStyles.lead}>{props.operands.destination.kind === 'repositoryPullRequest' ? t('projects.deployments.overviewStatus.catalogRepositoryBody') : props.update ? t('projects.deployments.overviewStatus.catalogUpdateBody')
@@ -302,6 +296,10 @@ export function DeploymentAddReview(props: Readonly<{
               } } : {})} /> : null}
           </>
         )}
+        {preflight.status === 'ready' && preflight.firstRun ? (
+          <SurfaceStateCard testID="project-deployments.add.firstRun" size="details" layout="inline" kind="empty"
+            title={t('projects.deployments.addFirstRunTitle')} reason={t('projects.deployments.addFirstRunBody')} />
+        ) : null}
         {setChrome ? null : footer}
       </View>
     </ListPresentationProvider>
