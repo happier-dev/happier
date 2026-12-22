@@ -1162,9 +1162,7 @@ export class Encryption {
                 || (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG && !this.loadRotatedContentRoot));
             const other = entries.filter(({ tag }) => tag === ENCRYPTED_DATA_KEY_OTHER_TAG);
             if (classic.length > 0) {
-                scatter(classic, await this.runDataKeyEnvelopeBatch(classic.map(({ encoded }) => encoded), batchScope, {
-                    kind: 'classic', hasSelf: classic.some(({ tag }) => tag === ENCRYPTED_DATA_KEY_SELF_TAG),
-                }));
+                scatter(classic, await this.runDataKeyEnvelopeBatch(classic.map(({ encoded }) => encoded), batchScope, { kind: 'classic' }));
             }
             if (other.length > 0 && purpose) {
                 scatter(other, await this.runDataKeyEnvelopeBatch(other.map(({ encoded }) => encoded), batchScope, { kind: 'other', purpose }));
@@ -1351,7 +1349,7 @@ export class Encryption {
     private async runDataKeyEnvelopeBatch(
         encryptedValues: readonly string[],
         scopeInput: DataKeyOpeningScopeInput,
-        batch: Readonly<{ kind: 'classic'; hasSelf: boolean }> | Readonly<{
+        batch: Readonly<{ kind: 'classic' }> | Readonly<{
             kind: 'other';
             purpose: NonNullable<DataKeyOpeningScopeInput['dataKeyPurpose']>;
             history?: Readonly<{ root: Uint8Array; index: number }>;
@@ -1373,7 +1371,9 @@ export class Encryption {
                         throw new DataKeyOpeningCancelledError();
                     }
                 }
-                const selfWrappingKey = batch.kind === 'classic' && batch.hasSelf && purpose
+                // The worker queue dispatches every borrower of one purpose with its first borrower's
+                // material, so that material never depends on which suites this batch holds.
+                const selfWrappingKey = batch.kind === 'classic' && purpose
                     ? this.deriveFromContentRoot(root => deriveDataKeySelfWrappingKeyV1(root, purpose), rotatedRoot) : undefined;
                 const otherSeed = otherPurpose ? this.deriveFromContentRoot(
                     deriveAccountXWingSeedV1, historicalRecipient?.root ?? rotatedRoot) : undefined;

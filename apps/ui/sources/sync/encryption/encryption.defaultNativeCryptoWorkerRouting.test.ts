@@ -202,6 +202,42 @@ describe('Encryption native crypto worker routing default', () => {
         resetNativeCryptoWorkerQueueLifecycleForTests();
     });
 
+    it.each(['bulk', 'interactive'] as const)('opens a current Session key queued behind a predecessor-only %s read', async (workClass) => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(81));
+        const { worker } = createRecordingCryptoWorker();
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        encryption.configureNativeCryptoWorker({ worker: { ...worker,
+            decryptDataKeyEnvelopeV1: async request => {
+                entered.resolve();
+                await release.promise;
+                return worker.decryptDataKeyEnvelopeV1(request);
+            },
+        }, routing: { mode: 'require', minPayloadBytes: 0 } });
+        const predecessorKey = new Uint8Array(32).fill(82);
+        const currentKey = new Uint8Array(32).fill(83);
+        const [predecessor] = await sealDataKeys(encryption, [predecessorKey]);
+        const current = encodeBase64(await encryption.encryptEncryptionKey(currentKey, { suite: 'self', purpose: 'session' }), 'base64');
+        const otherAccount = await Encryption.create(new Uint8Array(32).fill(91));
+        const foreign = encodeBase64(await otherAccount.encryptEncryptionKey(currentKey, { suite: 'self', purpose: 'session' }), 'base64');
+        const scope = { dataKeyPurpose: 'session', workClass } as const;
+        const first = encryption.decryptEncryptionKeys([predecessor!], scope);
+        try {
+            await entered.promise;
+            const second = encryption.decryptEncryptionKeys([current, foreign], scope);
+            // The second read joins the shared queue while the first dispatch is still held.
+            await new Promise(resolve => setTimeout(resolve, 0));
+            release.resolve();
+            await expect(first).resolves.toEqual([predecessorKey]);
+            await expect(second).resolves.toEqual([currentKey, null]);
+        } finally {
+            release.resolve();
+            await Promise.allSettled([first]);
+            encryption.retireAccountMaterial();
+            otherAccount.retireAccountMaterial();
+        }
+    });
+
     it('keeps later callers live after the first shared-owner dispatch is cancelled', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(54));
         const { worker, batches } = createRecordingCryptoWorker();
