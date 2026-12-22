@@ -424,11 +424,13 @@ describe('createActionExecutor (review comments)', () => {
   });
 
   it('returns claimed correlations to the awaiting plugin after human approval', async () => {
+    const actionId = 'reviews.comments.claimPublicationDispatch';
+    const controller = new AbortController();
     const coordinator = createBlockingApprovalCoordinator();
     const stored: { request: ApprovalRequest | null } = { request: null };
     let signalWaiting: (() => void) | undefined;
     const waiting = new Promise<void>(resolve => { signalWaiting = resolve; });
-    const plan = ReviewCommentActionInputSchemasV1['reviews.comments.claimPublicationDispatch'].parse({
+    const plan = ReviewCommentActionInputSchemasV1[actionId].parse({
       target: { providerId: 'external-forge', nativeService: { pluginId: 'acme.forge', localId: 'account' },
         entryRef: { sourceId: 'acme.forge/source', kindId: 'pull-request', collisionScope: 'repo:1', entryId: '1' }, subtarget: null },
       baseRevision: 'base', headRevision: 'head', entries: [], verdict: { kind: 'comment', body: 'Review verdict' },
@@ -439,6 +441,7 @@ describe('createActionExecutor (review comments)', () => {
     });
     let dispatched = false;
     const executor = createActionExecutor(createDeps({
+      hostActionApprovalLifetime: { actionId, signal: controller.signal, surface: 'plugin', isCurrent: () => true },
       // Artifact persistence and the authenticated Reviews HTTP adapter are
       // boundaries; policy, admission, waiting and replay remain real.
       approvalsCreate: async ({ request }) => { stored.request = request; return { artifactId: 'claim-approval' }; },
@@ -456,14 +459,15 @@ describe('createActionExecutor (review comments)', () => {
         return { ...result, request: ApprovalRequestSchema.parse(result.request) };
       },
       isApprovalExecutionOriginCurrent: async () => true,
-      reviewCommentAction: async ({ actionId, input }) => {
-        expect(actionId).toBe('reviews.comments.claimPublicationDispatch');
+      reviewCommentAction: async ({ actionId: dispatchedActionId, input }) => {
+        expect(dispatchedActionId).toBe(actionId);
         expect(input).toEqual(plan);
         dispatched = true;
         return claim;
       },
     }));
-    const pending = executor.execute('reviews.comments.claimPublicationDispatch', plan, {
+    const pending = executor.execute(actionId, plan, {
+      signal: controller.signal,
       surface: 'plugin', authority: 'account_automation', serverId: 'home', serverIdentityId: 'srv_home',
       runtimeAccountId: 'account', actionRequestId: 'claim-request',
       externalActionTarget: { kind: 'machine', machineId: 'machine' },
