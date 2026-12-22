@@ -58,8 +58,8 @@ function parseWorkspaceStringBlock(contents, workspacePath, field, { mapping = f
   return values;
 }
 
-export function parsePnpmWorkspacePackages(contents, workspacePath = 'pnpm-workspace.yaml') {
-  return parseWorkspaceStringBlock(contents, workspacePath, 'packages');
+export function parsePnpmWorkspacePackages(contents, workspacePath = 'pnpm-workspace.yaml', { optional = false } = {}) {
+  return parseWorkspaceStringBlock(contents, workspacePath, 'packages', { optional });
 }
 
 export function parsePnpmWorkspacePatchPaths(contents) {

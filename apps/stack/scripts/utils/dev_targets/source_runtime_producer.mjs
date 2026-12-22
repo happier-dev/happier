@@ -216,14 +216,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
   const requestBaseArchive = createSourceRevisionArchiveRequests({ control });
   try {
     const { prepareSourceRuntimeProducer } = await import('../../build/build_source_runtime.mjs');
+    const { releaseRevisionInstallPins, resolveRevisionDependencyRoot, sourceRevisionTreesRoot } = await import('../../build/source_revision_install.mjs');
     const request = JSON.parse(process.argv[3]);
+    const installPins = [];
     let prepared = {};
     let failure;
     try {
       if (request.sourceRevision?.descriptorPath) {
         const { readSourceRevisionDescriptor } = await import('../../build/source_revision.mjs');
-        const { resolveRevisionDependencyRoot, sourceRevisionTreesRoot } = await import('../../build/source_revision_install.mjs');
-        request.dependencyRootDir = await resolveRevisionDependencyRoot({ repoDir: request.repoDir,
+        request.dependencyRootDir = await resolveRevisionDependencyRoot({ pins: installPins, repoDir: request.repoDir,
           descriptor: await readSourceRevisionDescriptor(request.sourceRevision.descriptorPath),
           treesRoot: sourceRevisionTreesRoot(request.stackBaseDir), requestBaseArchive, env: process.env });
       }
@@ -235,7 +236,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
       if (request.web) await (await import('../../build/build_source_web_ui.mjs')).publishProducerSourceWebUi({
         repoDir: request.repoDir, stackBaseDir: request.stackBaseDir, revision: request.web,
         uiInputDigest: request.web.uiInputDigest, functionalQa: request.web.functionalQa, sourceRevision: request.sourceRevision, env: process.env });
-    } finally { if (request.sourceRevision?.descriptorPath) await removeSourceRevisionUpload(request.sourceRevision.descriptorPath); }
+    } finally {
+      await releaseRevisionInstallPins(installPins);
+      if (request.sourceRevision?.descriptorPath) await removeSourceRevisionUpload(request.sourceRevision.descriptorPath);
+    }
     if (failure) throw failure;
     const sourceCaptures = Object.fromEntries(Object.entries(prepared).map(([component, built]) => [component, built.sourceCapture]));
     emitSourceRuntimeSourceTimes(Object.fromEntries(Object.entries(sourceCaptures).map(([component, capture]) => [component, capture?.capturedAt])), sourceCaptures);

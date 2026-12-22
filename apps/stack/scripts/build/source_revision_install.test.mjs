@@ -9,15 +9,16 @@ import { test } from 'node:test';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
-import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { createDependencyGeneration, moveInPlaceInstallationIntoGeneration } from '../utils/proc/dependency_generations.mjs';
-import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, resolveRevisionDependencyRoot, revisionReclaimableBytes } from './source_revision_install.mjs';
+import { mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, releaseRevisionInstallPins, resolveRevisionDependencyRoot, revisionInstallDir, revisionReclaimableBytes } from './source_revision_install.mjs';
+import { INSTALL_MARKER } from './source_revision_install_disk.mjs';
 import { resolveExpoBin } from '../utils/expo/command.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
 import { createAdmissionBroker } from '../utils/proc/admission_broker.mjs';
 import { inspectWorkerDiskBudget } from '../utils/dev_targets/worker_disk_budget.mjs';
 
-test('a cold source revision cannot start writing an archive when the install would cross the host floor',
+test('a source revision reuses a published installation when the worker cannot admit a cold install',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await createTempFixture(t);
     const native = await installNativeAdmissionFixture({ root: fixture.root });
@@ -42,18 +43,53 @@ test('a cold source revision cannot start writing an archive when the install wo
 
     const blobs = {
       'package.json': Buffer.from('{"name":"fixture","packageManager":"pnpm@12.14.0"}'),
-      'pnpm-workspace.yaml': Buffer.from('packages: []\n'),
+      'pnpm-workspace.yaml': Buffer.from("packages:\n  - apps/*/plugins/*\npatchedDependencies:\n  sample@1.0.0: patches/sample.patch\n"),
       'pnpm-lock.yaml': Buffer.from("lockfileVersion: '9.0'\n"),
+      'apps/web/plugins/sample/package.json': Buffer.from('{"name":"sample","version":"1.0.0"}'),
+      'patches/sample.patch': Buffer.from('published patch'),
     };
     const descriptor = { revision: '0'.repeat(40), tree: blobs, overlay: {}, blobs };
     const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1',
       HAPPIER_STACK_SOURCE_MIRROR: '1', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot,
       HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture', HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000' };
-    await assert.rejects(resolveRevisionDependencyRoot({ repoDir, descriptor, treesRoot, env,
+    const options = { repoDir, descriptor, treesRoot, env,
       requestBaseArchive: async () => assert.fail('archive transfer started with insufficient install headroom'),
-    }), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    };
+    await assert.rejects(resolveRevisionDependencyRoot(options), { code: 'HSTACK_DISK_UNAVAILABLE' });
     assert.ok(requests.includes(treesRoot), 'the broker checks the revision write filesystem');
     assert.equal(existsSync(treesRoot), false, 'a refusal leaves revision staging untouched');
+
+    const publishedSource = fixture.path('published-source');
+    for (const [path, bytes] of Object.entries(blobs)) {
+      const file = join(publishedSource, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, bytes);
+    }
+    // A prior producer left the install on this host. Compute its publication
+    // identity from the mounted dependency inputs, as that producer did.
+    const { installIdentity } = await inspectDependencyInputs({ installDir: publishedSource });
+    const installed = revisionInstallDir(treesRoot, installIdentity);
+    await mkdir(join(installed, 'node_modules'), { recursive: true });
+    await writeFile(join(installed, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
+
+    requests.length = 0;
+    const pins = [];
+    try {
+      assert.equal(await resolveRevisionDependencyRoot({ ...options, pins }), installed);
+      assert.deepEqual(requests, [], 'a warm revision requests no cold-install disk budget');
+      assert.equal((await readdir(`${installed}.refs`)).length, 1, 'the consumer pins the reused installation');
+    } finally { await releaseRevisionInstallPins(pins); }
+    assert.deepEqual(await readdir(`${installed}.refs`), []);
+
+    const path = 'patches/sample.patch';
+    const next = { ...descriptor, overlay: { [path]: 'changed' }, blobs: { ...blobs, [path]: Buffer.from('changed patch') } };
+    await assert.rejects(resolveRevisionDependencyRoot({ ...options, descriptor: next }), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    assert.ok(requests.includes(treesRoot), 'a changed dependency still requests the cold-install grant');
+
+    requests.length = 0;
+    await writeFile(join(installed, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: ['node_modules/.bin/sample'] }));
+    await assert.rejects(resolveRevisionDependencyRoot(options), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    assert.ok(requests.includes(treesRoot), 'an incomplete publication still requests capacity for repair');
   });
 
 

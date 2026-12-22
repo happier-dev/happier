@@ -1117,7 +1117,16 @@ loads beyond the share cannot reserve capacity as head.
 The shared runtime producer (`source-bundle` running
 `apps/stack/scripts/build/build_source_runtime.mjs`) and the shared web export
 (`source-web-export` running `apps/stack/scripts/build/build_source_web_ui.mjs`)
-are served before ordinary waiters. The rolling HEAD typecheck
+are served before ordinary waiters. For a pnpm revision on a Linux source
+mirror, the revision installer checks for a completed installation with
+matching inputs before requesting a `dependency-install` grant. The remote
+producer pins that installation through the compiler wait, runtime publication,
+and any web export it was asked to publish. A missing or incomplete
+installation requests the cold-install grant. After getting the grant, the
+installer checks for a completed match again before fetching the archive or
+installing dependencies.
+
+The rolling HEAD typecheck
 (`scripts/workspaces/commitPackageTypecheck.mjs`) requests priority admission for
 its shared baseline. Each batch starts from the newest HEAD and keeps that exact
 revision through the verdict. Concurrent scopes prefer separate worker

@@ -17,6 +17,9 @@ import { PassThrough } from 'node:stream';
 import { createSourceRevisionArchiveRequests } from './source_revision_archive_transport.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
 import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { resolveSourceRevision } from '../../build/source_revision.mjs';
+import { INSTALL_MARKER, revisionInstallDir } from '../../build/source_revision_install_disk.mjs';
+import { inspectDependencyInputs } from '../proc/dependency_refresh.mjs';
 import { prepareSourceRuntimeProducerOnTarget, createSourceRuntimeProducerReload } from './source_runtime_producer.mjs';
 
 for (const outcome of ['success', 'worker-failure', 'upload-failure', 'cancelled']) {
@@ -239,6 +242,56 @@ test('rolling mirror production answers revision archive requests through its co
   assert.equal(result.code, 0);
   assert.deepEqual(uploaded, ['/srv/revision.tar.gz']);
   assert.deepEqual(answers.map(line => JSON.parse(line.slice('base-archive '.length))), [{ path: '/srv/revision.tar.gz' }]);
+});
+
+test('a remote runtime producer pins its warm installation until the finite build settles', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'source-producer-install-reader-' });
+  const repoDir = fixture.path('mirror');
+  await fs.mkdir(repoDir);
+  await fs.writeFile(join(repoDir, 'package.json'), '{"name":"mirror","workspaces":[]}');
+  await fs.writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: []\n');
+  const git = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  git('init', '--quiet');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'revision');
+  const { descriptorPath } = await resolveSourceRevision({ repoDir, outputDir: fixture.path('upload'), fullTree: true });
+  const { installIdentity } = await inspectDependencyInputs({ installDir: repoDir });
+  const installDir = revisionInstallDir(fixture.path('source-revision-trees'), installIdentity);
+  await fs.mkdir(join(installDir, 'node_modules'), { recursive: true });
+  await fs.writeFile(join(installDir, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
+
+  const preload = fixture.path('observe-finite-worker.mjs');
+  // Observe physical reader registration at the OS process boundary where the
+  // already selected installation is handed to the queued compiler.
+  await fs.writeFile(preload, `
+    import childProcess from 'node:child_process';
+    import { existsSync, readdirSync, readFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { join } from 'node:path';
+    const refs = ${JSON.stringify(`${installDir}.refs`)};
+    for (const method of ['spawn', 'fork']) {
+      const start = childProcess[method];
+      childProcess[method] = (command, args, ...rest) => {
+        const finiteBuild = args?.some(arg => String(arg).includes('workspace_build_admission.mjs') || String(arg).includes('build_source_runtime.mjs'));
+        if (!finiteBuild) return start(command, args, ...rest);
+        const readers = existsSync(refs) ? readdirSync(refs) : [];
+        const active = readers.some(file => JSON.parse(readFileSync(join(refs, file), 'utf8')).pid === process.pid);
+        throw Object.assign(new Error('finite worker test refusal'), { code: active ? 'EFIXTURE_BUILD_REFUSED' : 'EFIXTURE_INSTALL_UNPINNED' });
+      };
+    }
+    syncBuiltinESMExports();
+  `);
+  const worker = fileURLToPath(new URL('./source_runtime_producer.mjs', import.meta.url));
+  const sourceLoader = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
+  const result = await runCaptureResult(process.execPath, ['--conditions=happier-source', '--import', sourceLoader,
+    '--import', preload, worker, '--worker', JSON.stringify({
+      repoDir, stackBaseDir: fixture.path('producer'), components: [{ component: 'daemon' }], sourceRevision: { descriptorPath },
+    })], { env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_SOURCE_MIRROR: '1',
+    HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+    HAPPIER_STACK_STORAGE_DIR: fixture.root } });
+  assert.equal(result.exitCode, 1, result.err);
+  assert.match(result.err, /EFIXTURE_BUILD_REFUSED/u);
+  assert.deepEqual(await fs.readdir(`${installDir}.refs`), [], 'producer releases the install after a finite build refusal');
 });
 
 test('revision archive waits settle on their controller answer or control pipe closure', async () => {

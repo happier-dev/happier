@@ -491,8 +491,8 @@ function dependencyInputPlan(installDir, workspaceManifests, patches) {
 // A Git offer has no checkout. Use the same input plan and fingerprints as
 // the mounted tree, reading all candidate files in one batch. Only absent
 // workspace manifests are skipped. Missing fixed inputs are part of the key.
-export async function inspectDependencyTreeInputs({ installDir, workspace, directories, readFiles }) {
-  const candidates = await workspaceManifestCandidates('', parsePnpmWorkspacePackages(workspace), directories);
+export async function inspectDependencyTreeInputs({ installDir, workspace, directories, readFiles, optionalPackages = false }) {
+  const candidates = await workspaceManifestCandidates('', parsePnpmWorkspacePackages(workspace, undefined, { optional: optionalPackages }), directories);
   const { root, fixed, manifests, inputPaths } = dependencyInputPlan(installDir,
     candidates.map(path => resolve(installDir, path)), parsePnpmWorkspacePatchPaths(workspace));
   const paths = inputPaths.map(path => relative(installDir, path).split(sep).join('/'));
