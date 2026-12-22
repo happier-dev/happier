@@ -15,6 +15,10 @@ const docker = args => exec('docker', args, { env: sanitizeDockerEnv(process.env
 async function assertCredentialFreeBootstrap(container, address) {
     const password = decodeURIComponent(new URL(address).password);
     assert(password, 'Fixture requires a synthetic password');
+    const configured = await docker(['inspect', '--format', '{{json .Config.Env}}', container]);
+    const configuredEnv = JSON.parse(configured.stdout);
+    assert(Array.isArray(configuredEnv), 'Expected the test container environment');
+    assert(!configuredEnv.includes(`POSTGRES_PASSWORD=${password}`), 'Docker config must not contain the bootstrap password assignment');
     const environment = await docker(['exec', '--user', 'postgres', container, 'cat', '/proc/1/environ']);
     assert(!environment.stdout.split('\0').some(entry => entry.startsWith('POSTGRES_PASSWORD=')),
         'The running PostgreSQL process must not inherit its startup password');
