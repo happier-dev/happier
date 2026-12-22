@@ -2,66 +2,34 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-    ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowMutationResponseV1Schema,
-    AcpCatalogRowReadResponseV1Schema, sealAcpCatalogContentV1,
-} from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 
 import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
-import { readEncryptedAccountWritePolicy } from '../accountSettings.ts';
 import { repoRootDir } from '../paths.ts';
 import { resolveAcpSdkTestRuntime } from '../providers/acpSdkTestRuntime.ts';
 import { waitFor } from '../timing.ts';
+import { configureDatabaseWorkbenchReceiptAgent } from './databaseWorkbenchReceiptAgent.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
 export const CAPTURE_BUILD_MCP_PROMPT = 'DBW exact Capture Build via MCP: ';
 
 const backendId = 'dbw-contributed-capture-receipt';
 
-async function configureReceiptAgent({ auth, home }, mcpActionId) {
-    const request = async (path, body) => {
-        const response = await fetch(new URL(path, home), {
-            headers: { authorization: 'Bearer ' + auth.token, 'content-type': 'application/json' },
-            ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
-        });
-        assert.equal(response.status, 200);
-        return response.json();
-    };
-    const version = (await request('/v2/account/settings')).version;
-    assert(Number.isInteger(version));
-    const current = AcpCatalogRowReadResponseV1Schema.parse(await request(ACP_CATALOG_ROWS_ROUTE_V1));
-    assert.equal(current.status, 'absent', 'A fresh Account must have no configured ACP fixture');
+async function configureReceiptAgent(resources, mcpActionId) {
     const repo = repoRootDir();
     const { sdkEntry } = resolveAcpSdkTestRuntime(repo);
     const nodeArgs = mcpActionId ? [
         '--conditions=happier-source', '--import', join(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
     ] : [];
-    const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
-        id: backendId, name: backendId, title: 'DBW Capture receipt fixture', createdAt: 1, updatedAt: 1,
-        launch: { kind: 'command', command: process.execPath, args: [
+    await configureDatabaseWorkbenchReceiptAgent(resources, { id: backendId, title: 'DBW Capture receipt fixture', args: [
             ...nodeArgs, fileURLToPath(new URL('./databaseWorkbenchFindingReceipt.fixture.mjs', import.meta.url)), sdkEntry,
             ...(mcpActionId ? [join(repo, 'apps/cli/src/mcp/runtime/sessionMcpLocalClient.ts'), mcpActionId, CAPTURE_BUILD_MCP_PROMPT] : []),
-        ] },
-        capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
-            supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' },
-    }] });
-    const contentRoot = deriveAccountContentRootV2(auth.accountSigningSeed);
-    try {
-        const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: home, token: auth.token });
-        const content = sealAcpCatalogContentV1({ record, writePolicy, mode: 'e2ee',
-            material: { type: 'dataKey', machineKey: auth.accountMachineKey, contentRoot } });
-        const mutation = { expectedRevision: 'absent', source: 'fresh', sourceSettingsVersion: version, content };
-        assert.equal(AcpCatalogRowMutationResponseV1Schema.parse(await request(ACP_CATALOG_ROWS_ROUTE_V1, mutation)).status, 'updated');
-    } finally {
-        contentRoot.fill(0);
-    }
+    ] });
 }
 
 function evidenceFor(meta) {
