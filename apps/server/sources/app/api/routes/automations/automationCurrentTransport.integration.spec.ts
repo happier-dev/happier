@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
+import tweetnacl from "tweetnacl";
 
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
 import {
@@ -18,7 +19,12 @@ import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { runAutomationNowReceipt } from "../../../../../../cli/src/api/automations";
+import { prepareExternalActionRequesterAccountAuthorization } from "../../../../../../cli/src/api/externalActionExecutionAuthorization";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { registerAccountEncryptionRoutes } from "../account/registerAccountEncryptionRoutes";
+import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
 import { automationRoutes } from "./automationRoutes";
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
@@ -45,6 +51,51 @@ describe("Automation current transport and retained 0.2 data", () => {
     }, 120_000);
 
     afterAll(async () => await harness.close());
+
+    it("admits and replays one bodyless Run now from the signed Account CLI", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const installationId = randomUUID();
+        const installation = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, installationId, active: true,
+            installationPublicKey: new Uint8Array(installation.publicKey),
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+        } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Run saved Workflow", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            assignments: { create: { machineId: machine.id, enabled: true } },
+        } });
+        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
+        const serverId = await getOrCreateServerIdentityId();
+        const input = { automationId: automation.id, idempotencyKey: randomUUID() };
+        await withAuthenticatedTestApp(app => {
+            registerExternalActionRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            automationRoutes(app);
+        }, async app => {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+            const authorization = await prepareExternalActionRequesterAccountAuthorization({
+                actionId: "workflow.trigger.run_now", input, requestId: randomUUID(),
+                target: { kind: "machine", machineId: machine.id }, machineId: machine.id,
+                accountId: account.id, accountEncryptionMode: "plain", tokenEpochHint: account.tokenEpoch,
+                token, serverId, serverIdentityId: serverId, serverHttpBaseUrl, installationId,
+                privateKey: installation.secretKey,
+            });
+            expect(authorization?.binding).toMatchObject({ accountId: account.id,
+                automationId: automation.id, idempotencyKey: input.idempotencyKey });
+            if (!authorization) throw new Error("Expected Home to admit the Workflow Run now root");
+            const runNow = () => runAutomationNowReceipt({ token, ...input, authorization, requiresRequesterCustody: true });
+            const first = await runNow().catch((error: unknown) => ({
+                rejected: error instanceof Error ? error.message : String(error),
+            }));
+            expect(first).toMatchObject({ run: { id: expect.any(String) } });
+            expect(await runNow()).toMatchObject(first);
+            expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+        }, { authentication: "real" });
+    });
 
     it("accepts PARITY's bodyless authenticated Run now and replays its admitted Run once", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

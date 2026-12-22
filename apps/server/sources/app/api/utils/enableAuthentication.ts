@@ -159,7 +159,7 @@ export async function runWithAdmittedInternalMcpDispatch<T>(
 export function enableAuthentication(app: Fastify) {
     const earlyRequestPrincipals = new WeakMap<FastifyRequest, RequestPrincipalVerification>();
 
-    enableExternalActionHttpBody(app);
+    const readSignedBody = enableExternalActionHttpBody(app);
 
     // Sync callback fast-path avoids allocating an async Promise + microtask on every non-CORS request.
     app.addHook("onRequest", (request, reply, done) => {
@@ -350,7 +350,7 @@ export function enableAuthentication(app: Fastify) {
                 return refuseExecution('verification_purpose');
             }
             const [routeSessionId, ...additionalSessionIds] = routeSessionIds ?? [];
-            const signed = readRestrictedMachineSessionSignedRequest(request, restrictedMachineSessionRoute);
+            const signed = readRestrictedMachineSessionSignedRequest(request, restrictedMachineSessionRoute, readSignedBody(request));
             const proof = {
                 ...(restrictedMachineSessionRoute ? { restrictedMachineSessionRoute: true as const } : {}),
                 onRefusal: (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure) => {

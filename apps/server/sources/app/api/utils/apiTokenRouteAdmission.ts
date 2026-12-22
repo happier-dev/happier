@@ -71,11 +71,11 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
  * that names this one Session, with no body. Every other signed request is verified as sent.
  */
 export function readRestrictedMachineSessionSignedRequest(request: AuthenticatedRouteRequest & Readonly<{ method: string; url: string }>,
-    route: RestrictedMachineSessionRoute | undefined): Readonly<{ method: string; path: string; body: unknown }> {
+    route: RestrictedMachineSessionRoute | undefined, logicalBody: unknown): Readonly<{ method: string; path: string; body: unknown }> {
     const sessionId = readRecord(request.params)?.sessionId;
     return route === "runtime-call" && typeof sessionId === "string"
         ? { method: "GET", path: bindRestrictedSessionSocketSigningPathV1(sessionId), body: undefined }
-        : { method: request.method, path: request.url, body: request.body };
+        : { method: request.method, path: request.url, body: logicalBody };
 }
 
 // A fresh originless birth can write its own content. Relation, placement and
