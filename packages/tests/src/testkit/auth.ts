@@ -36,8 +36,9 @@ export async function createTestTerminalAuth<T extends TestSigningAuth>(
 export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(
   baseUrl: string, auth: T, proofSuite: KeyChallengeProofSuite = 'ed25519',
   requestJson?: typeof fetchJson,
+  options?: Readonly<{ requireExistingAccount: true }>,
 ): Promise<T> {
-  return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite, requestJson);
+  return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite, requestJson, options);
 }
 
 /** Enroll an E2EE journey Account through the production recovery path. */
@@ -71,18 +72,21 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   baseUrl: string, auth: T, credentialKind: 'account' | 'terminal',
   proofSuite: KeyChallengeProofSuite = 'ed25519',
   requestJson = fetchJson,
+  options?: Readonly<{ requireExistingAccount: true }>,
 ): Promise<T> {
   const label = credentialKind === 'terminal' ? 'Terminal' : 'Account';
   const issue = await requestJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    ...(options ? { redirect: 'error' } : {}),
   });
   if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issue.data);
+  if (options && challenge.audience.origin !== new URL(baseUrl).origin) throw new Error('Test Account challenge audience mismatch');
   const signing = tweetnacl.sign.keyPair.fromSeed(auth.accountSigningSeed);
   let signature: Uint8Array<ArrayBuffer>;
   try {
     const signingInput = createKeyChallengeProofSigningInputV3({
-      proofSuite, purpose: 'account', credentialKind, locator: signing.publicKey, challenge,
+      proofSuite, purpose: 'account', credentialKind, locator: signing.publicKey, challenge: { ...challenge, ...options },
     });
     signature = Uint8Array.from(proofSuite === 'ml-dsa-65'
       ? await signInitialAccountMlDsa65Proof(signingInput, auth.accountSigningSeed, randomBytes)
@@ -92,8 +96,9 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   }
   const response = await requestJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
+    ...(options ? { redirect: 'error' } : {}),
     body: JSON.stringify({ proofSuite, challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
-      signature: privacyKit.encodeBase64(signature), ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
+      signature: privacyKit.encodeBase64(signature), ...options, ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
   });
   if (response.status !== 200 || !response.data?.token) throw new Error(`${label} login failed (${response.status})`);
   return { ...auth, token: response.data.token };

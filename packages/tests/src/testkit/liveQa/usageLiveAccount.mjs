@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { formatRecoveryKey } from '@happier-dev/protocol';
+import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol';
+import tweetnacl from 'tweetnacl';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1,
@@ -46,11 +48,12 @@ async function checkAccountRetirement(stage, request, isComplete, erasureStatus)
         ...(status ? { status } : {}), ...(code ? { code } : {}) });
 }
 
-/** Retire an authenticated disposable Account, including a previously retained fixture. */
-export async function retireLiveUsageAccount({ accountId, request }) {
-    assert(accountId, 'Account erasure requires the disposable Account identity');
-    await checkAccountRetirement('profile', () => request('/v1/account/profile'),
+function verifyRetirementAccount(accountId, request) {
+    return checkAccountRetirement('profile', () => request('/v1/account/profile'),
         (response, body) => response.ok && body?.id === accountId);
+}
+
+async function eraseVerifiedAccount(request) {
     const erasure = await checkAccountRetirement('erasure',
         () => request(ACCOUNT_ERASURE_HTTP_PATH_V1, 'POST', { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }),
         (response, _body, status) => response.status === 200 && Boolean(status));
@@ -59,6 +62,63 @@ export async function retireLiveUsageAccount({ accountId, request }) {
             response => response.status === 401, erasure.status);
     }
     return erasure;
+}
+
+function requestToFixtureHome(home, token, path, method = 'GET', body) {
+    return fetch(new URL(path, home), { method, redirect: 'error', headers: {
+        ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}),
+    }, ...(body ? { body: JSON.stringify(body) } : {}) });
+}
+
+async function openRetirementProof(home, accountId, locator) {
+    const file = await open(locator, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let record;
+    try {
+        const info = await file.stat();
+        assert(info.isFile() && (!process.getuid || (info.uid === process.getuid() && (info.mode & 0o077) === 0)));
+        record = JSON.parse(await file.readFile('utf8'));
+    } finally { await file.close(); }
+    assert(record.home === home.origin && record.accountId === accountId);
+    const recovery = parseRecoveryKey(record.recoveryKey);
+    assert(recovery.ok);
+    try {
+        const signing = tweetnacl.sign.keyPair.fromSeed(recovery.bytes);
+        signing.secretKey.fill(0);
+        const auth = await testAuth.createTestAccountRecoveryAuth(home.origin, {
+            token: '', publicKeyBase64: Buffer.from(signing.publicKey).toString('base64'), accountSigningSeed: recovery.bytes,
+        }, 'ml-dsa-65', undefined, { requireExistingAccount: true });
+        const request = (...args) => requestToFixtureHome(home, auth.token, ...args);
+        await verifyRetirementAccount(accountId, request);
+        return request;
+    } finally { recovery.bytes.fill(0); }
+}
+
+function isPresentUserRefusal(error) {
+    return error instanceof AccountRetirementError && error.details.stage === 'erasure'
+        && error.details.httpStatus === 403 && error.details.code === 'present_user_required';
+}
+
+/** Retire a disposable Account. With only a locator, reopen the same retained Account. */
+export async function retireLiveUsageAccount({ home, accountId, locator, request }) {
+    assert(accountId, 'Account erasure requires the disposable Account identity');
+    const pending = { status: 'pending', code: 'present_user_required', locator };
+    if (request) {
+        await verifyRetirementAccount(accountId, request);
+        try { return await eraseVerifiedAccount(request); }
+        catch (error) {
+            if (!isPresentUserRefusal(error)) throw error;
+            pending.httpStatus = 403;
+        }
+    }
+    if (!home || !locator) return pending;
+    let presentUser;
+    try { presentUser = await openRetirementProof(home, accountId, locator); }
+    catch { return pending; }
+    try { return await eraseVerifiedAccount(presentUser); }
+    catch (error) {
+        if (!isPresentUserRefusal(error)) throw error;
+        return { ...pending, httpStatus: 403 };
+    }
 }
 
 /** Own a disposable signed Account from recovery custody through verified retirement. */
@@ -87,9 +147,7 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
             retirementFailed = true;
         }
     };
-    const request = (path, method = 'GET', body) => fetch(new URL(path, home), { method, redirect: 'error', headers: {
-        ...(auth ? { authorization: `Bearer ${auth.token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}),
-    }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const request = (...args) => requestToFixtureHome(home, auth?.token, ...args);
     try {
         const features = await request('/v1/features');
         assert.equal(features.status, 200);
@@ -122,7 +180,7 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
         if (recoveryPath && !accountId) retirementFailed = true;
         await retire('account', async () => {
             if (!auth || !accountId) return;
-            const erasure = await retireLiveUsageAccount({ accountId, request });
+            const erasure = await retireLiveUsageAccount({ home, accountId, locator: recoveryPath, request });
             if (erasure.status !== 'deleted') throw new AccountRetirementError({ stage: 'erasure', ...erasure });
             accountErased = true;
             emit('fixture_account_erasure_result', erasure);

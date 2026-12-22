@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseRecoveryKey } from '@happier-dev/protocol';
+import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 
 import * as liveUsage from './usageLiveAccount.mjs';
@@ -41,6 +41,63 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         assert.equal(outcome?.code, 'fixture_provisioning_unsupported');
     });
 } else {
+    for (const { name, hasRequest, available, sameAccount } of [
+        { name: 'reopens the same Account after present-user refusal', hasRequest: true, available: true, sameAccount: true },
+        { name: 'retires an already held Account from its record', hasRequest: false, available: true, sameAccount: true },
+        { name: 'leaves erasure pending when proof opens a different Account', hasRequest: true, available: true, sameAccount: false },
+        { name: 'leaves erasure pending when the local record is unavailable', hasRequest: true, available: false, sameAccount: true },
+    ]) test(name, async t => {
+        const directory = await mkdtemp(join(tmpdir(), 'usage-account-present-user-test-'));
+        t.after(() => rm(directory, { recursive: true, force: true }));
+        const home = new URL('https://usage-account.fixture.invalid');
+        const accountId = 'owned-fixture';
+        const locator = join(directory, 'recovery.json');
+        const recoveryKey = formatRecoveryKey(new Uint8Array(32));
+        if (available) {
+            await writeFile(locator, JSON.stringify({ home: home.origin, accountId, recoveryKey }), { mode: 0o600 });
+        }
+        const calls = [];
+        let erased = false;
+        t.mock.method(globalThis, 'fetch', async (input, init) => {
+            const path = new URL(input).pathname;
+            calls.push(path);
+            if (path === '/v1/auth/challenge') {
+                return Response.json({ challengeId: 'fixture-challenge', nonce: 'fixture-nonce',
+                    issuedAt: '2026-12-22T00:00:00.000Z', expiresAt: '2026-12-22T00:01:00.000Z',
+                    audience: { origin: home.origin } });
+            }
+            if (path === '/v1/auth') {
+                const proof = JSON.parse(init.body);
+                assert.equal(proof.proofSuite, 'ml-dsa-65');
+                assert.equal(proof.challengeId, 'fixture-challenge');
+                assert.equal(proof.requireExistingAccount, true);
+                assert.ok(typeof proof.signature === 'string' && proof.signature.length > 0);
+                return Response.json({ token: 'fixture-present-user' });
+            }
+            const present = new Headers(init.headers).get('authorization') === 'Bearer fixture-present-user';
+            if (path === '/v1/account/profile') {
+                if (erased) return Response.json({}, { status: 401 });
+                return Response.json({ id: present && !sameAccount ? 'different-fixture' : accountId });
+            }
+            assert.equal(path, '/v1/auth/account/delete');
+            if (!present) return Response.json({ error: 'present_user_required' }, { status: 403 });
+            assert.ok(sameAccount, 'crossed proof must not reach erasure');
+            erased = true;
+            return Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
+        });
+        const request = hasRequest ? (path, method, body) => fetch(new URL(path, home), { method, body: JSON.stringify(body) }) : undefined;
+        const outcome = await liveUsage.retireLiveUsageAccount({ home, accountId, locator, request });
+        assert.deepEqual(outcome, available && sameAccount
+            ? { status: 'deleted', httpStatus: 200 }
+            : { status: 'pending', code: 'present_user_required', httpStatus: 403, locator });
+        assert.deepEqual(calls, [
+            ...(hasRequest ? ['/v1/account/profile', '/v1/auth/account/delete'] : []),
+            ...(available ? ['/v1/auth/challenge', '/v1/auth', '/v1/account/profile'] : []),
+            ...(available && sameAccount ? ['/v1/auth/account/delete', '/v1/account/profile'] : []),
+        ]);
+        if (available && !sameAccount) assert.ok(await stat(locator));
+    });
+
     test('an Account-only fixture retains recovery custody when the provisioning reply is lost', async t => {
         const fixtureRoot = await mkdtemp(join(tmpdir(), 'usage-account-only-test-'));
         t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
