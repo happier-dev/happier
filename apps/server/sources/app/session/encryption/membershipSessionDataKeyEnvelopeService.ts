@@ -427,28 +427,26 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
             const targetEnvelopeMissing: Prisma.SessionWhereInput = {
                 dataKeyEnvelopes: { none: { recipientAccountId: subject.recipientAccountId } },
             };
-            const [callerMissingOwned, callerMissingUnowned] = await Promise.all([
-                tx.session.count({
-                    where: {
-                        AND: [
-                            e2eeAuthorized,
-                            targetEnvelopeMissing,
-                            { accountId: input.actorAccountId },
-                            { dataKeyEnvelopes: { none: { recipientAccountId: input.actorAccountId } } },
-                        ],
-                    },
-                }),
-                tx.session.count({
-                    where: {
-                        AND: [
-                            e2eeAuthorized,
-                            targetEnvelopeMissing,
-                            { accountId: { not: input.actorAccountId } },
-                            { dataKeyEnvelopes: { none: { recipientAccountId: input.actorAccountId } } },
-                        ],
-                    },
-                }),
-            ]);
+            const callerMissingOwned = await tx.session.count({
+                where: {
+                    AND: [
+                        e2eeAuthorized,
+                        targetEnvelopeMissing,
+                        { accountId: input.actorAccountId },
+                        { dataKeyEnvelopes: { none: { recipientAccountId: input.actorAccountId } } },
+                    ],
+                },
+            });
+            const callerMissingUnowned = await tx.session.count({
+                where: {
+                    AND: [
+                        e2eeAuthorized,
+                        targetEnvelopeMissing,
+                        { accountId: { not: input.actorAccountId } },
+                        { dataKeyEnvelopes: { none: { recipientAccountId: input.actorAccountId } } },
+                    ],
+                },
+            });
             const presentCallerEnvelopes = await tx.sessionDataKeyEnvelope.findMany({
                 where: {
                     recipientAccountId: input.actorAccountId,

@@ -177,14 +177,12 @@ async function connectedServiceUsageIsEmptyInTx(
     tx: Tx,
     accountId: string,
 ): Promise<boolean> {
-    const [sources, records] = await Promise.all([
-        tx.connectedServiceUsageSource.count({
-            where: { accountId },
-        }),
-        tx.providerAccountUsageRecord.count({
-            where: { accountId },
-        }),
-    ]);
+    const sources = await tx.connectedServiceUsageSource.count({
+        where: { accountId },
+    });
+    const records = await tx.providerAccountUsageRecord.count({
+        where: { accountId },
+    });
     return sources === 0 && records === 0;
 }
 
@@ -192,24 +190,22 @@ async function connectedServiceClearedGroupStateMatchesInTx(
     tx: Tx,
     accountId: string,
 ): Promise<boolean> {
-    const [members, activeGroups] = await Promise.all([
-        tx.connectedServiceAuthGroupMember.count({
-            where: { accountId },
-        }),
-        tx.connectedServiceAuthGroup.count({
-            where: {
-                accountId,
-                OR: [
-                    { activeProfileId: { not: null } },
-                    {
-                        activeConnectedAccountId: {
-                            not: null,
-                        },
+    const members = await tx.connectedServiceAuthGroupMember.count({
+        where: { accountId },
+    });
+    const activeGroups = await tx.connectedServiceAuthGroup.count({
+        where: {
+            accountId,
+            OR: [
+                { activeProfileId: { not: null } },
+                {
+                    activeConnectedAccountId: {
+                        not: null,
                     },
-                ],
-            },
-        }),
-    ]);
+                },
+            ],
+        },
+    });
     return members === 0 && activeGroups === 0;
 }
 

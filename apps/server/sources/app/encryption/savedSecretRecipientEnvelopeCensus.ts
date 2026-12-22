@@ -165,10 +165,8 @@ export async function readTeamResourceRecipientAccountsInTx(
 }>> {
     // A nested Account select can rebind every member ID on SQLite. Both
     // projections here stay scoped by Team IDs.
-    const [memberIdsByTeam, teamAccounts] = await Promise.all([
-        readTeamAudienceAccountIdsInTx(tx, teamIds),
-        readTeamAudienceAccountsInTx(tx, teamIds),
-    ]);
+    const memberIdsByTeam = await readTeamAudienceAccountIdsInTx(tx, teamIds);
+    const teamAccounts = await readTeamAudienceAccountsInTx(tx, teamIds);
     const accountsById = new Map(teamAccounts.map(account => [account.id, account]));
     const additionalAccounts = await readExplicitResourceRecipientRowsInTx(
         tx, additionalAccountIds.filter(id => !accountsById.has(id)),
@@ -231,10 +229,8 @@ export async function resolveSavedSecretAudienceAccountIdsInTx(
     tx: Tx,
     input: SavedSecretAudience,
 ): Promise<readonly string[]> {
-    const [teamMembers, groupAccountIds] = await Promise.all([
-        readTeamAudienceAccountIdsInTx(tx, input.teamIds ?? []),
-        readGroupAudienceAccountIdsInTx(tx, input.groupIds ?? []),
-    ]);
+    const teamMembers = await readTeamAudienceAccountIdsInTx(tx, input.teamIds ?? []);
+    const groupAccountIds = await readGroupAudienceAccountIdsInTx(tx, input.groupIds ?? []);
     return [...new Set([
         ...explicitAudienceAccountIds(input),
         ...[...teamMembers.values()].flat(),
@@ -245,10 +241,8 @@ export async function resolveSavedSecretAudienceAccountIdsInTx(
 /** Read the exact current audience and its Account keys through the grant relations. */
 export async function readSavedSecretAudienceRecipientAccountsInTx(tx: Tx, input: SavedSecretAudience) {
     const explicitIds = explicitAudienceAccountIds(input);
-    const [teamAccounts, groupAccounts] = await Promise.all([
-        readTeamAudienceAccountsInTx(tx, input.teamIds ?? []),
-        readGroupAudienceAccountsInTx(tx, input.groupIds ?? []),
-    ]);
+    const teamAccounts = await readTeamAudienceAccountsInTx(tx, input.teamIds ?? []);
+    const groupAccounts = await readGroupAudienceAccountsInTx(tx, input.groupIds ?? []);
     const accountsById = new Map([...teamAccounts, ...groupAccounts].map(account => [account.id, account]));
     const explicitAccounts = await readExplicitResourceRecipientRowsInTx(
         tx, explicitIds.filter(id => !accountsById.has(id)),

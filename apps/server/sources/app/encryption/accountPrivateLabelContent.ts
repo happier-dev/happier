@@ -179,20 +179,18 @@ async function readAccountPrivateLabelMigrationRowsInTx(
     tx: Tx,
     accountId: string,
 ): Promise<readonly AccountPrivateLabelMigrationSourceRowV1[]> {
-    const [apiTokens, homes, personalPools] = await Promise.all([
-        tx.accountApiToken.findMany({
-            where: { accountId },
-            select: { id: true, label: true },
-        }),
-        tx.accountHomeDirectoryEntry.findMany({
-            where: { accountId },
-            select: { homeServerIdentityId: true, label: true },
-        }),
-        tx.machinePool.findMany({
-            where: { accountId, teamId: null },
-            select: { id: true, name: true, description: true },
-        }),
-    ]);
+    const apiTokens = await tx.accountApiToken.findMany({
+        where: { accountId },
+        select: { id: true, label: true },
+    });
+    const homes = await tx.accountHomeDirectoryEntry.findMany({
+        where: { accountId },
+        select: { homeServerIdentityId: true, label: true },
+    });
+    const personalPools = await tx.machinePool.findMany({
+        where: { accountId, teamId: null },
+        select: { id: true, name: true, description: true },
+    });
     const poolRows = personalPools.flatMap((pool): AccountPrivateLabelMigrationSourceRowV1[] => {
         const rows: AccountPrivateLabelMigrationSourceRowV1[] = [];
         {
