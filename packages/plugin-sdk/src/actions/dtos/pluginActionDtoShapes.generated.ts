@@ -29342,14 +29342,6 @@ export type ActionDtoShape_7abdf7b9ecea9eab = [
         result: ActionDtoShape_bba19083316c1966;
     }
 ][0];
-export type ActionDtoShape_7acac781b8ae708c = [
-    {
-        name: string;
-        actions?: ActionDtoShape_23109bae1b588e45;
-        approvalWaivedSurfaces?: Record<string, ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[]> | undefined;
-        unlistedDefault?: 'inherit' | 'off' | undefined;
-    }
-][0];
 export type ActionDtoShape_7ad0da9387df302c = [
     {
         v: 1;
@@ -50133,6 +50125,15 @@ export type ActionDtoShape_d1c2a92dbc7310c5 = [
 ][0];
 export type ActionDtoShape_d1c59e86a2465519 = [
     undefined | ActionDtoShape_93d6289312f254b1[]
+][0];
+export type ActionDtoShape_d1c6bd8bf55f8d15 = [
+    {
+        name: string;
+        description?: string | undefined;
+        actions?: ActionDtoShape_23109bae1b588e45;
+        approvalWaivedSurfaces?: Record<string, ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[]> | undefined;
+        unlistedDefault?: 'inherit' | 'off' | undefined;
+    }
 ][0];
 export type ActionDtoShape_d1cb90b26a345a57 = [
     {
