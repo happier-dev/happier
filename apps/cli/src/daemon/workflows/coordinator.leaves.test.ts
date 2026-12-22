@@ -995,6 +995,28 @@ describe('workflow Action leaves', () => {
     if (actionId === 'review.start') expect(store.list()[0]?.result).toMatchObject({ reviewedFingerprint: 'fingerprint', commentIds: ['comment'] });
   });
 
+  it('leaves a failed native repository Review eligible for Workflow recovery', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: 'review.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review the repository' },
+      cwd: { kind: 'literal', value: workspace.directory }, scope: { kind: 'literal', value: 'repository' },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'claude' }] },
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }), action: { executor: createTestActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async () => ({ runId: 'native-hunt', callId: 'call', sidechainId: 'sidechain' }),
+        reviewEnginesList: async () => ({ items: [{ value: 'claude', label: 'Claude' }] }),
+      }), buildContext: async () => ({ surface: 'cli', externalActionTarget: {
+        kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory },
+      } }), observeRun: async () => ({ kind: 'failed', code: 'claude_sdk_stream_error' }) } });
+    expect(await coordinator.run({ runId: 'hunt-native-failure', definition: definition([leaf]),
+      materializedLeaves: [frozen(leaf)], inputs: {}, executionTarget, authorization }))
+      .toMatchObject({ state: 'interrupted', reason: 'claude_sdk_stream_error' });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'failed', reason: 'claude_sdk_stream_error',
+      result: { perEngineOutcome: [{ runId: 'native-hunt', outcome: 'failed', errorCode: 'claude_sdk_stream_error' }] } });
+  });
+
   it('holds the exact validated Action output and never re-invokes it on held replay', async () => {
     let effects = 0;
     let entries = 0;

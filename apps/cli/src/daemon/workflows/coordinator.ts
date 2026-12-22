@@ -3672,7 +3672,8 @@ async function executeActionBlock(
   // The Action owner's definitive refusal is data to its other callers; here it settles the step.
   const dispatchedTarget = row.execution?.kind === 'action' ? readTarget(row.execution.input) : undefined;
   const refusal = validated.ok ? readWorkflowActionOutputRefusalV1(
-    dispatchedTarget ? formatQualifiedPluginActionId(dispatchedTarget) : actionId, validated.value) : null;
+    dispatchedTarget ? formatQualifiedPluginActionId(dispatchedTarget) : actionId, validated.value,
+    row.execution?.kind === 'action' ? row.execution.input : undefined) : null;
   if (refusal && validated.ok) {
     return await fail(refusal.code, 'failed', true, validated.value, refusal.failureCause, refusal.message);
   }

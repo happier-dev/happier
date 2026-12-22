@@ -47,6 +47,7 @@ import { isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { parseQualifiedPluginActionId, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -815,6 +816,10 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             return snapshot ? readActionCompletionRunObservationV1(snapshot.native, run.observation)
               : { kind: 'outcome_uncertain', code: 'execution_run_correspondence_mismatch' };
           } });
+        if (completion.kind === 'completed') {
+          const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, completion.value, execution.input);
+          if (refusal) return { kind: 'failed', ...refusal, result: completion.value };
+        }
         return completion.kind === 'completed' ? { kind: 'completed', result: completion.value }
           : { kind: completion.kind, code: completion.errorCode,
             ...(completion.kind === 'failed' && completion.error !== undefined ? { message: completion.error } : {}) };
