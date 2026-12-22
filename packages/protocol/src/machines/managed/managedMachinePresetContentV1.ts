@@ -184,7 +184,6 @@ export type ManagedMachinePresetContentSealParamsV1 =
 export type ManagedMachinePresetContentSealV1 = Readonly<{
   content: ManagedMachinePresetStoredContentV1;
   recipients: readonly ManagedMachinePresetRecipientV1[];
-  skippedRecipientAccountIds?: readonly string[];
 }>;
 
 const EncryptedPayloadV1Schema = lazyZodSchema(() => z.strictObject({
@@ -214,22 +213,22 @@ function parsePresetRecipientCensus(
     throw new Error('managed_preset_duplicate_recipient');
   }
   const ready: SavedSecretResourceEnvelopeCensusRecipientV1[] = [];
-  const skippedRecipientAccountIds: string[] = [];
   for (const recipient of recipients.data) {
     if (!allowPrepared && recipient.envelopeStatus === 'prepared') {
       throw new Error('managed_preset_recipient_census_incomplete');
     }
     if (recipient.signedXWingRecipient || recipient.readiness.status === 'available') {
       ready.push(recipient);
-    } else if (homeId && actor !== undefined && actor?.accountId !== recipient.account.accountId
-      && recipient.readiness.reason === 'encryption_setup_required') {
-      skippedRecipientAccountIds.push(recipient.account.accountId);
-    } else {
+      continue;
+    }
+    const waitingPeer = homeId && actor !== undefined && actor?.accountId !== recipient.account.accountId
+      && recipient.readiness.reason === 'encryption_setup_required';
+    if (!waitingPeer) {
       throw new Error('managed_preset_recipient_census_incomplete');
     }
   }
   if (ready.length === 0) throw new Error('managed_preset_recipient_census_incomplete');
-  return { ready, skippedRecipientAccountIds };
+  return ready;
 }
 
 /** A fresh preset ciphertext has a fresh DEK, so every canonical recipient needs a fresh envelope. */
@@ -271,7 +270,7 @@ function sealEncryptedPresetContentForRecipients(
   const dataKey = new Uint8Array(copyDataKey ?? randomBytes(tweetnacl.secretbox.keyLength));
   try {
     const sealedContent = sealEncryptedPresetContent(presetId, content, dataKey, randomBytes);
-    const { ready, skippedRecipientAccountIds } = parsePresetRecipientCensus(
+    const ready = parsePresetRecipientCensus(
       recipientCensus, allowPreparedRecipients, homeId, actor,
     );
     const params = {
@@ -284,7 +283,6 @@ function sealEncryptedPresetContentForRecipients(
       return {
         content: sealedContent,
         recipients: toManagedPresetRecipientEnvelopes(prepared),
-        ...(skippedRecipientAccountIds.length ? { skippedRecipientAccountIds } : {}),
       };
     };
     if (homeId !== undefined && actor !== undefined) {
@@ -789,7 +787,7 @@ export function rewrapManagedMachinePresetRecipientsV1(
     const existing = ManagedMachinePresetRecipientsV1Schema.safeParse(params.recipients);
     if (!accountId.success || !existing.success) return null;
     const actor = { accountId: accountId.data, readXWingPublicKey: params.readXWingPublicKey };
-    const { ready: recipientCensus } = parsePresetRecipientCensus(params.recipientCensus, true, params.homeId, actor);
+    const recipientCensus = parsePresetRecipientCensus(params.recipientCensus, true, params.homeId, actor);
     if (!recipientCensus.some(recipient => recipient.account.accountId === accountId.data)) return null;
 
     const currentEnvelope = existing.data.find(recipient => recipient.accountId === accountId.data);

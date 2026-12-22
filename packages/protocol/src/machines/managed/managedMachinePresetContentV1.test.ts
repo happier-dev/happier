@@ -176,7 +176,6 @@ describe('managed machine preset content envelope', () => {
       ...input, actor: { accountId: 'author', readXWingPublicKey },
       recipientCensus: [...input.recipientCensus, unavailableRecipientCensus('joined')],
     });
-    expect(sealed.skippedRecipientAccountIds).toEqual(['joined']);
     expect(sealed.recipients.map(entry => entry.accountId)).toEqual(['author', 'member']);
     expect(sealed.recipients.map(({ envelope }) => readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope.encryptedDataKey))))
       .toEqual([ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG]);
