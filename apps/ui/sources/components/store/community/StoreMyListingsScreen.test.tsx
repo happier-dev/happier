@@ -19,6 +19,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
+import { chooseGalleryImageAction, galleryCoverState, galleryImageAction, galleryOrder } from '../publish/storeGallery.testSupport';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -427,9 +428,9 @@ describe('Store → My listings', () => {
           await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.image.${first}`)).not.toBeNull());
           await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
           await screen.pressByTestIdAsync('store.gallery.add');
-          await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.move-earlier.${second}`)).not.toBeNull());
-          await screen.pressByTestIdAsync(`store.gallery.move-earlier.${second}`);
-          await screen.pressByTestIdAsync(`store.gallery.cover.${second}`);
+          await vi.waitFor(() => expect(galleryOrder(screen)).toEqual([first, second]));
+          await chooseGalleryImageAction(screen, second, 'move-earlier');
+          await screen.pressByTestIdAsync(`store.gallery.tile.${second}`);
           await flushHookEffects();
           await screen.pressByTestIdAsync('store.mine.details.save');
           await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull());
@@ -441,8 +442,8 @@ describe('Store → My listings', () => {
         try {
           const secondImageId = `store.gallery.image.${second}`;
           await vi.waitFor(() => expect(reopened.findByTestId(secondImageId)).not.toBeNull());
-          expect(reopened.findByTestId(`store.gallery.move-earlier.${first}`)).toBeNull();
-          expect(reopened.findByTestId(`store.gallery.cover.${second}`)).toBeNull();
+          expect(galleryOrder(reopened)).toEqual([second, first]);
+          expect(galleryCoverState(reopened, second).chosen).toBe(true);
           expect(reopened.findByTestId('store.mine.version.5')).not.toBeNull();
           expect(reopened.findByTestId('store.mine.details.save')?.props.disabled).toBe(true);
           expect(writes).toEqual([]);
@@ -481,9 +482,9 @@ describe('Store → My listings', () => {
       screen.changeTextByTestId('store.mine.details.category', 'editorial-systems');
       await screen.pressByTestIdAsync('store.mine.details.edit.gallery');
       expect(screen.getTextContent().split(galleryLabel).length - 1).toBe(1);
-      expect(screen.findByTestId(`store.gallery.move-earlier.${second}`)).not.toBeNull();
-      await screen.pressByTestIdAsync(`store.gallery.move-earlier.${second}`);
-      await screen.pressByTestIdAsync(`store.gallery.cover.${second}`);
+      expect(galleryImageAction(screen, second, 'move-earlier')).not.toBeNull();
+      await chooseGalleryImageAction(screen, second, 'move-earlier');
+      await screen.pressByTestIdAsync(`store.gallery.tile.${second}`);
       await flushHookEffects();
       await screen.pressByTestIdAsync('store.mine.details.save');
 
@@ -521,8 +522,10 @@ describe('Store → My listings', () => {
       const image = (key: string) => reopened.findByTestId(`store.gallery.image.${key}`)?.props.source;
       expect(image(second)).toEqual(expect.objectContaining({ uri: `https://home.example.test/v1/community-index/listings/warm-paper/assets/${second}` }));
       expect(image(first)).toEqual(expect.objectContaining({ uri: `https://home.example.test/v1/community-index/listings/warm-paper/assets/${first}` }));
-      expect(reopened.findByTestId(`store.gallery.cover.${second}`)).toBeNull();
-      expect(reopened.findByTestId(`store.gallery.move-earlier.${first}`)).toBeNull();
+      expect(galleryOrder(reopened)).toEqual([second, first]);
+      expect(galleryCoverState(reopened, second).chosen).toBe(true);
+      // Read-only until Edit: no image offers its operations.
+      expect(galleryImageAction(reopened, first, 'remove')).toBeNull();
       expect(reopened.findByTestId('store.mine.version.5')).not.toBeNull();
       expect(reopened.findByTestId('store.mine.version.6')).not.toBeNull();
       expect(reopenWrites).toEqual([]);

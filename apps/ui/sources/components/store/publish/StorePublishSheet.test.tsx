@@ -10,6 +10,7 @@ import {
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { t } from '@/text';
 import type { StorePublication } from './storePublication';
+import { chooseGalleryImageAction, galleryCoverState, galleryImageAction, galleryOrder } from './storeGallery.testSupport';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -151,9 +152,19 @@ describe('Publish to Store', () => {
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
       expect(screen.findByTestId('store.gallery.add')).not.toBeNull();
       await screen.pressByTestIdAsync('store.gallery.add');
-      await vi.waitFor(() => expect(screen.findByTestId(`store.gallery.cover.${key(sand)}`)).not.toBeNull());
-      await screen.pressByTestIdAsync(`store.gallery.move-earlier.${key(sand)}`);
-      await screen.pressByTestIdAsync(`store.gallery.cover.${key(png)}`);
+      await vi.waitFor(() => expect(galleryOrder(screen)).toEqual([key(png), key(sand)]));
+      // Two-up picture tiles: the first image is the chosen cover and says so on its picture; Add images is a tile.
+      const coverWord = t('capabilities.store.community.publish.coverLabel');
+      expect(galleryCoverState(screen, key(png))).toEqual({ chosen: true, label: expect.stringContaining(coverWord) });
+      expect(galleryCoverState(screen, key(sand)).chosen).toBe(false);
+      expect(galleryImageAction(screen, key(png), 'move-earlier')).toBeNull();
+      await chooseGalleryImageAction(screen, key(sand), 'move-earlier');
+      expect(galleryOrder(screen)).toEqual([key(sand), key(png)]);
+      // Choosing the other picture moves the cover to it.
+      await screen.pressByTestIdAsync(`store.gallery.tile.${key(sand)}`);
+      expect(galleryCoverState(screen, key(sand)).chosen).toBe(true);
+      await screen.pressByTestIdAsync(`store.gallery.tile.${key(png)}`);
+      expect(galleryCoverState(screen, key(png))).toEqual({ chosen: true, label: expect.stringContaining(coverWord) });
       expect(screen.findByTestId('store.publish.preview.cover')?.props.source).toEqual({
         uri: `data:image/png;base64,${png.toString('base64')}`,
       });

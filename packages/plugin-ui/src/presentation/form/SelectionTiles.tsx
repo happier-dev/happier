@@ -55,6 +55,8 @@ export type HappierSelectionTileOption<T extends string, I extends string = stri
   mark?: ReactNode;
   disabled?: boolean;
   badge?: string;
+  /** Visual tiles: a word on the preview's upper-start corner that names this picture's role ("Cover"). */
+  previewBadge?: string;
   /**
    * Card tiles: a quiet fact about this option right now ("Showing now", "Unreachable"): one quiet line under its
    * description, never a pill beside the name; it is part of the tile's accessible name.
@@ -565,7 +567,7 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
             {...(onHeight === undefined || accessory ? {} : { onLayout: (event: { nativeEvent: { layout: { height: number } } }) => onHeight(option.id, event.nativeEvent.layout.height) })}
             testID={option.testID ?? (props.testIdPrefix ? `${props.testIdPrefix}:${option.id}` : undefined)}
             accessibilityRole={action === undefined ? selectionAccessibilityRole : 'button'}
-            accessibilityLabel={option.title}
+            accessibilityLabel={option.previewBadge ? `${option.title}, ${option.previewBadge}` : option.title}
             accessibilityState={action !== undefined ? { disabled }
               : props.selectionMode === 'multiple'
               ? { checked: selected, disabled }
@@ -588,6 +590,11 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
             <View style={[styles.visualRing, selected ? styles.visualRingSelected : null]}>
               <View style={[styles.visualPreview, fill && !measuredPreview ? styles.visualPreviewFill : null, previewAspect, option.previewEdge === 'dashed' || option.action !== undefined ? styles.visualPreviewDashed : null]} pointerEvents="none">
                 {option.preview ?? null}
+                {option.previewBadge ? (
+                  <View style={styles.visualPreviewBadge}>
+                    {props.renderText({ role: 'badge', text: option.previewBadge, selected, compact: false, numberOfLines: 1 })}
+                  </View>
+                ) : null}
               </View>
             </View>
             {/* The caption is one block under the preview: its name and the sublabel stand line on line, each in its
@@ -1616,6 +1623,18 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     },
     visualRingSelected: {
       borderColor: colors.ring,
+    },
+    // A picture's role on its corner: the badge pill on the preview's own ground, so it reads over any picture.
+    visualPreviewBadge: {
+      position: 'absolute',
+      top: 6,
+      left: 6,
+      borderRadius: 999,
+      borderWidth: 1,
+      borderColor: colors.tileBorder,
+      backgroundColor: colors.previewBackground,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
     },
     visualPreview: {
       height: VISUAL_PREVIEW_HEIGHT_PX,

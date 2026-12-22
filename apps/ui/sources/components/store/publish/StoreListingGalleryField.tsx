@@ -6,7 +6,9 @@ import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import { CommunityIndexGalleryMediaV1Schema, resolveCommunityIndexGalleryCoverV1, type CommunityIndexGalleryMediaV1 } from '@happier-dev/protocol/registries';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -59,35 +61,76 @@ export function StoreListingGalleryField(props: Readonly<{
     });
   }
 
+  function remove(key: string) {
+    onChange(current => ({
+      cover: current.cover === key ? null : current.cover,
+      items: current.items.filter(candidate => candidate.key !== key),
+    }));
+  }
+
+  // The shared picture-tile grid (lab share-publish-draft): two up, the cover chosen by its ring and named on its
+  // picture, each image's rarer operations in its "…", and Add images as the grid's last, dashed tile.
+  const options: SelectionTile<string>[] = gallery.items.map((item, index) => {
+    const uri = storeGalleryImageUri(item, storedImageUrl);
+    return {
+      id: item.key,
+      title: t('capabilities.store.community.publish.galleryImageTitle', { index: index + 1 }),
+      ...(cover === item.key ? { previewBadge: t('capabilities.store.community.publish.coverLabel') } : {}),
+      preview: uri ? <SafeExpoImage source={{ uri }} style={styles.image} contentFit="contain" testID={`store.gallery.image.${item.key}`} /> : null,
+      testID: `store.gallery.tile.${item.key}`,
+    };
+  });
+  if (!disabled) {
+    options.push({
+      id: ADD_TILE_ID,
+      title: t('capabilities.store.community.publish.addImages'),
+      testID: 'store.gallery.add',
+      action: () => { void addImages(); },
+      preview: (
+        <View style={styles.addTile}>
+          <View style={styles.addMark}><Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
+          <Text variant="body" emphasis="medium">{t('capabilities.store.community.publish.addImages')}</Text>
+          <Text variant="meta" style={styles.secondary}>{t('capabilities.store.community.publish.addImagesHint')}</Text>
+        </View>
+      ),
+    });
+  }
+
   const content = (
     <>
-      <View style={styles.gallery}>
-        {gallery.items.map((item, index) => {
-          const uri = storeGalleryImageUri(item, storedImageUrl);
-          const coverImage = cover === item.key;
+      <SelectionTiles
+        variant="visual"
+        tileSizing="fill"
+        maximumColumns={2}
+        minimumTileWidth={140}
+        previewAspectRatio={16 / 9}
+        labels="hidden"
+        accessibilityLabel={t('capabilities.store.community.publish.galleryLabel')}
+        value={cover ?? null}
+        onChange={(next) => {
+          // Read-only (My listings before Edit, or while publishing) the pictures stay at full ink and keep the cover.
+          if (next && !disabled) onChange(current => ({ ...current, cover: next }));
+        }}
+        options={options}
+        renderOptionAccessory={({ option }) => {
+          const index = gallery.items.findIndex(item => item.key === option.id);
+          if (disabled || index < 0) return null;
           return (
-            <View key={item.key} style={styles.frame}>
-              {uri ? <SafeExpoImage source={{ uri }} style={styles.image} contentFit="contain" testID={`store.gallery.image.${item.key}`} /> : null}
-              {coverImage ? <Text style={styles.caption}>{t('capabilities.store.community.publish.coverLabel')}</Text> : null}
-              {disabled ? null : (
-                <View style={styles.actions}>
-                  {coverImage ? null : <RoundButton size="mini" display="secondary" title={t('capabilities.store.community.publish.makeCover')} testID={`store.gallery.cover.${item.key}`} onPress={() => onChange(current => ({ ...current, cover: item.key }))} />}
-                  {index === 0 ? null : <RoundButton size="mini" display="secondary" title={t('capabilities.store.community.publish.moveImageEarlier')} testID={`store.gallery.move-earlier.${item.key}`} onPress={() => moveEarlier(item.key)} />}
-                  <RoundButton size="mini" display="secondary" title={t('common.remove')} testID={`store.gallery.remove.${item.key}`} onPress={() => onChange(current => ({
-                    cover: current.cover === item.key ? null : current.cover,
-                    items: current.items.filter(candidate => candidate.key !== item.key),
-                  }))} />
-                </View>
-              )}
-            </View>
+            <PageHeaderMenu
+              testID={`store.gallery.menu.${option.id}`}
+              accessibilityLabel={t('common.moreActionsFor', { title: option.title })}
+              actions={[
+                ...(index === 0 ? [] : [{ id: 'move-earlier', testID: `store.gallery.move-earlier.${option.id}`, title: t('capabilities.store.community.publish.moveImageEarlier'), onSelect: () => moveEarlier(option.id) }]),
+                { id: 'remove', testID: `store.gallery.remove.${option.id}`, title: t('common.remove'), destructive: true, onSelect: () => remove(option.id) },
+              ]}
+            />
           );
-        })}
-      </View>
-      {disabled ? null : <RoundButton size="small" display="secondary" title={t('capabilities.store.community.publish.addImages')} testID="store.gallery.add" action={addImages} />}
-      {pickFailed ? <Text accessibilityLiveRegion="polite" style={styles.error}>{t('capabilities.store.community.publish.imagePickFailed')}</Text> : null}
+        }}
+      />
+      {pickFailed ? <Text accessibilityLiveRegion="polite" style={styles.secondary}>{t('capabilities.store.community.publish.imagePickFailed')}</Text> : null}
     </>
   );
-  // The field's own spacing between the images and Add images, without its label.
+  // The field's own spacing between the images and the pick failure, without its label.
   if (props.unlabelled) return <View style={{ gap: pluginTheme.spacing.xsmall }}>{content}</View>;
   return (
     <HappierField label={t('capabilities.store.community.publish.galleryLabel')} theme={pluginTheme}>
@@ -96,11 +139,11 @@ export function StoreListingGalleryField(props: Readonly<{
   );
 }
 
+const ADD_TILE_ID = 'store.gallery.add';
+
 const styles = StyleSheet.create(theme => ({
-  gallery: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  frame: { flexBasis: 184, flexGrow: 1, maxWidth: 280, gap: 4 },
-  image: { width: '100%', aspectRatio: 16 / 10, borderRadius: 6, backgroundColor: theme.colors.surface.elevated },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-  caption: { color: theme.colors.text.secondary },
-  error: { color: theme.colors.text.secondary },
+  image: { width: '100%', height: '100%' },
+  addTile: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.space.s4, padding: theme.space.s8 },
+  addMark: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.elevated },
+  secondary: { color: theme.colors.text.secondary },
 }));
