@@ -4152,6 +4152,7 @@ class Sync {
             return () => {};
         }
 
+        const certificateEndpoint = target ? target.certificateEndpoint : getActiveServerCertificateEndpoint();
         const generation = this.serverScopeGeneration;
         const controller = new AbortController();
         this.retirePendingInitialChangesCursorPrefetch();
@@ -4170,6 +4171,7 @@ class Sync {
             endpointUrl: appliedTarget.serverUrl,
             ...(runtimeOrigin ? { runtimeOrigin } : {}),
             ...(homeCarrier ? { homeCarrier } : {}),
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
             serverId: appliedTarget.serverId,
             credentials,
             ...(target?.readPreparedCredentials ? { readCurrentCredentials: target.readPreparedCredentials } : {}),
