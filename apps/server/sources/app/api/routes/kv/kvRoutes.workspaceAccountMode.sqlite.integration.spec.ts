@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
-import { ACCOUNT_JSON_KV_MODE_KEYS, VOICE_TRANSCRIPT_MEMORY_KV_KEY, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
+import { ACCOUNT_JSON_KV_MODE_KEYS, LEGACY_SESSION_STATE_KV_KEY, VOICE_TRANSCRIPT_MEMORY_KV_KEY, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
 import { AccountEncryptionMigrateTodosDirectiveSchema, AccountEncryptionMigrateWorkspaceDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { openAccountScopedJsonFrameV2, sealAccountScopedJsonFrameV2 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -115,6 +115,36 @@ describe('workspace Account-mode KV admission', () => {
         });
         expect(await db.accountChange.count({ where: { accountId: account.id } })).toBe(0);
         expect(socketEmit).not.toHaveBeenCalled();
+    });
+
+    it('rejects a late first Account control write across a mode switch', async () => {
+        const modeBinding = createSignedAccountContentBinding();
+        const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...modeBinding } });
+        const key = LEGACY_SESSION_STATE_KV_KEY;
+        const state = { v: 1, revision: 1 };
+        const frame = sealAccountScopedJsonFrameV2({ kind: 'raw_kv', key: new Uint8Array(32).fill(7),
+            serialized: JSON.stringify(state), randomBytes: length => new Uint8Array(length).fill(5) });
+        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
+        const captured = encode({ t: 'encrypted', c: frame });
+        const plain = encode({ t: 'plain', v: state });
+
+        await inTx(async tx => {
+            await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, 'exclusive');
+            await tx.account.update({ where: { id: account.id }, data: {
+                encryptionMode: 'plain', publicKey: null, contentPublicKey: null, contentPublicKeySig: null,
+            } });
+        });
+        await withWorkspaceKvApp(async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const write = (value: string) => app.inject({ method: 'POST', url: '/v1/kv', headers,
+                payload: { mutations: [{ key, version: -1, value }] } });
+            expect((await write(captured)).statusCode).toBe(400);
+            expect(await db.userKVStore.findUnique({ where: { accountId_key: { accountId: account.id, key } } })).toBeNull();
+            expect(await db.accountChange.count({ where: { accountId: account.id } })).toBe(0);
+            expect((await write(plain)).json()).toMatchObject({ success: true, results: [{ key, version: 0 }] });
+            const read = await app.inject({ method: 'GET', url: '/v1/kv/' + encodeURIComponent(key), headers });
+            expect(read.json()).toMatchObject({ key, version: 0, value: plain });
+        });
     });
 
     it('pages exact workspace keys, retaining versions and excluding tombstones', async () => {

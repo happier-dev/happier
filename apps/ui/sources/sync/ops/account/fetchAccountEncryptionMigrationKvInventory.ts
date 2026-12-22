@@ -37,11 +37,15 @@ export async function fetchAccountEncryptionMigrationKvInventory(params: Readonl
     }
     const items: KvItem[] = [];
     const seen = new Set<string>();
-    const append = (item: KvItem) => {
-        if (classifyAccountJsonKvModeKey(item.key) !== params.namespace || seen.has(item.key)) {
+    const append = (item: KvItem, prefix?: string) => {
+        if (seen.has(item.key) || (prefix !== undefined && !item.key.startsWith(prefix))) {
             throw new AccountEncryptionMigrationKvInventoryUnavailableError();
         }
         seen.add(item.key);
+        const namespace = classifyAccountJsonKvModeKey(item.key);
+        // A public page can include the bare prefix as an opaque generic key.
+        if (namespace === null && item.key === prefix) return;
+        if (namespace !== params.namespace) throw new AccountEncryptionMigrationKvInventoryUnavailableError();
         items.push(item);
     };
     const { exact, prefixes } = ACCOUNT_JSON_KV_MODE_KEYS[params.namespace];
@@ -61,10 +65,7 @@ export async function fetchAccountEncryptionMigrationKvInventory(params: Readonl
             assertAccountEncryptionMigrationScopeCurrent(params.scope);
             const response = await kvList(params.credentials, { ...options, prefix, afterKey, limit: pageSize });
             assertAccountEncryptionMigrationScopeCurrent(params.scope);
-            for (const item of response.items) {
-                if (!item.key.startsWith(prefix)) throw new AccountEncryptionMigrationKvInventoryUnavailableError();
-                append(item);
-            }
+            for (const item of response.items) append(item, prefix);
             if (response.items.length < pageSize) break;
             afterKey = response.items[response.items.length - 1]!.key;
         }

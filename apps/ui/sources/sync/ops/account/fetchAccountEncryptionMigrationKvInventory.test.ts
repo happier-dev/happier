@@ -9,16 +9,15 @@ describe('Account encryption migration KV inventory', () => {
         const namespace = 'workspace';
         const prefix = 'workspace:';
         const rows = Array.from({ length: 1001 }, (_, index) => ({ key: `${prefix}${String(index).padStart(4, '0')}`, value: 'record', version: index }));
+        const barePrefix = { key: prefix, value: 'opaque generic KV', version: 1 };
         const request = vi.fn(async (path: string) => {
             if (path === '/v1/kv/bulk') return Response.json({ values: [] });
             const query = new URL(path, 'https://home').searchParams;
             const prefix = query.get('prefix') ?? '';
             const afterKey = query.get('afterKey');
-            return Response.json({ items: rows.filter(row => row.key.startsWith(prefix) && (!afterKey || row.key > afterKey)).slice(0, Number(query.get('limit'))) });
+            return Response.json({ items: [barePrefix, ...rows].filter(row => row.key.startsWith(prefix) && (!afterKey || row.key > afterKey)).slice(0, Number(query.get('limit'))) });
         });
-        const inventory = await fetchAccountEncryptionMigrationKvInventory({ namespace, credentials: { token: 'captured' }, request, scope });
-        expect(inventory).toHaveLength(rows.length);
-        expect(inventory).toEqual(rows);
+        await expect(fetchAccountEncryptionMigrationKvInventory({ namespace, credentials: { token: 'captured' }, request, scope })).resolves.toEqual(rows);
     });
     it('uses the owner-only complete Todo transition inventory rather than the generic KV reader', async () => {
         const rows = [{ key: TODO_LABEL_CATALOG_KEY_V1, value: 'saved-palette', version: 1 },
@@ -41,10 +40,12 @@ describe('Account encryption migration KV inventory', () => {
                 return Response.json({ values: rows.filter(row => input.keys.includes(row.key)) });
             }
             const prefix = new URL(path, 'https://home').searchParams.get('prefix') ?? '';
-            return Response.json({ items: rows.filter(row => row.key.startsWith(prefix)) });
+            const bare = { key: prefix, value: 'opaque generic KV', version: 1 };
+            return Response.json({ items: [bare, ...rows.filter(row => row.key.startsWith(prefix))] });
         });
-        const inventory = await fetchAccountEncryptionMigrationKvInventory({ namespace: 'workspace', credentials: { token: 'captured' }, request, scope });
-        expect(inventory.map(row => row.key).sort()).toEqual([...keys].sort());
+        const keysFound = fetchAccountEncryptionMigrationKvInventory({ namespace: 'workspace', credentials: { token: 'captured' }, request, scope })
+            .then(inventory => inventory.map(row => row.key).sort());
+        await expect(keysFound).resolves.toEqual([...keys].sort());
         expect(request.mock.calls.filter(([path]) => path === '/v1/kv/bulk')).toHaveLength(1);
     });
     it('refuses an old server that ignores the cursor before claiming complete migration inventory', async () => {

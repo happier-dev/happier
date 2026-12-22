@@ -293,7 +293,9 @@ export function assertAccountJsonKvMutationStoredContent(params: Readonly<{
 }>, next: AccountJsonKvStoredContentClassification | null = params.nextValue === null
     ? null : classifyAccountJsonKvStoredContent({ key: params.key, value: params.nextValue }),
 ): void {
-    const persisted = params.persistedValue === null
+    const usesStoredContentCompatibility = usesAccountJsonKvStoredContentCompatibility(params.key);
+    // Standalone controls use the Account mode without the negotiated prefix representation rules.
+    const persisted = params.persistedValue === null || !usesStoredContentCompatibility
         ? null
         : classifyAccountJsonKvStoredContent({
             key: params.key,
@@ -323,7 +325,8 @@ export function assertAccountJsonKvMutationStoredContent(params: Readonly<{
         && params.accountMode === "plain";
 
     if (
-        !params.supportsCurrentProtocol
+        usesStoredContentCompatibility
+        && !params.supportsCurrentProtocol
         && (touchesCurrentRepresentation || createsForPlainAccount)
     ) {
         throw new AccountJsonKvStoredContentUpgradeRequiredError();
