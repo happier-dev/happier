@@ -16,6 +16,7 @@ import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublicati
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
+import { writeCommunityIndexCatalogRevisionInTx } from '@/app/communityIndex/catalogRevision';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { releaseErasedAccountCloudGrowthUsageInTx } from '@/app/automations/automationCloudGrowthUsage';
 import { readAccountAssignmentResidencyChangesInTx } from '@/app/automations/automationAssignmentService';
@@ -1230,7 +1231,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.simpleCache.upsert({
                 where: { key: marker.key }, create: marker, update: { value: marker.value },
             });
-            await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
+            const catalogChanged = await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
             await deleteDiscussionMessageReactionsInTx(publicationTx, { ownerAccountId: deletedAccountId });
             const machineAuditTargetIds = [...machines, ...managedMachines].map(machine => machine.id);
             await publicationTx.homeAdministrationEvent.deleteMany({ where: { OR: [
@@ -1246,6 +1247,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                     ...(row._max.observedAt ? [row._max.observedAt] : []),
                 ]),
             });
+            // Publish after the Account FK cascades so Like and Follow removal use the same lock order.
+            if (catalogChanged) await writeCommunityIndexCatalogRevisionInTx(publicationTx, 'advance');
         });
         return { status: "purged", outside, marker,
             retiringEnvironmentIds: deploymentCleanup.retiringEnvironments.map(environment => environment.id) };

@@ -23,6 +23,7 @@ import { isPrismaErrorCode } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { removeCommunityIndexListingsInTx } from './erase';
+import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
 import { publishedVersionWhere, versionOrder } from './read';
 
@@ -191,6 +192,7 @@ export async function publishCommunityIndexListing(accountId: string, input: Com
                 versions: { create: prepared }, ...(gallery.additions.length ? { media: { createMany: { data: gallery.additions } } } : {}) },
             select: { id: true },
         });
+        await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
         return created(metadata.slug, version);
     }, { isolationLevel: 'ReadCommitted' }).catch(error => {
         if (isPrismaErrorCode(error, 'P2002')) return occupiedSlug;
@@ -235,6 +237,7 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
             data: { updatedAt: new Date(), versions: { create: prepared } },
             select: { id: true },
         });
+        if (listing.status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
         return created(slug, version);
     }, { isolationLevel: 'ReadCommitted' }).catch(error => {
         if (isPrismaErrorCode(error, 'P2002')) return occupiedVersion;
@@ -252,7 +255,9 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
         const where = { slug, publisherAccountId: accountId };
         if (galleryMedia === undefined && galleryKeys === undefined && cover === undefined) {
             const result = await tx.communityIndexListing.updateMany({ where, data: metadata });
-            return result.count === 0 ? notFound : updated(slug);
+            if (result.count === 0) return notFound;
+            await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+            return updated(slug);
         }
         const listing = await tx.communityIndexListing.findUnique({
             where, select: { id: true, galleryKeys: true, cover: true, media: { select: { key: true, byteSize: true } } },
@@ -275,6 +280,7 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
             ...metadata, galleryKeys: gallery.galleryKeys, cover: gallery.cover,
             ...(gallery.additions.length ? { media: { createMany: { data: gallery.additions } } } : {}),
         }, select: { id: true } });
+        await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
         return updated(slug);
     });
 }
@@ -286,7 +292,10 @@ export async function withdrawCommunityIndexListing(accountId: string, slug: str
             where: { slug, publisherAccountId: accountId, status: { in: ['live', 'restricted'] } },
             data: { status: 'withdrawn' },
         });
-        if (changed.count) return updated(slug);
+        if (changed.count) {
+            await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
+            return updated(slug);
+        }
         const existing = await tx.communityIndexListing.findFirst({
             where: { slug, publisherAccountId: accountId, status: 'withdrawn' }, select: { id: true },
         });
@@ -305,6 +314,7 @@ export async function deleteCommunityIndexListing(accountId: string, slug: strin
         if (!listing) return notFound;
         if (listing.kind === 'asset') {
             await removeCommunityIndexListingsInTx(tx, { accountId, slug });
+            if (listing.status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
             return updated(slug);
         }
         if (listing.status !== 'withdrawn') {
@@ -312,6 +322,7 @@ export async function deleteCommunityIndexListing(accountId: string, slug: strin
                 where: { id: listing.id },
                 data: { status: 'withdrawn' },
             });
+            if (listing.status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
         }
         return updated(slug);
     });

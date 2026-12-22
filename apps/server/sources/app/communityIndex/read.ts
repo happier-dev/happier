@@ -16,7 +16,8 @@ import {
 import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
 import { readPublicProfileForAccount } from '@/app/account/profile/publicProfileRead';
-import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { readCommunityIndexCatalogTagInTx, writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
 
 const versionSummaryFields = {
@@ -81,9 +82,16 @@ function conditional<T>(value: T, ifNoneMatch: IfNoneMatch): Conditional<T> {
 }
 
 export async function readCommunityIndexCatalog(ifNoneMatch: IfNoneMatch): Promise<Conditional<HappierCatalogV1>> {
+    const tag = await inReadSnapshot(readCommunityIndexCatalogTagInTx, { singleStatementRead: true });
+    if (tag && matchesHttpIfNoneMatch(ifNoneMatch, tag)) return { status: 'not_modified', etag: tag };
+    if (tag === null) await inTx(tx => writeCommunityIndexCatalogRevisionInTx(tx, 'initialize'));
+    // A miss assembles the tag and representation from the same snapshot.
     return inReadSnapshot(async tx => {
+        const etag = await readCommunityIndexCatalogTagInTx(tx);
+        if (etag && matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const items = (await readLiveListingSummaries(tx)).map(summary => ({ summary }));
-        return conditional({ v: 1, kind: 'happier-catalog', items }, ifNoneMatch);
+        const value = { v: 1, kind: 'happier-catalog', items } satisfies HappierCatalogV1;
+        return etag ? { status: 'ready', etag, value } : conditional(value, ifNoneMatch);
     });
 }
 

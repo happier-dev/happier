@@ -8,6 +8,7 @@ import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx, r
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
+import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { purgeCommunityIndexListingInTx } from './erase';
 
 type ReportKind = z.infer<typeof CommunityIndexReportKindV1Schema>;
@@ -146,6 +147,9 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
             await recordHomeAdministrationEventInTx(tx, {
                 ...audit, detail: { action: restrict ? 'community_index.listing.restricted' : 'community_index.listing.restored', summary },
             });
+        }
+        if (input.operation !== 'dismiss' && listing.publisherAccountId !== null) {
+            await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
         }
         await publishHomeGovernanceChangedInTx(tx, { facet: 'communityIndex' });
         return accepted;

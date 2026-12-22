@@ -27,8 +27,10 @@ import { publicProfileServerDependencies } from '@/app/account/profile/publicPro
 import { pausePublicProfile } from '@/app/account/profile/publicProfilePause';
 import { publishPublicProfile } from '@/app/account/profile/publicProfilePublish';
 import { updatePublicProfile } from '@/app/account/profile/publicProfileUpdate';
-import { readCommunityIndexVersion } from '@/app/communityIndex/read';
+import { readCommunityIndexCatalog, readCommunityIndexVersion } from '@/app/communityIndex/read';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -81,7 +83,7 @@ describe('Community Index through the server API', () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-community-index-', initAuth: true, initEncrypt: true, initFiles: true,
-            env: { PUBLIC_URL: 'https://files.example.test' },
+            env: { PUBLIC_URL: 'https://files.example.test', HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
@@ -228,11 +230,17 @@ describe('Community Index through the server API', () => {
             }
             const operator = await db.account.create({ data: { publicKey: 'workflow-member-version-operator', homeRole: 'owner' } });
             const operatorToken = await auth.createToken(operator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const catalogBeforePurge = await app.inject(catalogPath);
+            expect(catalogBeforePurge.statusCode).toBe(200);
+            expect(catalogBeforePurge.json().items).toContainEqual({ summary: expect.objectContaining({ itemId: slug, version: '3' }) });
             const purged = await publish(`/v1/community-index/operator/listings/${slug}/purge`, {
                 version: '3', reason: 'Remove the third published revision',
             }, operatorToken);
             expect(purged.statusCode, purged.body).toBe(200);
             expect(purged.json()).toEqual({ ok: true });
+            const catalogAfterPurge = await app.inject({ url: catalogPath, headers: { 'if-none-match': catalogBeforePurge.headers.etag! } });
+            expect(catalogAfterPurge.statusCode).toBe(200);
+            expect(catalogAfterPurge.json().items).toContainEqual({ summary: expect.objectContaining({ itemId: slug, version: '2' }) });
             expect((await app.inject(`${listing}/versions/3`)).statusCode).toBe(404);
             expect((await app.inject(`${listing}/versions/2`)).statusCode).toBe(200);
 
@@ -564,6 +572,18 @@ describe('Community Index through the server API', () => {
             expect(edited.json()).toMatchObject({ summary: { title: 'Weekly review system' },
                 versions: [{ version: '2.0.0' }, { version: '1.0.0' }],
             });
+            const catalogBeforeAdoption = await app.inject(catalogPath);
+            expect(catalogBeforeAdoption.statusCode).toBe(200);
+            const beforeAdoption = { 'if-none-match': catalogBeforeAdoption.headers.etag! };
+            const unchangedCatalog = await captureSqlTelemetry(() => app.inject({ url: catalogPath, headers: beforeAdoption }));
+            expect(unchangedCatalog.result.statusCode).toBe(304);
+            expect(unchangedCatalog.result.rawPayload.byteLength).toBe(0);
+            const unchangedCatalogRead = await captureSqlTelemetry(() => readCommunityIndexCatalog(beforeAdoption['if-none-match']));
+            expect(unchangedCatalogRead.result.status).toBe('not_modified');
+            expect(unchangedCatalogRead.summary?.sqlCount).toBe(1);
+            expect(unchangedCatalog.summary?.sqlFingerprints?.filter(({ table }) =>
+                typeof table === 'string' && /^CommunityIndex(?:Listing|Version|Use|Like|Follow)$/.test(table))).toEqual([]);
+
             expect((await send('POST', `${path}/use`, readerToken)).json()).toEqual({ recorded: true });
             expect((await send('POST', `${path}/use`, readerToken)).json()).toEqual({ recorded: false });
             expect((await send('PUT', `${path}/like`, readerToken)).json()).toEqual({ recorded: true });
@@ -574,13 +594,15 @@ describe('Community Index through the server API', () => {
             expect(engagement.statusCode).toBe(200);
             expect(engagement.headers['cache-control']).toBe('no-store');
             expect(engagement.json()).toEqual({ liked: true, following: true });
-            const otherReader = await db.account.create({ data: { publicKey: 'community-other-reader' } });
+            const otherReader = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
             const otherReaderToken = await auth.createToken(otherReader.id, undefined, {
                 kind: 'account', authority: 'present_user', signIn: { none: 'readiness' },
             });
             expect((await app.inject({ url: engagementPath, headers: bearer(otherReaderToken) })).json())
                 .toEqual({ liked: false, following: false });
-            const discovery = (await app.inject(catalogPath)).json();
+            const catalogAfterAdoption = await app.inject({ url: catalogPath, headers: beforeAdoption });
+            expect(catalogAfterAdoption.statusCode).toBe(200);
+            const discovery = catalogAfterAdoption.json();
             expect(discovery.items).toContainEqual({ summary: expect.objectContaining({
                 itemId: 'weekly-review', version: '2.0.0',
                 publisher: { name: 'Weekly author', accountId: creator.id },
@@ -592,6 +614,23 @@ describe('Community Index through the server API', () => {
                 itemId: 'weekly-review', version: '2.0.0',
                 publisher: { name: 'Weekly author', accountId: creator.id },
             }));
+
+            expect((await send('PUT', `${path}/like`, otherReaderToken)).json()).toEqual({ recorded: true });
+            const catalogWithOtherLike = await app.inject({
+                url: catalogPath, headers: { 'if-none-match': catalogAfterAdoption.headers.etag! },
+            });
+            expect(catalogWithOtherLike.statusCode).toBe(200);
+            expect(catalogWithOtherLike.json().items).toContainEqual({ summary: expect.objectContaining({
+                itemId: 'weekly-review', adoption: { uses: 1, likes: 2, followers: 1 },
+            }) });
+            expect(await deleteAccountForErasure({ accountId: otherReader.id })).toMatchObject({ status: 'deleted' });
+            const catalogAfterErasure = await app.inject({
+                url: catalogPath, headers: { 'if-none-match': catalogWithOtherLike.headers.etag! },
+            });
+            expect(catalogAfterErasure.statusCode).toBe(200);
+            expect(catalogAfterErasure.json().items).toContainEqual({ summary: expect.objectContaining({
+                itemId: 'weekly-review', adoption: { uses: 1, likes: 1, followers: 1 },
+            }) });
 
             const latest = await app.inject(`${path}/versions`);
             expect(latest.statusCode).toBe(200);
@@ -632,7 +671,11 @@ describe('Community Index through the server API', () => {
             expect(restricted.statusCode).toBe(403);
             expect(restricted.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
             expect(restricted.headers['access-control-allow-origin']).toBe('*');
-            expect((await app.inject(catalogPath)).json().items).not.toContainEqual(expect.objectContaining({
+            const catalogAfterRestriction = await app.inject({
+                url: catalogPath, headers: { 'if-none-match': catalogAfterErasure.headers.etag! },
+            });
+            expect(catalogAfterRestriction.statusCode).toBe(200);
+            expect(catalogAfterRestriction.json().items).not.toContainEqual(expect.objectContaining({
                 summary: expect.objectContaining({ itemId: 'weekly-review' }),
             }));
             expect((await app.inject({ url: publisherListingsPath, headers: bearer(creatorToken) })).json().listings[0].restrictionReason)

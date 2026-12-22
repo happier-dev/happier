@@ -45,13 +45,23 @@ async function removeNonAssetListingsInTx(tx: Tx, filter: Readonly<{ publisherAc
     return removed.count + retained.length;
 }
 
-export async function eraseCommunityIndexAccountInTx(tx: Tx, accountId: string): Promise<void> {
-    await removeCommunityIndexListingsInTx(tx, { accountId });
+export async function eraseCommunityIndexAccountInTx(tx: Tx, accountId: string): Promise<boolean> {
+    const removed = await removeCommunityIndexListingsInTx(tx, { accountId });
+    // Account erasure already holds the exclusive Account row, so FK writers cannot add new adoption to this Account.
+    const countedByCatalog = removed > 0 || await tx.account.findFirst({
+        where: { id: accountId, OR: [
+            { communityIndexUses: { some: { listing: { status: 'live' } } } },
+            { communityIndexLikes: { some: { listing: { status: 'live' } } } },
+            { communityIndexFollowing: { some: { creator: { communityIndexListings: { some: { status: 'live' } } } } } },
+        ] },
+        select: { id: true },
+    }) !== null;
     await tx.communityIndexListing.updateMany({ where: { restrictedBy: accountId }, data: { restrictedBy: null } });
     await tx.communityIndexReport.updateMany({
         where: { reporterAccountId: accountId },
         data: { reporterAccountId: null, details: '' },
     });
+    return countedByCatalog;
 }
 
 /** Legal/abuse purge is the only moderation operation that deletes published pack bytes. */
