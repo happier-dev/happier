@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,8 +14,8 @@ import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workben
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
-import { queryNeonFixture as sql } from './databaseWorkbenchNeonNativeSql.mjs';
-import { withDisposableNeonProject } from './databaseWorkbenchNeonProject.mjs';
+import { prepareNeonCaptureReader, queryNeonFixture as sql } from './databaseWorkbenchNeonNativeSql.mjs';
+import { readNeonFixtureToken, withDisposableNeonProject } from './databaseWorkbenchNeonProject.mjs';
 
 const config = databaseWorkbenchConfiguration({ 'neon-organization': { type: 'string' } });
 const organization = config.values['neon-organization'];
@@ -26,16 +25,9 @@ const faultDirectory = testDir => join(testDir, 'capture-preference-fault');
 const readMarker = 'SELECT label FROM public.dbw_capture_fixture WHERE id = 1';
 
 async function prepareColdWorktree(testDir, admin) {
-    const password = randomBytes(24).toString('hex');
-    sql(admin, `CREATE TABLE public.dbw_capture_fixture (id integer PRIMARY KEY, label text NOT NULL);
-        INSERT INTO public.dbw_capture_fixture VALUES (1, 'neon-capture-fixture');
-        CREATE ROLE dbw_capture_reader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '${password}';
-        GRANT USAGE ON SCHEMA public TO dbw_capture_reader;
-        GRANT SELECT ON public.dbw_capture_fixture TO dbw_capture_reader;
-        ALTER ROLE dbw_capture_reader SET default_transaction_read_only = on;`);
-    const reader = new URL(admin);
-    reader.username = 'dbw_capture_reader';
-    reader.password = password;
+    const reader = prepareNeonCaptureReader(admin, 'dbw_capture_fixture',
+        `CREATE TABLE public.dbw_capture_fixture (id integer PRIMARY KEY, label text NOT NULL);
+        INSERT INTO public.dbw_capture_fixture VALUES (1, 'neon-capture-fixture');`);
     assert.equal(sql(reader, readMarker), 'neon-capture-fixture');
 
     const root = join(testDir, 'worktree');
@@ -114,10 +106,7 @@ async function replay(resources, admin) {
 
 if (config.values['check-config']) report('configuration-ok');
 else {
-    const chunks = [];
-    for await (const chunk of process.stdin) chunks.push(chunk);
-    const token = Buffer.concat(chunks).toString('utf8').trim();
-    assert(token, 'Provide the disposable Neon fixture token on stdin');
+    const token = await readNeonFixtureToken();
     await withDisposableNeonProject(organization, token, ({ admin }) => withDatabaseWorkbenchAccount(
         config, resources => replay(resources, admin), {
             async prepareDaemonEnv(testDir) {

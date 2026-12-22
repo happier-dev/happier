@@ -7,7 +7,7 @@ import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './
 import { assertDatabaseWorkbenchMarker } from './databaseWorkbenchStatementMarker.ts';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
 import { queryNeonFixture as sql } from './databaseWorkbenchNeonNativeSql.mjs';
-import { withDisposableNeonProject } from './databaseWorkbenchNeonProject.mjs';
+import { readNeonFixtureToken, withDisposableNeonProject } from './databaseWorkbenchNeonProject.mjs';
 import { openOwnedAppRoute } from '../uiE2e/pageNavigation.ts';
 
 const neon = { pluginId: 'happier.deploy.neon', localId: 'neon' };
@@ -298,10 +298,7 @@ const providerAccountId = config.values['neon-organization'];
 assert.match(providerAccountId ?? '', /^org-[a-z0-9-]+$/u, 'Pass the disposable Neon fixture organization');
 if (!config.values['check-config']) {
     try {
-        const chunks = [];
-        for await (const chunk of process.stdin) chunks.push(chunk);
-        const token = Buffer.concat(chunks).toString('utf8').trim();
-        assert(token);
+        const token = await readNeonFixtureToken();
         await withDatabaseWorkbenchAccount(config, async resources => {
             const { connection } = await databaseWorkbenchConnectedAccount(resources, neon, { operation: 'connect', providerAccountId,
                 configuration: { organizationId: providerAccountId }, token });

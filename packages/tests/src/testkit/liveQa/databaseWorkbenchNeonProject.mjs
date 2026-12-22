@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
+export async function readNeonFixtureToken() {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    const token = Buffer.concat(chunks).toString('utf8').trim();
+    assert(token, 'Provide the disposable Neon fixture token on stdin');
+    return token;
+}
+
 export async function withDisposableNeonProject(providerAccountId, token, run) {
     const name = 'dbw-p1p2-neon-' + randomUUID().slice(0, 8);
     async function request(path, method = 'GET', body) {
