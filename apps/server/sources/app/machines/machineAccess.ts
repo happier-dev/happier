@@ -34,6 +34,9 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { withManagedWakeAvailabilityInTx } from './managed/managedWakeAvailability';
 import { persistentMachineWhere } from './machineSelection';
+import { projectMachineInstallationRecipient } from './installationProof';
+// The installation identity schema accepts only canonical unpadded base64url, as the recipient projection writes it.
+import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { MachineSerializationRow } from './machineSerialization';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -676,6 +679,24 @@ export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput
 export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, { ...input, machineIds: [input.machineId] });
     return admissions.get(input.machineId)!;
+}
+
+/** One admitted receiving Machine as a handoff carries it: the admission plus the installation it names. */
+export async function readAdmittedHandoffTargetPlacementInTx(tx: Tx, admission: Extract<MachineAdmission, { kind: 'admitted' }>) {
+    const row = await tx.machine.findUnique({ where: { id: admission.machineId },
+        select: { accessClass: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } });
+    if (!row?.installationPublicKey || row.installationId !== admission.installationId) return undefined;
+    const { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode } = admission;
+    const installationRecipient = projectMachineInstallationRecipient(row);
+    return {
+        machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode },
+        // The same owner rule as admission: the custodian's own Machine; any other actor uses it by grant.
+        ownership: actorAccountId === custodianAccountId ? 'owned' as const : 'foreign' as const,
+        accessClass: row.accessClass,
+        destinationInstallation: { machineId, installationId,
+            installationPublicKey: encodeProtocolBase64(row.installationPublicKey, 'base64url') },
+        ...(installationRecipient ? { installationRecipient } : {}),
+    };
 }
 
 /** Request-local facts serve namespace selection and the single admission decision. */

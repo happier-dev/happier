@@ -30,7 +30,8 @@ import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, readSessionOrganizationWorkflowFilingV1, SessionSectionSetInputV1Schema } from '../sessions/organization/batch.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
-import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema } from '../machines/machineAccessV1.js';
+import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
+import { MachineInstallationPublicIdentityV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
@@ -910,10 +911,24 @@ export function projectExternalActionHandoffAdmissionV1(params: Readonly<{
     sourceMachineId: trim(params.sourceMachineId), targetMachineId: trim(input.targetMachineId) });
   return admission.success ? admission.data : undefined;
 }
+/** The receiving Machine as Home admitted it for this handoff: exact recipient, custodian, role, ownership and access class. */
+export const ExternalActionHandoffWorkspaceTargetAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  machineAdmission: SocketRpcMachineAdmissionContextV1Schema,
+  ownership: z.enum(['owned', 'foreign']),
+  accessClass: MachineAccessClassV1Schema,
+  destinationInstallation: MachineInstallationPublicIdentityV1Schema,
+  /** The same installation's published X-Wing recipient and its Account-signed binding, when it has published one. */
+  installationRecipient: z.optional(MachineInstallationRecipientPublicationV1Schema),
+}).check(z.refine(value => value.machineAdmission.machineId === value.destinationInstallation.machineId
+  && value.machineAdmission.installationId === value.destinationInstallation.installationId,
+  'Workspace target admission must name one admitted installation')));
+export type ExternalActionHandoffWorkspaceTargetAdmissionV1 = z.infer<typeof ExternalActionHandoffWorkspaceTargetAdmissionV1Schema>;
 /** Both installations are issuer-observed, not inferred from a caller's Machine id. */
 export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionHandoffAdmissionV1Schema, {
   sourceInstallationId: ExternalActionTargetIdV1Schema,
   targetInstallationId: ExternalActionTargetIdV1Schema,
+  /** Home's target admission for this handoff, decided once; direct Workspace Sync consumes it as-is. */
+  workspaceTargetAdmission: z.optional(ExternalActionHandoffWorkspaceTargetAdmissionV1Schema),
 })));
 export const ExternalActionHandoffContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   rootRequestId: ExternalActionRequestIdV1Schema,

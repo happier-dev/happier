@@ -16513,7 +16513,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it.each(['target preflight', 'own Git seed', 'foreign Git seed'] as const)('verifies an ordinary HOST source writer handoff root for %s', async purpose => {
+    it.each(['target preflight', 'own Git seed', 'foreign Git seed', 'foreign Manage'] as const)('verifies an ordinary HOST source writer handoff root for %s', async purpose => {
         const fixture = await createFixture({ qualifiedPat: false });
         const callerInputConstraints = { models: [{ agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'allowed-model' }],
             permissionModes: ['default' as const] };
@@ -16535,10 +16535,14 @@ describe("external Action execution authorization", () => {
         const targetParent = await createMachine(targetCustodian.id, parentKey);
         for (const [machine, custodian] of [[source, sourceCustodian], ...(purpose !== 'own Git seed'
             ? [[target, targetCustodian] as const] : [])] as const) await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
-            actorAccountId: custodian.id, machineId: machine.id, principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
+            actorAccountId: custodian.id, machineId: machine.id, principal: { kind: 'account', accountId: fixture.account.id },
+            level: purpose === 'foreign Manage' && machine === target ? 'admin' : 'view' }));
         const sourceAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: source.id, requiredRole: 'use' });
         const targetAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: target.id, requiredRole: 'use' });
         if (sourceAdmission.kind !== 'admitted' || targetAdmission.kind !== 'admitted') throw new Error('Current ordinary SOURCE and shared TARGET required');
+        // A published X-Wing recipient travels with the admitted target; an unpublished one is simply absent.
+        const targetXWing = new Uint8Array(1216).fill(76);
+        if (purpose === 'foreign Manage') await db.machine.update({ where: { id: target.id }, data: { installationXWingPublicKey: targetXWing } });
         const { kind: _sourceKind, ...sourceContextAdmission } = sourceAdmission;
         const { kind: _targetKind, ...targetContextAdmission } = targetAdmission;
         if (purpose === 'target preflight') expect(await resolveMachineAdmission({ actorAccountId: fixture.account.id,
@@ -16583,6 +16587,16 @@ describe("external Action execution authorization", () => {
                 headers: { authorization: `Bearer ${pat.token}` }, payload: { v: 1, machineId: source.id, envelope } });
             expect(minted.statusCode, minted.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(root.binding.handoffAdmission).toMatchObject({ workspaceTargetAdmission: {
+                machineAdmission: targetContextAdmission,
+                ownership: targetCustodian.id === fixture.account.id ? 'owned' : 'foreign',
+                accessClass: target.accessClass,
+                destinationInstallation: { machineId: target.id, installationId: target.installationId,
+                    installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') },
+            } });
+            expect(root.binding.handoffAdmission?.workspaceTargetAdmission?.installationRecipient).toEqual(purpose === 'foreign Manage'
+                ? { installationXWingPublicKey: Buffer.from(targetXWing).toString('base64url') } : undefined);
+            if (purpose === 'foreign Manage') return;
             const sourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: root.binding.requestId, accountServerId: homeId,
                 sourceMachineId: source.id, sourceSessionId: session.id, sourceRootPath: '/source',
                 sourceContext: { machineAdmission: sourceContextAdmission, callerAuthority: 'account_automation', callerInputConstraints } });
