@@ -54,7 +54,7 @@ async function publishCachedArchive(entry: string, stagedArchive: string, sha256
 
 // Name materialized entries without staging their bytes. A full installed CLI
 // plus its compressed archive exceeded the managed guest's temporary quota.
-async function listPayloadEntries(sourcePath: string, archivePath: string, seen: ReadonlySet<string>): Promise<string[]> {
+async function listPayloadEntries(sourcePath: string, archivePath: string, seen: ReadonlySet<string>, exclude?: ReadonlySet<string>): Promise<string[]> {
   const info = await lstat(sourcePath);
   if (info.isSymbolicLink()) {
     const linkTarget = await readlink(sourcePath);
@@ -64,12 +64,12 @@ async function listPayloadEntries(sourcePath: string, archivePath: string, seen:
     if (seen.has(target)) return [];
     const nextSeen = new Set(seen);
     nextSeen.add(target);
-    return await listPayloadEntries(target, archivePath, nextSeen);
+    return await listPayloadEntries(target, archivePath, nextSeen, exclude);
   }
   if (!info.isDirectory()) return [archivePath];
   const names = await readdir(sourcePath);
   const childLists = await Promise.all(
-    names.map((name) => listPayloadEntries(join(sourcePath, name), join(archivePath, name), seen)),
+    names.filter(name => !exclude?.has(name)).map((name) => listPayloadEntries(join(sourcePath, name), join(archivePath, name), seen)),
   );
   const entries = [archivePath];
   for (const list of childLists) {
@@ -78,7 +78,11 @@ async function listPayloadEntries(sourcePath: string, archivePath: string, seen:
   return entries;
 }
 
-export async function createScpReadyPayloadArchive(payloadRoot: string, identity?: string): Promise<Readonly<{
+export async function createScpReadyPayloadArchive(
+  payloadRoot: string,
+  identity?: string,
+  { excludeRootEntries }: { excludeRootEntries?: readonly string[] } = {},
+): Promise<Readonly<{
   archiveStageRoot: string;
   archiveFileName: string;
   sha256: string;
@@ -90,13 +94,13 @@ export async function createScpReadyPayloadArchive(payloadRoot: string, identity
   try {
     const stagedArchive = join(archiveStageRoot, archiveFileName);
     let cacheEntry: string | undefined;
-    try { cacheEntry = resolveCacheEntry(identity, archiveFileName); }
+    try { cacheEntry = resolveCacheEntry(excludeRootEntries?.length ? undefined : identity, archiveFileName); }
     catch { /* Cache creation is optional; the independent SCP stage is ready. */ }
     let sha256 = cacheEntry ? await restoreCachedArchive(cacheEntry, stagedArchive) : undefined;
     if (!sha256) {
       const cwd = dirname(payloadRoot);
       const [entries, { create }] = await Promise.all([
-        listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), new Set()),
+        listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), new Set(), new Set(excludeRootEntries)),
         import('tar'),
       ]);
       await create({ cwd, file: stagedArchive, gzip: true, portable: true, follow: true, noDirRecurse: true, strict: true }, entries);

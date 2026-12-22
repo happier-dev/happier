@@ -57,7 +57,7 @@ import {
   resolvePnpmCommand,
   type RunCommand,
 } from './commands.js';
-import { buildNodeSingleExecutableMain, compileNodeSingleExecutable } from './nodeSingleExecutable.js';
+import { compileNodeSingleExecutable } from './nodeSingleExecutable.js';
 import {
   bundleInstalledPackageWithRuntimeDependencies,
   resolveWorkspaceBundlesFromPackageJson,
@@ -615,7 +615,7 @@ export async function buildCliBinaryArtifactCodePayload({
   commandProbe?: (cmd: string) => boolean;
   compileBinary?: typeof compileNodeSingleExecutable;
 }): Promise<CliBinaryArtifactCodePayload> {
-  const { code } = await prepareCliBinaryArtifactCodePayload({ ...options, target });
+  const { code } = await stageCliBinaryArtifactCodePayload({ ...options, target });
   await compileBinary({
     repoRoot: options.repoRoot,
     target,
@@ -625,17 +625,20 @@ export async function buildCliBinaryArtifactCodePayload({
   return code;
 }
 
-/** Stage the exact authored bundle before deciding whether native work is needed. */
-export async function prepareCliBinaryArtifactCodePayload({
+// Older Stack tooling tests for the former prepareCliBinaryArtifactCodePayload
+// export to enable its old retention protocol. Its absence keeps those callers
+// on the full build path when they select a revision with this producer.
+/** Compile and stage the authored bundle, optionally recording its consumed source. */
+export async function stageCliBinaryArtifactCodePayload({
   repoRoot,
   payloadDir,
   target = resolveCurrentBinaryTarget({ availableTargets: CLI_BINARY_TARGETS }),
   externals = [],
   runCommand = execOrThrow,
-  identifyInputs = false,
-}: CliBinaryArtifactCodeOptions & { identifyInputs?: boolean }): Promise<{
+  recordCodeInputs = false,
+}: CliBinaryArtifactCodeOptions & { recordCodeInputs?: boolean }): Promise<{
   code: CliBinaryArtifactCodePayload;
-  inputIdentity?: string;
+  codeInputFiles?: string[];
 }> {
   const physicalRepoRoot = realpathSync(repoRoot);
   const cliDir = join(repoRoot, 'apps', 'cli');
@@ -658,19 +661,20 @@ export async function prepareCliBinaryArtifactCodePayload({
   const daemonProjectionRoot = derivesDaemonProjections
     ? await mkdtemp(join(payloadDir, '.source-daemon-projections-'))
     : undefined;
-  const consumed = new Map<string, string>();
+  const consumed = new Set<string>();
   const traceInputs: EsbuildPlugin = {
     name: 'cli-payload-consumed-source',
     setup(builder) {
       builder.onLoad({ filter: /.*/, namespace: 'file' }, ({ path }) => {
         const key = relative(physicalRepoRoot, path).replaceAll('\\', '/');
-        if (key.startsWith('../') || isAbsolute(key)) return;
-        consumed.set(key, createHash('sha256').update(readFileSync(path)).digest('hex'));
+        if (key.startsWith('../') || isAbsolute(key) || key.split('/').includes('node_modules')) return;
+        consumed.add(key);
       });
     },
   };
-  const build: typeof EsbuildBuild = options => esbuild.build(identifyInputs
-    ? { ...options, plugins: [...(options.plugins ?? []), traceInputs] }
+  // Observe file inputs before specialized loaders consume them.
+  const build: typeof EsbuildBuild = options => esbuild.build(recordCodeInputs
+    ? { ...options, plugins: [traceInputs, ...(options.plugins ?? [])] }
     : options);
   try {
     if (daemonProjectionRoot) {
@@ -939,27 +943,8 @@ export async function prepareCliBinaryArtifactCodePayload({
           '/',
         ),
     };
-    let inputIdentity;
-    if (identifyInputs) {
-      const hash = createHash('sha256');
-      const projectionPrefix = daemonProjectionRoot && relative(physicalRepoRoot, daemonProjectionRoot).replaceAll('\\', '/') + '/';
-      const inputs = [...consumed].map(([path, digest]): [string, string] => [
-        projectionPrefix && path.startsWith(projectionPrefix) ? path.slice(projectionPrefix.length) : path, digest,
-      ]);
-      hash.update(JSON.stringify(inputs.sort(([left], [right]) => left.localeCompare(right))));
-      // Include the SEA bootstrap, staged assets and Plugin UI files outside
-      // esbuild's graph. The manifest's build timestamp is output provenance.
-      hash.update(await buildNodeSingleExecutableMain());
-      hash.update(readFileSync(join(repoRoot, '.node-version')));
-      hash.update(readFileSync(new URL('./nodeSingleExecutable.ts', import.meta.url)));
-      hash.update(readFileSync(new URL('../../cliDistBuildManifest.cjs', import.meta.url)));
-      for (const name of readdirSync(payloadDir).sort()) {
-        const path = join(payloadDir, name);
-        if (path === daemonProjectionRoot) continue;
-        hashSupportInputTree({ hash, repoRoot: payloadDir, sourcePath: path, label: name });
-      }
-      inputIdentity = hash.digest('hex');
-    }
+    const projectionPrefix = daemonProjectionRoot && relative(physicalRepoRoot, daemonProjectionRoot).replaceAll('\\', '/') + '/';
+    const codeInputFiles = recordCodeInputs ? [...consumed].filter(path => !projectionPrefix || !path.startsWith(projectionPrefix)).sort() : undefined;
     cliDistBuildManifest.writeCliDistBuildManifest(
       join(payloadDir, 'package-dist/index.mjs'),
       {
@@ -967,7 +952,7 @@ export async function prepareCliBinaryArtifactCodePayload({
         ...(workspaceRuntimePackages.length ? { workspaceRuntimePackages } : {}),
       },
     );
-    return { code, inputIdentity };
+    return { code, codeInputFiles };
   } finally {
     if (daemonProjectionRoot) await rm(daemonProjectionRoot, { recursive: true, force: true });
   }
@@ -1192,7 +1177,7 @@ export async function buildCliBinaryArtifactPayload({
   processCustodyRuntimeExecutablePath,
   includeIrohNativeReleaseEvidence = false,
   dependencyRootDir = repoRoot,
-  preparedCode,
+  recordCodeInputs = false,
 }: {
   repoRoot: string;
   payloadDir: string;
@@ -1206,13 +1191,12 @@ export async function buildCliBinaryArtifactPayload({
   includeIrohNativeReleaseEvidence?: boolean;
   /** Installed packages resolve under this root (default: repoRoot). */
   dependencyRootDir?: string;
-  preparedCode?: { payloadDir: string; code: CliBinaryArtifactCodePayload };
-}): Promise<{ executableName: string; entrypoint: string; identity: string }> {
+  recordCodeInputs?: boolean;
+}): Promise<{ executableName: string; entrypoint: string; identity: string; codeInputFiles?: string[] }> {
   assertCliNativeRuntimeTargetMatchesHost(target, commandProbe);
   await rm(payloadDir, { recursive: true, force: true });
   await mkdir(payloadDir, { recursive: true });
-  if (preparedCode) await cp(preparedCode.payloadDir, payloadDir, { recursive: true });
-  const { code } = preparedCode ?? await prepareCliBinaryArtifactCodePayload({ repoRoot, payloadDir, target, externals, runCommand });
+  const { code, codeInputFiles } = await stageCliBinaryArtifactCodePayload({ repoRoot, payloadDir, target, externals, runCommand, recordCodeInputs });
   await compileBinary({ repoRoot, target, outfile: join(payloadDir, code.executableName), runCommand });
   const support = await buildCliBinaryArtifactSupportPayload({
     repoRoot,
@@ -1246,5 +1230,6 @@ export async function buildCliBinaryArtifactPayload({
     executableName: code.executableName,
     entrypoint: code.entrypoint,
     identity: identityHash.digest('hex'),
+    ...(codeInputFiles ? { codeInputFiles } : {}),
   };
 }

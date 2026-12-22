@@ -202,13 +202,13 @@ test('guest payload vendors the outer capture’s borrowed install and respects 
   await assert.rejects(build(), /outside the caller-approved root/);
 });
 
-test('guest payload builds from a pin that predates the code preparation export', compilerFixtureOptions, async t => {
+test('guest payload builds from a pin that predates consumed-source reporting', compilerFixtureOptions, async t => {
   const { fixture, repoDir, env, target } = await createGuestPayloadFixture(t, { admission: false });
   const payloadModule = join(repoDir, 'packages/cli-common/src/componentArtifacts/buildCliBinaryArtifactPayload.ts');
   // Model the older pin's export surface while exercising the real payload builder.
   const source = await readFile(payloadModule, 'utf8');
-  await writeFile(payloadModule, source.replace('export async function prepareCliBinaryArtifactCodePayload',
-    'async function prepareCliBinaryArtifactCodePayload'));
+  await writeFile(payloadModule, source.replace('export async function stageCliBinaryArtifactCodePayload',
+    'async function stageCliBinaryArtifactCodePayload'));
   const outputDir = fixture.path('output');
   await mkdir(outputDir);
   withPatchedProcessEnv(t, { PATH: env.PATH, HAPPIER_BUN_PATH: env.HAPPIER_BUN_PATH });
@@ -221,6 +221,67 @@ test('guest payload builds from a pin that predates the code preparation export'
   assert.equal(payload.root, join(outputDir, 'guest-payload'));
   assert.match(payload.identity, /^[a-f0-9]{64}$/);
   assert.equal((await import(pathToFileURL(join(payload.root, 'package-dist/index.mjs')))).snapshot, 'captured');
+});
+
+test('retained guest payloads skip CLI code preparation on warm single and multi-target requests', compilerFixtureOptions, async t => {
+  const { fixture, repoDir, cliDir, env, target } = await createGuestPayloadFixture(t, { admission: false });
+  const projection = join(cliDir, 'scripts/build-owned/generateBundledPluginEntries.ts');
+  const calls = fixture.path('guest-code-preparations');
+  await writeFile(calls, '');
+  // The actual CLI build runs this generator in a child before emitting code.
+  await writeFile(projection, `${await readFile(projection, 'utf8')}
+    import {appendFileSync as recordPreparation} from 'node:fs';
+    recordPreparation(${JSON.stringify(calls)}, 'build\\n');
+  `);
+  withPatchedProcessEnv(t, { PATH: env.PATH, HAPPIER_BUN_PATH: env.HAPPIER_BUN_PATH });
+  const crossTarget = target.os === 'linux' && target.arch === 'x64'
+    ? CLI_BINARY_TARGETS.find(candidate => candidate.os === 'linux' && candidate.arch === 'arm64') : undefined;
+  const requests = [[{ target, relativeDir: '' }], ...(crossTarget ? [[{ target, relativeDir: '' },
+    { target: crossTarget, relativeDir: 'linux-arm64' }]] : [])];
+  for (const targets of requests) await t.test(targets.length === 1 ? 'single target' : 'multi-target layout', async () => {
+    const build = async name => {
+      const outputDir = fixture.path('output', name);
+      await mkdir(outputDir, { recursive: true });
+      return await buildSourceGuestPayload({ repoDir, sourceRepoDir: repoDir, dependencyRootDir: repoDir,
+        outputDir, targets, env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' },
+        retention: { baseDir: fixture.path('trees', createHash('sha256').update(name).digest('hex')), supportFingerprint: 'fixture-support' },
+      });
+    };
+    const first = await build(`${targets.length}-cold`);
+    const prepared = await readFile(calls, 'utf8');
+    assert.ok(prepared, 'the cold request crosses the real code preparation boundary');
+    await writeFile(join(cliDir, 'src/guest-only.ts'), `export const guest = "${targets.length} unused";`);
+    const warm = await build(`${targets.length}-warm`);
+    assert.equal(await readFile(calls, 'utf8'), prepared, 'warm reuse does zero CLI code preparation');
+    assert.equal(warm.identity, first.identity);
+    assert.deepEqual(warm.targetIdentities, first.targetIdentities);
+    const tarPath = createRequire(join(repoDir, 'packages/cli-common/package.json')).resolve('tar');
+    const { list } = await import(pathToFileURL(tarPath));
+    for (const [index, { target, relativeDir }] of targets.entries()) {
+      const archive = warm.archives.find(entry => entry.target.os === target.os && entry.target.arch === target.arch);
+      assert.equal(archive.sha256, first.archives[index].sha256);
+      const entries = [];
+      await list({ file: archive.archivePath, onReadEntry: entry => entries.push(entry.path) });
+      assert.ok(entries.includes(`${relativeDir || 'guest-payload'}/package-dist/index.mjs`));
+      for (const other of targets) {
+        if (other.relativeDir && other !== targets[index]) {
+          assert.ok(!entries.some(path => path.startsWith(`guest-payload/${other.relativeDir}/`)));
+        }
+      }
+      assert.equal((await import(pathToFileURL(join(warm.root, relativeDir, 'package-dist/index.mjs')))).snapshot, 'captured');
+    }
+    if (targets.length === 1) {
+      const index = join(cliDir, 'src/index.ts');
+      await writeFile(index, 'export const snapshot = "new captured CLI entry";');
+      try {
+        const changed = await build('single-changed-entry');
+        assert.notEqual(changed.identity, warm.identity);
+        assert.equal((await import(pathToFileURL(join(changed.root, 'package-dist/index.mjs')))).snapshot, 'new captured CLI entry');
+      } finally {
+        await writeFile(index, 'export const snapshot = "captured";');
+      }
+    }
+  });
 });
 
 test('guest payload retains host and target holders and includes native support in its identity', compilerFixtureOptions, async t => {
@@ -493,6 +554,15 @@ test('tree reload publishes a native guest payload from the selected revision in
         await writeFile(join(optionalDir, 'index.cjs'), 'module.exports = {};');
       }
     }
+    // Source trees stage only native workspace support. The fixture package
+    // supplies a declared native resource without replacing the support owner.
+    const pluginName = '@happier-dev/plugins-cliproxyapi';
+    const pluginDir = join(repoDir, 'packages/plugins/cliproxyapi');
+    const plugin = JSON.parse(await readFile(join(pluginDir, 'package.json'), 'utf8'));
+    await mkdir(join(pluginDir, 'native'), { recursive: true });
+    await writeFile(join(pluginDir, 'native/fixture.txt'), 'native workspace resource');
+    await writeFile(join(pluginDir, 'package.json'), JSON.stringify({ ...plugin, files: [...plugin.files, 'native'] }));
+    manifest.bundledDependencies.push(pluginName);
     await writeFile(join(cliDir, 'package.json'), JSON.stringify(manifest));
   } finally { await supportLoader.unregister(); }
   await mkdir(join(repoDir, 'apps/server/sources'), { recursive: true });
@@ -623,7 +693,7 @@ test('tree reload publishes a native guest payload from the selected revision in
     logger: { error(message) { exportDiagnostics.push(message); } },
   });
   assert.equal(exportDiagnostics.filter(message => message.includes('phase=guest-native-payload')).length, 0,
-    'archive export reuses the native payload already built on this cut');
+    `archive export reuses the native payload already built on this cut\n${exportDiagnostics.join('\n')}`);
   assert.equal(exportingDaemon.guestPayload.identity, daemon.guestPayload.identity);
   assert.equal(exportDiagnostics.filter(message => message.includes('phase=guest-archive-export')).length, 1);
   assert.equal(server.guestPayload.identity, exportingDaemon.guestPayload.identity);

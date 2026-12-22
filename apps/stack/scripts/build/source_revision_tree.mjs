@@ -946,7 +946,7 @@ console.log('HSTACK_GUEST_PAYLOAD ' + JSON.stringify({ payload, timings }));`;
       const output = await runCapture(process.execPath, sourceBuildNodeArgs({ repoDir: selectedRepoDir, scriptPath: '--input-type=module',
         args: ['-e', code, JSON.stringify({ repoDir: selectedRepoDir, sourceRepoDir: repoDir,
           dependencyRootDir: dependencyInstallDir, outputDir: t, targets, sourceCapture,
-          retention: { baseDir: tree.baseDir, supportFingerprint: tree.supportFingerprint } })] }),
+          retention: { baseDir: tree.baseDir, supportFingerprint: tree.supportFingerprint, installIdentity: tree.installIdentity } })] }),
       { cwd: selectedRepoDir, env: { ...env, CARGO_TARGET_DIR: join(supportStoreDir(treesRoot), 'cargo-target') }, signal });
       const line = String(output).split(/\r?\n/u).find(line => line.startsWith('HSTACK_GUEST_PAYLOAD '));
       if (!line) throw new Error('[source-tree] guest payload preparation returned no artifact');
