@@ -65,6 +65,14 @@ function usesDaemonBrandResource(source: PluginProjectionInstalledPackageV2['sou
     return source.kind === 'path' || source.kind === 'localPath';
 }
 
+/**
+ * A package the App itself ships: the Machine reports it `bundled`; the Account catalog reports the same package
+ * `bundledFirstParty` while the Machine is away. Either way its mark is the App's own artwork.
+ */
+function usesAppBundledArtwork(source: PluginProjectionInstalledPackageV2['source'] | undefined): boolean {
+    return source?.kind === 'bundled' || source?.kind === 'bundledFirstParty';
+}
+
 function readRequiredString(value: string | null | undefined): string | null {
     const normalized = value?.trim();
     return normalized ? normalized : null;
@@ -281,7 +289,7 @@ async function loadInstalledBundledBrandPresentation(
 
 /** Whether a package names artwork this client can still be reading; without any, its letter is already the answer. */
 function declaresBrandArtwork(installedPackage: PluginProjectionInstalledPackageV2 | null | undefined): boolean {
-    return installedPackage?.source.kind === 'bundled' || installedPackage?.brand?.state === 'available';
+    return usesAppBundledArtwork(installedPackage?.source) || installedPackage?.brand?.state === 'available';
 }
 
 function resolvingFallback(input: InstalledPluginBrandPresentationInput): InstalledPluginBrandPresentation | null {
@@ -302,11 +310,11 @@ function readImmediateInstalledPluginBrandPresentation(
     const installedPackage = input.installedPackage;
     const fallback = neutralFallback(input);
     if (installedPackage && isCurrent(input)
-        && (!fallback || installedPackage.source.kind === 'bundled' || installedPackage.brand?.state !== 'available')) {
+        && (!fallback || usesAppBundledArtwork(installedPackage.source) || installedPackage.brand?.state !== 'available')) {
         readAccountBrandRequests(input, false)?.requests.delete(requestSlot(input));
     }
     if (!installedPackage || !fallback) return null;
-    if (installedPackage.source.kind === 'bundled') {
+    if (usesAppBundledArtwork(installedPackage.source)) {
         const immediate = readImmediateInstalledBundledBrandPresentation(installedPackage);
         return immediate === undefined ? undefined : (immediate ?? fallback);
     }
@@ -470,8 +478,6 @@ type SharedBrandRequest = Readonly<{
 type AccountBrandRequests = Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
     requests: Map<string, SharedBrandRequest>;
-    /** The artwork last shown per package and declared mark, kept while its surface is away (Machine offline). */
-    shown: Map<string, InstalledPluginBrandPresentation>;
 }>;
 const accountBrandRequests = new Map<ActiveServerAccountScopeLifetime | string, AccountBrandRequests>();
 
@@ -519,11 +525,10 @@ function readAccountBrandRequests(input: InstalledPluginBrandPresentationInput, 
         const accountLifetime = lifetime;
         subscribeRetirement = (retire) => { accountLifetime.onRetire(retire); };
     }
-    const owned = { lifetime, requests: new Map<string, SharedBrandRequest>(), shown: new Map<string, InstalledPluginBrandPresentation>() };
+    const owned = { lifetime, requests: new Map<string, SharedBrandRequest>() };
     accountBrandRequests.set(key, owned);
     subscribeRetirement(() => {
         owned.requests.clear();
-        owned.shown.clear();
         accountBrandRequests.delete(key);
     });
     return owned;
@@ -537,7 +542,7 @@ export async function readInstalledPluginBrandPresentation(
     const fallback = neutralFallback(input);
     const installedPackage = input.installedPackage;
     if (!fallback || !installedPackage) return fallback;
-    if (installedPackage.source.kind === 'bundled') {
+    if (usesAppBundledArtwork(installedPackage.source)) {
         const resolved = await loadInstalledBundledBrandPresentation(installedPackage);
         if (!isCurrent(input)) return null;
         return resolved ?? fallback;
@@ -606,7 +611,7 @@ export function useInstalledPluginBrandPresentation(
     // (a built-in Agent's mark) there is no plugin to observe, and an unkeyed reader would follow
     // every Account-wide availability publication.
     const readsPackageAssets = input.packageAssets === undefined && input.installedPackage != null
-        && !usesDaemonBrandResource(input.installedPackage.source) && input.installedPackage.source.kind !== 'bundled';
+        && !usesDaemonBrandResource(input.installedPackage.source) && !usesAppBundledArtwork(input.installedPackage.source);
     const availabilityReader = useActivePluginAccountAvailabilityReader(input.installedPackage?.id, { enabled: readsPackageAssets, exact: true });
     const effectiveInput = React.useMemo<InstalledPluginBrandPresentationInput>(() => {
         if (!readsPackageAssets) return input;
@@ -727,48 +732,12 @@ export function useInstalledPluginBrandPresentation(
         };
     }, [effectiveInput.accountLifetime, effectiveInput.signal, effectiveInput.packageAssets?.reader, effectiveInput.packageAssets?.source, key]);
 
-    if (state.key === key
+    return state.key === key
         && state.accountLifetime === effectiveInput.accountLifetime
         && state.signal === effectiveInput.signal
         && state.packageAssets?.reader === effectiveInput.packageAssets?.reader
         && state.packageAssets?.source === effectiveInput.packageAssets?.source
-        && isCurrent(effectiveInput)) {
-        const shownIdentity = shownMarkIdentity(key);
-        const presentation = state.presentation;
-        if (shownIdentity !== null && presentation && !presentation.resolving
-            && (presentation.bytes || presentation.light || presentation.dark)) {
-            readAccountBrandRequests(effectiveInput, false)?.shown.set(shownIdentity, presentation);
-        }
-        return presentation;
-    }
-    // The icon this view already shows stays while its surface is away (a Machine gone offline leaves it not
-    // current, possibly under another occurrence): same Account, same package, same declared artwork. Another
-    // package, another icon, a live replacement source or Account retirement (which clears the state) draws what
-    // is current.
-    const shownIdentity = shownMarkIdentity(key);
-    if (shownIdentity !== null && isSurfaceAway(effectiveInput)) {
-        // A view that mounts while its surface is away (the offline snapshot redraws) reads the Account's record.
-        const shown = readAccountBrandRequests(effectiveInput, false)?.shown.get(shownIdentity);
-        if (shown) return shown;
-    }
-    return fallback;
-}
-
-/**
- * The surface is gone (its Machine went offline retires the mount and aborts its signal) while the Account is
- * still current: the view keeps what it showed (owner 12-22). A retired Account shows nothing it held.
- */
-function isSurfaceAway(input: InstalledPluginBrandPresentationInput): boolean {
-    try {
-        return input.accountLifetime?.isCurrent() === true && !isCurrent(input);
-    } catch {
-        return false;
-    }
-}
-
-/** The package and declared artwork a presentation key names, or null when it declares none. */
-function shownMarkIdentity(key: string): string | null {
-    const [pluginId, , , brandState, , , digest] = JSON.parse(key) as readonly unknown[];
-    return brandState === 'available' && typeof pluginId === 'string' && typeof digest === 'string'
-        ? `${pluginId}\u0000${digest}` : null;
+        && isCurrent(effectiveInput)
+        ? state.presentation
+        : fallback;
 }

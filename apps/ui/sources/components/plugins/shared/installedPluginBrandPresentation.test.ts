@@ -284,6 +284,30 @@ describe('installed package brand presentation', () => {
         }
     });
 
+    it('draws the App’s own artwork for a first-party package the Account catalog reports while its Machine is away', () => {
+        // J39 p339: offline, PRs & Issues reads its source packages from the Account catalog (`bundledFirstParty`,
+        // no brand) instead of the Machine (`bundled`); the App already holds these marks, so they stay.
+        const input = readInput({
+            installedPackage: PluginProjectionInstalledPackageV2Schema.parse({
+                id: 'happier.inspector', displayName: 'Inspector', version: '0.0.0', enabled: true,
+                source: { kind: 'bundledFirstParty', locator: '@happier-dev/plugins-inspector' },
+            }),
+        });
+        let presentation: ReturnType<typeof useInstalledPluginBrandPresentation> = null;
+        function Probe() {
+            presentation = useInstalledPluginBrandPresentation(input);
+            return null;
+        }
+        let tree: ReactTestRenderer | undefined;
+        try {
+            act(() => { tree = create(createElement(Probe)); });
+            expect(presentation).toMatchObject({ displayName: 'Inspector', bytes: createValidPluginBrandPngFixture() });
+            expect(rpc.read).not.toHaveBeenCalled();
+        } finally {
+            act(() => tree?.unmount());
+        }
+    });
+
     it('updates every cold consumer when a sibling admits their shared bundled mark', () => {
         const seen: Array<ReturnType<typeof useBundledPluginBrandPresentation>> = [null, null];
         function Probe({ slot }: { slot: number }) {
@@ -513,42 +537,6 @@ describe('installed package brand presentation', () => {
             installedPackage: installedPackage({ brand: availableBrand(), occurrenceId: 'replacement-occurrence' }),
         }));
         expect(rpc.read).toHaveBeenCalledTimes(2);
-    });
-
-    it('keeps the last shown mark for the same package while its Machine is away, and drops it for another icon', async () => {
-        // J39 p339 (owner 12-22): a page whose Machine goes offline keeps the icons it already showed; the
-        // retired surface is not current and its next occurrence may differ, but the package and its icon are the same.
-        const lifetime = createLifetime();
-        rpc.read.mockResolvedValue(brandReadResult());
-        let input = readInput({ accountLifetime: lifetime.lifetime });
-        const hook = await renderHook(() => useInstalledPluginBrandPresentation(input));
-        await vi.waitFor(() => expect(hook.getCurrent()?.bytes).toEqual(createValidPluginBrandPngFixture()));
-        expect(rpc.read).toHaveBeenCalledTimes(1);
-
-        input = readInput({
-            accountLifetime: lifetime.lifetime,
-            isCurrent: () => false,
-            installedPackage: installedPackage({ brand: availableBrand(), occurrenceId: 'offline-occurrence' }),
-        });
-        expect((await hook.rerender())?.bytes).toEqual(createValidPluginBrandPngFixture());
-        expect(rpc.read).toHaveBeenCalledTimes(1);
-        // The offline snapshot redraws its marks: a view mounted while away shows the same icon too.
-        const remounted = await renderHook(() => useInstalledPluginBrandPresentation(input));
-        expect(remounted.getCurrent()?.bytes).toEqual(createValidPluginBrandPngFixture());
-        await remounted.unmount();
-        expect(rpc.read).toHaveBeenCalledTimes(1);
-
-        // A new version whose icon differs is another mark: the text identity until it is read.
-        input = readInput({
-            accountLifetime: lifetime.lifetime,
-            isCurrent: () => false,
-            installedPackage: installedPackage({ brand: availableBrand({ digest: PluginUiArtifactDigestV1Schema.parse(`sha256:${'c'.repeat(64)}`) }) }),
-        });
-        expect((await hook.rerender())?.bytes).toBeUndefined();
-        // The package removed: nothing.
-        input = readInput({ accountLifetime: lifetime.lifetime, isCurrent: () => false, installedPackage: null });
-        expect(await hook.rerender()).toBeNull();
-        await hook.unmount();
     });
 
     it('retains only the current external mark per plugin and Machine after repeated occurrence replacement', async () => {
@@ -930,9 +918,7 @@ describe('installed package brand presentation', () => {
         await hook.unmount();
     });
 
-    it('keeps an already-mounted mark when its surface retires its request signal, for the same Account', async () => {
-        // Owner 12-22 (J39 p339): a Machine going offline retires the surface's mount and aborts this signal; the
-        // icon already shown stays. Account retirement still clears it (see the Account lifetime cases).
+    it('clears an already-mounted mark when its captured request signal aborts', async () => {
         const abortController = new AbortController();
         rpc.read.mockResolvedValue(brandReadResult());
         const input = readInput({ signal: abortController.signal });
@@ -946,7 +932,7 @@ describe('installed package brand presentation', () => {
         await act(async () => {
             abortController.abort();
         });
-        expect(hook.getCurrent()?.bytes).toEqual(createValidPluginBrandPngFixture());
+        expect(hook.getCurrent()).toBeNull();
         await hook.unmount();
     });
 
