@@ -470,7 +470,10 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: 'wrap',
     gap: theme.space.s6,
   },
+  // A one-word Session title or process name wraps inside the page instead of running past its edge.
   chainPart: {
+    flexShrink: 1,
+    minWidth: 0,
     ...Typography.variant('meta'),
     color: theme.colors.text.primary,
   },
