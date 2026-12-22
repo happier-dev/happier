@@ -6,7 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmDiffSummaryResultSchema, ScmReviewedMarksRecordSchema, applyScmReviewedKeysIntent, buildScmReviewedMarksKey, buildScmReviewScopeId } from '@happier-dev/protocol/scm';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
+import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -242,9 +242,7 @@ describe('Prepare walkthrough preference', () => {
         const home = await addHome('Saved cleanup');
         await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId: home.id,
             accountId: 'saved-account', machineId: 'cleanup-machine' });
-        if (retryPolicy === 'require') homes.answer(home.id, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: { 'scm.diffSummary.reviewed.unmark': { approvalRequiredSurfaces: ['ui'] } } },
-        } } } });
+        if (retryPolicy === 'require') await homes.requireUiApproval(home.id, 'scm.diffSummary.reviewed.unmark');
         const saved = savedResultFixture();
         const comparison = saved.output.comparison!;
         const scopeId = buildScmReviewScopeId({ repositoryRootPath: comparison.repository.rootPath, source: comparison.source });
@@ -255,9 +253,11 @@ describe('Prepare walkthrough preference', () => {
             mutations: [{ key, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: marked }), version: -1 }],
         }) });
         let cleanupUnavailable = true;
-        for (const path of ['/v1/kv', `/v1/kv/${encodeURIComponent(key)}`]) homes.answer(home.id, path, {
+        for (const path of ['/v1/kv', '/v1/kv/bulk', `/v1/kv/${encodeURIComponent(key)}`]) homes.answer(home.id, path, {
             select: async (_input, request) => {
-                if (request.init?.method === 'POST' && cleanupUnavailable) return { status: 503, body: { error: 'unavailable' } };
+                if (path === '/v1/kv' && request.init?.method === 'POST' && cleanupUnavailable) {
+                    return { status: 503, body: { error: 'unavailable' } };
+                }
                 const response = await kv.handleFetch(request.url, request.init);
                 if (!response) throw new Error('Missing Account KV boundary');
                 return { status: response.status, body: await response.json() };
@@ -286,18 +286,20 @@ describe('Prepare walkthrough preference', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(false));
         const readsBeforeRetry = resultReads;
         cleanupUnavailable = false;
-        await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.retryMarksCleanup');
+        const retryButtonId = 'settings.sourceControl.savedWalkthroughs.retryMarksCleanup';
         if (retryPolicy === 'require') {
-            await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(1));
-            expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(true);
-            expect(await decideApprovalAsInbox(home.id, homes.artifacts(home.id).list()[0]!.id, 'reject')).toMatchObject({ ok: true });
-            await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup')?.props.disabled).toBe(false));
+            const decline = createDeferred<boolean>();
+            vi.mocked(Modal.confirm).mockReturnValueOnce(decline.promise);
+            await screen.pressByTestIdAsync(retryButtonId);
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(2));
+            expect(kv.read(key)?.value).toBeTruthy();
+            await act(async () => decline.resolve(false));
+            await vi.waitFor(() => expect(screen.findHostByTestId(retryButtonId)?.props.disabled).toBe(false));
             expect(screen.getTextContent()).toContain(t('walkthroughSettings.clearMarksCleanupFailed'));
-            await screen.pressByTestIdAsync('settings.sourceControl.savedWalkthroughs.retryMarksCleanup');
-            await vi.waitFor(() => expect(homes.artifacts(home.id).list()).toHaveLength(2));
-            expect(await decideApprovalAsInbox(home.id, homes.artifacts(home.id).list()[1]!.id, 'approve')).toMatchObject({ ok: true });
+            expect(kv.read(key)?.value).toBeTruthy();
         }
-        await vi.waitFor(() => expect(screen.findHostByTestId('settings.sourceControl.savedWalkthroughs.retryMarksCleanup') === null).toBe(true));
+        await screen.pressByTestIdAsync(retryButtonId);
+        await vi.waitFor(() => expect(screen.findHostByTestId(retryButtonId)).toBeNull());
         expect(screen.getTextContent()).not.toContain(t('walkthroughSettings.clearMarksCleanupFailed'));
         expect(screen.getTextContent()).toContain(t('walkthroughSettings.savedCount', { count: 0, bytes: '0\u00A0B' }));
         expect(boundary.clear).toHaveBeenCalledTimes(1);
@@ -307,7 +309,8 @@ describe('Prepare walkthrough preference', () => {
         const envelope = decodeBase64StoredJsonContentEnvelope(value!);
         if (envelope?.t !== 'plain') throw new Error('Expected a plain Account fixture');
         expect(ScmReviewedMarksRecordSchema.parse(envelope.v).reviewedChangeKeys).toEqual([]);
-        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(Modal.confirm).toHaveBeenCalledTimes(retryPolicy === 'require' ? 3 : 1);
+        expect(homes.artifacts(home.id).list()).toHaveLength(0);
         await screen.unmount();
     });
 
