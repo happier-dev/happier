@@ -245,6 +245,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     terminalRegistry?: TerminalProcessRegistry;
     readRecordedProgramFailures?: TerminalPtySessionManager['readRecordedProgramFailures'];
     processOwnershipRuntime?: ReturnType<typeof createProcessOwnershipRuntime>;
+    /** Each tracked Session's holder and held Agent; they are never listed as that Session's programs. */
+    sessionHostedProcessPids?: () => readonly number[];
     readEndedProcessRoots?: () => readonly HappierProcessRootSource[];
     /** The daemon's tracked Session map also identifies its lifecycle notifications. */
     sessionProcessSource?: object;
@@ -483,6 +485,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses,
             processRoots: ownership?.roots, processBirthClock: ownership?.processBirthClock,
             processRoleCatalog, now: generatedAt,
+            sessionHostedProcessPids: params.sessionHostedProcessPids?.(),
         });
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,

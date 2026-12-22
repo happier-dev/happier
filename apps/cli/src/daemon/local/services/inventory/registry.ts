@@ -69,6 +69,8 @@ export type ProjectSessionBackgroundProgramsInput = Readonly<{
     processBirthClock?: Readonly<{ platform: NodeJS.Platform; bootTimeMs?: number }>;
     processRoleCatalog?: ProcessRoleCatalog;
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
+    /** The Session's holder and the Agent it holds, from the Session record: they are the Session, not programs it started. */
+    sessionHostedProcessPids?: readonly number[];
     now?: number;
 }>;
 
@@ -404,6 +406,7 @@ export function projectSessionBackgroundPrograms(
     const sessionRootPids = new Set(input.processRoots?.flatMap(root =>
         root.live && root.owner.kind === 'session' ? [root.pid] : [],
     ));
+    const sessionHostedPids = new Set(input.sessionHostedProcessPids);
     const programs: SessionBackgroundProgramV1[] = [];
 
     for (const row of ownership) {
@@ -414,6 +417,7 @@ export function projectSessionBackgroundPrograms(
         if (!proc || proc.pid <= 1) continue;
         if (owner.kind === 'session') {
             if (sessionRootPids.has(row.pid)) continue;
+            if (sessionHostedPids.has(row.pid)) continue;
             const { role } = classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog });
             if (role === 'agent' || role === 'mcp_server') continue;
         }
