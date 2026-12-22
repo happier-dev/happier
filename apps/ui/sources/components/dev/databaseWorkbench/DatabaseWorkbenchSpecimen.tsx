@@ -421,8 +421,9 @@ export function DatabaseWorkbenchSpecimen(
         if (unanswering) throw new PluginError({ code: 'database_target_unavailable' });
         return { subscriptionId: 'dev-database-workbench', dispose() {} };
       }) as unknown as PluginUiHostApi['watchResource'],
-      replacePageLocation: (async () =>
-        undefined) as unknown as PluginUiHostApi['replacePageLocation'],
+      // The specimen settles every location it is asked for, as the real host answers with the one it settled on.
+      replacePageLocation: (async (subPath: string) =>
+        ({ subPath })) as unknown as PluginUiHostApi['replacePageLocation'],
       setUnsavedChanges: async () => undefined,
       // The Machine the lab's database runs on, by the name its owner gave it.
       readMachineDisplayName: (async () => ({ status: 'ready', displayName: 'MacBook Pro' })) as unknown as PluginUiHostApi['readMachineDisplayName'],
