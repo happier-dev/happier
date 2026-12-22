@@ -148,11 +148,11 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
     },
     async dispatch(actionId, rawInput, context, hostInternal) {
       const sessionId = context.defaultSessionId;
+      const privateSelectionRead = (hostInternal === true || context.surface === 'ui') && actionId === 'computer.target.get';
       const standaloneVoice = !sessionId && context.authority === 'account_automation'
-        && context.surface === 'voice' && context.machineAdmission !== undefined;
+        && (context.surface === 'voice' || privateSelectionRead) && context.machineAdmission !== undefined;
       if (!context.authority || (!sessionId && !standaloneVoice && context.authority !== 'present_user'
         && actionId !== 'computer.permissions.openSettings')) return failure('computer_session_required');
-      const privateSelectionRead = hostInternal === true && actionId === 'computer.target.get';
       if (standaloneVoice && !privateSelectionRead && !isComputerVoiceShareActionId(actionId)) return failure('present_user_required');
       const clipboard = actionId === 'computer.clipboard.read' || actionId === 'computer.clipboard.write';
       const list = actionId === 'computer.targets.list';
