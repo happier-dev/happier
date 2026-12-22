@@ -28,6 +28,7 @@ describe("Discussion provider contract", () => {
     let connected = false;
     let sql: ReturnType<typeof observeDiscussionAttentionSql> | undefined;
     const discussionPublications: { accountId: string; discussionId: string }[] = [];
+    const discussionViewerReads: string[] = [];
 
     beforeAll(async () => {
         vi.stubEnv('HAPPIER_FEATURE_SESSIONS__ENABLED', '1');
@@ -42,6 +43,10 @@ describe("Discussion provider contract", () => {
                 if (kind === 'discussion' && typeof accountId === 'string' && typeof discussionId === 'string'
                     && query.sql.includes('INSERT INTO "AccountChange"')) {
                     discussionPublications.push({ accountId, discussionId });
+                }
+                if (typeof accountId === 'string' && query.sql.includes('"tokenEpoch"')
+                    && /FROM\s+(?:"[^"]+"\.)?"Account"\s/.test(query.sql)) {
+                    discussionViewerReads.push(accountId);
                 }
             });
             initDbPostgres();
@@ -136,7 +141,7 @@ describe("Discussion provider contract", () => {
         } finally { await db.account.delete({ where: { id: owner.id } }); }
     });
 
-    it.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('projects authors once and publishes once per reader with 2 or 20 initial Session invitations', async () => {
+    it.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('admits each configurer and runtime once per initial invitation, projects authors once, and publishes once per reader', async () => {
         if (!sql) throw new Error('Expected the PostgreSQL statement observer');
         const [owner, reader] = await Promise.all([0, 1].map(() => db.account.create({ data: {
             publicKey: randomUUID(), encryptionMode: 'plain',
@@ -148,7 +153,10 @@ describe("Discussion provider contract", () => {
         try {
             await makeShareEligibleForTest(owner.id, [reader.id]);
             await db.session.createMany({ data: sessionIds.map(id => ({
-                id, accountId: owner.id, tag: id, encryptionMode: 'plain', metadata: '{}',
+                id, accountId: reader.id, tag: id, encryptionMode: 'plain', metadata: '{}', currentStorageState: 'hosted',
+            })) });
+            await db.sessionGrant.createMany({ data: sessionIds.map(sessionId => ({
+                principalKind: 'account', sessionId, createdByAccountId: reader.id, accountId: owner.id, accessLevel: 'edit',
             })) });
             const costs = [];
             for (const count of [2, 20]) {
@@ -159,6 +167,7 @@ describe("Discussion provider contract", () => {
                     firstMessage: { localId: randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Question' }] } }, mentionedAccountIds: [] },
                 };
                 discussionPublications.length = 0;
+                discussionViewerReads.length = 0;
                 const measured = await sql.measure(() => app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection,
                     headers: { 'x-test-user-id': owner.id }, payload: request }));
                 expect(measured.result.statusCode, measured.result.body).toBe(200);
@@ -180,14 +189,19 @@ describe("Discussion provider contract", () => {
                 const publicationRecipients = discussionPublications.filter(publication => publication.discussionId === discussionId)
                     .map(({ accountId }) => accountId).sort();
                 expect([...new Set(publicationRecipients)]).toEqual(readerIds);
-                costs.push({ invitations: count, statements: measured.statements.length, authorReads, publications: publicationRecipients.length });
+                const configurerReads = discussionViewerReads.filter(accountId => accountId === owner.id).length;
+                const runtimeReads = discussionViewerReads.filter(accountId => accountId === reader.id).length;
+                costs.push({ invitations: count, statements: measured.statements.length, configurerReads, runtimeReads,
+                    authorReads, publications: publicationRecipients.length });
             }
             console.info('DISCUSSION_CREATION_PUBLICATION_SQL_COST', JSON.stringify(costs));
             expect(costs.map(({ authorReads }) => authorReads)).toEqual([1, 1]);
             expect(costs.map(({ publications }) => publications)).toEqual([2, 2]);
+            expect(costs.map(({ runtimeReads }) => runtimeReads)).toEqual([2, 20]);
+            expect(costs[1].configurerReads - costs[0].configurerReads).toBe(18);
         } finally {
             await app.close();
-            await db.session.deleteMany({ where: { accountId: owner.id } });
+            await db.session.deleteMany({ where: { id: { in: sessionIds } } });
             await db.account.deleteMany({ where: { id: { in: readerIds } } });
         }
     });
@@ -200,8 +214,10 @@ describe("Discussion provider contract", () => {
         registerDiscussionRoutes(app);
         try {
             const sessions = await Promise.all([owner.id, outsider.id].map(accountId => db.session.create({ data: {
-                accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+                accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}', currentStorageState: 'hosted',
             } })));
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: sessions[1].id,
+                createdByAccountId: outsider.id, accountId: owner.id, accessLevel: 'edit' } });
             const request: DiscussionCreateRequestV1 = {
                 creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Late refusal' } },
                 participants: sessions.map(({ id }) => ({ kind: 'session', sessionId: id })),

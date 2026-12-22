@@ -340,8 +340,14 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
         anchor: discussion?.anchorV1,
         destination: { kind: 'session', sessionId: participant.sessionId } });
     if (!sourceQuote.ok) return sourceQuote;
+    // This generated-ID initial binding just admitted the same configurer for this
+    // source. Disclosure still reads the structural audience at both ends.
+    const sourceAdapter = input.deferReaderPublicationUntilCreation ? {
+        ...discussionContextStorageAdapter,
+        resolveConfigurerAccessInTx: async () => context.access,
+    } : discussionContextStorageAdapter;
     const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId, authentication: input.authentication,
-        source: { kind: "resource", resourceId: input.discussionId, adapter: discussionContextStorageAdapter },
+        source: { kind: "resource", resourceId: input.discussionId, adapter: sourceAdapter },
         destination: { kind: "session", sessionId: participant.sessionId } });
     if (!disclosure.ok) return discussionFailure("discussion_access_forbidden");
     const runtime = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: session.accountId,
