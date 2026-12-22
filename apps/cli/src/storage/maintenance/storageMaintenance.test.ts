@@ -59,8 +59,10 @@ async function fixture(withRecording = false, readIdle?: () => boolean | Promise
   const policyListeners = new Set<() => void>(); const idleListeners = new Set<() => void>(); const volumeListeners = new Set<() => void>();
   const subscribe = (listeners: Set<() => void>) => (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
   const errors: unknown[] = []; const automatic: unknown[] = [];
+  let trashVolumeRefreshes = 0;
   const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction: value => automatic.push(value) } });
   const store = createTrashStore({ happyHomeDir: home, osUserId: await resolveTrashOsUserId(), target: { machineId: 'machine' },
+    refreshVolumes: async () => { trashVolumeRefreshes++; },
     readVolumes: () => [{ id: 'fixture', mount: scratch }], activityLog, attributionFor: accountId => ({ serverId: 'home', machineId: 'machine', installationId: 'install', accountId }),
     classifyRestorePath: async () => null, readEmptyAfterDays: () => policy.trashEmptyAfterDays });
   const source = join(home, 'capture.webm');
@@ -100,7 +102,7 @@ async function fixture(withRecording = false, readIdle?: () => boolean | Promise
     },
     async setPolicy(patch: Partial<typeof policy>) { policy = { ...policy, ...patch }; await resourcesPolicy.setStorage(policy); for (const listener of policyListeners) listener(); },
     setIdlePower(nextIdle: boolean, nextPower: boolean) { idle = nextIdle; power = nextPower; for (const listener of idleListeners) listener(); },
-    get logPasses() { return logPasses; }, get scans() { return scans; } };
+    get logPasses() { return logPasses; }, get scans() { return scans; }, get trashVolumeRefreshes() { return trashVolumeRefreshes; } };
 }
 
 describe('one due-time storage maintenance owner with real retained files', () => {
@@ -112,23 +114,59 @@ describe('one due-time storage maintenance owner with real retained files', () =
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
   afterAll(async () => { await disposeNative?.(); await fs.rm(scratch, { recursive: true, force: true }); });
 
-  it('walks the Trash once for each maintenance phase on a pass with no due entries', async () => {
+  it.each([
+    { ageDays: 0, expected: 3 },
+    { ageDays: 8, expected: 4 },
+  ])('reuses the retention walk and volume refresh for expiry selection with a $ageDays-day-old Trash entry', async ({ ageDays, expected }) => {
     const f = await fixture();
-    const path = join(f.home, 'retained');
-    await fs.writeFile(path, 'retain this');
-    const retained = await (await f.store.prepare({ path, title: 'Retained', batchId: 'maintenance', size,
+    const at = Date.now(); vi.setSystemTime(at - ageDays * day);
+    const path = join(f.home, 'retired');
+    await fs.writeFile(path, 'disposable test file');
+    const retired = await (await f.store.prepare({ path, title: 'Retired', batchId: 'maintenance', size,
       movedBy: { accountId: 'custodian', kind: 'person' } })).commit();
+    vi.setSystemTime(at);
     const root = join(f.home, 'trash');
     const trashWalks = () => vi.mocked(fs.readdir).mock.calls.filter(([path]) => path === root).length;
     try {
       const before = trashWalks();
+      const volumesBefore = f.trashVolumeRefreshes;
       await f.maintenance.start();
-      const walks = trashWalks() - before;
+      const passes = { walks: trashWalks() - before, volumeRefreshes: f.trashVolumeRefreshes - volumesBefore };
       expect(f.errors).toEqual([]);
-      expect((await f.store.list()).map(entry => entry.entryId)).toEqual([retained.entryId]);
-      // Reconcile, refresh retention, select due entries and schedule from the final contents.
-      expect(walks).toBe(4);
-    } finally { await f.maintenance.stop(); }
+      expect((await f.store.list()).map(entry => entry.entryId)).toEqual(ageDays === 0 ? [retired.entryId] : []);
+      // Reconcile, refresh retention, empty when due, observe the final contents.
+      expect(passes).toEqual({ walks: expected, volumeRefreshes: expected });
+    } finally { f.maintenance.stop(); }
+  });
+
+  it('includes an already-due entry whose prepared move commits during the retention walk', async () => {
+    const f = await fixture();
+    const at = Date.now(); vi.setSystemTime(at - 8 * day);
+    const path = join(f.home, 'late-commit');
+    await fs.writeFile(path, 'disposable test file');
+    const prepared = await f.store.prepare({ path, title: 'Late commit', batchId: 'maintenance', size,
+      movedBy: { accountId: 'custodian', kind: 'person' } });
+    vi.setSystemTime(at);
+    const root = join(f.home, 'trash');
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let walks = 0;
+    let commit: ReturnType<typeof prepared.commit> | undefined;
+    vi.mocked(fs.readdir).mockImplementation(async (...args) => {
+      if (args[0] === root) {
+        walks++;
+        if (walks === 2) commit = prepared.commit();
+        // The next observation starts after the queued move commits, like a slow filesystem read.
+        if (walks === 3) await commit;
+      }
+      return actual.readdir(...args);
+    });
+    try {
+      await f.maintenance.start();
+      expect(f.errors).toEqual([]);
+      expect(await commit).toMatchObject({ entryId: prepared.entry.entryId });
+      expect(await f.activityLog.read(`${prepared.entry.entryId}-trash_emptied`)).toMatchObject({ outcome: 'done' });
+      expect(await f.store.list()).toEqual([]);
+    } finally { vi.mocked(fs.readdir).mockImplementation(actual.readdir); f.maintenance.stop(); }
   });
 
   it('preserves all native logs at startup even with a previously enabled cleanup policy', async () => {

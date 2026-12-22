@@ -108,9 +108,9 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       }
       await store.reconcile({ canRunOwnerOperation: deps.isIdle, beforeEffect });
       if (!running) return;
-      await store.refreshRetention(policy.trashEmptyAfterDays, { beforeEffect });
+      const observedEntries = await store.refreshRetention(policy.trashEmptyAfterDays, { beforeEffect });
       if (!running) return;
-      entries = await store.list();
+      entries = observedEntries ?? await store.list();
       const due = entries.filter(entry => entry.emptiesAt !== null && entry.emptiesAt <= at);
       if (due.length) {
         const result = await store.empty({ entryIds: due.map(entry => entry.entryId) }, { scheduled: true,
