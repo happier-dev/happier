@@ -2,16 +2,17 @@ import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { formatRecoveryKey, groupRecoveryKeyInput } from '@happier-dev/protocol/auth/recoveryKey';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 /** The printed key's groups (every recovery key is 32 bytes), so the cells match the key the person saved. */
-const PRINTED_GROUPS = formatRecoveryKey(new Uint8Array(32)).split('-');
-const GROUP_SIZE = PRINTED_GROUPS[0]!.length;
-const KEY_CHARACTERS = PRINTED_GROUPS.join('').length;
+const PRINTED_KEY = groupRecoveryKeyInput(formatRecoveryKey(new Uint8Array(32)));
+/** A replaced key prints its tag and two such fields. */
+const PRINTED_REPLACED_KEY = groupRecoveryKeyInput(formatRecoveryKey(new Uint8Array(32), new Uint8Array(32)));
+const GROUP_SIZE = PRINTED_KEY[0]![0]!.length;
 /** The placeholder a blank cell shows (lab direction A key cells). */
 const BLANK = '·';
 /** Cells inside one group (lab direction A key cells). */
@@ -95,21 +96,29 @@ export const RecoveryKeyCells = React.forwardRef<
   }, [takeColumnWidth]);
   const grid = recoveryKeyGridFor(columnWidth, theme.space.s12);
   const cellSize = { width: grid.cellWidthPx, height: grid.cellHeightPx };
-  const characters = Array.from((props.shown ?? props.value).replace(/[\s-]/gu, ''));
-  // The printed key's groups (its last one short); a longer paste keeps every character visible.
-  const cellCount = Math.max(KEY_CHARACTERS, characters.length);
-  const groups: number[][] = [];
-  for (let start = 0; start < cellCount; start += GROUP_SIZE) {
-    groups.push(Array.from({ length: Math.min(GROUP_SIZE, cellCount - start) }, (_, offset) => start + offset));
+  const entered = groupRecoveryKeyInput(props.shown ?? props.value);
+  const printed = entered.length > 1 ? PRINTED_REPLACED_KEY : PRINTED_KEY;
+  // The printed key's groups (each field's last one short); a longer paste keeps every character visible.
+  const rows: Readonly<{ groups: Readonly<{ index: number; character: string | undefined }>[][]; startsField: boolean }>[] = [];
+  let cellCount = 0;
+  for (let field = 0; field < Math.max(printed.length, entered.length); field += 1) {
+    const printedGroups = printed[field] ?? [];
+    const enteredGroups = entered[field] ?? [];
+    const groups = Array.from({ length: Math.max(printedGroups.length, enteredGroups.length) }, (_, index) => {
+      const characters = Array.from(enteredGroups[index] ?? '');
+      return Array.from({ length: Math.max(printedGroups[index]?.length ?? 0, characters.length) },
+        (_cell, cell) => ({ index: cellCount++, character: characters[cell] }));
+    });
+    for (let index = 0; index < groups.length; index += grid.groupsPerRow) {
+      rows.push({ groups: groups.slice(index, index + grid.groupsPerRow), startsField: field > 0 && index === 0 });
+    }
   }
-  const rows: number[][][] = [];
-  for (let index = 0; index < groups.length; index += grid.groupsPerRow) {
-    rows.push(groups.slice(index, index + grid.groupsPerRow));
-  }
-  const nextIndex = characters.length;
-  // The key's drawn width (its widest row is the first): the line under it keeps to the key's edges, not the column's.
-  const keyWidthPx = (rows[0] ?? []).reduce((width, group, index) => width
-    + group.length * grid.cellWidthPx + (group.length - 1) * CELL_GAP_PX + (index > 0 ? theme.space.s12 : 0), 0);
+  // The next character lands in the field being typed, after what it already holds.
+  const nextField = entered.length - 1;
+  const nextIndex = [...printed.slice(0, nextField), entered[nextField]!].flat().join('').length;
+  // The key's drawn width: the line under it keeps to the key's edges, not the column's.
+  const keyWidthPx = Math.max(...rows.map(({ groups }) => groups.reduce((width, group, index) => width
+    + group.length * grid.cellWidthPx + (group.length - 1) * CELL_GAP_PX + (index > 0 ? theme.space.s12 : 0), 0)));
 
   return (
     <View ref={columnRef} style={styles.root} onLayout={onLayout}>
@@ -120,11 +129,10 @@ export const RecoveryKeyCells = React.forwardRef<
           importantForAccessibility="no-hide-descendants"
         >
           {rows.map((row, rowIndex) => (
-            <View key={rowIndex} style={styles.row}>
-              {row.map((group, groupIndex) => (
+            <View key={rowIndex} style={[styles.row, row.startsField ? styles.rowNextField : null]}>
+              {row.groups.map((group, groupIndex) => (
                 <View key={groupIndex} style={styles.group}>
-                  {group.map((cellIndex) => {
-                    const character = characters[cellIndex];
+                  {group.map(({ index: cellIndex, character }) => {
                     const next = focused && cellIndex === nextIndex;
                     return (
                       <View
@@ -224,6 +232,10 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: 'row',
     gap: theme.space.s12,
+  },
+  // Where the printed key has a colon, the next field stands a little apart.
+  rowNextField: {
+    marginTop: theme.space.s8,
   },
   group: {
     flexDirection: 'row',
