@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
-  Button, defineUiSurface, ErrorState, LoadingState, Text,
+  Action, Button, defineUiSurface, ErrorState, isPluginActionConfirmationDeclined, LoadingState, Text,
   projectPluginActionRejectionV1, useExecutePluginAction, usePluginSurfaceActivity, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
@@ -423,12 +423,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       {accountsRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')}
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
-      {[publish.execution, cancel.execution, reconcile.execution, update.execution, evergreen.execution, autoPlug.execution,
-        composerSchedule.execution].map((execution, index) =>
-        execution.status === 'error' || execution.status === 'outcomeUnknown'
-          ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
+      {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
+      {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution,
+        composerSchedule.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
       {[composerPublish.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
-        ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
+        ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}
       {resolvedHandoff?.refused.map(({ position, reason }) => {
         const refusal = projectPluginActionRejectionV1(reason, t);
         return <Text key={`handoff:${position}`} tone="warning" testID={`social.compose.handoffRefused.${position}`}

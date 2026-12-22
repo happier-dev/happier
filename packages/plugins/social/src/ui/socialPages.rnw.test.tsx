@@ -782,6 +782,80 @@ describe('Social native surfaces', () => {
     expect(document.body.textContent).toContain('Missed release');
   });
 
+  it('keeps the proposed slot editable and presents the typed Save refusal', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const suggested = original + 86_400_000;
+    const row = { id: 'release-schedule', account: nativeAccount, scheduledAt: original,
+      parts: [{ text: 'Release schedule' }], automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
+    const message = 'This update requires approval';
+    const reason = 'Confirm this change in Approvals';
+    const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
+    const save = vi.fn((_input: JsonValue | undefined) => { throw new PluginError({ code: 'approval_required', message }); });
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [row], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.nextSlot) return { scheduledAt: suggested };
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) return save(input);
+        return null;
+      },
+      presentActionFailure,
+    });
+    await page.press(await buttonNamed(page, 'Release schedule'));
+    await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    const dateField = () => document.querySelector<HTMLInputElement>('[data-testid="social.edit.scheduledAt-date-input"]');
+    const proposedDay = dateField()?.value;
+    expect(proposedDay).toBeTruthy();
+    expect(save).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(save).toHaveBeenCalledWith({ account: nativeAccount, scheduledPostId: row.id, scheduledAt: suggested });
+    expect(dateField()?.value).toBe(proposedDay);
+    expect((await page.getByRole('button', { name: 'Save changes' })).state?.disabled).toBeFalsy();
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
+    expect(document.body.textContent).not.toContain(message);
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'approval_required', message }) }),
+    );
+  });
+
+  it('shows the typed host reason when cancellation is refused and retains the queued post', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
+    const row = { id: 'release-cancellation', account: nativeAccount, scheduledAt,
+      parts: [{ text: 'Release cancellation' }], automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
+    const message = 'Cancellation refused';
+    const reason = 'This schedule belongs to another member';
+    const refreshedText = 'Release cancellation still scheduled';
+    let responseRow = row;
+    const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
+    const cancel = vi.fn((_input: JsonValue | undefined) => {
+      responseRow = { ...row, parts: [{ text: refreshedText }] };
+      throw new PluginError({ code: 'denied', message });
+    });
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [responseRow], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.scheduledCancel) return cancel(input);
+        return null;
+      },
+      presentActionFailure,
+    });
+    await page.press(await buttonNamed(page, 'Release cancellation'));
+    await page.press(await page.getByRole('button', { name: 'Cancel post' }));
+    expect(cancel).toHaveBeenCalledWith({ scheduledPostId: row.id });
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
+    expect(document.body.textContent).not.toContain(message);
+    await vi.waitFor(() => expect(byTestId(`social.post.detail.${row.id}`)?.textContent).toContain(refreshedText));
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'denied', message }) }),
+    );
+  });
+
   it('sends the remaining parts of the selected thread and refreshes the original row', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const first = { id: '1', url: 'https://x.com/alice/status/1' };
