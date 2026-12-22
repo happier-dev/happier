@@ -10,7 +10,11 @@ import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInp
 export type LaunchSecretReferenceOverlayFailureReasonV1 = 'undeclared_requirement' | SavedSecretOperationAdmissionFailureReason;
 
 export class LaunchSecretReferenceOverlayError extends Error {
-  constructor(readonly reason: LaunchSecretReferenceOverlayFailureReasonV1, readonly requirementName: string) {
+  constructor(
+    readonly reason: LaunchSecretReferenceOverlayFailureReasonV1,
+    readonly requirementName: string,
+    readonly failureCause?: ActionFailureCauseV1,
+  ) {
     super(`Launch Saved Secret reference overlay is unusable for ${requirementName}`);
     this.name = 'LaunchSecretReferenceOverlayError';
   }
@@ -18,7 +22,10 @@ export class LaunchSecretReferenceOverlayError extends Error {
 
 /** The launch projection as one Provider refusal; a Saved Secret reason rides along unchanged. */
 export function createLaunchSecretReferenceOverlayProviderErrorV1(
-  reason: LaunchSecretReferenceOverlayFailureReasonV1,
+  refusal: LaunchSecretReferenceOverlayFailureReasonV1 | Readonly<{
+    reason: LaunchSecretReferenceOverlayFailureReasonV1;
+    failureCause?: ActionFailureCauseV1;
+  }>,
   context: Readonly<{
     connectionId?: string;
     machineId?: string;
@@ -26,15 +33,18 @@ export function createLaunchSecretReferenceOverlayProviderErrorV1(
     failureCause?: ActionFailureCauseV1;
   }> = {},
 ): ProviderErrorV1 {
-  return reason === 'undeclared_requirement' ? createProviderErrorV1('provider_settings_invalid', context)
-    : createSavedSecretProviderErrorV1(reason, context);
+  const reason = typeof refusal === 'string' ? refusal : refusal.reason;
+  const failureCause = typeof refusal === 'string' ? undefined : refusal.failureCause;
+  const details = failureCause ? { ...context, failureCause } : context;
+  return reason === 'undeclared_requirement' ? createProviderErrorV1('provider_settings_invalid', details)
+    : createSavedSecretProviderErrorV1(reason, details);
 }
 
 /** Thrown-refusal carrier: keeps the projected code and adds the typed Provider error as details. */
 export function attachLaunchSecretReferenceOverlayProviderError<
   E extends Error & { readonly reason: LaunchSecretReferenceOverlayFailureReasonV1 },
 >(error: E): E & { code: ProviderErrorV1['code']; details: { providerError: ProviderErrorV1 } } {
-  const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error.reason);
+  const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error);
   return Object.assign(error, { code: providerError.code, details: { providerError } });
 }
 
@@ -60,6 +70,7 @@ export function materializeSavedSecretReferenceBinding(params: Readonly<{
     throw new LaunchSecretReferenceOverlayError(
       resolved.status === 'ready' ? 'reference_missing' : savedSecretOperationAdmissionReason(resolved.status),
       params.requirementName,
+      resolved.status === 'ready' ? undefined : resolved.failureCause,
     );
   }
   return null;

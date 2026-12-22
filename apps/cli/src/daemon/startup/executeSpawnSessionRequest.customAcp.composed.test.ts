@@ -4529,7 +4529,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     };
     const beforeGet = vi.mocked(axios.get).getMockImplementation()!;
     const beforePost = vi.mocked(axios.post).getMockImplementation()!;
-    let allowRequesterMaterial = false;
+    let requesterMaterial: 'absent' | 'unauthenticated' | 'ready' = 'absent';
     let operationProtocol: Readonly<{ capabilities: MachineOperationProtocolCapabilitiesV1; revision: number }> | undefined;
     const materialAccounts: string[] = [];
     const sessionId = 'csavedsecret0000000000001';
@@ -4566,8 +4566,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
       if (path === '/v1/account/saved-secrets/resources/materials') {
         materialAccounts.push(actor);
+        if (actor === requesterAccountId && requesterMaterial === 'unauthenticated') {
+          return homeResponse({ error: 'not_authenticated', message: 'private Home refusal text' }, 401);
+        }
         return homeResponse(SavedSecretResourceMaterialsResponseV1Schema.parse({
-          resources: actor === requesterAccountId && !allowRequesterMaterial ? [] : [{
+          resources: actor === requesterAccountId && requesterMaterial === 'absent' ? [] : [{
             resourceId: 'preset-launch-secret', encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'preset-launch-secret', mode: 'plain',
               content: { v: 1, name: 'TOKEN', kind: 'token', value: material[actor] } }),
@@ -4737,7 +4740,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(births).toBe(0);
       expect(runnerSecretDigest).toBeUndefined();
 
-      allowRequesterMaterial = true;
+      requesterMaterial = 'unauthenticated';
+      const readsBeforeAuthRefusal = materialAccounts.length;
+      const unavailable = await invoke('secret-guest-not-authenticated');
+      expect(unavailable).toMatchObject({ ok: false });
+      expect(spawnResult).toMatchObject({ type: 'error', errorDetail: { providerError: {
+        code: 'provider_secret_unavailable', savedSecretReason: 'reference_unavailable', failureCause: {
+          phase: 'profiles.saved_secret_acquire', errorClass: 'HttpStatusError', errorCode: 'not_authenticated', httpStatus: 401,
+        },
+      } } });
+      expect(JSON.stringify(spawnResult)).not.toContain('private Home refusal text');
+      expect(new Set(materialAccounts.slice(readsBeforeAuthRefusal))).toEqual(new Set([requesterAccountId]));
+      expect(births).toBe(0);
+      expect(runnerSecretDigest).toBeUndefined();
+
+      requesterMaterial = 'ready';
       const readsBeforeRetry = materialAccounts.length;
       const permitted = await invoke('secret-guest-admitted');
       expect(materialAccounts.slice(readsBeforeRetry)).toEqual(expect.arrayContaining([requesterAccountId]));

@@ -35,7 +35,7 @@ export function providerSavedSecretAdmissionError(
   context: Readonly<{ connectionId: string; machineId: string }>,
 ): ProviderErrorV1 {
   if (error instanceof SavedSecretOperationAdmissionError) {
-    return createLaunchSecretReferenceOverlayProviderErrorV1(error.reason, context);
+    return createLaunchSecretReferenceOverlayProviderErrorV1(error, context);
   }
   const failureCause = projectActionFailureCauseV1(error);
   const hasTransportDiagnostic = failureCause.phase !== 'dispatch'

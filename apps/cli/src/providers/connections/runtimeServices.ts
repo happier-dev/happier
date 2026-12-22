@@ -206,7 +206,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         } catch (error) {
           if (signal?.aborted) throw error;
           throw createLaunchSecretReferenceOverlayProviderErrorV1(error instanceof SavedSecretOperationAdmissionError
-            ? error.reason : 'reference_unavailable', { machineId: input.machineId,
+            ? error : 'reference_unavailable', { machineId: input.machineId,
               ...(secretSelection.connectionId ? { connectionId: secretSelection.connectionId } : {}) });
         }
       }

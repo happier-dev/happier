@@ -290,7 +290,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     }
     if (isPluginError(error)) throw error;
     if (error instanceof LaunchSecretReferenceOverlayError) {
-      const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error.reason);
+      const providerError = createLaunchSecretReferenceOverlayProviderErrorV1(error);
       throw new InactiveSessionControlProviderError(providerError, 'The Session Profile Saved Secret could not be admitted', error);
     }
     unavailable(error);

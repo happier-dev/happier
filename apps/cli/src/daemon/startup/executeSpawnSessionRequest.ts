@@ -870,7 +870,7 @@ export async function executeSpawnSessionRequest(
                 } catch (error) {
                     if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
                     return await refuseSpawn(buildProviderSpawnErrorResult(createLaunchSecretReferenceOverlayProviderErrorV1(
-                        error.reason,
+                        error,
                         { sourceProfileId: options.profileId },
                     )));
                 }

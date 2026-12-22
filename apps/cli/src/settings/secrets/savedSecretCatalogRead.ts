@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
@@ -42,15 +43,18 @@ export type SavedSecretOperationReferenceV1 = Readonly<{
 export class SavedSecretOperationAdmissionError extends Error {
   readonly reason: SavedSecretOperationAdmissionFailureReason;
   readonly reference: string;
+  readonly failureCause?: ActionFailureCauseV1;
 
   constructor(input: Readonly<{
     reason: SavedSecretOperationAdmissionFailureReason;
     reference: string;
+    failureCause?: ActionFailureCauseV1;
   }>) {
     super(`Saved Secret operation reference is ${input.reason}`);
     this.name = 'SavedSecretOperationAdmissionError';
     this.reason = input.reason;
     this.reference = input.reference;
+    this.failureCause = input.failureCause;
   }
 }
 
@@ -171,14 +175,18 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       : null;
     const openRows = async (history?: ResourceDataKeyHistory) => {
       for (const row of materialRows) {
-        const resourceDataKey = row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
-          ? await openResourceDataKey({
-            mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret', history,
-          }).then(resource => resource.dataKey).catch(error => {
-            if (error instanceof PairingContentRelinkRequiredError || error instanceof ResourceDataKeyUnavailableError) return null;
-            throw error;
-          })
-          : null;
+        let resourceDataKey: Uint8Array | null = null;
+        let resourceKeyFailureCause: ActionFailureCauseV1 | undefined;
+        if (row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token) {
+          try {
+            ({ dataKey: resourceDataKey } = await openResourceDataKey({
+              mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret', history,
+            }));
+          } catch (error) {
+            if (!(error instanceof PairingContentRelinkRequiredError || error instanceof ResourceDataKeyUnavailableError)) throw error;
+            resourceKeyFailureCause = projectActionFailureCauseV1(error, 'saved_secret.resource_key_open', { allowUnknownErrorCode: true });
+          }
+        }
         resources.push({
           resourceId: row.resourceId,
           ownerAccountId: row.entry.ownerAccountId ?? '',
@@ -193,6 +201,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           materialStatus: row.entry.materialStatus,
           ...(row.entry.deploymentReferenceState ? { deploymentReferenceState: row.entry.deploymentReferenceState } : {}),
           ...(resourceDataKey ? { resourceDataKey } : {}),
+          ...(resourceKeyFailureCause ? { resourceKeyFailureCause } : {}),
         });
       }
     };
@@ -300,7 +309,11 @@ function assertSharedOperationReferencesReady(snapshot: ActiveAccountSettingsSna
     }
     const resolved = materializer.resolveContent(reference.ref);
     if (resolved.status !== 'ready' && reference.required !== false) {
-      throw new SavedSecretOperationAdmissionError({ reason: savedSecretOperationAdmissionReason(resolved.status), reference: reference.ref });
+      throw new SavedSecretOperationAdmissionError({
+        reason: savedSecretOperationAdmissionReason(resolved.status),
+        reference: reference.ref,
+        failureCause: resolved.failureCause,
+      });
     }
     if (openedInstallationContents && resolved.status === 'ready') {
       const parsed = parseSavedSecretRefV1(reference.ref);

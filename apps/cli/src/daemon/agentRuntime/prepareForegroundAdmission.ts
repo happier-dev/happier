@@ -687,7 +687,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       });
     } catch (error) {
       return refusal(createLaunchSecretReferenceOverlayProviderErrorV1(
-        error instanceof SavedSecretOperationAdmissionError ? error.reason : 'reference_unavailable',
+        error instanceof SavedSecretOperationAdmissionError ? error : 'reference_unavailable',
         { machineId: request.machineId, sourceProfileId: request.profileId },
       ));
     }

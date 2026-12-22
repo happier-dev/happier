@@ -1,6 +1,7 @@
 import { capturePresetSecretBindingsV1, type AdmittedPresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { isProfileSecretEnvironmentValuePresent, resolveProfileSecretRequirementSourceV1 } from '@happier-dev/protocol/profiles/profileRequirements';
 import type { AIBackendProfile, LaunchProfileV2, AiLaunchProfileSourceV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import {
@@ -178,6 +179,9 @@ export async function resolveLaunchProfileSavedSecretEnvironment(
     throw new LaunchSecretReferenceOverlayError(
       error instanceof SavedSecretOperationAdmissionError ? error.reason : 'reference_unavailable',
       name ?? demanded[0]?.[0] ?? '',
+      error instanceof SavedSecretOperationAdmissionError
+        ? error.failureCause
+        : projectActionFailureCauseV1(error, 'profiles.saved_secret_acquire'),
     );
   });
   params.signal?.throwIfAborted();

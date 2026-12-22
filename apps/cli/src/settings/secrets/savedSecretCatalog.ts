@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PluginSecretSourceAcquisitionV1 } from '@happier-dev/plugin-sdk';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { readAccountSettingsSecretValue, type AccountSettingsSecretReadCustody } from './settingsSecretsKey';
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
@@ -29,6 +30,7 @@ export type SavedSecretCatalogResourceInputV1 = Omit<SavedSecretCatalogResourceV
   displayName: string | null;
   storedContent: SavedSecretResourceStoredContentV1 | null;
   resourceDataKey?: Uint8Array;
+  resourceKeyFailureCause?: ActionFailureCauseV1;
   deploymentReferenceState?: 'referenced' | 'unreferenced' | 'unavailable';
 }>;
 
@@ -63,6 +65,7 @@ export type SavedSecretResolutionV1 =
         | 'mode_incompatible'
         | 'corrupt';
       sourceFailure?: Omit<Extract<PluginSecretSourceAcquisitionV1, { ok: false }>, 'ok'>;
+      failureCause?: ActionFailureCauseV1;
     }>;
 
 export type SavedSecretResolutionFailureStatusV1 = Exclude<
@@ -286,7 +289,10 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
     }
     const installedContent = input.isCurrent ? input.openedInstallationContents?.get(resource.resourceId) : undefined;
     if (!installedContent && resource.encryptionMode === 'e2ee' && !resource.resourceDataKey) {
-      return { status: 'temporarily_unavailable' };
+      return {
+        status: 'temporarily_unavailable',
+        ...(resource.resourceKeyFailureCause ? { failureCause: resource.resourceKeyFailureCause } : {}),
+      };
     }
     if (!installedContent && !resource.storedContent) return { status: 'corrupt' };
     return {
