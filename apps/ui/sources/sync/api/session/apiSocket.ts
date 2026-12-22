@@ -1862,7 +1862,9 @@ class ApiSocket {
         }
 
         if (state.phase !== 'online') {
-            if (this.hasConnectedOnce) {
+            // An outage seen before the first connect is still an outage: reads that failed during it
+            // (a cold open with the Home down) get the same reconnect wake as after a dropped socket.
+            if (this.hasConnectedOnce || state.phase === 'offline') {
                 this.pendingReconnectNotification = true;
             }
             const supervisor = this.activeConnectionSupervisor;
@@ -2187,7 +2189,7 @@ class ApiSocket {
                 }
             }
             statusDemandTransport?.resend();
-            if (this.hasConnectedOnce && (this.pendingReconnectNotification || candidate)) {
+            if (this.pendingReconnectNotification || (this.hasConnectedOnce && candidate)) {
                 if (accountScoped) reconnectUiActionAutomationsV1({ serverId: consumptionServerId,
                     accountId: parseToken(transportConfig.token) });
                 this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));

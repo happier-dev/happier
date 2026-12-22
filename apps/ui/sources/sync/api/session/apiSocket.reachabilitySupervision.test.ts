@@ -242,6 +242,71 @@ describe('apiSocket reachability supervision', () => {
         await vi.waitFor(() => expect(reconnectedSpy).toHaveBeenCalledTimes(1));
     });
 
+    it('fires onReconnected when the first connect follows an outage seen at cold open', async () => {
+        const reachability = { listener: (_state: any): void => {} };
+        vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
+            return {
+                ...actual,
+                subscribeServerReachabilityState: (_serverUrl: string, listener: (state: any) => void) => {
+                    reachability.listener = listener;
+                    return () => {};
+                },
+                startServerReachabilitySupervisor: vi.fn(async () => {}),
+            };
+        });
+        const fakeSocket = createSocketStub();
+        vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+
+        const { apiSocket } = await import('./apiSocket');
+        const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
+        apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
+        const reconnectedSpy = vi.fn();
+        apiSocket.onReconnected(reconnectedSpy);
+
+        // The Home is down when the app opens: reads issued now fail, and the reconnect wake is their only retry.
+        reachability.listener({ phase: 'offline', reason: 'initial_connect', attempt: 1, nextRetryAt: null,
+            lastConnectedAt: null, lastDisconnectedAt: Date.now(), lastErrorMessage: 'unreachable' });
+        reachability.listener({ phase: 'online', reason: 'reconnect', attempt: 2, nextRetryAt: null,
+            lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+
+        await vi.waitFor(() => expect(fakeSocket.connected).toBe(true));
+        await vi.waitFor(() => expect(reconnectedSpy).toHaveBeenCalledTimes(1));
+    });
+
+    it('keeps an ordinary cold open as the baseline with no reconnect wake', async () => {
+        const reachability = { listener: (_state: any): void => {} };
+        vi.doMock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>();
+            return {
+                ...actual,
+                subscribeServerReachabilityState: (_serverUrl: string, listener: (state: any) => void) => {
+                    reachability.listener = listener;
+                    return () => {};
+                },
+                startServerReachabilitySupervisor: vi.fn(async () => {}),
+            };
+        });
+        const fakeSocket = createSocketStub();
+        vi.doMock('socket.io-client', () => ({ io: () => fakeSocket }));
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+
+        const { apiSocket } = await import('./apiSocket');
+        const encryption = { getSessionEncryption: () => null } as unknown as Encryption;
+        apiSocket.initialize({ endpoint: 'https://api.example.test', token: createAccountTokenForTests('account-a') }, encryption);
+        const reconnectedSpy = vi.fn();
+        apiSocket.onReconnected(reconnectedSpy);
+
+        reachability.listener({ phase: 'connecting', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
+            lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
+        reachability.listener({ phase: 'online', reason: 'initial_connect', attempt: 0, nextRetryAt: null,
+            lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+
+        await vi.waitFor(() => expect(fakeSocket.connected).toBe(true));
+        expect(reconnectedSpy).not.toHaveBeenCalled();
+    });
+
     it('delays socket.connect() until reachability is online', async () => {
         vi.useFakeTimers();
         vi.spyOn(Math, 'random').mockReturnValue(0);
