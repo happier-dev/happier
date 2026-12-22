@@ -49,6 +49,7 @@ import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
 import { logger } from '@/ui/logger';
+import { isMachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
 import { projectSafeAuthError } from './errorDiagnostic';
 import { expandAuthSecretsFromStdin } from './stdinSecrets';
 
@@ -1278,6 +1279,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       || error instanceof CliAccountModeDowngradeUnverifiedError || error instanceof ServerProfileIdentityMismatchError
+      || isMachineSignInRePairRequiredError(error)
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand

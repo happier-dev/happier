@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { MachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
 import { configuration, reloadConfiguration } from '@/configuration';
 import * as persistence from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
@@ -130,4 +131,14 @@ it('completes a second login after saving the Home succeeded and registering the
 
   expect(await login()).toMatchObject({ ok: true, data: { machineId: 'machine-1' } });
   expect((await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId))?.token === token).toBe(true);
+});
+
+it('says how to sign in again when the Home already has this Machine on another sign-in', async () => {
+  serveHome(new URL(configuration.serverUrl).origin, 'b'.repeat(64));
+  vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockRejectedValue(new MachineSignInRePairRequiredError());
+
+  const result = await login();
+
+  expect(result).toMatchObject({ ok: false, error: { code: 'machine_registration_sign_in_required', phase: 'machine_registration' } });
+  expect(result.error.message).toContain('--force --keep-machine-id');
 });
