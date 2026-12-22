@@ -2,6 +2,7 @@ import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/tea
 import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
 import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
@@ -5254,10 +5255,14 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     if (dataViewIds?.length === 0) return { automations: [], nextCursor: null };
     const healthSelection = params.healthCheckSources;
     const exactHealthSources = healthSelection && 'sources' in healthSelection ? healthSelection.sources : undefined;
+    const includeHomeMonitors = healthSelection !== undefined && 'includeHomeMonitors' in healthSelection && healthSelection.includeHomeMonitors === true;
     const healthEnvironmentId = healthSelection && 'environmentId' in healthSelection ? healthSelection.environmentId : undefined;
+    const healthEventRefs = includeHomeMonitors
+        ? [...HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs, HOME_MONITOR_EVENT_REFS_V1.monitor]
+        : HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs;
     const healthTriggers = healthSelection ? { kind: 'pluginEvent' as const, deletedAt: null,
         sourceContractVersion: HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion,
-        OR: HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs.map(ref => ({ eventPluginId: ref.pluginId, eventLocalId: ref.localId })),
+        OR: healthEventRefs.map(ref => ({ eventPluginId: ref.pluginId, eventLocalId: ref.localId })),
         ...(exactHealthSources ? { id: { in: exactHealthSources.map(source => source.triggerId) } } : {}),
     } : undefined;
     const baseSelect = params.details ? automationListItemSelect : automationDefinitionListItemSelect;

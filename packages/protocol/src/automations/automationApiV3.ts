@@ -917,7 +917,10 @@ export const AutomationEnvironmentHealthCheckSelectionV1Schema = lazyZodSchema((
 
 const AutomationHealthCheckSourcesSelectionSchema = lazyZodSchema(() => z.union([
   AutomationEnvironmentHealthCheckSelectionV1Schema,
-  z.strictObject({ sources: z.optional(z.array(AutomationTriggerReferenceV1Schema)) }),
+  z.strictObject({
+    sources: z.optional(z.array(AutomationTriggerReferenceV1Schema)),
+    includeHomeMonitors: z.optional(z.literal(true)),
+  }),
 ]));
 
 export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.strictObject({

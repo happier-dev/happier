@@ -1423,7 +1423,10 @@ export function createAccountSavedCheckPresenceReaderV1(params: HealthCheckSourc
       let cursor: string | null = null;
       do {
         signal?.throwIfAborted();
-        const page = await params.automations.listDetails(cursor ? { cursor } : {});
+        const page = await params.automations.listDetails({
+          healthCheckSources: { includeHomeMonitors: true },
+          ...(cursor ? { cursor } : { limit: 1 }),
+        });
         yield* page.automations;
         cursor = page.nextCursor;
       } while (cursor);
