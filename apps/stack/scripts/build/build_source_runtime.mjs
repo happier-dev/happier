@@ -1927,6 +1927,10 @@ async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component
   }
 }
 
+function sourceRuntimeCargoTarget(outputDir, irohInputDigest) {
+  return join(dirname(outputDir), 'iroh-cargo-target', 'source-runtime', irohInputDigest);
+}
+
 async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, recordPayloadDigests, env, signal, onOutputReady }) {
   if (component !== 'daemon' && component !== 'server') throw new Error(`Unsupported source runtime component: ${component}`);
   repoDir = resolve(repoDir);
@@ -1962,6 +1966,7 @@ async function consumeSourceRuntimeBuildInputs({ repoDir, outputDir, component, 
     if (guestPayloadTargets) {
       console.error(`[source-bundle] phase=guest-payload component=${component} status=building`);
       built.guestPayload = await buildSourceGuestPayload({ repoDir, sourceRepoDir, outputDir,
+        cargoTargetDir: built.irohInputDigest && sourceRuntimeCargoTarget(outputDir, built.irohInputDigest),
         ...(captured.dependencyRootDir ? { dependencyRootDir } : {}),
         targets: guestPayloadTargets, sourceCapture, env, signal });
       built.env = { ...built.env, ...sourceGuestPayloadEnvironment(built.guestPayload) };
@@ -2329,7 +2334,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     // A cold nl3 Rust build measured 76 s. Share intermediates beside the
     // external runtime outputs, never inside the checkout Metro watches or a
     // completed read-only bundle. Runtimes only load their private addon copy.
-    const cargoTargetDir = join(dirname(outputDir), 'iroh-cargo-target', 'source-runtime', irohInputDigest);
+    const cargoTargetDir = sourceRuntimeCargoTarget(outputDir, irohInputDigest);
     const addonPath = await buildNodeAddon({ packageDir: join(repoDir, packagePath),
       artifactDir: join(irohPackageRoot, 'native'), cargoTargetDir, env,
       runCommand: (command, args, options) => runCapture(command, args, { ...options, signal }) });

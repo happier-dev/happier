@@ -193,7 +193,7 @@ async function retainLocalGuestPayload({ retention, outputDir, targets, exportAr
   });
 }
 
-export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir, outputDir, targets, sourceCapture, env, signal, onTiming, retention }) {
+export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependencyRootDir, outputDir, targets, sourceCapture, env, signal, onTiming, retention, cargoTargetDir }) {
   const reportTiming = (phase, target, started) => onTiming?.({
     phase, target: `${target.os}-${target.arch}`, elapsedMs: Math.round(performance.now() - started),
   });
@@ -205,6 +205,9 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
     physicalApprovedRoot: realpathSync(sourceRepoDir), env,
   }).dependencyRootDir;
   const captureContext = { HAPPIER_STACK_REPO_DIR: repoDir,
+    // The pinned addon builder reads process.env before invoking runCommand.
+    // Share Cargo intermediates only. Each payload stages its own native files.
+    ...(cargoTargetDir ? { CARGO_TARGET_DIR: cargoTargetDir } : {}),
     HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: installedSource || sourceRepoDir };
   const previousContext = Object.fromEntries(Object.keys(captureContext).map(key => [key, process.env[key]]));
   const captureEnv = { ...env, ...captureContext };

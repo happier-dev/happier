@@ -154,6 +154,7 @@ async function createGuestPayloadFixture(t, { admission = true } = {}) {
     const name = args.includes('--bin') ? args[args.indexOf('--bin') + 1] + (target.includes('windows') ? '.exe' : '')
       : target.includes('apple') ? 'libhappier_iroh_node.dylib' : target.includes('windows') ? 'happier_iroh_node.dll' : 'libhappier_iroh_node.so';
     const output = path.join(process.env.CARGO_TARGET_DIR, target, 'release', name);
+    fs.appendFileSync(path.join(__dirname, 'cargo-targets.jsonl'), JSON.stringify(process.env.CARGO_TARGET_DIR) + '\\n');
     fs.mkdirSync(path.dirname(output), {recursive:true}); fs.writeFileSync(output, 'cargo output: ' + target + ' ' + name);
   `);
   await chmod(join(bin, 'cargo'), 0o755);
@@ -277,6 +278,18 @@ test('guest payload retains host and target holders and includes native support 
   assert.equal(cliDistBuildManifest.readCliDistBuildManifest(join(payloadDir, 'package-dist/index.mjs')).manifest.fingerprint,
     codeIdentity, 'support-only changes leave the authored CLI graph unchanged');
   assert.notEqual(changed.identity, first.identity, 'payload identity must include changed native support bytes');
+  // The host and guest compile the same captured crates. A second cold target
+  // here holds every other source-bundle waiter behind the same producer.
+  await mkdir(join(iroh, 'src'), { recursive: true });
+  await writeFile(join(iroh, 'src/nodeNative.ts'), 'export const marker = import.meta.url;');
+  await writeFile(join(cliDir, 'src/index.ts'), "export { marker } from '../../../packages/iroh-native/src/nodeNative';");
+  const targets = fixture.path('compiler-bin/cargo-targets.jsonl');
+  await writeFile(targets, '');
+  const runtime = await buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('runtime'), component: 'daemon', env });
+  assert.ok(runtime.guestPayload);
+  const dirs = (await readFile(targets, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(dirs.length >= 2 * nativeFiles.length);
+  assert.deepEqual([...new Set(dirs)], [dirs[0]], 'guest must reuse the daemon Cargo target for the same captured sources');
   await writeFile(join(cliDir, 'package.json'), JSON.stringify(hostManifest));
 });
 
