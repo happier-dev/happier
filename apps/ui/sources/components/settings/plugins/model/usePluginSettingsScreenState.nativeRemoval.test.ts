@@ -17,12 +17,10 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
-import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -30,7 +28,6 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
-import { bindMachineAdministrationTargetPreferencesFixture, replaceMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const boundary = vi.hoisted(() => ({
     rpc: vi.fn<(request: Readonly<{ machineId: string; serverId?: string | null; method: string; payload: unknown }>) => Promise<unknown>>(),
@@ -66,20 +63,26 @@ installApprovalCommonModuleMocks({
         } }).module,
 });
 
-// Configure the native presentation boundary before runtime-bearing harnesses
-// can import Modal; otherwise the helper's default inert provider is cached.
+// Account and Machine fixtures load the runtime. Install the native,
+// navigation, modal, and translation boundaries before importing them.
 const [
-    { createAccountTokenForTests },
+    { createAccountTokenForTests, waitForHomeGovernance },
     { installDisconnectedServerSocketBoundary, restoreServerAccountForTest },
     { loadSyncSingletonForTests },
     { replacePluginAccountAvailabilityProjection },
     { createArtifactStoreBoundary },
+    { createPlainAccountEncryptionCurrentnessFixture },
+    { createPromptLibraryCatalogBoundary },
+    { bindMachineAdministrationTargetPreferencesFixture, replaceMachineAdministrationTargetPreferencesFixture },
 ] = await Promise.all([
     import('@/dev/testkit/harness/homeGovernanceHarness'),
     import('@/dev/testkit/harness/serverAccountConnectionHarness'),
     import('@/dev/testkit/harness/syncSingletonLoader'),
     import('@/sync/domains/plugins/availability/projection'),
     import('@/dev/testkit/harness/artifactStoreBoundary'),
+    import('@/dev/testkit/fixtures/accountEncryptionCurrentness'),
+    import('@/dev/testkit/harness/promptLibraryCatalogBoundary'),
+    import('@/dev/testkit/fixtures/machineAdministrationFixture'),
 ]);
 
 type NativeSection = Readonly<{ key: string; data: readonly unknown[] }>;
@@ -908,9 +911,9 @@ describe('My plugins presented demand and shared Add continuation', () => {
         await waitForControl(screen, 'agents.add.row.example.compute');
         await act(async () => { screen.pressByTestId('agents.add.row.example.compute'); });
         await waitForControl(screen, 'agents.add:primary');
-        await vi.waitFor(() => expect(screen.findByTestId('agents.add:primary')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('agents.add:primary')?.props.disabled).toBe(false));
         await act(async () => { screen.pressByTestId('agents.add:primary'); });
-        await vi.waitFor(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
+        await waitForHomeGovernance(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
             sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
         } })));
         expect(actionRequests).toEqual([]);
@@ -945,7 +948,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
         await waitForControl(screen, add);
         await screen.pressByTestIdAsync(add);
         await waitForControl(screen, 'plugins.add:collection');
-        await vi.waitFor(() => {
+        await waitForHomeGovernance(() => {
             const sourceSelect = screen.findAll(node => node.props.filter?.testID === 'plugins.add.registries.select')[0];
             const picker = sourceSelect?.props.filter.renderPopoverContent({ close() {}, maxHeight: 400 });
             expect(picker?.props.rootStep.sections[0].options.map((option: { id: string }) => option.id)).toContain(catalog.source.id);
@@ -955,21 +958,21 @@ describe('My plugins presented demand and shared Add continuation', () => {
         await measureAddCollection(screen, 'plugins.add');
         await waitForControl(screen, `plugins.add.row.${catalog.source.id}.example.compute`);
         await act(async () => { screen.pressByTestId(`plugins.add.row.${catalog.source.id}.example.compute`); });
-        await vi.waitFor(() => expect(screen.findByTestId('plugins.add:primary')).not.toBeNull());
-        await vi.waitFor(() => expect(screen.findByTestId('plugins.add:primary')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('plugins.add:primary')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('plugins.add:primary')?.props.disabled).toBe(false));
         await act(async () => { screen.pressByTestId('plugins.add:primary'); });
-        await vi.waitFor(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
+        await waitForHomeGovernance(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
             sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
         } })));
         const { PluginListingScreen } = await import('../listing/PluginListingScreen');
         await screen.update(React.createElement(AppPaneProvider, null, React.createElement(PluginListingScreen, {
             sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
         })));
-        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
         await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
-        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(actionRequests).toHaveLength(1));
         if (outcome === 'declined') {
-            await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
             expect(screen.findByTestId('settings.plugins.listing.manage')).toBeNull();
             expect(boundary.alert).not.toHaveBeenCalled();
             expect(boundary.confirm).not.toHaveBeenCalled();
@@ -982,7 +985,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
             expect(censusReads).toHaveLength(readsAfterDecline);
             // Only a new deliberate Install intent may request another change.
             await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
-            await vi.waitFor(() => expect(actionRequests).toHaveLength(2));
+            await waitForHomeGovernance(() => expect(actionRequests).toHaveLength(2));
         }
         expect(actionRequests[0]).toMatchObject({ actionId: 'plugins.install', envelope: {
             target: { kind: 'machine', machineId: 'controller-1' }, input: { machineId: 'controller-1',
@@ -1000,7 +1003,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
 });
 
 async function waitForControl(screen: Awaited<ReturnType<typeof renderSettingsView>>, testID: string) {
-    await vi.waitFor(() => expect(screen.findByTestId(testID), `Missing control: ${testID}`).not.toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId(testID), `Missing control: ${testID}`).not.toBeNull());
 }
 
 async function measureAddCollection(screen: Awaited<ReturnType<typeof renderSettingsView>>, testID: string) {
