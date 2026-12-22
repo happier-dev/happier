@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { Href } from 'expo-router';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -157,7 +158,11 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     const fields = fieldScenes[scene as keyof typeof fieldScenes];
     return { ...base, ...fields, summary: buildApprovalPreviewSummary(getActionSpec(fields.actionId), fields.actionArgs), status: 'open',
       // An agent Session's request carries the Machine it runs on, as the real producer records it.
-      executionOriginV1: { ...origin(fields.actionId), ...(scene === 'spawnHere' || scene === 'spawnNoAgent' ? { machineId: SCRIPT_MACHINE.id } : {}) } } as ApprovalRequest;
+      executionOriginV1: { ...origin(fields.actionId), ...(scene === 'spawnHere' || scene === 'spawnNoAgent' ? {
+        machineId: SCRIPT_MACHINE.id,
+        // A replayed request also names the Home by its portable identity, so this device can route the decision there.
+        ...(getServerProfileById(scope.serverId)?.serverIdentityId ? { serverIdentityId: getServerProfileById(scope.serverId)!.serverIdentityId } : {}),
+      } : {}) } } as ApprovalRequest;
   }
   const open = {
     ...base,
