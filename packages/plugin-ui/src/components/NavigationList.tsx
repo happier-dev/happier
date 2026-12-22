@@ -338,7 +338,7 @@ function NavigationListFootRow(props: Readonly<{ footer: NavigationListFooter }>
         title={props.footer.title}
         titleNumberOfLines={1}
         icon={<Icon name={props.footer.icon} tone="secondary" />}
-        accessory={<Icon name="forward" size="small" tone="muted" />}
+        accessory={<HappierChevron direction="right" color={theme.colors.secondaryText} size={resolveHappierIconSize('small')} />}
         accessibilityRole="button"
         onPress={() => props.footer.onPress()}
         showDivider={false}

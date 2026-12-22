@@ -114,7 +114,7 @@ import { HappierListRowFocusDelegatedContext } from '../presentation/collection/
 import { encodeHappierSectionRowCellKey, resolveHappierRovingSelection, resolveHappierRovingTabStop } from '../presentation/collection/semantics.js';
 import { HAPPIER_ITEM_DENSITY_ROW_HEIGHT, HAPPIER_ROW_CONTENT_POINTER_EVENTS, HAPPIER_ROW_CONTROL_POINTER_EVENTS } from '../presentation/collection/List.js';
 import { HappierRadioMark } from '../presentation/form/RadioMark.js';
-import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierDisclosureChevron } from '../presentation/collection/DisclosureChevron.js';
+import { HAPPIER_DISCLOSURE_CHEVRON_METRICS, HappierChevron, HappierDisclosureChevron } from '../presentation/collection/DisclosureChevron.js';
 import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
 import { CollectionKeyCap, ListCollectionHeader, useListCollectionSearch, useListSelectionModeControl } from './listCollectionHeader.js';
 import type { CollectionFilter } from './CollectionConditionEditor.js';
@@ -2339,9 +2339,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // A resting list (a phone, a narrow page) holds no empty cell: its rows run to the page's margin, and the
   // row's actions overlay its end (`HappierListItem`).
   const disclosureIndicator = stage.discloseDetail?.(item) === true
-    ? <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <PluginUiIconGlyph name="forward" size={resolveHappierIconSize('small')} tone="muted" />
-      </View>
+    // The one navigation chevron, as a row with `showChevron` draws it: an arrow is a pager's or a link's mark.
+    ? <HappierChevron direction="right" color={theme.colors.secondaryText} size={resolveHappierIconSize('small')} />
     : null;
   const holdsNoCell = rowAccessory == null && listAction === null && disclosureIndicator === null;
   // A table row keeps the widest row control's slot whether or not it has a control of its own, so its figures stay
