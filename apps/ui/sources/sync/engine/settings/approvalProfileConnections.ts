@@ -222,6 +222,35 @@ async function updateConnection(account: Account, tokenId: string, grant: ApiTok
     } catch { return { ok: false, reason: 'failed' }; }
 }
 
+const CONNECTION_UPDATE_CONCURRENCY = 4;
+
+async function runConnectionUpdates<Token extends Pick<ConnectionRow, 'tokenId'>>(
+    tokens: readonly Token[],
+    update: (token: Token) => Promise<ApprovalProfileApplyResult>,
+    settle: (tokenId: string, result: ApprovalProfileApplyResult) => void,
+    signal?: AbortSignal,
+    concurrency = CONNECTION_UPDATE_CONCURRENCY,
+): Promise<void> {
+    if (tokens.length === 0) return;
+    let nextIndex = 0;
+    const workerCount = Math.min(Math.max(1, concurrency), tokens.length);
+    const worker = async (): Promise<void> => {
+        while (nextIndex < tokens.length) {
+            const token = tokens[nextIndex++]!;
+            if (signal?.aborted) {
+                settle(token.tokenId, { ok: false, reason: 'failed' });
+                continue;
+            }
+            try {
+                settle(token.tokenId, await update(token));
+            } catch {
+                settle(token.tokenId, { ok: false, reason: 'failed' });
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+}
+
 /**
  * After a rules change was saved, give each key the Home stopped the saved rules. One key that fails keeps refusing
  * calls until the person retries it; the others still get the rules.
@@ -237,9 +266,12 @@ export async function applySavedApprovalProfileToConnections(account: Account, p
     }
     const stopped = listed.tokens;
     const settle = progress.startUpdates(stopped.map(token => token.tokenId), stopped, save.token);
-    for (const token of stopped) {
-        settle(token.tokenId, await updateConnection(account, token.tokenId, materializeApiTokenApprovalProfileGrantV1(token.grant, profile), signal));
-    }
+    await runConnectionUpdates(
+        stopped,
+        token => updateConnection(account, token.tokenId, materializeApiTokenApprovalProfileGrantV1(token.grant, profile), signal),
+        settle,
+        signal,
+    );
 }
 
 type ApplyResults = Readonly<Record<string, ApprovalProfileApplyResult>>;
@@ -280,7 +312,12 @@ async function applyToConnections(account: Account, tokenIds: readonly string[],
         if (profile.access !== 'owner') return everyKey({ ok: false, reason: 'not_owner_exclusive' });
         grantFor = grant => materializeApiTokenApprovalProfileGrantV1(grant, profile);
     }
-    for (const token of keys) settle(token.tokenId, await updateConnection(account, token.tokenId, grantFor(token.grant), signal));
+    await runConnectionUpdates(
+        keys,
+        token => updateConnection(account, token.tokenId, grantFor(token.grant), signal),
+        settle,
+        signal,
+    );
 }
 
 /**

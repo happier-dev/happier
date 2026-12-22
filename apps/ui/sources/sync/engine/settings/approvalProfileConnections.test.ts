@@ -257,8 +257,11 @@ it('reports profile changed for a key whose update arrives after another save of
         const saved = await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
         home.beforeUpdate.clear();
         // Another device saves the profile after this Retry read it and updated the first key.
-        home.beforeUpdate.set(tokenIds.second, () => {
+        home.beforeUpdate.set(tokenIds.second, async () => {
             home.beforeUpdate.delete(tokenIds.second);
+            await vi.waitFor(() => {
+                expect(home.rows.get(tokenIds.first)?.grant.approvalProfileUpdating).toBeUndefined();
+            });
             const stored = home.boundary.read(profile.id)!;
             home.boundary.replaceStoredRow({ ...stored, bodyVersion: stored.bodyVersion! + 1 });
         });
@@ -316,10 +319,12 @@ it('keeps reporting a save whose keys are still updating when the person retries
         const second = hold(home, tokenIds.second);
         const saving = home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
         await second.reached;
-        home.beforeUpdate.delete(tokenIds.first);
 
         const { applyApprovalProfileToApiToken, readApprovalProfileApplyProgress } = await connections();
-        expect(await home.state(tokenIds.first, profile.id)).toMatchObject({ status: 'out_of_date' });
+        await vi.waitFor(async () => {
+            expect(await home.state(tokenIds.first, profile.id)).toMatchObject({ status: 'out_of_date' });
+        });
+        home.beforeUpdate.delete(tokenIds.first);
         expect(await applyApprovalProfileToApiToken({ scope: home.scope, tokenId: tokenIds.first, profileId: profile.id })).toMatchObject({ ok: true });
         expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({ running: true,
             connections: { [tokenIds.first]: 'updated', [tokenIds.second]: 'updating' } });
@@ -411,5 +416,83 @@ it('does not request the key collection when the rules save reports no connectio
         const updated = await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
         expect(updated.profile.actions).toEqual(narrowed.actions);
         expect(home.keyRequests(before)).toEqual([]);
+    } finally { await home.dispose(); }
+});
+
+it('runs connection updates with bounded concurrency 4 across both save and batch apply while isolating single-token failures', async () => {
+    const sixTokenIds = [
+        '00000000-0000-4000-8000-000000000011',
+        '00000000-0000-4000-8000-000000000012',
+        '00000000-0000-4000-8000-000000000013',
+        '00000000-0000-4000-8000-000000000014',
+        '00000000-0000-4000-8000-000000000015',
+        '00000000-0000-4000-8000-000000000016',
+    ] as const;
+    const failingTokenId = sixTokenIds[2];
+    const succeedingTokenIds = sixTokenIds.filter(tokenId => tokenId !== failingTokenId);
+    const home = await createHome();
+    try {
+        const profile = await home.change({ kind: 'create', profile: opened });
+        const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
+        for (const tokenId of sixTokenIds) home.issue(tokenId, bound);
+
+        const installBoundedDelayHooks = () => {
+            let inFlight = 0;
+            let peakInFlight = 0;
+            home.beforeUpdate.clear();
+            for (const tokenId of sixTokenIds) {
+                home.beforeUpdate.set(tokenId, async () => {
+                    inFlight += 1;
+                    peakInFlight = Math.max(peakInFlight, inFlight);
+                    try {
+                        await new Promise<void>(resolve => setTimeout(resolve, 20));
+                        if (tokenId === failingTokenId) offline();
+                    } finally {
+                        inFlight -= 1;
+                    }
+                });
+            }
+            return () => peakInFlight;
+        };
+
+        const { applyApprovalProfileToApiTokens, readApprovalProfileApplyProgress } = await connections();
+
+        // 1. applySavedApprovalProfileToConnections via profile rules update
+        const readSavePeak = installBoundedDelayHooks();
+        const saved = await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
+        expect(readSavePeak()).toBe(4);
+        const expectedConnections = Object.fromEntries(
+            sixTokenIds.map(tokenId => [tokenId, tokenId === failingTokenId ? 'offline' : 'updated']),
+        );
+        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({
+            profileId: profile.id,
+            running: false,
+            connectionsUnread: false,
+            connections: expectedConnections,
+        });
+        for (const tokenId of succeedingTokenIds) {
+            expect(await home.state(tokenId, profile.id)).toEqual({ status: 'applied', profileId: profile.id });
+        }
+        expect(await home.state(failingTokenId, profile.id)).toEqual({ status: 'out_of_date', profileId: profile.id });
+
+        // 2. applyApprovalProfileToApiTokens across all 6 tokens
+        const readBatchPeak = installBoundedDelayHooks();
+        const results = await applyApprovalProfileToApiTokens({
+            scope: home.scope,
+            profileId: saved.id,
+            tokenIds: [...sixTokenIds],
+            retry: true,
+        });
+        expect(readBatchPeak()).toBe(4);
+        expect(Object.keys(results).sort()).toEqual([...sixTokenIds].sort());
+        for (const tokenId of succeedingTokenIds) {
+            expect(results[tokenId]).toMatchObject({ ok: true });
+        }
+        expect(results[failingTokenId]).toEqual({ ok: false, reason: 'offline', outcomeUnknown: true });
+        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({
+            profileId: profile.id,
+            running: false,
+            connections: expectedConnections,
+        });
     } finally { await home.dispose(); }
 });
