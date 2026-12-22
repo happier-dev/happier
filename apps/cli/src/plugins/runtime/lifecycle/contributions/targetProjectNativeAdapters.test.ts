@@ -241,4 +241,53 @@ describe('native lifecycle-only invocation recovery', () => {
             await rm(root, { recursive: true, force: true });
         }
     });
+
+    it('activates a demand-loaded native adapter whose occurrence is created on demand instead of returning native_adapter_retired', async () => {
+        const reference = { pluginId: 'acme.lazy-services', localId: 'compose' } as const;
+        const targets = [{
+            pluginId: reference.pluginId,
+            manifest: {
+                contributes: {
+                    projectNativeAdapters: [{ id: reference.localId, roles: ['nativeServiceLifecycle'] }],
+                },
+            },
+        }] as unknown as Parameters<typeof resolveProjectNativeAdapter>[0]['targets'];
+        let occurrenceId: string | null = null;
+        let activations = 0;
+        const targetRegistrations: Array<Record<string, unknown>> = [];
+        const registry = {
+            get targetRegistrations() { return targetRegistrations; },
+            readPluginOccurrenceId: (pluginId: string) => (pluginId === reference.pluginId ? occurrenceId : null),
+            isPluginOccurrenceCurrent: (pluginId: string, id: string) => pluginId === reference.pluginId && occurrenceId !== null && id === occurrenceId,
+            async activateContributionsOnDemand() {
+                activations += 1;
+                occurrenceId = 'occ-demand-1';
+                targetRegistrations.push({
+                    pluginId: reference.pluginId,
+                    occurrenceId,
+                    registration: {
+                        family: 'projectNativeAdapters',
+                        localId: reference.localId,
+                        value: {
+                            nativeServiceLifecycle: {
+                                discover: async () => [],
+                                inspect: async () => ({ phase: 'running', readiness: 'ready' }),
+                                stop: async () => ({ status: 'stopped' }),
+                            },
+                        },
+                    },
+                });
+            },
+        } as unknown as Parameters<typeof resolveProjectNativeAdapter>[0]['registry'];
+
+        const resolved = await resolveProjectNativeAdapter({
+            reference,
+            role: 'nativeServiceLifecycle',
+            targets,
+            registry,
+            isAdmitted: () => true,
+        });
+        expect(activations).toBe(1);
+        expect(resolved.kind).toBe('ready');
+    });
 });

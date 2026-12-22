@@ -120,16 +120,22 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
     const declaration = target?.manifest.contributes.projectNativeAdapters.find(candidate => candidate.id === reference.localId);
     if (!declaration) return { kind: 'refused', code: 'native_adapter_unavailable' };
     if (!declaration.roles.includes(params.role)) return { kind: 'refused', code: 'native_adapter_unsupported' };
-    const occurrenceId = registry.readPluginOccurrenceId(reference.pluginId);
-    const isCurrent = () => occurrenceId !== null
-        && registry.isPluginOccurrenceCurrent(reference.pluginId, occurrenceId)
-        && (params.isAdmitted?.() ?? true);
-    if (!isCurrent()) return { kind: 'refused', code: 'native_adapter_retired' };
+    if (params.isAdmitted && !params.isAdmitted()) return { kind: 'refused', code: 'native_adapter_retired' };
+    const initialOccurrenceId = registry.readPluginOccurrenceId(reference.pluginId);
+    if (initialOccurrenceId !== null && !registry.isPluginOccurrenceCurrent(reference.pluginId, initialOccurrenceId)) {
+        return { kind: 'refused', code: 'native_adapter_retired' };
+    }
     try {
         await registry.activateContributionsOnDemand([{ ...reference, family: 'projectNativeAdapters' }]);
     } catch {
-        return { kind: 'refused', code: isCurrent() ? 'native_adapter_activation_failed' : 'native_adapter_retired' };
+        const retired = (params.isAdmitted && !params.isAdmitted())
+            || (initialOccurrenceId !== null && !registry.isPluginOccurrenceCurrent(reference.pluginId, initialOccurrenceId));
+        return { kind: 'refused', code: retired ? 'native_adapter_retired' : 'native_adapter_activation_failed' };
     }
+    const occurrenceId = initialOccurrenceId ?? registry.readPluginOccurrenceId(reference.pluginId);
+    const isCurrent = () => occurrenceId !== null
+        && registry.isPluginOccurrenceCurrent(reference.pluginId, occurrenceId)
+        && (params.isAdmitted?.() ?? true);
     if (!isCurrent()) return { kind: 'refused', code: 'native_adapter_retired' };
     const registration = registry.targetRegistrations.find(entry => entry.pluginId === reference.pluginId
         && entry.occurrenceId === occurrenceId && entry.registration.family === 'projectNativeAdapters'
