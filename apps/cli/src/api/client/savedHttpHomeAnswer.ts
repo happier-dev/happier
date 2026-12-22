@@ -2,10 +2,10 @@ import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { configuration } from '@/configuration';
 import { readSavedHttpHomeIdentityId, readSettingsSync, readStoredCredentialsForServerId } from '@/persistence';
-import { normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl } from './serverHttpBaseUrl';
+import { isPublishedIrohOrigin, normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl } from './serverHttpBaseUrl';
 
-/** `hasDescriptor`: the descriptor names this entry's Home, so it has nothing to compare here and takes no other entry's Home. */
-type SavedEntry = Readonly<{ serverId: string; identityId: string | null; hasDescriptor: boolean }>;
+/** `descriptorIdentityId`: the Home this entry's descriptor names. It counts for this entry's own sign-in and for no other entry. */
+type SavedEntry = Readonly<{ serverId: string; identityId: string | null; descriptorIdentityId: string | null }>;
 
 /** Who answered each origin on the current connection; null when no Home is saved to compare, or the person signs in there. */
 const answered = new Map<string, string | null>();
@@ -63,29 +63,36 @@ function readSavedEntries(origin: string): readonly SavedEntry[] {
     if (hasOrigin([profile.serverUrl, profile.localServerUrl], origin)) serverIds.add(serverId);
   }
   return [...serverIds].map(serverId => ({ serverId, identityId: readSavedHttpHomeIdentityId(serverId, origin),
-    hasDescriptor: servers[serverId]?.homeConnectionDescriptor !== undefined }));
+    descriptorIdentityId: isPublishedIrohOrigin(origin) ? null : servers[serverId]?.homeConnectionDescriptor?.homeServerIdentityId ?? null }));
 }
 
 /** The entry's own Home if it has one; otherwise any Home that another entry saved for the same address. */
 function selectIdentityIds(entries: readonly SavedEntry[], serverId: string | undefined): readonly string[] {
   const own = entries.find(entry => entry.serverId === serverId);
-  if (own?.identityId) return [own.identityId];
-  return own?.hasDescriptor ? [] : [...new Set(entries.flatMap(entry => entry.identityId ?? []))];
+  const ownIdentityId = own?.identityId ?? own?.descriptorIdentityId;
+  if (ownIdentityId) return [ownIdentityId];
+  return [...new Set(entries.flatMap(entry => entry.identityId ?? []))];
 }
 
-/** The Homes that may receive this entry's sign-in at this address; empty when there is nothing to compare. */
+/**
+ * The Homes that may receive this entry's sign-in at this address; empty when there is nothing to compare. The daemon
+ * and its probes compare a descriptor's Home themselves, so an entry with a descriptor has nothing here.
+ */
 export function readSavedHttpHomeIdentityIds(serverId: string, serverUrl: string): readonly string[] {
   if (!/^http:/iu.test(serverUrl)) return [];
   const own = readSavedHttpHomeIdentityId(serverId, serverUrl);
-  return own ? [own] : selectIdentityIds(readSavedEntries(readOrigin(serverUrl)), serverId);
+  if (own) return [own];
+  const entries = readSavedEntries(readOrigin(serverUrl));
+  return entries.some(entry => entry.serverId === serverId && entry.descriptorIdentityId) ? [] : selectIdentityIds(entries, serverId);
 }
 
 type SignIn = Readonly<{ serverId?: string; token?: string | null }>;
 
 /** Entries that expect different Homes at one address are told apart by the sign-in itself. */
 async function selectIdentityIdsForSignIn(origin: string, entries: readonly SavedEntry[], signIn: SignIn): Promise<readonly string[]> {
+  if (entries.length === 1) return selectIdentityIds(entries, entries[0]!.serverId);
   const identityIds = selectIdentityIds(entries, undefined);
-  if (identityIds.length === 0 || (identityIds.length === 1 && !entries.some(entry => entry.hasDescriptor))) return identityIds;
+  if (identityIds.length < 2 && !entries.some(entry => entry.descriptorIdentityId)) return identityIds;
   if (signIn.serverId) return selectIdentityIds(entries, signIn.serverId);
   for (const { serverId } of signIn.token ? entries : []) {
     const stored = await readStoredCredentialsForServerId(serverId).catch(() => null);
@@ -120,7 +127,7 @@ export async function assertSavedHttpHomeAnswering(
   const identityIds = await selectIdentityIdsForSignIn(origin, entries, options);
   if (identityIds.length === 0) {
     // Another entry here may still have a Home to compare.
-    if (entries.every(entry => !entry.identityId)) answered.set(origin, null);
+    if (entries.every(entry => !entry.identityId && !entry.descriptorIdentityId)) answered.set(origin, null);
     return;
   }
   const answering = answered.get(origin);

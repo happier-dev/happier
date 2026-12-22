@@ -84,6 +84,11 @@ export function publishServerHttpRuntimeOrigin(
   };
 }
 
+/** The local end of this process's Iroh tunnel: Iroh already proved which Home is behind it. */
+export function isPublishedIrohOrigin(origin: string): boolean {
+  return runtimePublication?.carrier === 'iroh' && runtimePublication.origin === origin;
+}
+
 /** Only the currently verified route can speak for this Home. */
 export function readVerifiedServerHttpRuntimeHomeIdentityId(serverId: string, origin: string): string | undefined {
   const publication = runtimePublication;

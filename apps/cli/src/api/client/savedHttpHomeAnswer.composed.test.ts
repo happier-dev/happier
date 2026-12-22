@@ -236,6 +236,36 @@ it('lets an entry with a connection descriptor through to its Home beside an old
   });
 });
 
+it('compares with the Home a connection descriptor names, except through the Iroh tunnel', async () => {
+  await withTempDir('happier-saved-http-home-gate-described-', async homeDir => {
+    const token = `made-up.${randomUUID()}.described`;
+    const right = await listen('srv_described', []);
+    env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+      HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+    const { reloadConfiguration: reload } = await import('@/configuration');
+    reload();
+    const { adoptServerProfileHomeConnectionDescriptor, useServerProfile } = await import('@/server/serverProfiles');
+    const { profile } = await adoptServerProfileHomeConnectionDescriptor({ suggestedName: 'described', observation: 'exact', descriptor: { v: 1,
+      homeServerIdentityId: 'srv_described', canonicalServerUrl: right.serverUrl, revision: 1, endpoints: [{ kind: 'https', url: right.serverUrl }] } });
+    await useServerProfile(profile.id);
+    reload();
+    await (await import('@/persistence')).writeStoredCredentialsForServerId(profile.id, { token, encryption: null });
+    expect(await sendSigned(right.serverUrl, token)).toBe(true);
+
+    await right.stop();
+    const wrong = await listen('srv_wrong', [token], right.port);
+    (await import('./savedHttpHomeAnswer')).forgetSavedHttpHomeAnswer(right.serverUrl);
+    await vi.waitFor(async () => { expect(await sendSigned(wrong.serverUrl, token)).toBe(false); expect(wrong.paths.length).toBeGreaterThan(0); });
+    await (await import('@/api/accountSignInLogout')).confirmAccountSignInLogout(token).catch(() => undefined);
+    expect(wrong.credentials()).toBe(0);
+
+    const tunnel = await listen('srv_not_asked', []);
+    const release = (await import('./serverHttpBaseUrl')).publishServerHttpRuntimeOrigin(tunnel.serverUrl, 'iroh');
+    try { expect(await sendSigned(tunnel.serverUrl, token)).toBe(true); } finally { release(); }
+    expect(tunnel.paths).toEqual(['/v1/anything']);
+  });
+});
+
 it('compares with an entry saved while the process runs once its connection is lost', async () => {
   await withTempDir('happier-saved-http-home-gate-added-', async homeDir => {
     const first = await listen(SAVED, []);

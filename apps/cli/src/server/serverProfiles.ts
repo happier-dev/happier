@@ -967,6 +967,15 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     const probeUrl = HomeApplicationOriginV1Schema.parse(
       (opts.localServerUrl !== undefined ? localServerUrl : previous?.localServerUrl) || serverUrl,
     );
+    if (expectedIdentity !== previousDescriptor?.homeServerIdentityId) {
+      // The profile moves to the Home its own server recorded, so that Home may receive the sign-in, its renewal included.
+      const [{ createLoopbackHomeIdentityProbe }, { recordSavedHttpHomeAnswer }] = await Promise.all([
+        import('@/api/connection/createLoopbackReadinessProbe'),
+        import('@/api/client/savedHttpHomeAnswer'),
+      ]);
+      const answering = await createLoopbackHomeIdentityProbe({ serverUrl: probeUrl, savedServerIdentityIds: [expectedIdentity] })();
+      if (answering.status === 'ready') recordSavedHttpHomeAnswer(probeUrl, answering);
+    }
     let credentials = await readStoredCredentialsForServerId(id);
     if (credentials?.refreshCredential && previous) {
       // The endpoint proposed by `server set` has yet to prove its Home identity.

@@ -277,7 +277,7 @@ describe('Home endpoint publication → server set → daemon launch', () => {
   // still names the shared identity it established earlier. The Stack's profile reconciliation
   // re-establishes only onto the identity its own server recorded; a record naming any other
   // Home leaves the established descriptor in place.
-  it.each(['own-record', 'foreign-record', 'malformed-record'] as const)('re-establishes a Stack profile only on its own server identity record (%s)', async scenario => {
+  it.each(['own-record', 'expiring-sign-in', 'foreign-record', 'malformed-record'] as const)('re-establishes a Stack profile only on its own server identity record (%s)', async scenario => {
     await withTempDir('happier-home-identity-record-', async homeDir => {
       const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
         'HAPPIER_WEBAPP_URL', 'HAPPIER_CLI_SUBPROCESS_PREFER_TSX', 'DBUS_SESSION_BUS_ADDRESS']);
@@ -298,7 +298,11 @@ describe('Home endpoint publication → server set → daemon launch', () => {
           revision: 66, endpoints: [{ kind: 'https' as const, url: origin }] };
         await setServerProfileEndpointsById({ id, serverUrl: origin, webappUrl: origin, use: true });
         await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: id, descriptor: sharedDescriptor, observation: 'exact' });
-        await writeCredentialsTokenOnlyForServerId(id, { token: 'fixture-endpoint-token' });
+        const signIn = scenario === 'expiring-sign-in' ? { refreshCredential: 'hpr1.signin.fixture',
+          token: `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', exp: Math.floor(Date.now() / 1000) + 30,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.fixture` }
+          : { token: 'fixture-endpoint-token' };
+        await writeCredentialsTokenOnlyForServerId(id, signIn);
         reloadConfiguration();
         const minted = 'srv_stack_own_minted';
         const published = await readHomeConnectionDescriptor({
@@ -310,7 +314,16 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         expect(published?.homeServerIdentityId).toBe(minted);
         let requests = 0;
         server.on('request', (request, response) => {
+          response.setHeader('content-type', 'application/json');
+          if (request.url === '/v1/features') {
+            response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: minted } } }));
+            return;
+          }
           requests += 1;
+          if (scenario === 'expiring-sign-in' && request.url === '/v1/auth/refresh-credential') {
+            response.end(JSON.stringify({ token: 'fixture-endpoint-token', refreshCredential: 'hpr1.signin.rotated' }));
+            return;
+          }
           if (request.url !== '/v1/features/authenticated' || request.headers.authorization !== 'Bearer fixture-endpoint-token') {
             response.writeHead(401).end();
             return;
@@ -321,17 +334,19 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         });
         const recordPath = join(homeDir, 'server-light', 'runtime', 'server.identity');
         await mkdir(dirname(recordPath), { recursive: true });
-        await writeFile(recordPath, `${{ 'own-record': minted, 'foreign-record': 'srv_some_other_home',
+        await writeFile(recordPath, `${{ 'own-record': minted, 'expiring-sign-in': minted, 'foreign-record': 'srv_some_other_home',
           'malformed-record': 'not-a-home-identity' }[scenario]}\n`);
 
         await handleServerCommand(['set', '--server-id', id, '--server-url', origin, '--local-server-url', origin,
           '--webapp-url', origin, '--home-identity-record', recordPath, '--json']);
         const result = JSON.parse(output.logs.join('\n'));
-        if (scenario === 'own-record') {
+        if (scenario === 'own-record' || scenario === 'expiring-sign-in') {
           expect(result).toMatchObject({ ok: true, kind: 'server_set' });
           expect((await getServerProfile(id)).homeConnectionDescriptor).toEqual(published);
-          await spawnDetachedDaemonStartSync();
-          expect(launches).toMatchObject([{ args: expect.arrayContaining(['daemon', 'start-sync']) }]);
+          if (scenario === 'own-record') {
+            await spawnDetachedDaemonStartSync();
+            expect(launches).toMatchObject([{ args: expect.arrayContaining(['daemon', 'start-sync']) }]);
+          }
         } else {
           expect(result).toMatchObject({ ok: false, kind: 'server_set' });
           expect(process.exitCode).toBe(1);

@@ -263,6 +263,9 @@ describe('server profiles', () => {
         if (scenario === 'unsafe-http') throw new Error('Unsafe carrier must not receive a credential');
         if (scenario === 'public' && String(url).endsWith('/authenticated')) return new Response(null, { status: 404 });
         if (scenario === 'public') return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: published.homeServerIdentityId } }, homeConnectionDescriptor: published });
+        if (String(url) === 'http://127.0.0.1:3012/v1/features') {
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: published.homeServerIdentityId } } });
+        }
         expect(String(url)).toBe('http://127.0.0.1:3012/v1/features/authenticated');
         expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture-port-token');
         return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: published.homeServerIdentityId } },
@@ -312,6 +315,9 @@ describe('server profiles', () => {
         endpoints: [{ kind: 'https' as const, url: newOrigin }] };
       let refreshRequests = 0;
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url) === `${localOrigin}/v1/features`) {
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: saved.homeServerIdentityId } } });
+        }
         if (String(url) === `${localOrigin}/v1/auth/refresh-credential`) {
           refreshRequests += 1;
           return refresh === 'valid'
