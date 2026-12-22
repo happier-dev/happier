@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Href } from 'expo-router';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -31,7 +32,8 @@ const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
 export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
-  'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer'] as const;
+  'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
+  'profile', 'profileDetach', 'spawnHere'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -129,6 +131,19 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
     device: { actionId: 'account.signIns.revoke', actionArgs: { signInId: 'dev-signed-in-device' } },
     // A setting key no declaration names: the exact key, in the code face.
     code: { actionId: 'settings.get', actionArgs: { anchor: 'experiments.transcriptDucking' } },
+    // An Agent asks to run its Session under an approval profile, or to drop it (VC 64): the profile is the permission fact.
+    profile: { actionId: 'session.approval_profile.set', actionArgs: {
+      sessionId: SESSION_ID, serverId: scope.serverId, expectedMetadataRevision: 1, approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
+    } },
+    profileDetach: { actionId: 'session.approval_profile.set', actionArgs: {
+      sessionId: SESSION_ID, serverId: scope.serverId, expectedMetadataRevision: 1, approvalProfileId: null,
+    } },
+    // A child Session on this Home: the placement Home waits in Technical details, the profile leads.
+    spawnHere: { actionId: 'session.spawn_new', actionArgs: {
+      executionTarget: { serverId: scope.serverId, machineId: SCRIPT_MACHINE.id },
+      directory: { kind: 'path', path: '/workspace/project' }, title: 'Release notes check',
+      approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
+    } },
   } as const;
   if (scene in fieldScenes) {
     const fields = fieldScenes[scene as keyof typeof fieldScenes];
