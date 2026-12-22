@@ -1167,7 +1167,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const { deciderRequirement } = args;
     const requestInputDigest = computeActionInputApprovalDigestV1(actionId, input);
     const environmentApprovalScope = projectBuiltInEnvironmentApprovalScopeV1(args);
-    let proposedRequest: ApprovalRequestV2 = {
+    const proposedRequest: ApprovalRequestV2 = {
       v: 2, status: 'open', createdAtMs: now, updatedAtMs: now,
       ...(deciderRequirement ? { deciderRequirement } : {}),
       createdBy: { surface: mapApprovalCreatedBySurface(ctx.surface ?? null), ...(pluginCaller ?? {}),
@@ -1190,15 +1190,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       approval: args.approval, actionId, actionArgs: args.actionArgs,
       summary: buildApprovalSummary(getActionSpec(actionId), input, args.preview), preview: args.preview,
     };
-    if (proposedRequest.automaticChecks && !proposedRequest.automaticChecks.humanApprovalRequired) {
-      const admitted = await automaticApproval.admit('', proposedRequest, ctx);
-      if ('ok' in admitted) return admitted;
-      proposedRequest = admitted;
-    }
-    args.onEffectDispatch?.();
+    // Existing approvals own their selection and Run receipts. Prepare a check
+    // only after the Artifact owner has ruled out rejoining that approval.
+    const prepareNewRequest = automaticChecks && !automaticChecks.humanApprovalRequired
+      ? async (artifactId: string) => {
+          const admitted = await automaticApproval.admit(artifactId, proposedRequest, ctx);
+          if ('ok' in admitted) throw createActionExecuteFailureError(admitted);
+          args.onEffectDispatch?.();
+          return admitted;
+        }
+      : undefined;
+    if (!prepareNewRequest) args.onEffectDispatch?.();
     let created: Awaited<ReturnType<NonNullable<ActionExecutorDeps['approvalsCreate']>>>;
     try {
       created = await deps.approvalsCreate({ request: proposedRequest, serverId: normalizeId(ctx.serverId) || null, context: ctx,
+        ...(prepareNewRequest ? { prepareNewRequest } : {}),
         ...(args.hostChild && continuation?.actionId === actionId && ctx.actionRequestId === continuation.sourceId
           ? { continuationSourceId: continuation.sourceId } : {}) });
     } catch (error) {
@@ -1206,6 +1212,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (error instanceof AccountRecipientKeyUnavailableError) {
         return { ok: false, ...normalizeActionExecutorThrownError(error, 'approval.artifact_create'), effectAttempted: false };
       }
+      const failure = parseActionExecuteFailure(error);
+      if (failure) return failure;
       throw error;
     }
     const request = created.request ?? proposedRequest;

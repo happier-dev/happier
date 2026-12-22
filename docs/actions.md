@@ -7117,6 +7117,11 @@ for a classified transport failure without an HTTP response. A Home that respond
 with an error retains its typed code, such as `database_connection_unavailable`
 or `not_found`.
 
+A retry that rejoins a live approval uses that approval's selected checks and
+Run results. When the request requires human approval, the Before checks wait
+for that decision and any required shared-check consent. Wait checks settle
+before the original effect.
+
 The CLI and daemon retain one Action-trigger index per Account and Home across
 caller credentials. Pushed rows reach every retained consumer; each occurrence
 HTTP request keeps its originating caller's credential and currentness callback.

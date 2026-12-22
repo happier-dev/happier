@@ -61,7 +61,7 @@ export function createExecutionRunRpcApprovalDeps(params: Readonly<{
       const result = await store.approvalsCreate(args);
       coordinator.notifyApprovalUpdated({
         artifactId: result.artifactId,
-        request: args.request,
+        request: result.request ?? args.request,
       });
       return result;
     },

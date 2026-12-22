@@ -5973,11 +5973,11 @@ function deferActionPort<T>(create: () => T): () => T {
       },
     }) : undefined,
 
-    approvalsCreate: async ({ request }) => {
+    approvalsCreate: async ({ request, prepareNewRequest }) => {
       const scope = accountContext?.accountLifetime.scope ?? getActiveServerAccountScope();
       if (!scope) throw new Error('approval_origin_unavailable');
       const context = accountContext ?? await captureLazyActionAccountContext(scope.serverId);
-      const created = await createApprovalArtifact({ request, accountId: scope.accountId,
+      const created = await createApprovalArtifact({ request, accountId: scope.accountId, prepareNewRequest,
         read: artifactId => context.readArtifact(artifactId, { fresh: true, ownerOnly: true }),
         create: async (artifactId, header, body, idScope) => (await context.createArtifactDocument({ artifactId, header, body, idScope })).artifact,
       });

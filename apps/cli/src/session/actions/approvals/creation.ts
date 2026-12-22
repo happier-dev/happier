@@ -310,7 +310,7 @@ export function createCliApprovalCreation(params: Readonly<{
       return readApprovalRequestContinuationV1({ accountId, sourceId, actionId,
         read: artifactId => readOwnedArtifact(artifactId, { signal: context.signal }) });
     },
-    approvalsCreate: async ({ request, serverId, continuationSourceId }) => {
+    approvalsCreate: async ({ request, serverId, continuationSourceId, prepareNewRequest }) => {
       const origin = request.v === 2 ? request.executionOriginV1 : null;
       const root = origin?.externalActionExecutionAuthorization?.binding;
       // A foreign invocation cannot persist its Ask with the controller's
@@ -323,7 +323,7 @@ export function createCliApprovalCreation(params: Readonly<{
         ? readPluginInstallApprovalPendingReview(request.preview) : null;
       const discussionReply = readDiscussionReplyApprovalSubject(request);
       if (!pendingReview && !discussionReply) {
-        const res = await createApprovalRequestArtifact({ request, serverId, continuationSourceId,
+        const res = await createApprovalRequestArtifact({ request, serverId, continuationSourceId, prepareNewRequest,
           accountId: getAccountId(), newId: randomUUID,
           read: readOwnedArtifact,
           ...(readMany ? { readMany: (ids: readonly string[]) => readMany(ids, { ownerOnly: true }) } : {}),
@@ -343,7 +343,10 @@ export function createCliApprovalCreation(params: Readonly<{
         : developmentIdentity ? await accountArtifactStore.resolvePrivateSourceId(developmentIdentity)
           : pendingReview?.pendingChangeId ?? randomUUID();
 
-      const header = buildApprovalRequestArtifactHeaderV1(request, { legacyServerId: serverId });
+      const prepareWrite = async (artifactId: string) => {
+        const next = await prepareNewRequest?.(artifactId) ?? request;
+        return { header: buildApprovalRequestArtifactHeaderV1(next, { legacyServerId: serverId }), body: JSON.stringify(next) };
+      };
 
       if (discussionReply) {
         const resolved = await resolveAccountScopedArtifactIdV1({
@@ -371,8 +374,9 @@ export function createCliApprovalCreation(params: Readonly<{
         // text the person is reviewing or creating a successor after settlement.
         const existing = await rejoin(resolved.artifact);
         if (existing) return existing;
+        const write = await prepareWrite(artifactId);
         try {
-          const created = await accountArtifactStore.create({ artifactId, idScope, header, body: JSON.stringify(request),
+          const created = await accountArtifactStore.create({ artifactId, idScope, ...write,
             includeAcknowledgedContent: true });
           const stored = await rejoin(created.acknowledged ?? null);
           if (!stored) throw new ApprovalRequestConflict();
@@ -428,8 +432,9 @@ export function createCliApprovalCreation(params: Readonly<{
           await prepareRequesterRecipient(artifactId, request.v === 2 ? request.requesterConfirmation : undefined);
           return { artifactId, request: existingState.request };
         }
+        const write = await prepareWrite(artifactId);
         try {
-          const created = await accountArtifactStore.create({ artifactId, idScope, header, body: JSON.stringify(request),
+          const created = await accountArtifactStore.create({ artifactId, idScope, ...write,
             includeAcknowledgedContent: true });
           const stored = inspectPendingReviewArtifact(created.acknowledged ?? null);
           if (stored.state === 'absent') throw new ApprovalRequestConflict();

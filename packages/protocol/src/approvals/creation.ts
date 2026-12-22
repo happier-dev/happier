@@ -268,6 +268,7 @@ type CreationInput<Request extends ApprovalRequest | TargetActionApprovalRequest
   serverId?: string | null;
   continuationSourceId?: string;
   newId: () => string;
+  prepareNewRequest?: (artifactId: string) => Promise<Request & CreationRequest>;
   read: (artifactId: string) => Promise<StoredArtifact | null>;
   readMany?: (artifactIds: readonly string[]) => Promise<readonly PromiseSettledResult<StoredArtifact | null>[]>;
   create: (artifactId: string, header: ApprovalArtifactHeaderV1, body: string, idScope?: ArtifactIdScopeV1) => Promise<StoredArtifact | void>;
@@ -313,11 +314,12 @@ export async function createApprovalRequestArtifact(input: CreationInput<Approva
     resolved = await resolveAccountScopedArtifactIdV1({ accountId, sourceId, ...identityReads });
   }
   const { artifactId, idScope } = resolved;
+  const newRequest = await input.prepareNewRequest?.(artifactId) ?? request;
   let created: StoredArtifact | void = undefined;
   try {
-    const header = isTargetActionRequest(request) ? buildTargetActionApprovalArtifactHeaderV1(request)
-      : buildApprovalRequestArtifactHeaderV1(request, { legacyServerId: input.serverId });
-    created = await input.create(artifactId, header, JSON.stringify(request), idScope);
+    const header = isTargetActionRequest(newRequest) ? buildTargetActionApprovalArtifactHeaderV1(newRequest)
+      : buildApprovalRequestArtifactHeaderV1(newRequest, { legacyServerId: input.serverId });
+    created = await input.create(artifactId, header, JSON.stringify(newRequest), idScope);
   } catch (error) {
     // A competing exact-id create can win between the read and the write.
     // Reconcile that one winner; never retry creation or overwrite its body.
@@ -325,5 +327,5 @@ export async function createApprovalRequestArtifact(input: CreationInput<Approva
   }
   // Home may return its incumbent row with HTTP 200. Reading its authoritative
   // content is required even when create succeeded, especially with fresh E2EE keys.
-  return { artifactId, request: identity ? rejoin(created ?? await readExisting(input.read, artifactId), request) : request };
+  return { artifactId, request: identity ? rejoin(created ?? await readExisting(input.read, artifactId), request) : newRequest };
 }

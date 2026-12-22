@@ -3425,6 +3425,8 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<ApprovalQueueListResultV1>;
   approvalsCreate?: (args: Readonly<{ request: CurrentApprovalRequest; serverId?: string | null;
     continuationSourceId?: string;
+    /** Prepare only an absent approval. An incumbent keeps its admitted checks. */
+    prepareNewRequest?: (artifactId: string) => Promise<ApprovalRequestV2>;
     /** Host-only custody for the Artifact write; excluded from the persisted request. */
     context?: ActionExecutorContext;
   }>) => Promise<{ artifactId: string; request?: ApprovalRequest }>;

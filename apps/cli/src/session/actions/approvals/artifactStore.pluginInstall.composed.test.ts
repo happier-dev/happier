@@ -33,6 +33,8 @@ import type { StoredCredentials } from '@/persistence';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
   PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { normalizeActionExecutorThrownError, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -91,6 +93,7 @@ vi.mock('@/daemon/ensureDaemon', () => ({ ensureDaemonRunningForSessionCommand: 
 vi.mock('@/configuration', () => ({ configuration: {
   apiServerUrl: 'http://plugin-approval.invalid', activeServerId: 'home-1',
   activeServerDir: '/tmp/happier-plugin-approval-test',
+  organizationPolicy: { status: 'absent' },
 } }));
 
 const pendingChangeId = '00000000-0000-4000-8000-000000000051';
@@ -281,6 +284,50 @@ beforeEach(() => {
 });
 
 describe('plugin install approval Artifact rejoin', () => {
+  it('retains the first Before-check Run when another install request rejoins the open approval', async () => {
+    const request = installRequest();
+    const store = createStore();
+    const runs: string[] = [];
+    const selected = { automationId: 'install-check', triggerId: 'before', triggerRevision: 1,
+      workflowId: 'install-check-workflow', workflowRevision: 1, ownerAccountId: 'account-1',
+      actionIds: ['plugins.install'], phase: 'before', mode: 'wait', onFailure: 'ask' } as const;
+    const port = createActionAutomationPortV1({ accountId: 'account-1',
+      seed: async () => ({ v: 1, rows: [selected] }),
+      // Home's Workflow admission is the Run boundary. Each admission returns a different Run.
+      start: async () => {
+        const runId = `run-${runs.length + 1}`;
+        runs.push(runId);
+        return { runs: [{ automationId: selected.automationId, triggerId: selected.triggerId, runId }], notices: [] };
+      },
+      settle: async () => {},
+    });
+    onTestFinished(() => port.dispose());
+    const executor = createActionExecutor({
+      ...store,
+      // The daemon supplies its retained candidate and owns the install itself.
+      pluginsDevLoopAction: async () => { throw new Error('Install must wait for the override'); },
+      buildApprovalPreview: async () => request.preview,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'plugins.install': ['cli'] } }),
+      actionAutomations: { ...port, wait: async () => ({ state: 'failed' }) },
+    });
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home-1', serverIdentityId: 'home-identity', runtimeAccountId: 'account-1',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1' } } as const;
+    const invoke = (actionRequestId: string) => executor.execute('plugins.install',
+      { kind: 'path', path: '/tmp/example', machineId: 'machine-1' }, { ...context, actionRequestId });
+    const first = await invoke('initial-install');
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    if (!first.ok) throw new Error('The install did not enter review');
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(first.result);
+    expect(await store.approvalsGet({ artifactId, serverId: 'home-1' })).toMatchObject({ status: 'open', automaticChecks: { phase: 'override',
+      results: [{ runId: 'run-1', outcome: 'failed' }] } });
+    const repeated = await invoke('retry-install');
+    expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true, result: { artifactId } });
+    expect(runs).toEqual(['run-1']);
+    expect(await store.approvalsGet({ artifactId, serverId: 'home-1' })).toMatchObject({ status: 'open', automaticChecks: { phase: 'override',
+      results: [{ runId: 'run-1', outcome: 'failed' }] } });
+  });
+
   it('uses the acknowledged plugin approval create without reading its own write', async () => {
     const store = createStore();
     const request = installRequest();
