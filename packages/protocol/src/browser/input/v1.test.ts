@@ -53,3 +53,10 @@ it('rejects an empty native key', () => {
   expect(BrowserInputEventV1Schema.safeParse({ kind: 'key', target: 'page', key: '', sequence: 1 }).success).toBe(false);
   expect(ComputerInputOperationV1Schema.safeParse({ kind: 'press', key: '' }).success).toBe(false);
 });
+it('accepts single and double clickCount in Computer click input and rejects other counts', () => {
+  expect(ComputerInputOperationV1Schema.safeParse({ kind: 'click', x: 100, y: 200 }).success).toBe(true);
+  expect(ComputerInputOperationV1Schema.safeParse({ kind: 'click', x: 100, y: 200, clickCount: 1 }).success).toBe(true);
+  expect(ComputerInputOperationV1Schema.safeParse({ kind: 'click', x: 100, y: 200, clickCount: 2 }).success).toBe(true);
+  expect(ComputerInputOperationV1Schema.safeParse({ kind: 'click', x: 100, y: 200, clickCount: 0 }).success).toBe(false);
+  expect(ComputerInputOperationV1Schema.safeParse({ kind: 'click', x: 100, y: 200, clickCount: 3 }).success).toBe(false);
+});
