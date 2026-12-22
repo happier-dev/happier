@@ -239,6 +239,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const nothingRecorded = accounting?.totals.eventCount === 0;
   const measuredZeroWeek = nothingRecorded && !phone && !compact && count > 0 && accounting?.totals.tokens.total === 0
     && (accounting.coverage?.reasons.length ?? 0) === 0;
+  // Its days are flat zeros, so none is marked "not recorded".
+  const gapBucketIds = measuredZeroWeek ? NO_GAP_BUCKETS : dailyContext.gapBucketIds;
   // The one verdict on whether this body draws its chart or a state in the chart's place.
   const drawsChart = Boolean(view) && count > 0 && (!nothingRecorded || measuredZeroWeek);
   // Beside a taller card the bars grow to the row instead of leaving a void under the legend (78 N8). The room is
@@ -248,7 +250,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const height = shape.plotPx + fill;
   const lens = useUsageSeriesLens({
     gapLabel,
-    gapBucketIds: dailyContext.gapBucketIds,
+    gapBucketIds,
     series,
     format,
     accentColor: theme.colors.text.primary,
@@ -308,6 +310,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
           </View>
         </View> } : {}),
         ...dailyContext,
+        gapBucketIds,
         ...motion,
         unknownLabel: '—',
         showReadout: false,
@@ -351,6 +354,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     </View>
   );
 }
+
+const NO_GAP_BUCKETS: readonly string[] = [];
 
 /** The empty period's line stands at the top of its flat plot, so the held room does not move. */
 const zeroWeekLineStyle = { position: 'absolute', top: 0, left: 0, right: 0 } as const;

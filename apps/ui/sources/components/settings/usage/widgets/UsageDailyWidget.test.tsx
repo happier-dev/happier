@@ -657,6 +657,8 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
     const chart = read.findByType(StackedSeriesChart);
     expect(chart.props.series.flatMap((entry: { points: { y: number | null }[] }) => entry.points.map(point => point.y))).toEqual([0, 0, 0]);
     expect([chart.props.showScaleValues, chart.props.showPeakValue, chart.props.showLegend]).toEqual([false, false, false]);
+    // A flat day is a measured zero, so it never also wears the "not recorded" hatch.
+    expect(read.findAll(node => String(node.props.testID ?? '').startsWith('daily.chart-gap-'))).toHaveLength(0);
     // The flat days say why they are flat (VISUAL-344 HOP D10): never a wordless plot beside cards that say it.
     expect(read.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
     const unknown = await renderScreen(<WidgetPresentationProvider value={room}><UsageDailyWidget {...empty(['incomplete_history'])} /></WidgetPresentationProvider>);
