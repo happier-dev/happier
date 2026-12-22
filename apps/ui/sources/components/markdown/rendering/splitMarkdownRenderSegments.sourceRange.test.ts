@@ -37,7 +37,9 @@ describe('splitMarkdownRenderSegments source ranges', () => {
         const { default: initialize } = await import(/* @vite-ignore */ wasmPath);
         const wasm = await initialize();
         const parse = wasm.cwrap('parseMarkdown', 'string', ['string', 'number', 'number']) as (text: string, underline: number, math: number) => string;
-        const markdown = '[ref]: https://example.com "Title"\n\nHeading\n=======\n\nFirst line\nsecond line with [a reference][ref] and [quoted][quoted].\n\n- First item\n  continuation\n  - Nested item\n\n> [quoted]:\n>   https://example.org\n>   "Quoted"\n>\n> [ref]: https://other.example.com\n>\n> [Same reference][ref]';
+        // The list item ends its first line with an authored hard break: a soft-wrapped continuation is
+        // deliberately joined before rendering (normalizeLooseListContinuations), so it would not match the raw parse.
+        const markdown = '[ref]: https://example.com "Title"\n\nHeading\n=======\n\nFirst line\nsecond line with [a reference][ref] and [quoted][quoted].\n\n- First item  \n  continuation\n  - Nested item\n\n> [quoted]:\n>   https://example.org\n>   "Quoted"\n>\n> [ref]: https://other.example.com\n>\n> [Same reference][ref]';
         const segments = splitMarkdownRenderSegments({ markdown, streamingMode: 'static', splitEnrichedSourceRanges: true });
         const document = JSON.parse(parse(markdown, 0, 0));
         const renderedChildren = segments.flatMap((segment) => {
