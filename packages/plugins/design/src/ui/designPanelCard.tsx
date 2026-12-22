@@ -235,7 +235,7 @@ export type DesignPreviewPick = Readonly<{
   menu?: Readonly<{ layerId: string; name: string; locked: boolean; onClose: () => void; children: (close: () => void) => ReactNode }>;
 }>;
 
-/** One frame drawn at its viewport and scaled to the box's width; `marks` outline and number layers (a proposal's changes). */
+/** One frame drawn at its viewport and scaled down to the box's width, or centred at its own size in a wider box; `marks` outline and number layers (a proposal's changes). */
 export function DesignFramePreview(props: DesignPanelPreview & {
   frameId: string;
   modeId: string | null;
@@ -425,7 +425,8 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   };
   const atName = pick && keyboard && atLayer && layerTree?.nodes[atLayer]
     ? `${designMixPart(props.work, props.frameId, atLayer, 0).name}${picked?.some(({ layerId }) => layerId === atLayer) ? ', selected' : ''}` : '';
-  const scale = content ? content.scale : width > 0 ? width / viewport.width : 0;
+  const scale = content ? content.scale : width > 0 ? Math.min(1, width / viewport.width) : 0;
+  const left = content ? 0 : Math.max(0, Math.round((width - viewport.width) / 2));
   // Structural layout is the preview's own, so it draws the same in the card, Details and a proposal review.
   return (
     <div
@@ -457,7 +458,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
         className="dpc-stage"
         style={{
           position: 'absolute',
-          left: 0,
+          left,
           top: 0,
           transformOrigin: '0 0',
           width: viewport.width,
@@ -726,7 +727,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const button = (text: string, look: string, icon: DesignIconName | null, onPress: () => void, disabled = false) => (
       <button type="button" className={`dce-btn ${look}`} disabled={disabled} onClick={onPress}>
         {icon ? <DesignIcon name={icon} /> : null}
-        {text}
+        <span className="lb">{text}</span>
       </button>
     );
 
@@ -1227,13 +1228,13 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-link:hover{text-decoration-color:currentColor}
 .dpc-link svg{color:var(--dce-text2)}
 .round .dpc-link{color:var(--dce-text2);font-weight:var(--dce-regular)}
-.dpc-live{position:relative;overflow:hidden;background:var(--dce-base);border-top:1px solid var(--dce-divider);border-bottom:1px solid var(--dce-divider)}
+.dpc-live{position:relative;margin:0 1px;overflow:hidden;background:var(--dce-base);border-top:1px solid var(--dce-divider);border-bottom:1px solid var(--dce-divider)}
 .dpc-preview{position:relative;overflow:hidden;width:100%}
 .dpc-preview.picking{cursor:pointer;outline:none}
 .dpc-preview.picking:focus-visible{box-shadow:inset 0 0 0 2px var(--happier-plugin-color-focus,var(--dce-sel))}
 .dpc-stage{position:absolute;left:0;top:0;transform-origin:0 0}
 /* The preview draws a frame on the same paper as the editor canvas, in either appearance. */
-.dpc-host{display:block;background:${DESIGN_FRAME_PAPER}}
+.dpc-host{display:block;background:${DESIGN_FRAME_PAPER};box-shadow:0 0 0 1px var(--dce-divider)}
 .dpc-pick{position:absolute;pointer-events:none;border-radius:6px;box-shadow:0 0 0 1.5px var(--dce-sel);background:color-mix(in srgb,var(--dce-sel) 6%,transparent)}
 .dpc-pick.at{background:none;box-shadow:0 0 0 1.5px color-mix(in srgb,var(--dce-sel) 45%,transparent)}
 .dpc-pick>b{position:absolute;right:12px;top:-9px;max-width:calc(100vw - 24px);height:18px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;border-radius:5px;background:color-mix(in srgb,var(--dce-sel) 14%,var(--dce-base));box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-sel) 40%,transparent);color:var(--dce-sel);font-size:var(--dce-micro-size);line-height:18px;font-weight:var(--dce-semi);white-space:nowrap}
@@ -1250,8 +1251,9 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-pmenu .dce-mi2{height:34px;gap:10px;padding:0 8px;font-size:var(--dce-body-size)}
 .dpc-pmenu .dce-mi2 svg{color:var(--dce-text2)}
 .dpc-pmh{display:flex;align-items:baseline;gap:6px;min-width:0;padding:6px 8px 8px}
-.dpc-pmh b{font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dpc-pmh span{flex:none;font-size:var(--dce-meta-size);color:var(--dce-text3)}
+/* The part's name is the menu's subject: the design's title gives way to it in a narrow Board column. */
+.dpc-pmh b{flex:none;max-width:100%;font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dpc-pmh span{min-width:0;font-size:var(--dce-meta-size);color:var(--dce-text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dpc-keep{overflow:hidden;display:flex;align-items:flex-start;gap:10px;padding:8px;border-radius:8px;background:var(--dce-row-sel)}
 .dpc-keep>svg{flex:none;margin-top:2px}
 .dpc-keep>span{flex:1;display:flex;flex-direction:column;gap:2px}
@@ -1308,7 +1310,7 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-tabs button::after,.dpc-head .dce-btn::after,.dpc-acts .dce-btn::after,.dpc-link::after{content:'';position:absolute;inset:-7px 0}
 .dpc-link::after{inset:-12px 0}
 }
-/* Phone: the same card at a transcript's width. The actions that use a selection stack full width, the main one on top. */
+/* The same card at a transcript's or Board column's width. */
 @container (width < ${NARROW_PREVIEW}px){
 .dpc .dpc-wide{display:none}
 .dpc .dpc-narrow{display:inline}
@@ -1328,6 +1330,15 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-acts .dce-btn.primary{padding:0 10px}
 .dpc-acts .dce-btn.ghost{padding:0 8px}
 .dpc-acts.selecting,.dpc-acts.mix,.dpc-acts.stale{flex-wrap:wrap;gap:8px}
+}
+/* One line while it fits: a long design name shortens inside Apply, never pushing Implement down. */
+@container (width >= 440px){
+.dpc-acts.mix{flex-wrap:nowrap}
+.dpc-acts.mix .dce-btn.secondary{flex:0 1 auto;min-width:0}
+.dpc-acts.mix .dce-btn.secondary .lb{overflow:hidden;text-overflow:ellipsis}
+}
+/* Too narrow for one line: the actions that use a selection stack full width, the main one on top. */
+@container (width < 440px){
 .dpc-acts.mix .sp,.dpc-acts.stale .sp{display:none}
 .dpc-acts.mix .dce-btn,.dpc-acts.stale .dce-btn,.dpc-acts.selecting :is(.again,.mix){flex:1 0 100%;height:44px;margin:0;justify-content:center;border-radius:12px}
 .dpc-acts.mix .primary,.dpc-acts.stale .why{order:-2}
@@ -1343,6 +1354,11 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-head{gap:4px;padding:0 4px}
 .dpc-tabs button{gap:4px;padding:0 7px}
 .dpc-tabs small{display:none}
+}
+/* A desktop Board column (about 310 px) is narrower still: Select parts shows only its glyph and keeps its name for assistive tech. */
+@container (width < 340px){
+.dpc-acts .dce-btn.ghost.parts{width:32px;padding:0;justify-content:center}
+.dpc-acts .dce-btn.parts .lb{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 }
 @media (prefers-reduced-motion:reduce){.dpc-arrive{animation:none}}
 `;
