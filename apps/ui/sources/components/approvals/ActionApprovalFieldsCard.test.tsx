@@ -1339,3 +1339,16 @@ it.each([
     expect(shut).not.toContain('home-a');
     await screen.unmount();
 });
+
+it('keeps the reason Approve is off in view while the card is folded (VC p342)', async () => {
+    // A new Session request without the Agent it runs: the field cannot be shown, so Approve stays off.
+    const presentation = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
+        executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
+        title: 'Child session', approvalProfileId: 'profile-1' } });
+    expect(presentation.rows.some(row => row.kind === 'unrepresentable')).toBe(true);
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home-a" presentation={presentation} />);
+    const shut = screen.getTextContent();
+    expect(shut.indexOf(t('approvals.unsafeDetailsTitle'))).toBeGreaterThanOrEqual(0);
+    expect(shut.indexOf(t('approvals.unsafeDetailsTitle'))).toBeLessThan(shut.indexOf(t('approvals.details')));
+    await screen.unmount();
+});

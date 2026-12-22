@@ -374,7 +374,11 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     // The permission always stands on its own line: a sentence that happens to hold its word does not say its limit.
     const permissionKeys = React.useMemo(() => new Set(props.collapsed
         ? cardRows.filter((_, index) => isPermissionRow(rows[index]!)).map(row => row.key) : []), [cardRows, props.collapsed, rows]);
-    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => isPermissionRow(rows[index]!) || !isNamedBySummary(summary, row, rows[index]!,
+    // A value the card cannot show turns Approve off; its notice says why, so it never folds away either.
+    const noticeKeys = React.useMemo(() => new Set(props.collapsed
+        ? cardRows.filter((_, index) => rows[index]!.kind === 'unrepresentable').map(row => row.key) : []), [cardRows, props.collapsed, rows]);
+    const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => isPermissionRow(rows[index]!)
+        || rows[index]!.kind === 'unrepresentable' || !isNamedBySummary(summary, row, rows[index]!,
         subject && subjectReading.named && !subjectReading.resolving ? { reference: subject, name: subjectReading.text } : null)) : cardRows,
     [cardRows, rows, subject, subjectReading.named, subjectReading.resolving, subjectReading.text, summary]);
     if (rows.length === 0 && technical.length === 0 && !threads) return null;
@@ -423,7 +427,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         // Inside the prompt card the first fact (the deciding value) always reads, at every width, so a person sees
         // what they approve before Approve is in reach, with the permission it asks for and that permission's limit;
         // the remaining facts wait behind one quiet "Details" line.
-        const isLead = (row: typeof foldedRows[number], index: number) => index === 0 || permissionKeys.has(row.key);
+        const isLead = (row: typeof foldedRows[number], index: number) => index === 0 || permissionKeys.has(row.key) || noticeKeys.has(row.key);
         const leadRows = foldedRows.filter(isLead);
         const remainingRows = foldedRows.filter((row, index) => !isLead(row, index));
         return (
