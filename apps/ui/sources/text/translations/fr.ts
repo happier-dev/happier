@@ -9666,6 +9666,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor nécessite un moyen de paiement.",
+      providerCreditRequired: "Le fournisseur a refusé pour un problème de facturation. Ajoutez du crédit chez lui ou choisissez un autre modèle.",
     },
     startFailure: {
       editAndResend: 'Modifier et renvoyer',

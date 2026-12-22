@@ -233,6 +233,13 @@ describe('Action failure presentation', () => {
         }, 'fallback')).toBe(t('settingsProviders.errors.modelNotFoundDescription'));
     });
 
+    it('says why an Agent failed inside a step instead of a bare refusal', () => {
+        const say = (errorCode: string) => presentActionExecutionFailure({ ok: false, errorCode }).reason;
+        expect(say('claude_billing_error')).toBe(t('session.runtimeFailure.providerCreditRequired'));
+        expect(say('provider_secret_missing')).toBe(t('settingsProviders.errors.secretMissingDescription'));
+        expect(say('claude_future_error')).toBe(t('common.requestFailed'));
+    });
+
     it('says what a typed refusal means and what the person can do, never its code', () => {
         const say = (failure: Record<string, unknown>) => resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback');
         expect(say({ errorCode: 'requester_credential_disclosure_required', error: 'requester_credential_disclosure_required' }))

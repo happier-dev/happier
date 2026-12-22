@@ -9932,6 +9932,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "O Cursor requer um método de pagamento.",
+      providerCreditRequired: "O provedor recusou por causa da cobrança. Adicione crédito lá ou escolha outro modelo.",
     },
     startFailure: {
       editAndResend: 'Editar e reenviar',

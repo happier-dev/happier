@@ -9666,6 +9666,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor wymaga metody płatności.",
+      providerCreditRequired: "Dostawca odrzucił to z powodu rozliczeń. Doładuj tam środki albo wybierz inny model.",
     },
     startFailure: {
       editAndResend: 'Edytuj i wyślij ponownie',

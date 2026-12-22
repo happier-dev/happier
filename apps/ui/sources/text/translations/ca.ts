@@ -9133,6 +9133,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         runtimeFailure: {
           cursorPaymentMethodRequired: "Cursor requereix un mètode de pagament.",
+          providerCreditRequired: "El proveïdor ho ha rebutjat per la facturació. Afegeix-hi crèdit o tria un altre model.",
         },
         startFailure: {
           editAndResend: 'Edita i torna a enviar',

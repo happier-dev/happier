@@ -9858,6 +9858,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         runtimeFailure: {
           cursorPaymentMethodRequired: "Cursor benötigt eine Zahlungsmethode.",
+          providerCreditRequired: "Der Anbieter hat dies wegen der Abrechnung abgelehnt. Lade dort Guthaben auf oder wähle ein anderes Modell.",
         },
         startFailure: {
           editAndResend: 'Bearbeiten und erneut senden',

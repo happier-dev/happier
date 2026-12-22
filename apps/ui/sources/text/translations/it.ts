@@ -10055,6 +10055,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor richiede un metodo di pagamento.",
+      providerCreditRequired: "Il provider ha rifiutato per un problema di fatturazione. Aggiungi credito lì o scegli un altro modello.",
     },
     startFailure: {
       editAndResend: 'Modifica e invia di nuovo',

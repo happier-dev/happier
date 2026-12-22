@@ -10348,6 +10348,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor требует указать способ оплаты.",
+      providerCreditRequired: "Провайдер отклонил запрос из-за оплаты. Пополните там баланс или выберите другую модель.",
     },
     startFailure: {
       editAndResend: 'Изменить и отправить снова',

@@ -9826,6 +9826,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     },
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor requiere un método de pago.",
+      providerCreditRequired: "El proveedor lo rechazó por facturación. Añade crédito allí o elige otro modelo.",
     },
     startFailure: {
       editAndResend: 'Editar y reenviar',
