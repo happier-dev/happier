@@ -77,6 +77,20 @@ async function loadWorkflowAuthoringPresentation(): Promise<ActionCliPresentatio
   };
 }
 
+async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
+  const { OpenProjectResultV1Schema, projectOpenProjectRefusalV1, readProjectOpenRefusalGuidanceV1 } =
+    await import('@happier-dev/protocol/projects/openProjectV1');
+  const { normalizeActionExecuteResult } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
+  return {
+    classifyResult: (payload) => {
+      const { data } = OpenProjectResultV1Schema.safeParse(payload);
+      if (data?.kind !== 'refused' || !readProjectOpenRefusalGuidanceV1(data.code)) return null;
+      const failure = normalizeActionExecuteResult(projectOpenProjectRefusalV1(data));
+      return failure.ok ? null : failure;
+    },
+  };
+}
+
 /**
  * One bounded CLI-local presentation map keyed by canonical Action ID. It holds
  * no paths, input fields, validation, authorization, routing or execution: an
@@ -121,6 +135,7 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'localServices.actions.forget': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'localServices.actions.stopManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'localServices.actions.restartManaged': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
+  'projects.open': loadProjectOpenPresentation,
   'localServices.actions.terminateDetected': async () => (await import('./localServicesPresentation')).LOCAL_SERVICES_PRESENTATION,
   'projects.execution.output.read': async () => (
     await import('./outputPresentation')

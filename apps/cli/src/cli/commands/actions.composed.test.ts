@@ -628,6 +628,50 @@ describe('actions root command', () => {
     expect(native).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { mode: 'native', code: 'invalid_materialization', guidance: /review.*checkout/i },
+    { mode: 'native', code: 'source_selection_changed', guidance: /review.*source/i },
+    { mode: 'generic', code: 'invalid_materialization', guidance: /review.*checkout/i },
+    { mode: 'generic-wait', code: 'source_selection_changed', guidance: /review.*source/i },
+  ])('prints actionable Projects Open refusal $code in $mode', async ({ mode, code, guidance }) => {
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation((_chunk, ...args) => {
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    await seedTestServerProfile({ id: 'open-home', homeId: 'srv_open_home', serverUrl: 'https://open-home.example' });
+    const projectOpen = vi.fn(async () => ({ kind: 'refused' as const, code, effectAttempted: false }));
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({
+        v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { 'projects.open': Object.keys(ActionSurfaceSchema.shape) },
+      }),
+      projectsOpen: projectOpen,
+    });
+    const args = ['--server-id', 'open-home', '--input-json', JSON.stringify({
+      serverId: 'srv_open_home', machineId: 'machine', source: { kind: 'folder', path: '/repo' },
+      materialization: { kind: 'attach' },
+    })];
+    const deps = {
+      readCredentialsForServerIdFn: async () => credentials('stored_session'),
+      createExecutorFn: () => ({ ...executor, resolveSessionTarget: async () => { throw new Error('No Session'); } }),
+    };
+    if (mode === 'native') {
+      const [command] = compileActionCliCommands([{ spec: getActionSpec('projects.open'),
+        binding: { path: ['projects', 'open'], visibility: 'canonical' } }]);
+      if (!command) throw new Error('Missing native Projects Open command');
+      await runCompiledActionCliCommand({ command, argv: ['projects', 'open', ...args], deps });
+    } else {
+      await handleActionsCommand(['invoke', 'projects.open', ...args, ...(mode === 'generic-wait' ? ['--wait'] : [])], deps);
+    }
+    expect(projectOpen).toHaveBeenCalledOnce();
+    expect(stderr.mock.calls.flat().join(' ')).toMatch(guidance);
+    expect(stderr.mock.calls.flat().join(' ')).toContain('No effect attempted');
+    expect(process.exitCode).toBe(1);
+  });
+
   it('wait preserves a settled result from an Action that declares an operation', async () => {
     let output = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {

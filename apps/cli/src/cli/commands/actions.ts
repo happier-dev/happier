@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -759,6 +760,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       return;
     }
   }
+  let classifyImmediateResult = !wait;
   if (wait) {
     const address = invocation.actionId === 'action.operations.get' ? null : await readFiniteActionOperationAddress(resolvedInput, data);
     if (address) {
@@ -774,18 +776,22 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       automationNotices = observation.automationNotices;
       const observed = unwrapOuterActionResult(observation);
       data = await readFiniteActionOutcome({ actionId: 'action.operations.get', input: observationInput, result: observed });
-    } else data = await readFiniteActionOutcome({ actionId: invocation.actionId, input: resolvedInput, result: data });
+    } else {
+      data = await readFiniteActionOutcome({ actionId: invocation.actionId, input: resolvedInput, result: data });
+      classifyImmediateResult = isProjectWorkspaceSyncOpenActionV1(invocation.actionId);
+    }
   }
   if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt,
     executionPlacement: localInvocation ? resolveActionExecutionPlacementForInput(
       localInvocation.spec, resolvedInput, undefined, sessionMcp ? 'agent' : 'cli') : contributedExecutionPlacement,
   })) return;
-  // A finished `--wait` outcome keeps its own exit contract; otherwise a refused,
-  // failed or unknown outcome never prints as success (the friendly commands' demotion).
-  const refused = wait ? null : await (await import('@/cli/actions/commandPresentation')).classifyActionCliResult(
-    invocation.actionId, (await import('./session/shared/normalizeActionExecuteResult')).unwrapCliActionSuccessPayload(data));
+  // Observed operations already present their outcome. A direct Projects Open
+  // refusal can arrive even with --wait, before an operation address exists.
+  const refused = classifyImmediateResult ? await (await import('@/cli/actions/commandPresentation')).classifyActionCliResult(
+    invocation.actionId, (await import('./session/shared/normalizeActionExecuteResult')).unwrapCliActionSuccessPayload(data)) : null;
   if (refused) throwActionFailure({ ok: false, errorCode: refused.errorCode, error: refused.errorMessage ?? refused.errorCode,
     ...(refused.details === undefined ? {} : { details: refused.details }),
+    ...(refused.effectAttempted === undefined ? {} : { effectAttempted: refused.effectAttempted }),
     ...(refused.failureCause ? { failureCause: refused.failureCause } : {}),
     ...(automationNotices ? { automationNotices } : {}) });
   if (json) {
