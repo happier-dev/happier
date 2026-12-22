@@ -9424,26 +9424,33 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const executor = resolveApprovalExecutor(existing);
             return executor.kind === 'app' && executor.placement === 'account';
           })();
-        // The exact daemon can record and spend this decision after Home accepts
-        // dispatch, even if the deciding app closes. Keep the Ask open until
-        // that owner receives the decision, so an interrupted send is retryable.
+        // Keep the Ask open until the exact daemon receives the decision.
+        // Its live waiter needs the original Artifact, including private origin fields.
         if (decision === 'approve' && existing.v === 2 && existing.status === 'open'
-          && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation
-          && !isHistoricalPublishApprovalRequestV2(existing)
-          && !directAccountClaim && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx) && deps.approvalRequestApprovedReplay) {
-          const requestId = normalizeId(ctx.actionRequestId) || existing.executionOriginV1.requestId;
-          const forwarded = await deps.approvalRequestApprovedReplay({
-            artifactId, request: existing, decision, requestId, context: ctx,
-            ...(triggerConsent ? { triggerConsent } : {}),
-            ...(data.narrowedInput === undefined ? {} : { narrowedInput: projectNativeJsonValueForTransport(data.narrowedInput) }),
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
-          if (forwarded !== null) {
-            if (!forwarded.ok || !hasDeferredApprovalSessionResult(existing)
-              || !existing.executionOriginV1.requesterSessionMachineId) return forwarded;
-            const settled = await settleApprovalExecutionPublication(artifactId, existing, ctx, forwarded);
-            if (settled && 'ok' in settled) return settled;
-            return withApprovalResultDeliveryV1(forwarded, settled?.delivery);
+          && !existing.requesterConfirmation && !isHistoricalPublishApprovalRequestV2(existing)
+          && !directAccountClaim && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)) {
+          const blockingSessionExecutor = isBlockingApprovalRequest(existing) && existing.executionOriginV1.caller.kind === 'session'
+            ? resolveApprovalExecutor(existing) : null;
+          const daemonOwnsBlockingDecision = blockingSessionExecutor?.kind === 'live_invocation'
+            && Boolean(blockingSessionExecutor.daemonMachineId);
+          if (daemonOwnsBlockingDecision || (existing.approval?.flow === 'deferred' && deps.approvalRequestApprovedReplay)) {
+            const requestId = normalizeId(ctx.actionRequestId) || existing.executionOriginV1.requestId;
+            const forwarded = await deps.approvalRequestApprovedReplay?.({
+              artifactId, request: existing, decision, requestId, context: ctx,
+              ...(triggerConsent ? { triggerConsent } : {}),
+              ...(data.narrowedInput === undefined ? {} : { narrowedInput: projectNativeJsonValueForTransport(data.narrowedInput) }),
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+            });
+            if (daemonOwnsBlockingDecision) {
+              return forwarded ?? { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
+            }
+            if (forwarded) {
+              if (!forwarded.ok || !hasDeferredApprovalSessionResult(existing)
+                || !existing.executionOriginV1.requesterSessionMachineId) return forwarded;
+              const settled = await settleApprovalExecutionPublication(artifactId, existing, ctx, forwarded);
+              if (settled && 'ok' in settled) return settled;
+              return withApprovalResultDeliveryV1(forwarded, settled?.delivery);
+            }
           }
         }
         // Open decisions forwarded above are admitted by their receiving executor.

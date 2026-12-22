@@ -4221,7 +4221,8 @@ function deferActionPort<T>(create: () => T): () => T {
       if (request.v !== 2) return null;
       const executor = resolveApprovalExecutor(request);
       const decidingOpenRequest = decision === 'approve' && request.status === 'open';
-      if (decidingOpenRequest && executor.kind !== 'daemon') return null;
+      if (decidingOpenRequest && executor.kind !== 'daemon'
+        && !(executor.kind === 'live_invocation' && request.approval?.flow === 'blocking')) return null;
       if (executor.kind === 'unavailable') {
         return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
       }

@@ -2198,6 +2198,92 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing).toEqual([]);
         expect(homes.requestsFor('/v1/teams/invitations/create')).toEqual([]);
     });
+    it('lets the daemon holding the Agent URL invocation record the approval', async () => {
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const { createBlockingApprovalCoordinator } = await import('@happier-dev/protocol/actions/blockingApprovalCoordinator');
+        const { approvalArtifactBodyMatchesHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const { writeApprovalRequestArtifact } = await import('./approvalArtifactWriter');
+        const artifactId = 'agent-url-approval';
+        const machineId = 'machine-exact';
+        const input = { url: 'https://example.test/approved' };
+        const coordinator = createBlockingApprovalCoordinator();
+        const account = await captureLazyActionAccountContext(homeId);
+        const read = () => account.fetchArtifact(artifactId);
+        const openUrl = vi.fn(async () => ({ status: 'opened' as const }));
+        const daemon = createActionExecutor({
+            approvalsCreate: async ({ request }) => { await seedApproval(artifactId, request); return { artifactId }; },
+            approvalsGet: async () => {
+                const artifact = await read();
+                if (!artifact?.header || typeof artifact.body !== 'string') return null;
+                const matched = approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body);
+                return matched?.family === 'built_in' ? matched.request : null;
+            },
+            approvalsUpdate: async ({ request }) => {
+                const result = await writeApprovalRequestArtifact({ artifactId, request, read,
+                    write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis) });
+                if (result.ok) coordinator.notifyApprovalUpdated({ artifactId, request });
+                return result;
+            },
+            approvalsWaitForDecision: async args => {
+                const result = await coordinator.waitForDecision({ ...args });
+                return { ...result, request: ApprovalRequestV2Schema.parse(result.request) };
+            },
+            approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+            isApprovalExecutionOriginCurrent: async () => true,
+            externalUrlOpen: openUrl,
+        });
+        const abort = new AbortController();
+        const originalCall = daemon.execute('links.openExternal', input, {
+            surface: 'agent', authority: 'account_automation', serverId: homeId, serverIdentityId: 'srv_approval_home',
+            runtimeAccountId: 'account-a', defaultSessionId: 's1', defaultSessionMachineId: machineId,
+            actionCaller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
+            actionRequestId: 'agent-url-invocation', signal: abort.signal,
+            actionsSettings: { v: 1, actions: { 'links.openExternal': { approvalRequiredSurfaces: ['agent'] } } },
+        });
+        const settled = originalCall.catch(() => null);
+        const statusesAtMachine: ApprovalRequest['status'][] = [];
+        const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }), kind: 'persistent' };
+        homes.answer(homeId, `/v1/machines/${machineId}`, { body: { machine } });
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        homes.answer(homeId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? machine : null).json(),
+        }) });
+        homes.answer(homeId, '/v1/actions/approval.request.decide', { select: async body => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            expect(envelope.target).toEqual({ kind: 'machine', machineId });
+            expect(envelope.input).toMatchObject({ artifactId, decision: 'approve' });
+            statusesAtMachine.push(persistedApproval(artifactId).status);
+            const execution = statusesAtMachine.length === 1
+                ? { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }
+                : await daemon.execute('approval.request.decide', envelope.input, {
+                    surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId: homeId, serverIdentityId: 'srv_approval_home', runtimeAccountId: 'account-a',
+                });
+            return { body: { v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId, execution } };
+        } });
+        try {
+            await vi.waitFor(() => expect(coordinator.getLiveWaiterCount(artifactId)).toBe(1));
+            const original = persistedApproval(artifactId);
+            const decide = () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context());
+            expect(original.status).toBe('open');
+            expect(await decide()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            expect(statusesAtMachine).toEqual(['open']);
+            expect(persistedApproval(artifactId)).toEqual(original);
+            expect(openUrl).not.toHaveBeenCalled();
+
+            expect(await decide()).toMatchObject({ ok: true });
+            expect(statusesAtMachine).toEqual(['open', 'open']);
+            expect(await originalCall).toMatchObject({ ok: true, result: { status: 'opened' } });
+            expect(openUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input));
+            expect(persistedApproval(artifactId)).toMatchObject({ status: 'executed', execution: { ok: true } });
+        } finally {
+            abort.abort();
+            coordinator.dispose();
+            await settled;
+            account.dispose();
+        }
+    });
     it('keeps a deferred Ask open when Home cannot route its decision to the Machine', async () => {
         const artifactId = 'missing-origin-machine';
         await seedApproval(artifactId, ApprovalRequestV2Schema.parse({
