@@ -205,6 +205,7 @@ export const RPC_METHODS = {
   MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING: 'machines.guard.idleStop.keepRunning',
   MACHINES_GUARD_SESSION_CEILING_SET: 'machines.guard.sessionCeiling.set',
   DAEMON_GUARD_WATCH: 'daemon.guard.watch',
+  DAEMON_GUARD_WARNINGS_WATCH: 'daemon.guard.warnings.watch',
   DAEMON_GUARD_ACTIVITY_WATCH: 'daemon.guard.activity.watch',
   MACHINES_VITALS_HISTORY_GET: 'machines.vitals.history.get',
   DAEMON_VITALS_WATCH: 'daemon.vitals.watch',

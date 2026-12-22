@@ -20014,6 +20014,16 @@ development readers reject this field, so load matching 0.3 Protocol, daemon
 and app sources together. Action inputs and persisted Session data keep their
 existing shapes.
 
+## Guard warning observation (unreleased 0.3)
+
+`daemon.guard.warnings.watch` observes pending warnings for the admitted
+Machine requester from the running Guard and terminal owners. Existing Guard
+view and Activity request shapes are unchanged. The desktop banner and system
+notification reconciliation require a daemon with the warning method. On an
+earlier daemon the warning read stays unavailable and the app keeps delivered
+notifications without starting the ambient Guard view. Aligned 0.3 daemon,
+Protocol and app builds restore live warning updates. No persisted shape changes.
+
 ## Step failure references (unreleased 0.3)
 
 A step-owned error branch can reference the exact failed invocation’s error

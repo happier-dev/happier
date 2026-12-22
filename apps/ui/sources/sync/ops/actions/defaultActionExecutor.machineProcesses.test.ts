@@ -77,7 +77,7 @@ const { fetchMachineVitalsViaMachineRpc, fetchMachineVitalsHistoryViaMachineRpc,
 const { fetchMachineProcessesViaMachineRpc, watchMachineProcessesViaMachineRpc } = await import('@/sync/domains/machines/processes/machineProcessesRpc');
 const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes');
 const { executeGuardStopWarningAction, reconcileGuardStopWarningNotifications } = await import('@/activity/notifications/guardStopWarningLifecycle');
-const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
+const { machineGuardStore, machineGuardWarningStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
 const { storage } = await import('@/sync/domains/state/storage');
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
 const { resolveAuthCredentialsScopeKey } = await import('@/auth/storage/resolveAuthCredentialsScopeKey');
@@ -92,7 +92,7 @@ beforeEach(async () => {
     resetMmkvStoresForTests();
     storage.setState(initialStorage, true);
     await loadSyncSingletonForTests(); rpc.machine.mockReset();
-    machineGuardStore.reset(); nativeNotifications.presented = []; nativeNotifications.dismissed = []; nativeNotifications.onDismiss = undefined;
+    machineGuardStore.reset(); machineGuardWarningStore.reset(); nativeNotifications.presented = []; nativeNotifications.dismissed = []; nativeNotifications.onDismiss = undefined;
     nativeNotifications.desktop = false;
     nativeNotifications.pendingResponses = [];
     savedHomeId = await homes.addHome({ name: 'Process Home', serverUrl: 'https://process-actions.test', serverIdentityId: 'srv_process_actions', accountId: 'owner', currentAccount: true });
@@ -105,7 +105,7 @@ afterEach(async () => {
     await homes.reset();
     storage.setState(initialStorage, true);
     resetMmkvStoresForTests();
-    machineGuardStore.reset();
+    machineGuardStore.reset(); machineGuardWarningStore.reset();
 });
 const kill = { machineId: 'm', tree: true, targets: [{ ref: 'r', expect: { level: 'proven' as const, owner: { kind: 'session' as const, sessionId: 's' } } }] };
 describe('machine process Actions through the captured UI Home', () => {
@@ -355,19 +355,19 @@ describe('machine process Actions through the captured UI Home', () => {
         expect(rpc.machine).not.toHaveBeenCalled();
         expect(nativeNotifications.dismissed).toEqual([]);
     });
-    it('retains a newly delivered warning when an already-demanded Guard view still has stale absence', async () => {
+    it('retains a newly delivered warning when the pending-warning snapshot still has stale absence', async () => {
         const watching = createDeferred<void>();
         const freshRead = createDeferred<void>();
         const withdrawn = createDeferred<void>();
         nativeNotifications.onDismiss = () => { withdrawn.resolve(); };
         const parked = createDeferred<unknown>();
         let revision = 1;
-        let current = createMachineGuardViewFixture({ idleTerminals: [] });
+        let current: unknown[] = [];
         rpc.machine.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
-            if (method === RPC_METHODS.DAEMON_GUARD_WATCH) {
-                if (payload.since === undefined) {
+            if (method === RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH) {
+                if (payload.cursor === undefined) {
                     if (revision > 1) freshRead.resolve();
-                    return { changed: true, since: revision, view: current };
+                    return { changed: true, cursor: String(revision).repeat(43), warnings: current };
                 }
                 watching.resolve();
                 return parked.promise;
@@ -379,17 +379,16 @@ describe('machine process Actions through the captured UI Home', () => {
         expect(home).not.toBeNull();
         const { resolveMachineDaemonReadServerId } = await import('@/sync/domains/machines/useMachineDaemonReadTarget');
         const key = { serverId: resolveMachineDaemonReadServerId(home!.id), expectedAccountId: 'owner', machineId: 'm' };
-        const release = machineGuardStore.demandView(key);
+        const release = machineGuardWarningStore.subscribe(key, () => {});
         await watching.promise;
-        expect(machineGuardStore.getView(key)).toMatchObject({ status: 'ready', pending: false, view: { idleTerminals: [] } });
+        expect(machineGuardWarningStore.getState(key)).toMatchObject({ status: 'ready', pending: false, warnings: [] });
         const { ActivityLocalNotificationRuntime } = await import('@/activity/notifications/runtime/ActivityLocalNotificationRuntime');
         const screen = await renderScreen(React.createElement(ActivityLocalNotificationRuntime));
         try {
             await flushHookEffects({ cycles: 20 });
             expect(nativeNotifications.received.size).toBeGreaterThan(0);
             revision = 2;
-            current = createMachineGuardViewFixture({ idleTerminals: [{ terminalId: 'terminal', terminalKey: 'key', label: 'Shell', idleMs: 0,
-                eligible: true, commandRunning: true, status: 'stops_at', stopAt: 300_000, reasons: [] }] });
+            current = [{ rule: 'idle_terminals', terminalId: 'terminal', terminalKey: 'key', label: 'Shell', stopAt: 300_000 }];
             const data = { ...buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'm', terminalId: 'terminal',
                 terminalKey: 'key', rule: 'idle_terminals', stopAt: 300_000 }), serverUrl: 'https://process-actions.test' };
             nativeNotifications.presented = [{ date: 1, request: { identifier: 'new-terminal-os-id', trigger: null,
@@ -400,7 +399,7 @@ describe('machine process Actions through the captured UI Home', () => {
             await flushHookEffects({ cycles: 20 });
             expect(nativeNotifications.dismissed).toEqual([]);
             await vi.waitFor(() => {
-                expect(machineGuardStore.getView(key)).toMatchObject({ pending: false, view: { idleTerminals: current.idleTerminals } });
+                expect(machineGuardWarningStore.getState(key)).toMatchObject({ pending: false, warnings: current });
             });
         } finally { await screen.unmount(); release(); }
     });
@@ -415,11 +414,10 @@ describe('machine process Actions through the captured UI Home', () => {
         nativeNotifications.onDismiss = () => { withdrawn.resolve(); };
         const parked = createDeferred<unknown>();
         let watched = false;
-        const current = createMachineGuardViewFixture({ idleTerminals: [{ terminalId: 'terminal', terminalKey: 'key', label: 'Shell', idleMs: 0,
-            eligible: true, commandRunning: true, status: 'stops_at', stopAt: 300_000, reasons: [] }] });
+        const current = [{ rule: 'idle_terminals', terminalId: 'terminal', terminalKey: 'key', label: 'Shell', stopAt: 300_000 }];
         rpc.machine.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
-            if (method === RPC_METHODS.DAEMON_GUARD_WATCH) {
-                if (payload.since === undefined) return { changed: true, since: 1, view: current };
+            if (method === RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH) {
+                if (payload.cursor === undefined) return { changed: true, cursor: 'a'.repeat(43), warnings: current };
                 if (watched) return parked.promise;
                 watched = true;
                 read.resolve();
@@ -431,8 +429,8 @@ describe('machine process Actions through the captured UI Home', () => {
         const screen = await renderScreen(React.createElement(ActivityLocalNotificationRuntime));
         try {
             await read.promise; await flushHookEffects();
-            expect(rpc.machine.mock.calls.map(call => call[0].method)).toContain(RPC_METHODS.DAEMON_GUARD_WATCH);
-            change.resolve({ changed: true, since: 2, view: { ...current, idleTerminals: [] } });
+            expect(new Set(rpc.machine.mock.calls.map(call => call[0].method))).toEqual(new Set([RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH]));
+            change.resolve({ changed: true, cursor: 'b'.repeat(43), warnings: [] });
             await withdrawn.promise;
             expect(nativeNotifications.dismissed).toEqual(['terminal-os-id']);
         } finally { await screen.unmount(); }

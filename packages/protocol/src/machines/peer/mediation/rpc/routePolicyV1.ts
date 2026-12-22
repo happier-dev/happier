@@ -352,6 +352,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.MACHINES_GUARD_GET, 'Machine-local requester-filtered guard view.', 'use'),
   directEphemeral(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, 'Machine-local requester-filtered Activity receipts.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_GUARD_WATCH, 'Machine-local parked guard view with current Use admission.', 'use'),
+  directEphemeral(RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH, 'Current requester-filtered Guard warnings without planner demand.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH, 'Machine-local requester-filtered Activity watch; parks on durable appends without Guard demand.', 'use'),
   actionSpecServerRequired(RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, 'destructive_or_recovery_mutation', 'Manage restoration re-enters the original Action and its approval.', 'machines.guard.activity.undo', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING, 'Custodian cancels a current memory warning without editing policy.', 'use') satisfies MachineRpcRoutePolicyV1,

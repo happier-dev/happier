@@ -11,7 +11,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { GuardStopWarningPushDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 
@@ -35,17 +34,18 @@ const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: transport.rpc }));
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
+const { machineGuardWarningStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
 const { GuardStopWarningDesktopBanners } = await import('./GuardStopWarningDesktopBanners');
 let homeId: string;
 beforeEach(async () => {
-    await homes.reset(); machineGuardStore.reset(); transport.rpc.mockReset();
+    await homes.reset(); machineGuardWarningStore.reset(); transport.rpc.mockReset();
     homeId = await homes.addHome({ name: 'Banner Home', serverUrl: 'https://guard-banner.test', accountId: 'owner', currentAccount: true });
     storage.getState().activateProfileScope({ serverId: homeId, accountId: 'owner' });
 });
 
 const before = storage.getState();
-afterEach(async () => { machineGuardStore.reset(); setScreenSharingPrivacyActive(false); storage.setState(before); os.invoke.mockClear(); os.listeners.clear(); await homes.reset(); });
+afterEach(async () => { machineGuardWarningStore.reset(); setScreenSharingPrivacyActive(false); storage.setState(before); os.invoke.mockClear(); os.listeners.clear(); await homes.reset(); });
+const initialCursor = 'a'.repeat(43);
 
 function stopping(stopAt: number): Session {
     return createSessionFixture({ id: 'tidy', active: true, serverId: homeId,
@@ -60,26 +60,26 @@ function stoppingNamed(stopAt: number): Session {
 }
 
 describe('GuardStopWarningDesktopBanners', () => {
-    it('demands Guard views only for visible Machines and admits a newly published visible Machine', async () => {
+    it('observes warnings for newly visible Machines without acquiring a Guard ladder view', async () => {
         const live = createMachineFixture({ id: 'banner-live', active: true, activeAt: Date.now() });
         const revoked = createMachineFixture({ id: 'banner-revoked', revokedAt: Date.now(), active: true, activeAt: Date.now() });
         const runner = createMachineFixture({ id: 'banner-runner', kind: 'ephemeral_session_runner', active: true, activeAt: Date.now() });
         const next = createMachineFixture({ id: 'banner-next', active: true, activeAt: Date.now() });
         transport.rpc.mockImplementation(async ({ payload }: { payload: Record<string, unknown> }) =>
-            payload.since === undefined ? { changed: true, since: 1, view: createMachineGuardViewFixture() } : new Promise(() => {}));
+            payload.cursor === undefined ? { changed: true, cursor: initialCursor, warnings: [] } : new Promise(() => {}));
         await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, [live, revoked, runner]);
-        const demand = vi.spyOn(machineGuardStore, 'demandView');
         const screen = await renderScreen(<GuardStopWarningDesktopBanners />);
+        const watchedIds = () => [...new Set(transport.rpc.mock.calls.map(([request]) => request.machineId))].sort();
         try {
-            await vi.waitFor(() => expect(machineGuardStore.getView({ serverId: homeId, expectedAccountId: 'owner', machineId: live.id }).status).toBe('ready'));
-            const demandedIds = () => [...new Set(demand.mock.calls.map(([key]) => key.machineId))].sort();
-            expect(demandedIds()).toEqual([live.id]);
+            await vi.waitFor(() => expect(watchedIds()).toEqual([live.id]));
             await act(async () => {
                 await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, [live, revoked, runner, next]);
             });
-            await vi.waitFor(() => expect(machineGuardStore.getView({ serverId: homeId, expectedAccountId: 'owner', machineId: next.id }).status).toBe('ready'));
-            expect(demandedIds()).toEqual([live.id, next.id]);
-        } finally { await screen.unmount(); demand.mockRestore(); }
+            await vi.waitFor(() => expect(watchedIds()).toEqual([live.id, next.id]));
+            const ladderReads = transport.rpc.mock.calls.filter(([{ method }]) =>
+                method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.MACHINES_GUARD_GET);
+            expect(ladderReads).toHaveLength(0);
+        } finally { await screen.unmount(); }
     });
 
     it('visits zero Machine rows for Session-only publications while still announcing their warnings', async () => {
@@ -87,7 +87,7 @@ describe('GuardStopWarningDesktopBanners', () => {
             id: `banner-inventory-${index}`, active: true, activeAt: Date.now(),
         }));
         transport.rpc.mockImplementation(async ({ payload }: { payload: Record<string, unknown> }) =>
-            payload.since === undefined ? { changed: true, since: 1, view: createMachineGuardViewFixture() } : new Promise(() => {}));
+            payload.cursor === undefined ? { changed: true, cursor: initialCursor, warnings: [] } : new Promise(() => {}));
         await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, machines);
         let listRowReads = 0;
         let recordRowEnumerations = 0;
@@ -108,7 +108,7 @@ describe('GuardStopWarningDesktopBanners', () => {
         const screen = await renderScreen(<GuardStopWarningDesktopBanners />);
         const shows = () => os.invoke.mock.calls.filter(([command]) => command === 'desktop_notification_show');
         try {
-            await vi.waitFor(() => expect(machines.every(machine => machineGuardStore.getView({
+            await vi.waitFor(() => expect(machines.every(machine => machineGuardWarningStore.getState({
                 serverId: homeId, expectedAccountId: 'owner', machineId: machine.id,
             }).status === 'ready')).toBe(true));
             listRowReads = 0;
@@ -126,12 +126,11 @@ describe('GuardStopWarningDesktopBanners', () => {
 
     it('announces terminal warnings away from the terminal view through the shared watch and exact terminal actions', async () => {
         let stopAt = Date.now() + 5 * 60_000;
-        const terminal = { terminalId: 'desktop-terminal', terminalKey: 'machine-shell:m:1', label: 'Build shell',
-            idleMs: 120_000, eligible: false, commandRunning: true, status: 'stops_at' as const, reasons: [] };
+        const terminal = { terminalId: 'desktop-terminal', terminalKey: 'machine-shell:m:1', label: 'Build shell', rule: 'idle_terminals' as const };
         transport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
-            if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) return { changed: true, since: stopAt,
-                view: createMachineGuardViewFixture({ idleTerminals: [{ ...terminal, stopAt }] }) };
-            if (method === RPC_METHODS.DAEMON_GUARD_WATCH) return new Promise(() => {});
+            if (method === RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH && payload.cursor === undefined) return { changed: true, cursor: initialCursor,
+                warnings: [{ ...terminal, stopAt }] };
+            if (method === RPC_METHODS.DAEMON_GUARD_WARNINGS_WATCH) return new Promise(() => {});
             throw new Error(`unexpected ${method}`);
         });
         await publishMachineInventoryForTest({ serverId: homeId, accountId: 'owner' }, [createMachineFixture({ id: 'm',
@@ -149,11 +148,11 @@ describe('GuardStopWarningDesktopBanners', () => {
                 actions: { keepRunning: { input: { terminalId: terminal.terminalId } },
                     stopNow: { actionId: 'machines.terminal.close', input: { terminalId: terminal.terminalId } } } });
             const key = { serverId: homeId, expectedAccountId: 'owner', machineId: 'm' };
-            await act(async () => { machineGuardStore.refreshMachine(key); });
-            await vi.waitFor(() => expect(machineGuardStore.getView(key).pending).toBe(false));
+            await act(async () => { machineGuardWarningStore.invalidate(key); });
+            await vi.waitFor(() => expect(machineGuardWarningStore.getState(key).pending).toBe(false));
             expect(shows()).toHaveLength(1);
             stopAt += 60_000;
-            await act(async () => { machineGuardStore.refreshMachine(key); });
+            await act(async () => { machineGuardWarningStore.invalidate(key); });
             await vi.waitFor(() => expect(shows()).toHaveLength(2));
         } finally { await screen.unmount(); }
     });

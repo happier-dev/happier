@@ -119,6 +119,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
           return createFakeGuardView();
         },
         watch: async () => ({ changed: false }),
+        watchWarnings: async () => ({ changed: false }),
       },
       activity: {
         list: async () => ({ v: 1, entries: [], hiddenOtherUsersCount: 0 }),

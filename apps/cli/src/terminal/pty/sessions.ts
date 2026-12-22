@@ -558,8 +558,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
   const recordIo = (session: PtySession) => {
     wakeByteStreamReads(session);
     session.lastActivityAtMs = now();
+    const hadWarning = session.guardWarning?.kind === 'pending';
     delete session.guardWarning;
-    // I/O renews only the local idle deadline; it is not a work transition.
+    if (hadWarning) notifyLiveWorkChanged();
   };
   const getLiveWorkProducer = (): LiveWorkProducerV1 => ({
     read: () => ({

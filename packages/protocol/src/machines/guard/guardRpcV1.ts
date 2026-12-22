@@ -40,6 +40,23 @@ export const MachineGuardWatchResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type MachineGuardWatchResultV1 = z.infer<typeof MachineGuardWatchResultV1Schema>;
 
+const warningRef = () => z.string().check(z.minLength(1));
+const warningCursor = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/));
+const guardWarning = lazyZodSchema(() => z.discriminatedUnion('rule', [
+  z.strictObject({ rule: z.literal('memory_guard'), sessionId: warningRef(), stopAt: count() }),
+  z.strictObject({ rule: z.literal('idle_terminals'), terminalId: warningRef(), terminalKey: warningRef(), label: z.string(), stopAt: count() }),
+]));
+export type MachineGuardWarningV1 = z.infer<typeof guardWarning>;
+/** Observes the pending warning occurrences without evaluating the ladder or reading Activity. */
+export const MachineGuardWarningsWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineGuardGetInputV1Schema.shape, cursor: z.optional(warningCursor()),
+}));
+export const MachineGuardWarningsWatchResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ changed: z.literal(true), warnings: z.array(guardWarning), cursor: warningCursor() }),
+  z.strictObject({ changed: z.literal(false) }),
+]));
+export type MachineGuardWarningsWatchResultV1 = z.infer<typeof MachineGuardWarningsWatchResultV1Schema>;
+
 /** Activity V1 observation is independent of the Guard planner/census watch. All envelopes are closed. */
 export const MachineGuardActivityWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)), serverId: z.optional(z.string().check(z.trim(), z.minLength(1))),

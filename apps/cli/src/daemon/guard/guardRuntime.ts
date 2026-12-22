@@ -502,6 +502,12 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
     planMemory,
     observeFacts,
     invalidate: changed,
+    readActiveSessionWarning: () => {
+      const current = warning;
+      const id = current && sessionId(current.candidate);
+      return current && id ? { rule: 'memory_guard' as const, sessionId: id,
+        stopAt: current.stopAt, attribution: current.candidate.attribution } : undefined;
+    },
     readSessionWarning: (id: string): Readonly<{ stopAt: number }> | undefined => {
       const current = warningForSession(id);
       return current ? { stopAt: current.stopAt } : undefined;
