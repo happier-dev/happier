@@ -652,11 +652,15 @@ it.each([
                         // The SDK's `reply` support discovery runs action.spec.get on the same Session target first.
                         const tokenSdk = connect({ endpoint: server.baseUrl, token: await protectedCredential() });
                         try {
+                            replyTurns.set('sdk-protected-ask', { status: 'completed', text: 'Reached the SDK requester' });
                             const sdkAsked = await tokenSdk.actions.execute(actionId, {
-                                ...envelope(sharedSession, 'sdk-protected-ask').input, reply: 'wait', timeoutSeconds: 1,
-                            }, { target: ask.binding.target }).then(() => null, (error: unknown) => error);
+                                ...envelope(sharedSession, 'sdk-protected-ask').input, reply: 'wait',
+                            }, { target: ask.binding.target }).then(result => result, (error: unknown) => error);
+                            await Promise.all(turnsSettling);
                             expect(accepted, 'SDK Ask passed discovery: ' + String(sdkAsked)).toEqual(['protected-ask', 'sdk-protected-ask']);
-                            expect(sdkAsked).not.toMatchObject({ code: 'requester_account_context_unavailable' });
+                            // The SDK caller receives the protected answer, not only an admitted input.
+                            expect(sdkAsked, String(sdkAsked)).toMatchObject({ status: 'replied', localId: 'sdk-protected-ask',
+                                outcome: { kind: 'answer', text: 'Reached the SDK requester' } });
                             await expect(tokenSdk.actions.execute('action.spec.get', { id: SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 },
                                 { target: ask.binding.target })).rejects.toMatchObject({ code: 'requester_account_context_unavailable' });
                         } finally {
