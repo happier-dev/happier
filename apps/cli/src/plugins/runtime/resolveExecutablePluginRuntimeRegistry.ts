@@ -1126,6 +1126,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         captureActivatedPluginConsumerPreparation: pluginId => captureActivatedPluginConsumerPreparation?.(pluginId),
         readDeploymentTelemetryAssignmentHomeId: () => deploymentTelemetry ? collectorAssignmentHomeId : undefined,
+        ...(!scopedActionRuntime && !params?.accountExecution ? {
+            readBackgroundServiceRequester: () => readDaemonManagedServiceRequester(),
+        } : {}),
         invocationServices: {
             resolveCurrentPluginMaterializationRef(pluginId) {
                 return resolveCurrentPluginMaterializationRef(pluginId);
@@ -2450,8 +2453,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const notificationServerUrl = params?.accountExecution?.serverUrl ?? configuration.serverUrl;
     const notificationServerHttpBaseUrl = params?.accountExecution?.serverUrl ?? resolveServerHttpBaseUrl();
     const sessionCredentials = await readSessionCredentials();
-    // Only explicitly daemon-owned probes and admitted shared Provider bindings
-    // use this Account. Absence of a Session never supplies requester evidence.
+    // Daemon-owned background services and probes run with the installed
+    // Account's custody. Shared Provider bindings must also match their admitted Account.
     const readDaemonManagedServiceRequester = (): RequesterWorkAttributionV1 | undefined => {
         try {
             if (!sessionCredentials || configuration.activeServerId !== sessionCredentialsServerId) return undefined;

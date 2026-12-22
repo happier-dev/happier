@@ -5,6 +5,7 @@ import type {
     ParsedPluginEventContributionV1,
     PluginSystemToolContributionV1,
 } from '@happier-dev/protocol';
+import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 
@@ -292,6 +293,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     invocationServices?: TargetInvocationServiceOwner;
     /** Authenticated Home of the daemon collector's assignment connection, when present. */
     readDeploymentTelemetryAssignmentHomeId?: () => string | undefined;
+    readBackgroundServiceRequester?: () => RequesterWorkAttributionV1 | undefined;
     retryFailedPreparation?: boolean;
     nowMs?: () => number;
     isActivationCurrent?: () => boolean;
@@ -710,6 +712,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 throw new Error('Background service invocation requires the daemon invocation-service owner');
             }
             const lifetime = createPluginInvocationLifetime(input.signal);
+            const requesterWorkAttributionV1 = params.readBackgroundServiceRequester?.();
             const seed: PluginInvocationServicesSeed = Object.freeze<PluginInvocationServicesSeed>({
                 plugin: Object.freeze({ id: input.pluginId, version: input.pluginVersion }),
                 contribution: Object.freeze({
@@ -720,6 +723,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 sourceCustody: occurrencesByPluginId.get(input.pluginId)?.sourceCustody ?? undefined,
                 correlationId: randomUUID(),
                 surface: 'background',
+                ...(requesterWorkAttributionV1 ? { approvalContext: { requesterWorkAttributionV1 } } : {}),
                 signal: lifetime.signal,
                 redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
                 isOccurrenceCurrent: input.isOccurrenceCurrent,
@@ -1193,6 +1197,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 nowMs,
                 isActivationCurrent: () => lifecycleState === 'active',
                 ...(params.invocationServices ? { invocationServices: params.invocationServices } : {}),
+                ...(params.readBackgroundServiceRequester ? { readBackgroundServiceRequester: params.readBackgroundServiceRequester } : {}),
             });
             if (registry.retryableActivationPreparationPluginIds.has(pluginId)) {
                 const diagnostics = Object.freeze([

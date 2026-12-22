@@ -12,6 +12,11 @@ Automation persistence checks its Account, contribution, source and current
 materialization through the canonical webhook correspondence owner. Pull and
 socket connections keep their existing observation transports.
 
+The installed daemon's Channels ingress supervisor carries its authenticated
+Home, Account and Machine into background Actions. Session creation enters
+normal authenticated Machine admission. The saved Channel binding and its
+principal policy still decide whether the provider occurrence may start a Session.
+
 Controllerless durable-push delivery uses Home's existing managed wake and
 webhook claim owners. Provider push handlers forward their Automation candidate
 to Channels observation ingress; Email declares no Automation Event source.
