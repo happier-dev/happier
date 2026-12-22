@@ -76,6 +76,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let changeHint: Record<string, unknown> = {};
   let deactivateAtInitialCursor = false;
   let holdHistory = false;
+  let failNextFirstRowRead: (() => Promise<void>) | undefined;
   let requireCompatibility = false;
   let sharedMetadata: SessionSharedMetadataV1 | null = null;
   let sharedMetadataVersion = 1;
@@ -179,6 +180,14 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         hint: changeHint }] : [], nextCursor: Math.max(after, revision) }));
     } else if (url.pathname === '/v1/sessions/session-1/messages') {
       const after = Number(url.searchParams.get('afterSeq') ?? 0);
+      if (url.searchParams.get('afterSeq') === '0' && failNextFirstRowRead) {
+        const hold = failNextFirstRowRead;
+        failNextFirstRowRead = undefined;
+        await hold();
+        response.statusCode = 503;
+        response.end('{}');
+        return;
+      }
       const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
       const limit = Number(url.searchParams.get('limit') ?? 150);
       const forward = url.searchParams.has('afterSeq');
@@ -328,6 +337,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     setStoredFailure(value: 'corrupt' | 'mode_mismatch') { storedFailure = value; },
     setSparseHistory() { rows = [row(8, 'sparse canonical history')]; },
     corruptDataKey() { dataEncryptionKey = encodeBase64(new Uint8Array(81), 'base64'); },
+    holdFirstRowReadFailure() {
+      let requested = false;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      failNextFirstRowRead = () => { requested = true; return promise; };
+      return { requested: () => requested, release: resolve };
+    },
     holdHistory() { holdHistory = true; },
     releaseHistory() { holdHistory = false; for (const send of heldHistory.splice(0)) send(); },
     append(text: string) { const entry = row(rows.length + 1, text); rows.push(entry); revision++; void wireRow(entry).then((message) => update({ t: 'new-message', delivery: 'full' as const, sid: 'session-1', message })); },
@@ -397,6 +412,46 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     expect(controller.getSnapshot().connection).toBe('closed');
     expect(dispose).toHaveBeenCalledTimes(1);
   });
+
+  it('recovers a disconnected revision after its first repair read fails', async () => {
+    const server = await fixture();
+    const controller = await server.client.sessions.get('session-1').live();
+    await expect.poll(() => controller.getSnapshot().connection).toBe('online');
+    await expect.poll(() => durableIds(controller)).toEqual(['row-1']);
+    let [firstRow] = durableRows(controller);
+    let revisionPublications = 0;
+    const unsubscribe = controller.subscribe(() => {
+      const [current] = durableRows(controller);
+      if (current === firstRow) return;
+      firstRow = current;
+      if (current && 'text' in current && current.text === 'revised while disconnected') revisionPublications++;
+    });
+
+    const failure = server.holdFirstRowReadFailure();
+    const requestStart = server.requests.length;
+    server.sessions[0]!.conn.close();
+    server.reviseLive('revised while disconnected', 100);
+    server.append('appended while disconnected');
+    let appendedRow: typeof firstRow | undefined;
+    try {
+      await expect.poll(failure.requested, { timeout: 10_000 }).toBe(true);
+      expect(server.requests.slice(requestStart).some((path) => path.startsWith('/v2/changes'))).toBe(true);
+      await expect.poll(() => durableIds(controller)).toEqual(['row-1', 'row-2']);
+      const [original, appended] = durableRows(controller);
+      expect(original).toMatchObject({ text: 'first' });
+      expect(appended).toMatchObject({ text: 'appended while disconnected' });
+      appendedRow = appended;
+    } finally { failure.release(); }
+
+    try {
+      await expect.poll(() => server.sessions.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
+      await expect.poll(() => durableRows(controller)[0], { timeout: 10_000 }).toMatchObject({ text: 'revised while disconnected' });
+      expect(durableIds(controller)).toEqual(['row-1', 'row-2']);
+      expect(durableRows(controller)[1]).toBe(appendedRow);
+      expect(revisionPublications).toBe(1);
+      expect(controller.getSnapshot().connection).toBe('online');
+    } finally { unsubscribe(); }
+  }, 30_000);
 
   it('does not re-read question Turns for unrelated lifecycle pushes or supplied cancellation truth', async () => {
     const server = await fixture('plain', false, { metadata: { path: '/work', host: 'test' },

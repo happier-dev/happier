@@ -602,13 +602,16 @@ export async function createSessionController(params: LiveParams): Promise<Happi
             // not fall between the change-feed read and viewer subscription.
             await viewer.transport.connect();
             const changes = await beforeConnect();
-            changesCursor = changes.cursor;
             // This follower was bound before connection with the old message
             // watermark. A cursor reset invalidates that binding; the existing
             // supervisor recreates it from the reset canonical lastSeq.
-            if (changes.reset) throw new HappierTransportError('The Session history cursor was reset.', { code: 'session_cursor_reset' });
+            if (changes.reset) {
+              changesCursor = changes.cursor;
+              throw new HappierTransportError('The Session history cursor was reset.', { code: 'session_cursor_reset' });
+            }
             await followed.repair(changes.targets);
             assertCurrent(captured);
+            changesCursor = changes.cursor;
           },
           disconnect: async (options) => { child.abort(); await viewer.transport.disconnect(options); },
           destroy: async () => { child.abort(); await viewer.transport.destroy(); },
