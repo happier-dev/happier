@@ -17,7 +17,7 @@ import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storage
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { getPersistenceStorage, usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
 import { completeDesktopAccountCredentialReplacement, publishDesktopAccountCredentialMutation, retireDesktopAccountWindowsBeforeCredentialChange } from '@/desktop/window/accountWindowAuthBoundary';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -36,6 +36,7 @@ import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sh
 import { Encryption, openPublicShareReviewEmailsWithAvailableKeys } from '@/sync/encryption/encryption';
 import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { updateAndroidPreviewCredential } from '../../../modules/happier-activity-notifications';
 import {
     readDeviceLocalStorageString,
@@ -207,14 +208,41 @@ export async function completeHomeCredentialReplacement(serverUrl: string, serve
 type HomeCredentialMutationListener = (event: HomeCredentialMutationEvent) => void;
 
 const homeCredentialMutationListeners = new Set<HomeCredentialMutationListener>();
+let stopBrowserHomeCredentialObserver: (() => void) | undefined;
 
 export function subscribeHomeCredentialMutations(
     listener: HomeCredentialMutationListener,
 ): () => void {
     homeCredentialMutationListeners.add(listener);
+    stopBrowserHomeCredentialObserver ??= observeBrowserHomeCredentialRemoval();
     return () => {
         homeCredentialMutationListeners.delete(listener);
+        if (homeCredentialMutationListeners.size === 0) {
+            stopBrowserHomeCredentialObserver?.();
+            stopBrowserHomeCredentialObserver = undefined;
+        }
     };
+}
+
+function observeBrowserHomeCredentialRemoval(): (() => void) | undefined {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || desktopHostKind() !== null || usesVolatileBrowserStorage()) return;
+    const target = window;
+    const onStorage = ({ key, newValue, storageArea }: StorageEvent) => {
+        if (!key?.startsWith(`${AUTH_KEY}__srv_`) || newValue !== null || !storageArea || storageArea !== target.localStorage) return;
+        // Another tab's removal may be followed by a rollback before it releases the Home lock.
+        fireAndForget(withHomeMutationAuthority(undefined, async () => {
+            for (const { serverUrl, serverId } of listKnownServerCleanupTargets()) {
+                const lookup = { serverId };
+                const keys = await getAuthKeys(serverUrl, lookup);
+                if (!keys || (key !== keys.primary && !keys.legacy.includes(key))) continue;
+                if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
+                    emitHomeCredentialMutation('credentials_removed', serverUrl, lookup);
+                }
+            }
+        }), { tag: 'TokenStorage.browserHomeCredentialRemoval', logError: false });
+    };
+    target.addEventListener('storage', onStorage);
+    return () => target.removeEventListener('storage', onStorage);
 }
 
 const accountDirectoryCredentialMutationListeners = new Set<() => void>();
