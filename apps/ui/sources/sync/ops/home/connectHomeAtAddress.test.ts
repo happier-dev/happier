@@ -272,6 +272,7 @@ describe('connectHomeAtAddress', () => {
     });
 
     it('leaves the Home unsaved when the address changes during a native certificate commit', async () => {
+        vi.resetModules();
         const controller = new AbortController();
         const commitEntered = Promise.withResolvers<void>();
         const finishCommit = Promise.withResolvers<void>();
@@ -308,11 +309,17 @@ describe('connectHomeAtAddress', () => {
                 ...input({ signal: controller.signal, confirmCanonicalUrl: async () => false }),
                 certificateAttempt: selection.getSnapshot().certificateAttempt,
             });
-            const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-            await commitEntered.promise;
+            const settlement = pending.then(
+                result => ({ kind: 'settled', result } as const),
+                error => ({ kind: 'rejected', error } as const),
+            );
+            await expect(Promise.race([
+                commitEntered.promise.then(() => ({ kind: 'commit-entered' })),
+                settlement,
+            ])).resolves.toEqual({ kind: 'commit-entered' });
             controller.abort();
             finishCommit.resolve();
-            await rejected;
+            await expect(settlement).resolves.toMatchObject({ kind: 'rejected', error: { name: 'AbortError' } });
             expect(profileFacts()).toEqual(before);
         } finally {
             finishCommit.resolve();
