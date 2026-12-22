@@ -13,6 +13,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
@@ -23,9 +24,11 @@ const browserStorageBackend = globalThis.localStorage;
 afterAll(() => browserStorage.restore());
 await initializeAuthRouteRuntimeForTests();
 
-it.each(['switch', 'cold'] as const)('enrolls the generated-key Account once through the applied Home (%s)', async (entry) => {
-    const homeId = `srv_first_create_${entry}`;
-    const serverUrl = `https://first-create-${entry}.example.test`;
+it.each(['switch', 'cold', 'same-Home descriptor reapply'] as const)('enrolls the generated-key Account once through the applied Home (%s)', async (entry) => {
+    const reapplyDescriptor = entry === 'same-Home descriptor reapply';
+    const fixtureKey = reapplyDescriptor ? 'descriptor-reapply' : entry;
+    const homeId = `srv_first_create_${fixtureKey}`;
+    const serverUrl = `https://first-create-${fixtureKey}.example.test`;
     const accountId = `created-${entry}`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'created-sign-in' });
     const previousAccountId = 'previous-account';
@@ -43,6 +46,8 @@ it.each(['switch', 'cold'] as const)('enrolls the generated-key Account once thr
     let prepareRequestCount = 0;
     let enrollRequestCount = 0;
     let verifiedEnrollment = false;
+    const replyToFirstPrepare = createDeferred<void>();
+    const replyToAuthenticatedFeatures = createDeferred<void>();
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     setRuntimeFetch(async (input, init) => {
         const { origin, pathname } = new URL(String(input));
@@ -50,7 +55,12 @@ it.each(['switch', 'cold'] as const)('enrolls the generated-key Account once thr
         const previousSignIn = new Headers(init?.headers).get('authorization') === `Bearer ${previous.token}`;
         if (pathname === '/health' || pathname === '/v1/auth/ping') return Response.json({ ok: true });
         if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') {
+            const deliversExactDescriptor = reapplyDescriptor && !previousSignIn
+                && pathname === '/v1/features/authenticated'
+                && new Headers(init?.headers).get('authorization') === `Bearer ${token}`;
+            if (deliversExactDescriptor) await replyToAuthenticatedFeatures.promise;
             return Response.json(createRootLayoutFeaturesResponse({
+                ...(deliversExactDescriptor ? { homeConnectionDescriptor: { ...target.descriptor, revision: 2 } } : {}),
                 features: { encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } } },
                 capabilities: { auth: { keyChallenge: { v2: true } }, serverIdentity: { serverIdentityId: homeId } },
             }));
@@ -83,6 +93,7 @@ it.each(['switch', 'cold'] as const)('enrolls the generated-key Account once thr
             const facts = { homeId, accountId, ed25519Pk: encodeBase64(decodeBase64(registered.publicKey), 'base64url'), predecessorInstallations: [] };
             if (body.operation === 'prepare_pq_enrollment') {
                 prepareRequestCount += 1;
+                if (reapplyDescriptor && prepareRequestCount === 1) await replyToFirstPrepare.promise;
                 return Response.json({ status: 'ready', ...facts });
             }
             const enrollment = {
@@ -130,9 +141,33 @@ it.each(['switch', 'cold'] as const)('enrolls the generated-key Account once thr
         expect(getCurrentAuth()?.credentials?.token === token).toBe(true);
         if (entry === 'switch') expect(prepareRequestCount).toBe(0);
         finishLaunchCurtain();
+        if (reapplyDescriptor) {
+            // Let launch work reach its HTTP boundary even while exact Features is held.
+            await vi.dynamicImportSettled();
+            const first = connection.getAppliedActiveServerSnapshot();
+            expect(first).toMatchObject({
+                serverId: profiles.getActiveServerSnapshot().serverId,
+                generation: profiles.getActiveServerSnapshot().generation,
+            });
+            replyToAuthenticatedFeatures.resolve();
+            await act(async () => {
+                await vi.waitFor(() => {
+                    expect(profiles.getActiveServerSnapshot().connectionDescriptorRevision).toBe(2);
+                    expect(connection.getAppliedActiveServerSnapshot()).toMatchObject({
+                        serverId: first.serverId,
+                        serverUrl: first.serverUrl,
+                        generation: profiles.getActiveServerSnapshot().generation,
+                    });
+                    expect(connection.getAppliedActiveServerSnapshot().generation).toBeGreaterThan(first.generation);
+                });
+            });
+            replyToFirstPrepare.resolve();
+        }
         await vi.waitFor(() => expect(verifiedEnrollment).toBe(true));
         expect({ prepare: prepareRequestCount, enroll: enrollRequestCount }).toEqual({ prepare: 1, enroll: 1 });
     } finally {
+        replyToFirstPrepare.resolve();
+        replyToAuthenticatedFeatures.resolve();
         finishLaunchCurtain();
         releaseLaunch();
         await screen.unmount();

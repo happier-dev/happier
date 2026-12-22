@@ -3339,10 +3339,12 @@ class Sync {
                     && getServerProfileById(serverId)?.serverIdentityId === serverIdentityId,
             }, credentials.token);
         };
-        const pinnedHomeId = getServerProfileById(serverId)?.serverIdentityId;
-        if (pinnedHomeId) schedule(pinnedHomeId);
-        else fireAndForget(features.then(snapshot => {
-            if (snapshot.status === 'ready') schedule(snapshot.serverIdentityId);
+        // The signed Features read can replace this transport by publishing the
+        // exact Home descriptor, even when the stable Home identity is known.
+        fireAndForget(features.then(snapshot => {
+            if (!isFocusedSyncServerTargetCurrent(appliedServerTarget)) return;
+            const pinnedHomeId = getServerProfileById(serverId)?.serverIdentityId;
+            schedule(snapshot.status === 'ready' ? snapshot.serverIdentityId ?? pinnedHomeId : pinnedHomeId);
         }), { tag: 'Sync.scheduleAppliedAccountPqEnrollment' });
     }
 
@@ -17210,14 +17212,15 @@ export type SyncServerTarget = Readonly<{
     homeCarrier?: HomeCarrier | null;
 }>;
 
-function assertSyncServerTargetCurrent(target: SyncServerTarget | undefined): void {
-    if (!target) return;
+function isFocusedSyncServerTargetCurrent(target: SyncServerTarget): boolean {
     const current = getActiveServerSnapshot();
-    if (
-        current.serverId !== target.serverId
-        || current.serverUrl !== target.serverUrl
-        || current.generation !== target.generation
-    ) {
+    return current.serverId === target.serverId
+        && current.serverUrl === target.serverUrl
+        && current.generation === target.generation;
+}
+
+function assertSyncServerTargetCurrent(target: SyncServerTarget | undefined): void {
+    if (target && !isFocusedSyncServerTargetCurrent(target)) {
         throw new Error('Active Home changed while preparing its authenticated Sync runtime');
     }
 }
