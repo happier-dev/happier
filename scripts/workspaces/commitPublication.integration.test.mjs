@@ -1931,21 +1931,21 @@ for (const upgradeWriter of [false, true]) {
   });
 }
 
-for (const inputChanged of [false, true]) {
-  const scenario = inputChanged ? 'refuses a changed import input after yielding the first turn' : 'publishes on the first turn after unrelated HEAD movement';
+for (const scenario of ['unrelated move', 'changed implementation', 'concurrent export removal', 'initially missing export']) {
   test('rolling source publication ' + scenario, async t => {
+    const missing = scenario === 'initially missing export';
     const consumer = 'packages/plugin-sdk/scripts/publicationSpecConsumer.mjs';
     const producer = 'packages/plugin-sdk/scripts/producer.mjs';
     const { repo, base, git, commit } = fixture(t, {
       'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': 'export {};',
       [consumer]: 'export {};\n',
-      [producer]: 'export const originalName = 1;\n',
+      [producer]: missing ? 'export const other = 1;' : 'export const originalName = 1;\n',
     });
     const candidate = commit(consumer, "export { originalName } from './producer.mjs';\n");
     git('read-tree', base);
-    const parent = inputChanged
-      ? commit(producer, 'export const renamed = 1;\n')
-      : commit('unrelated.txt', 'first concurrent writer');
+    const parent = scenario === 'unrelated move'
+      ? commit('unrelated.txt', 'first concurrent writer')
+      : commit(producer, scenario === 'concurrent export removal' ? 'export const renamed = 1;\n' : 'export const originalName = 2;\n');
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
     const log = t.mock.method(console, 'error');
@@ -1954,20 +1954,15 @@ for (const inputChanged of [false, true]) {
       if (turns++ === 0) git('update-ref', ref, parent, base);
       return await run();
     });
-    if (inputChanged) {
-      assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
-      assert.match(result.gate.findings.join('\n'), /originalName/u);
-      assert.equal(turns, 2);
-      assert.equal(git('rev-parse', ref), parent);
-    } else {
-      assert.ok(result.commit, JSON.stringify(result));
-      assert.equal(turns, 1);
-      assert.equal(git('rev-parse', ref + '^'), parent);
-    }
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(turns, missing ? 2 : 1);
+    assert.equal(git('rev-parse', ref + '^'), parent);
+    assert.equal(git('show', ref + ':' + consumer), git('show', candidate + ':' + consumer));
+    assert.equal(git('show', ref + ':' + producer), git('show', parent + ':' + producer));
     const checks = log.mock.calls.map(({ arguments: [line] }) => String(line))
       .filter(line => line.includes('"segment":"replay-check"') && line.includes('"check":"local import closure"'))
       .map(line => JSON.parse(line.slice(line.indexOf('\t') + 1)).head);
-    assert.deepEqual(checks, inputChanged ? [base, parent] : [base]);
+    assert.deepEqual(checks, missing ? [base, parent] : [base]);
   });
 }
 

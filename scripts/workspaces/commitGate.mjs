@@ -912,7 +912,9 @@ async function publishFrozenCommit({
       })) return;
     }
     const imports = gate?.check === 'local import closure' ? replay.failedImports : replay.passed;
-    if (imports) {
+    // Ordinary source checks apply to the captured parent. The rolling checker
+    // owns incompatibilities introduced by a disjoint concurrent publication.
+    if (imports && (gate || !sourcePublisher || render)) {
       if (gate && (imports.observe.workingSourcesUnstable
         || [...imports.observe.workingSources.values()].some(digest => digest !== null))) return;
       reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'import inputs' });
