@@ -154,6 +154,8 @@ describe('WorkflowsGate', () => {
             reason: 'workflows.unavailable.body',
         });
         expect(unavailable.props.action).toBeUndefined();
+        // The refusal is the whole page, so it draws the failed scene rather than the offline cloud (SWEEP-B).
+        expect(tree.root.findAll((node) => typeof node.type === 'string' && node.props.testID === 'scene-planet').length).toBeGreaterThan(0);
     });
 
     it('leads a local disablement to the Workflows switch that repairs it', async () => {

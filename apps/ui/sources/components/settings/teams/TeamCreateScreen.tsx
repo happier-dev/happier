@@ -596,7 +596,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
 
     if (eligibilityUnavailable) {
         return conditionPage(
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="teams-create-unavailable"
                 kind="unavailable"
                 title={t('teams.unavailable.title')}
@@ -611,7 +611,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
         // An ownerless Home is explained exactly as Home Administration explains it: nobody can
         // create a Team there until an operator assigns the first owner.
         return conditionPage(
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="teams-create-setup-required"
                 kind="unavailable"
                 title={t('homeGovernance.setupRequiredTitle')}
@@ -627,7 +627,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
             || administrationError?.kind === 'unauthorized';
         const unsupported = administrationError?.kind === 'unsupported';
         return conditionPage(
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="teams-create-unavailable"
                 kind="unavailable"
                 scene={denied ? 'notAllowed' : undefined}
@@ -648,7 +648,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
     if (administrationServerId === null && homes.length === 0 && !creationRefusal) {
         // No Home is eligible and none said creation is administered: say why Teams is unavailable.
         return conditionPage(
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="teams-create-unavailable"
                 kind="unavailable"
                 title={t('teams.unavailable.title')}
@@ -668,7 +668,7 @@ export const TeamCreateScreen = React.memo(function TeamCreateScreen(props: Read
         // A Home that administers Team creation explains it rather than showing
         // a mysterious disabled control.
         return conditionPage(
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID={creationRefusal?.kind === 'off' ? 'teams-create-off' : 'teams-create-managed-only'}
                 kind="unavailable"
                 scene="notAllowed"

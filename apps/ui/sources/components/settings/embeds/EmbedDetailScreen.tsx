@@ -212,7 +212,7 @@ export const EmbedEditScreen = React.memo(function EmbedEditScreen() {
         );
     }
     return (
-        <SurfaceStateCard
+        <SurfaceStateCard replacesContent
             testID="settings-embed-detail-missing"
             kind="unavailable"
             title={t('settingsEmbeds.detail.missingTitle')}

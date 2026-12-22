@@ -65,7 +65,7 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
 
   if (!usageAvailable && plansState && plansState !== 'unknown') {
     return (
-      <SurfaceStateCard
+      <SurfaceStateCard replacesContent
         testID="team-usage-unavailable"
         kind="unavailable"
         title={plansState === 'enabled'
@@ -76,7 +76,7 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   }
   if (!usage.value && usage.failure) {
     return (
-      <SurfaceStateCard
+      <SurfaceStateCard replacesContent
         testID="team-usage-unavailable"
         kind="unavailable"
         title={teamReadFailureLabel(usage.failure)}

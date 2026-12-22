@@ -10,7 +10,7 @@ export function WorkspaceRouteBody() {
     const params = useLocalSearchParams<{ source?: string; serverId?: string; sessionRef?: string }>();
     const destination = readBotTemplateRecipientRoute(params);
     return destination ? <BotTemplateRecipientScreen {...destination} />
-        : <SurfaceStateCard kind="error" title={t('botTemplates.unavailable')} />;
+        : <SurfaceStateCard replacesContent kind="error" title={t('botTemplates.unavailable')} />;
 }
 
 export default function BotTemplateRecipientRoute() { return <WorkspaceRouteEntry Body={WorkspaceRouteBody} />; }

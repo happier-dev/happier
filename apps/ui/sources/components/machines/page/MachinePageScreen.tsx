@@ -275,7 +275,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
                         {target.isHydratingMachine || target.namePending ? (
                             <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
                         ) : (
-                            <SurfaceStateCard testID="machine-detail-not-found" kind="unavailable" title={t('machine.notFound')} reason={t('machine.notFoundReason')} />
+                            <SurfaceStateCard replacesContent testID="machine-detail-not-found" kind="unavailable" title={t('machine.notFound')} reason={t('machine.notFoundReason')} />
                         )}
                     </ItemGroup>
                 </ItemList>

@@ -137,7 +137,7 @@ export const ProjectOpenResolutionCard = React.memo(
     }
 
     return (
-      <SurfaceStateCard
+      <SurfaceStateCard replacesContent
         testID={testID}
         kind="unavailable"
         layout={layout}

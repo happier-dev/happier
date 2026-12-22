@@ -15,7 +15,7 @@ export function WorkspaceRouteBody() {
     const scope = typeof params.serverId === 'string' && typeof params.machineId === 'string' && typeof params.rootPath === 'string'
         ? normalizeWorkspaceScopeBase({ serverId: params.serverId, machineId: params.machineId, rootPath: params.rootPath }) : null;
     if (!scope || target?.kind !== 'file' || !target.changes?.comparisonId) {
-        return <SurfaceStateCard kind="error" title={t('common.unavailable')} />;
+        return <SurfaceStateCard replacesContent kind="error" title={t('common.unavailable')} />;
     }
     return <WorkspaceFileDetailsView scopeId={`captured-file:${tryBuildWorkspaceCacheKey(scope)}:${target.changes.comparisonId}`}
         scope={scope} filePath={target.path} initialChanges={target.changes}

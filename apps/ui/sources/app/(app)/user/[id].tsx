@@ -150,7 +150,7 @@ export default function UserProfileScreen() {
                     {isLoading ? (
                         <SurfaceStateCard testID="user-profile.loading" kind="loading" title={t('common.loading')} />
                     ) : (
-                        <SurfaceStateCard testID="user-profile.not-found" kind="unavailable" title={t('errors.userNotFound')} />
+                        <SurfaceStateCard replacesContent testID="user-profile.not-found" kind="unavailable" title={t('errors.userNotFound')} />
                     )}
                 </ItemGroup>
             </ItemList>

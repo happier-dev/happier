@@ -126,7 +126,7 @@ export const ProjectDestinationBody = React.memo(() => {
         onOpenTerminal: () => actions.openTerminal({ exitOverview: true }),
     });
     if (pageRoute === null && pathname.includes('/plugins/')) {
-        return <><Stack.Screen options={screenOptions} /><SurfaceStateCard kind="unavailable" title={t('common.unavailable')} /></>;
+        return <><Stack.Screen options={screenOptions} /><SurfaceStateCard replacesContent kind="unavailable" title={t('common.unavailable')} /></>;
     }
     return <ProjectPageBackProvider value={registerPageBack}>
         <Stack.Screen options={screenOptions} />

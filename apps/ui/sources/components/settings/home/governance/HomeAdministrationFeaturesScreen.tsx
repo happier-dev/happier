@@ -515,7 +515,7 @@ const FeaturesPage = React.memo(function FeaturesPage(props: Readonly<{ context:
     if (!rows) {
         if (home.failure) {
             return (
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="home-features-error"
                     kind="error"
                     title={t('homeGovernance.features.loadFailed')}

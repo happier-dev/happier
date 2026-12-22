@@ -321,7 +321,7 @@ const RetainedWorkspaceTab = React.memo(function RetainedWorkspaceTab(props: Rea
                             <DestinationBody target={props.target} pathname={pathname}
                                 renderSession={renderSession} renderSessionDetails={renderSessionDetails} />
                         </React.Suspense>
-                    </PageAtmosphereStage> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />}
+                    </PageAtmosphereStage> : <SurfaceStateCard replacesContent kind="unavailable" title={t('common.unavailable')} />}
             </DestinationInstanceHost>}
         </View></ScreenSafeAreaFrame></WorkspaceLeafSafeArea>;
 });

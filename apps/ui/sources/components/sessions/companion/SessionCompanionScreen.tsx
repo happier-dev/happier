@@ -135,7 +135,7 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
 
     if (controller.availability !== 'ready') {
         return (
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="session-companion-screen-unavailable"
                 kind="unavailable"
                 title={t('sessionBoard.board.unavailable.title')}

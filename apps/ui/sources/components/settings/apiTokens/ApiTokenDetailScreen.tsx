@@ -71,7 +71,7 @@ export const ApiTokenDetailScreen = React.memo(function ApiTokenDetailScreen() {
             );
         }
         return (
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="settings-api-token-detail-missing"
                 kind="unavailable"
                 title={t('settingsApiTokens.detail.missingTitle')}

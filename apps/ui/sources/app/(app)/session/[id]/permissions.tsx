@@ -80,7 +80,7 @@ function SessionRemotePermissionGrantsBody() {
     if (!sessionActionTarget?.isOwnedByCurrentUser) {
         return (
             <View style={{ flex: 1 }}>
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="session-remote-permission-grants-owner-only"
                     kind="unavailable"
                     title={t('sessionRemotePermissionGrants.ownerOnlyTitle')}

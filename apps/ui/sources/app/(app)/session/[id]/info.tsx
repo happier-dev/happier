@@ -65,7 +65,7 @@ export const WorkspaceRouteBody = () => {
     if (!address) {
         return (
             <View testID="session-info-screen" style={styles.state}>
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="session-info-missing"
                     kind="unavailable"
                     title={t('errors.sessionDeleted')}

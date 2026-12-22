@@ -378,7 +378,7 @@ function WorkflowStarterRoute(props: React.ComponentProps<typeof WorkflowEditorH
         title={t('workflows.editor.loadingTitle')} accessibilitySemantics="status" />;
     if (current.result === null) {
         const problem = resolveWorkflowProblemPresentation(current.error);
-        return <SurfaceStateCard testID="workflow-editor-error" kind="error" title={problem.title} reason={problem.message}
+        return <SurfaceStateCard replacesContent testID="workflow-editor-error" kind="error" title={problem.title} reason={problem.message}
             action={problem.repairLabel === null ? undefined : { label: problem.repairLabel, onPress: () => { setResolved(null); retry(); } }}
             accessibilitySemantics={problem.accessibilitySemantics} />;
     }
@@ -3027,7 +3027,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     if (privateSeedWithdrawn || (routeAgentSourceIsCurrent && agentSeedId !== null && agentSeedState.lifetime !== null
         && !agentSeedState.lifetime.isCurrent())) {
         return (
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="workflow-editor-account-changed"
                 kind="unavailable"
                 title={t('workflows.editor.accountChangedTitle')}

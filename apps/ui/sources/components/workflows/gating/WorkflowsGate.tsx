@@ -42,7 +42,7 @@ export function WorkflowsGate(props: Readonly<{
         const destination = props.surface === 'destination';
         const settingHref = resolveFeatureToggleHref('workflows', experimentsEnabled);
         return (
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="workflows-gate-local"
                 kind="unavailable"
                 title={t(destination ? 'workflows.destination.gate.localTitle' : 'workflows.destination.gate.dependencyTitle')}
@@ -63,7 +63,7 @@ export function WorkflowsGate(props: Readonly<{
         // owns this state, its copy and the fact that there is no repair to offer here.
         const unavailable = resolveWorkflowsUnavailablePresentation();
         return (
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="workflows-gate-disabled"
                 kind="unavailable"
                 title={unavailable.title}

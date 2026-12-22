@@ -9,7 +9,7 @@ import { RootLayoutRedirectGate, WebServerOverrideGate } from '@/components/navi
 
 export function WorkspaceRouteBody() {
     const { lookupId, server } = useLocalSearchParams<{ lookupId?: string; server?: string }>();
-    if (typeof lookupId !== 'string' || !lookupId) return <SurfaceStateCard kind="error" title={t('botTemplates.unavailable')} />;
+    if (typeof lookupId !== 'string' || !lookupId) return <SurfaceStateCard replacesContent kind="error" title={t('botTemplates.unavailable')} />;
     const screen = <ArtifactSignedInLinkScreen key={lookupId} lookupId={lookupId} />;
     // Web admits the Home above the shell. Native intents supply the same URL
     // through route params and reuse that admission before mounting the reader.

@@ -291,7 +291,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
             )
             : (
                 <TeamJoinStateShell stepId="destination-unavailable" onBack={exit}>
-                    <SurfaceStateCard
+                    <SurfaceStateCard replacesContent
                         testID="team-join-destination-home"
                         kind="unavailable"
                         title={t('teams.join.offlineTitle')}
@@ -331,7 +331,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     if (props.postAuthContinuation && !matchingScope && scopeResolution.kind !== 'resolving') {
         return (
             <TeamJoinStateShell stepId="post-auth-account-unavailable" onBack={exit}>
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="team-join-post-auth-account-unavailable"
                     kind="unavailable"
                     title={t('teams.join.inactiveTitle')}

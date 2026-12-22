@@ -68,7 +68,7 @@ function AutomationsGateUnavailable(props: Readonly<{
     if (support.arm === 'unknown') {
         return (
             <ItemList>
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="automations-gate-unknown"
                     kind="error"
                     iconName="timer"
@@ -84,7 +84,7 @@ function AutomationsGateUnavailable(props: Readonly<{
         const unsupportedHome = support.arm === 'unsupported';
         return (
             <ItemList>
-                <SurfaceStateCard
+                <SurfaceStateCard replacesContent
                     testID="automations-gate-unsupported"
                     kind="unavailable"
                     iconName="timer"
@@ -102,7 +102,7 @@ function AutomationsGateUnavailable(props: Readonly<{
         : undefined;
     return (
         <ItemList>
-            <SurfaceStateCard
+            <SurfaceStateCard replacesContent
                 testID="automations-gate-disabled"
                 kind="unavailable"
                 iconName="timer"
