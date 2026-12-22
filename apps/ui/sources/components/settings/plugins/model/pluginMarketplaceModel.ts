@@ -116,15 +116,21 @@ export function projectAccountInstalledPlugins(
     return observed.length === 0 ? administered : Object.freeze([...administered, ...observed]);
 }
 
-export function resolvePluginSettingsTitle(pluginId: string, declaredDisplayName?: unknown): string {
+export function resolvePluginSettingsTitle(pluginId: string, declaredDisplayName?: unknown, fallback = pluginId): string {
     const displayName = declaredDisplayName ?? BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[pluginId]?.displayName;
-    return resolvePluginLocalizedText({ projection: null, pluginId, value: displayName }) || pluginId;
+    return resolvePluginLocalizedText({ projection: null, pluginId, value: displayName }) || fallback;
+}
+
+export function readAccountInstalledPluginDeclaration(
+    plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number] | undefined,
+) {
+    return plugin?.installations.find(installation => installation.declaration)?.declaration ?? null;
 }
 
 /** The same recorded installation presentation for cross-kind inventory and Plugins management. */
 export function projectAccountInstalledPlugin(plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number]): InstalledPluginEntry {
         const first = plugin.installations[0]!;
-        const declaration = plugin.installations.find((installation) => installation.declaration)?.declaration;
+        const declaration = readAccountInstalledPluginDeclaration(plugin);
         const presentation = declaration ?? BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[plugin.pluginId];
         const versions = [...new Set(plugin.installations.map((installation) => installation.materialization.version))];
         const trustStates = new Set(plugin.installations.map((installation) => installation.materialization.trustState));

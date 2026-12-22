@@ -2,6 +2,9 @@ import { StorageInventoryKindV1Schema, type StorageInventoryItemV1, type Storage
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { PromptFoldersV1 } from '@happier-dev/protocol/prompts/library/promptFoldersV1';
 
+import { readAccountInstalledPluginDeclaration, resolvePluginSettingsTitle } from '@/components/settings/plugins/model/pluginMarketplaceModel';
+import type { PluginAccountInstalledPluginsAdmission } from '@/sync/domains/plugins/availability/reader';
+
 import { projectArtifactBrowserRow, type ArtifactBrowserRow } from '@/components/artifacts/artifactBrowserModel';
 import {
     discussionStorageMessageKey,
@@ -130,6 +133,7 @@ export type AccountStorageItem = Readonly<{
     artifactFallback: Readonly<{ title: string | null; readable: boolean }> | null;
     /** A Discussion file as its message names it (the page's exact read); `null` for other kinds, or where the Home left it out. */
     discussionFile: AccountStorageDiscussionFile | null;
+    pluginCollectionName?: Readonly<{ title: string; qualifier?: string }>;
     /** An Artifact's header, or a Discussion file's message, this device has not read yet: its name shimmers. */
     pending: boolean;
     /** The Home left a Discussion file's message out for this viewer: where it lives says it is not available. */
@@ -167,12 +171,42 @@ export function readAccountStorageItemArtifactIds(items: readonly StorageInvento
     return [...new Set(items.flatMap((item) => item.location.kind === 'artifact' ? [item.location.artifactId] : []))];
 }
 
+type InstalledPlugins = Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'];
+type PluginCollectionCatalog = Readonly<{ plugins: InstalledPlugins | undefined; complete: boolean }>;
+
+function projectCollectionNames(items: readonly StorageInventoryItemV1[], catalog: PluginCollectionCatalog | null) {
+    const installed = new Map(catalog?.plugins?.map(plugin => [plugin.pluginId, plugin] as const));
+    const titlesByPlugin = new Map<string, string>();
+    const localIdsByTitle = new Map<string, Map<string, number>>();
+    for (const { location } of items) {
+        if (location.kind !== 'pluginCollection') continue;
+        const { pluginId, collectionId } = location;
+        let title = titlesByPlugin.get(pluginId);
+        if (title === undefined) {
+            const declaration = readAccountInstalledPluginDeclaration(installed.get(pluginId));
+            title = resolvePluginSettingsTitle(pluginId, declaration?.displayName, '');
+            titlesByPlugin.set(pluginId, title);
+        }
+        if (!title) continue;
+        let localIds = localIdsByTitle.get(title);
+        if (localIds === undefined) {
+            localIds = new Map();
+            localIdsByTitle.set(title, localIds);
+        }
+        localIds.set(collectionId, (localIds.get(collectionId) ?? 0) + 1);
+    }
+    return { installed, titlesByPlugin, localIdsByTitle };
+}
+
 /**
  * The owner's items in its order, each joined with the Artifact header this device read for the page (titles live in
  * the header, which can be end-to-end encrypted). The key keeps an Artifact's own id and names its old versions apart.
  */
 export function projectAccountStorageItems(items: readonly StorageInventoryItemV1[], artifacts: ReadonlyMap<string, AccountStorageArtifactHeader>,
-    folders?: PromptFoldersV1 | null, files?: AccountStorageDiscussionFileSource): readonly AccountStorageItem[] {
+    folders?: PromptFoldersV1 | null, files?: AccountStorageDiscussionFileSource,
+    pluginCatalog: PluginCollectionCatalog | null = null): readonly AccountStorageItem[] {
+    const collectionNames = projectCollectionNames(items, pluginCatalog);
+    const catalogComplete = pluginCatalog?.complete === true;
     const names = new Map((folders?.folders ?? []).map((folder) => [folder.id, folder.name]));
     return items.map((item) => {
         const artifactId = item.location.kind === 'artifact' ? item.location.artifactId : null;
@@ -189,7 +223,20 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
         const rowId = location.kind === 'pluginCollection'
             ? buildQualifiedPluginContributionKey({ pluginId: location.pluginId, localId: location.collectionId })
             : item.id;
+        let pluginCollectionName: AccountStorageItem['pluginCollectionName'];
+        if (location.kind === 'pluginCollection') {
+            const title = collectionNames.titlesByPlugin.get(location.pluginId);
+            if (title) {
+                const localIds = collectionNames.localIdsByTitle.get(title);
+                const repeatedLocalId = (localIds?.get(location.collectionId) ?? 0) > 1;
+                const qualifier = repeatedLocalId ? rowId : (localIds?.size ?? 0) > 1 ? location.collectionId : undefined;
+                pluginCollectionName = { title, ...(qualifier === undefined ? {} : { qualifier }) };
+            } else if (catalogComplete && !collectionNames.installed.has(location.pluginId)) {
+                pluginCollectionName = { title: rowId };
+            }
+        }
         return {
+            ...(pluginCollectionName ? { pluginCollectionName } : {}),
             key: item.kind === 'artifacts' ? rowId : `${item.kind}-${rowId}`,
             id: item.id,
             kind: item.kind,

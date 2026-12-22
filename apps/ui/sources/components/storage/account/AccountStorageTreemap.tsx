@@ -58,7 +58,9 @@ export function AccountStorageTreemap(
                 key: item.key,
                 label: itemTitle(item),
                 value: item.bytes,
-                valueLabel: formatBytes(item.bytes),
+                valueLabel: item.pluginCollectionName?.qualifier
+                  ? `${formatBytes(item.bytes)} · ${item.pluginCollectionName.qualifier}`
+                  : formatBytes(item.bytes),
                 tone: 'accent' as const,
                 color: marks[item.kind].color,
                 ...(marks[item.kind].hatched ? { hatched: true } : {}),

@@ -80,6 +80,8 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifactRows } from '@/sync/store/hooks';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
@@ -175,6 +177,12 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   // `refreshArtifactsByIds`); rows already in the store are not read again.
   const missing = React.useMemo(() => artifactIds.filter((_, index) => rows[index] === null), [artifactIds, rows]);
   const scope = useActiveServerAccountScope();
+  const presented = useLayoutPresentationActive();
+  const hasPluginCollections = read.items.some(item => item.location.kind === 'pluginCollection');
+  const availability = usePluginAccountAvailabilityReader(presented && hasPluginCollections ? scope : null);
+  const pluginCatalog = availability?.readInstalledPlugins();
+  const installedPlugins = pluginCatalog?.kind === 'available' ? pluginCatalog.plugins : undefined;
+  const pluginCatalogComplete = pluginCatalog?.kind === 'available' && pluginCatalog.completeness === 'complete';
   const { answers: settledHeaders, failed: failedHeaders, failure: headerFailure, retry: retryHeaders } =
     useStorageExactDemand(scope, missing, readArtifactHeaders);
   // A Discussion file's name and where it lives are in its message: one exact read for the page's messages, never one
@@ -203,8 +211,8 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
       else if (settledHeaders.has(id)) headers.set(id, null);
       else if (failedHeaders.has(id)) headers.set(id, 'failed');
     }
-    return projectAccountStorageItems(read.items, headers, folders, files);
-  }, [artifactIds, failedHeaders, files, folders, read.items, rows, settledHeaders]);
+    return projectAccountStorageItems(read.items, headers, folders, files, { plugins: installedPlugins, complete: pluginCatalogComplete });
+  }, [artifactIds, failedHeaders, files, folders, installedPlugins, pluginCatalogComplete, read.items, rows, settledHeaders]);
   return (
     <AccountStorageBody inventory={read.inventory} status={read.status} failure={read.failure} onRetry={read.retry} items={items}
       filter={availableFilter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
@@ -790,7 +798,7 @@ function AccountStorageItems(
   const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
   // One name per row, on the table and the phone list alike.
   const rowTitle = React.useCallback((item: AccountStorageItem) =>
-    kindVaries && item.artifactFallback ? artifactFallbackTitle(item.artifactFallback) : itemTitle(item),
+    kindVaries && item.artifactFallback ? artifactFallbackTitle(item.artifactFallback) : itemTitle(item, false),
   [kindVaries]);
   const fields = React.useMemo(
     (): CollectionField<AccountStorageItem>[] => [
@@ -856,7 +864,7 @@ function AccountStorageItems(
       fields,
       accessibilityLabel: (item) =>
         t('artifacts.browser.storageView.items.rowLabel', {
-          name: rowTitle(item),
+          name: item.pluginCollectionName ? itemTitle(item) : rowTitle(item),
           kind: itemKindLabel(item),
           size:
             item.listedBytes === undefined
@@ -962,7 +970,7 @@ function AccountStorageItems(
         ) : null}
         {props.shape === 'map' && page.length > 0 ? (
           <React.Suspense fallback={<View style={{ height: MAP_HEIGHT }} />}>
-            <LazyAccountStorageTreemap items={page} onOpen={open} itemTitle={itemTitle} kindSegment={kindSegment} />
+            <LazyAccountStorageTreemap items={page} onOpen={open} itemTitle={mapItemTitle} kindSegment={kindSegment} />
           </React.Suspense>
         ) : null}
           <CoreCollectionScope>
@@ -1207,7 +1215,9 @@ function readItemKey(item: AccountStorageItem): string {
 }
 
 /** A name this device cannot decrypt says so; size, kind and date still come from the server (lab scene 2). */
-function itemTitle(item: AccountStorageItem): string {
+function itemTitle(item: AccountStorageItem, includeCollectionQualifier = true): string {
+  const collection = item.pluginCollectionName;
+  if (collection) return includeCollectionQualifier && collection.qualifier ? `${collection.title} · ${collection.qualifier}` : collection.title;
   const artifact = item.row?.artifact;
   if (artifact) return artifact.isDecrypted === false ? t('artifacts.browser.storageView.items.nameNotReadable') : artifact.title || t('artifacts.untitled');
   if (item.location.kind === 'artifact' && !item.pending) return itemKindLabel(item);
@@ -1235,6 +1245,10 @@ function itemKindLabel(item: AccountStorageItem): string {
 }
 
 /** A row whose displayed title is already its kind says that kind once. */
+function mapItemTitle(item: AccountStorageItem): string {
+  return itemTitle(item, false);
+}
+
 function itemKindSaid(item: AccountStorageItem, title = itemTitle(item)): boolean {
   return !item.pending && title === itemKindLabel(item);
 }
@@ -1251,6 +1265,7 @@ function itemIcon(item: AccountStorageItem): IconName {
  * message the Home left out says only that it is not available to the viewer, never why.
  */
 function itemLocation(item: AccountStorageItem): string | null {
+  if (item.pluginCollectionName?.qualifier) return item.pluginCollectionName.qualifier;
   if (item.messageUnavailable) return t('artifacts.browser.storageView.items.messageUnavailable');
   if (item.discussionFile) return [item.discussionFile.discussionTitle, item.discussionFile.from].filter(Boolean).join(' · ');
   if (item.location.kind === 'artifact' && item.folderName) {
