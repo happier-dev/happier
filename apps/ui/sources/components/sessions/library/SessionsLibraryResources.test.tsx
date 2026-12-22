@@ -5,7 +5,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createDeferred, renderScreenWithHappierUi } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -249,6 +249,69 @@ it('reads one summary per Machine for the visible cells and About together, and 
     }
 });
 
+
+it('shows replacement Account Memory in a new Library cell while the viewport stays mounted', async () => {
+    const focused = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-resources.test',
+        serverIdentityId: 'srv_focused_resources', accountId: 'focused', currentAccount: true });
+    const serverId = await homes.addHome({ name: 'Background Home', serverUrl: 'https://retarget-resources.test',
+        serverIdentityId: 'srv_retarget_resources', accountId: 'former', currentAccount: true });
+    await setActiveServer({ serverId: focused, scope: 'tab' });
+    storage.setState({ profileScope: { serverId: focused, accountId: 'focused' } });
+    storage.getState().setSocketStatus('connected');
+    const publishRow = async (accountId: string, sessionId: string, machineId: string) => {
+        await publishMachineInventoryForTest({ serverId, accountId }, [createHydratedPlainMachineFixture({
+            id: machineId, accountId, machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 },
+        })]);
+        storage.getState().applyServerScopedSessionListRows(serverId, [createSessionListRenderableSessionFixture({
+            id: sessionId, active: true, metadata: { machineId, path: '/repo', host: machineId },
+        })], { source: 'ordinary', mode: 'replace' });
+    };
+    await publishRow('former', 'former-session', 'former-machine');
+
+    const parks = new Map<string, AbortSignal>();
+    network.execute.mockImplementation(async (input: { method: string; machineId: string;
+        payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
+        expect(input.method).toBe(RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1);
+        if (input.payload.cursor) {
+            parks.set(input.machineId, input.signal);
+            return new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+        }
+        return { changed: true, cursor: input.machineId, answer: { kind: 'summary',
+            sessions: input.payload.sessionIds.map(sessionId => ({ sessionId, result: {
+                state: 'live', observedAtMs: Date.now(), total: { state: 'measured', processCount: 1,
+                    cpuPercent: { state: 'known', value: 0, warmingCount: 0, missingCount: 0 },
+                    memoryBytes: { state: 'known', value: (input.machineId === 'former-machine' ? 32 : 64) * MB, missingCount: 0 },
+                },
+            } })) } };
+    });
+    const sortOwner = await renderHook(() => useSessionsLibraryResourceSort(undefined, newestFirst));
+    const readings = sortOwner.getCurrent().readings;
+    const table = (sessionId: string) => <>
+        <SessionsLibraryResourceViewport sessions={[{ rowKey: sessionId, serverId, sessionId }]} />
+        <SessionsLibraryResource key={sessionId} rowKey={sessionId} serverId={serverId} sessionId={sessionId} metric="memory" readings={readings} />
+    </>;
+    const screen = await renderScreenWithHappierUi(table('former-session'));
+    try {
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('32 MiB');
+            expect(parks.has('former-machine')).toBe(true);
+        });
+        await act(async () => {
+            await homes.switchAccount(serverId, 'replacement', { currentAccount: true });
+            await publishRow('replacement', 'replacement-session', 'replacement-machine');
+        });
+        await screen.update(table('replacement-session'));
+        // The viewport parks its next read only once the replacement answer is in the store; the cell must show it by then.
+        await vi.waitFor(() => expect(parks.has('replacement-machine')).toBe(true));
+        await act(async () => {});
+        expect(screen.getTextContent()).toContain('64 MiB');
+        expect(screen.getTextContent()).not.toContain('32 MiB');
+        expect(parks.get('former-machine')?.aborted).toBe(true);
+    } finally {
+        await screen.unmount();
+        await sortOwner.unmount();
+    }
+});
 
 it('publishes the whole committed viewport in one replacement when two rows cross its edge', async () => {
     const serverId = await homes.addHome({ name: 'Resources viewport', serverUrl: 'https://resources-viewport.test',

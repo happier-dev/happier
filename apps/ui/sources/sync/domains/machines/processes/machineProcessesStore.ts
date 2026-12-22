@@ -177,11 +177,11 @@ export function readSessionSummaryMetric(availability: SessionSummaryAvailabilit
     return value.state === 'known' ? value.value : null;
 }
 
-export type ScopedMachineProcessesStoreKey = MachineProcessesScopedKey & Readonly<{ bindingRevision?: number | undefined }>;
+export type ScopedMachineProcessesStoreKey = MachineProcessesScopedKey & Readonly<{ accountScopeKey?: string | number | undefined }>;
 
 export function scopedMachineProcessesResourceKey(input: ScopedMachineProcessesStoreKey): string {
     const selector = input.selector;
-    return JSON.stringify([input.serverId ?? null, input.accountId ?? null, input.machineId, input.bindingRevision ?? null, selector.kind,
+    return JSON.stringify([input.serverId ?? null, input.accountId ?? null, input.machineId, input.accountScopeKey ?? null, selector.kind,
         selector.kind === 'detail' ? selector.sessionId : null]);
 }
 

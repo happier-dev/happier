@@ -10,6 +10,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { snapshotReferenceSelectionKey } from '@/sync/domains/scope/snapshotReferenceSelectionKey';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 export function useMachineProcesses(input: Omit<MachineProcessesKey, 'accountId'> & Readonly<{ enabled?: boolean; active?: boolean; online?: boolean | null }>) {
     const target = useMachineDaemonReadTarget({ ...input, observeDaemonStateVersion: false });
@@ -52,14 +54,22 @@ export type SessionResourcesConnection = 'refused' | 'offline' | 'paused' | 'rec
 type SessionProcessReadInput = Omit<MachineProcessesScopedKey, 'accountId' | 'selector'> &
     Readonly<{ enabled?: boolean; active?: boolean; online?: boolean | null }>;
 
+function readScopedProcessesAccountKey(binding: ServerCredentialAccountScopeBinding | null) {
+    // Independently mounted readers share the credential owner's lifetime. Embed and Demo bindings
+    // are already stamped with the revision of the admitted requester.
+    return binding?.accountLifetime
+        ? snapshotReferenceSelectionKey([binding.accountLifetime])
+        : binding?.revision;
+}
+
 export function useScopedMachineProcesses(input: SessionProcessReadInput & Readonly<{
     selector: Extract<MachineProcessesScopedKey['selector'], { kind: 'detail' }>;
 }>) {
     const target = useMachineDaemonReadTarget({ ...input, observeDaemonStateVersion: false, readWhilePresenceUnknown: true });
     const binding = target.accountBinding;
     const key = React.useMemo((): ScopedMachineProcessesStoreKey => ({ machineId: input.machineId, selector: input.selector,
-        serverId: target.key.serverId, accountId: target.key.expectedAccountId ?? undefined, bindingRevision: binding?.revision }),
-    [binding?.revision, input.machineId, input.selector, target.key.expectedAccountId, target.key.serverId]);
+        serverId: target.key.serverId, accountId: target.key.expectedAccountId ?? undefined, accountScopeKey: readScopedProcessesAccountKey(binding) }),
+    [binding, input.machineId, input.selector, target.key.expectedAccountId, target.key.serverId]);
     const resource = scopedMachineProcessesResourceKey(key);
     const withdrawn = useMachineInventoryWithdrawal(resource, target.machineIsKnown);
     const active = target.enabled && input.active !== false && !withdrawn;
@@ -203,8 +213,8 @@ function useSessionSummaryTarget(input: SessionSummaryReadInput) {
     const binding = target.accountBinding;
     const key = React.useMemo((): ScopedMachineProcessesStoreKey => ({
         machineId: input.machineId, selector: { kind: 'summary', sessionIds: [input.sessionId] },
-        serverId: target.key.serverId, accountId: target.key.expectedAccountId ?? undefined, bindingRevision: binding?.revision,
-    }), [binding?.revision, input.machineId, input.sessionId, target.key.expectedAccountId, target.key.serverId]);
+        serverId: target.key.serverId, accountId: target.key.expectedAccountId ?? undefined, accountScopeKey: readScopedProcessesAccountKey(binding),
+    }), [binding, input.machineId, input.sessionId, target.key.expectedAccountId, target.key.serverId]);
     const { available, reconnecting, withdrawn } = useSessionSummaryMachineDisposition({
         serverId: key.serverId, resource: scopedMachineProcessesResourceKey(key), binding,
         machineIsKnown: target.machineIsKnown, offline: target.offline,
