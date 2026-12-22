@@ -63,6 +63,70 @@ test('local sibling bootstrap receives the cwd relative to the selected checkout
   }
 });
 
+test('ordinary literal tests capture sparse lane source from both launcher entry points', { skip: process.platform !== 'linux' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sparse-focused-' });
+  const primary = fixture.path('primary');
+  const sparse = fixture.path('lane');
+  const tests = ['apps/ui/sources/a.test.tsx', 'apps/cli/src/b.test.ts'];
+  for (const checkout of [primary, sparse]) {
+    const bin = join(checkout, 'apps/stack/bin');
+    await mkdir(bin, { recursive: true });
+    await copyFile(join(repoRoot, 'apps/stack/bin/hstack-exec'), join(bin, 'hstack-exec'));
+    await symlink(join(repoRoot, 'apps/stack/scripts'), join(checkout, 'apps/stack/scripts'), 'dir');
+    await symlink(join(repoRoot, 'scripts'), join(checkout, 'scripts'), 'dir');
+    await writeFile(join(checkout, 'package.json'), '{"private":true,"packageManager":"pnpm@12.28.0"}\n');
+    for (const file of tests) {
+      await mkdir(dirname(join(checkout, file)), { recursive: true });
+      await writeFile(join(checkout, file), 'export {};\n');
+    }
+    await writeFile(join(checkout, 'apps/ui/package.json'), '{"name":"@happier-dev/ui"}\n');
+    await writeFile(join(checkout, 'apps/cli/package.json'), '{"name":"@happier-dev/cli"}\n');
+    const git = (...args) => {
+      const result = spawnSync('git', args, { cwd: checkout, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git('init', '-q');
+    git('add', '--', ...tests);
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture source');
+    if (checkout === sparse) git('sparse-checkout', 'set', 'apps');
+  }
+  await writeFile(join(sparse, tests[0]), 'export const sparseEdit = true;\n');
+
+  const config = fixture.path('execution.json');
+  await writeFile(config, JSON.stringify({ version: 3,
+    targets: [{ name: 'fixture', platform: 'posix', ssh: 'fixture.invalid',
+      repoDir: '/var/tmp/fixture/repo', cliHomeDir: '/var/tmp/fixture/cli' }],
+    commandExecution: { mode: 'auto', targets: ['fixture'], includeLocal: false, fallback: 'error' },
+  }));
+  const fakeBin = fixture.path('bin');
+  await mkdir(fakeBin);
+  await writeExecutable(join(fakeBin, 'ssh'), '#!/bin/sh\nexit 255\n');
+  // Resolve the test fixture's symlinked entry points. Their main checks
+  // compare argv[1] against the real, checked-in module path.
+  await writeExecutable(join(fakeBin, 'node'), `#!/bin/sh
+case "$1" in /*.mjs) entry=$(realpath -- "$1") || exit $?; shift; set -- "$entry" "$@" ;; esac
+exec ${JSON.stringify(process.execPath)} "$@"
+`);
+  const env = { ...process.env, HAPPIER_EXEC_CONFIG_PATH: config,
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('storage'), HAPPIER_HSTACK_DISPATCH_CONTROL: '1',
+    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'missing', PATH: `${fakeBin}:${process.env.PATH}` };
+  for (const key of ['CI', 'HAPPIER_HSTACK_EXECUTION', 'HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_PREFERRED_EXECUTION',
+    'HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN']) delete env[key];
+  for (const [launcher, cwd, args, relativeFile] of [
+    [join(primary, 'apps/stack/bin/hstack-exec'), primary, [`--repo=${sparse}`, '--cwd=apps/cli'], 'src/b.test.ts'],
+    ['../stack/bin/hstack-exec', join(sparse, 'apps/ui'), [], 'sources/a.test.tsx'],
+    ['../stack/bin/hstack-exec', join(sparse, 'apps/ui'), [`--repo=${sparse}`], 'sources/a.test.tsx'],
+  ]) {
+    const result = spawnSync('/bin/sh', [launcher, ...args, '--', 'pnpm', 'exec', 'vitest', 'run', relativeFile],
+      { cwd, env, encoding: 'utf8' });
+    const tree = /HSTACK_FOCUSED_WORKTREE base=[a-f0-9]+ tree=([a-f0-9]+)/u.exec(result.stderr)?.[1];
+    assert.ok(tree, `${launcher} ${args.join(' ')}\n${result.stdout}\n${result.stderr}`);
+    const edit = spawnSync('git', ['show', `${tree}:${tests[0]}`], { cwd: sparse, env, encoding: 'utf8' });
+    assert.equal(edit.stdout, 'export const sparseEdit = true;\n', edit.stderr);
+  }
+});
+
 async function writeExecutable(path, contents) {
   await writeFile(path, contents, 'utf8');
   await chmod(path, 0o755);

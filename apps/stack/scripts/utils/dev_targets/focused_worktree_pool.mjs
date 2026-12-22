@@ -20,21 +20,23 @@ export const focusedSourceDirectory = scratch => join(scratch, sourceName);
 export const focusedSourceScopeFile = scratch => join(scratch, scopeName);
 export const focusedSourceIndexFile = scratch => join(scratch, indexName);
 export const focusedSourceSeedSlot = (scratch, slot) => slot === 0 ? scratch : join(scratch, `focused-seed-${slot}`);
-export const focusedScopeCompletion = (scope, { seedCount, retainedUiAssets }) =>
-  [scope, seedCount, retainedUiAssets ? 'ui-assets' : undefined].filter(field => field !== undefined).join('\n');
+export const focusedScopeCompletion = (scope, { seedCount, retainedUiAssets, dedicated }) =>
+  [scope, seedCount, dedicated ? 'dedicated' : undefined, retainedUiAssets ? 'ui-assets' : undefined].filter(field => field !== undefined).join('\n');
 // The previous historical sweeper recognizes broad happier-/hstack- names
 // as whole-job directories. Keep the shared container outside those prefixes.
-export const focusedIdlePoolDirectory = (parent, uid = process.getuid?.()) => linux ? join(parent, `focused-checkouts-${uid}`) : null;
+// Direct slots keep their own container, which generic claims and disk cleanup never read.
+export const focusedIdlePoolDirectory = (parent, uid = process.getuid?.(), { dedicated = false } = {}) =>
+  linux ? join(parent, `${dedicated ? 'focused-direct-checkouts' : 'focused-checkouts'}-${uid}`) : null;
 const isOwnedDirectory = (path, privateOnly = false, uid = process.getuid()) => {
   const info = lstatSync(path, { throwIfNoEntry: false });
   return info?.isDirectory() && info.uid === uid && (!privateOnly || (info.mode & 0o077) === 0);
 };
 
-export function focusedIdleDirectories(parent, uid = process.getuid?.()) {
+export function focusedIdleDirectories(parent, uid = process.getuid?.(), { dedicated = false } = {}) {
   if (!linux) return [];
   const legacy = legacyIdleDirectory(parent, uid);
-  const idle = isOwnedDirectory(legacy, true, uid) ? [legacy] : [];
-  const pool = focusedIdlePoolDirectory(parent, uid);
+  const idle = !dedicated && isOwnedDirectory(legacy, true, uid) ? [legacy] : [];
+  const pool = focusedIdlePoolDirectory(parent, uid, { dedicated });
   if (!isOwnedDirectory(pool, true, uid)) return idle;
   try {
     for (const name of readdirSync(pool)) {
@@ -86,15 +88,16 @@ export function retainFocusedUiAssets(scratch, prepared) {
   }
 }
 
-export function claimFocusedWorktree(scratch, repo) {
+export function claimFocusedWorktree(scratch, repo, { dedicated = false } = {}) {
   if (!linux || !isOwnedDirectory(scratch, true)) return false;
   const source = focusedSourceDirectory(scratch);
   const parent = dirname(scratch);
-  for (const idle of focusedIdleDirectories(parent)) {
+  const pool = focusedIdlePoolDirectory(parent, undefined, { dedicated });
+  for (const idle of focusedIdleDirectories(parent, undefined, { dedicated })) {
     // Older entries are flat. Only a new entry with no root .git can carry
     // sibling assets, so a payload-written directory inside a flat checkout
     // never supplies a capture.
-    const bundled = dirname(idle) === focusedIdlePoolDirectory(parent)
+    const bundled = dirname(idle) === pool
       && !lstatSync(join(idle, '.git'), { throwIfNoEntry: false });
     if (!matchesWorkerStore(bundled ? focusedSourceDirectory(idle) : idle, repo)) continue;
     const target = bundled ? join(scratch, 'focused-claimed-checkout') : source;
@@ -107,7 +110,7 @@ export function claimFocusedWorktree(scratch, repo) {
     }
     const checkout = bundled ? focusedSourceDirectory(target) : target;
     if (!matchesWorkerStore(checkout, repo)) {
-      if (bundled || !returnFocusedWorktree(scratch)) removeOwnedDirectorySync(target);
+      if (bundled || !returnFocusedWorktree(scratch, parent, { dedicated })) removeOwnedDirectorySync(target);
       return false;
     }
     if (bundled) {
@@ -120,11 +123,11 @@ export function claimFocusedWorktree(scratch, repo) {
   return false;
 }
 
-function returnFocusedWorktree(scratch, parent = dirname(scratch), withUiAssets = false) {
+function returnFocusedWorktree(scratch, parent, { dedicated, withUiAssets }) {
   const source = focusedSourceDirectory(scratch);
   if (!isOwnedDirectory(source) || !isOwnedDirectory(join(source, '.git'))) return false;
   try {
-    const pool = focusedIdlePoolDirectory(parent);
+    const pool = focusedIdlePoolDirectory(parent, undefined, { dedicated });
     try { mkdirSync(pool, { mode: 0o700 }); }
     catch (error) { if (error.code !== 'EEXIST') throw error; }
     if (!isOwnedDirectory(pool, true)) return false;
@@ -165,20 +168,22 @@ function publishCompletedWorktree(scratch, scope) {
   if (!linux || !/^happier-jobs-\d+-\d+\.scope$/u.test(scope ?? '')) return false;
   const scopeFile = focusedSourceScopeFile(scratch);
   if (!isOwnedFile(scopeFile)) return false;
-  const [recordedScope, mode, assets, ...extra] = readFileSync(scopeFile, 'utf8').trim().split('\n');
+  const [recordedScope, ...fields] = readFileSync(scopeFile, 'utf8').trim().split('\n');
+  const dedicated = fields[0] === 'dedicated';
+  const [mode, assets, ...extra] = dedicated ? fields.slice(1) : fields;
   if (recordedScope !== scope || extra.length) return false;
   const parent = dirname(scratch);
   if (mode === undefined || mode === 'ui-assets') {
-    return assets === undefined && publishFocusedSlot(scratch, parent, mode === 'ui-assets');
+    return assets === undefined && publishFocusedSlot(scratch, parent, { dedicated, withUiAssets: mode === 'ui-assets' });
   }
-  if (assets !== undefined && assets !== 'ui-assets') return false;
+  if (dedicated || (assets !== undefined && assets !== 'ui-assets')) return false;
   const seedCount = mode;
   const count = Number(seedCount);
   if (!/^\d+$/u.test(seedCount) || !focusedCheckoutSeedDiskBytes(count)) return false;
   let retained = 0;
   for (let slot = 0; slot < count; slot++) {
     try {
-      if (publishFocusedSlot(focusedSourceSeedSlot(scratch, slot), parent, slot === 0 && assets === 'ui-assets')) retained++;
+      if (publishFocusedSlot(focusedSourceSeedSlot(scratch, slot), parent, { withUiAssets: slot === 0 && assets === 'ui-assets' })) retained++;
     } catch (error) {
       console.error(`[preferred-execution] focused checkout publication unavailable (${error.code ?? error.name})`);
     }
@@ -187,14 +192,14 @@ function publishCompletedWorktree(scratch, scope) {
   return retained > 0;
 }
 
-function publishFocusedSlot(scratch, parent, retainedUiAssets) {
+function publishFocusedSlot(scratch, parent, options) {
   const indexFile = focusedSourceIndexFile(scratch);
   const source = focusedSourceDirectory(scratch);
   const gitDir = join(source, '.git');
   try {
     if (!isOwnedDirectory(scratch, true) || !isOwnedFile(indexFile) || !isOwnedDirectory(source) || !isOwnedDirectory(gitDir)) return false;
     renameSync(indexFile, join(gitDir, 'index'));
-    return returnFocusedWorktree(scratch, parent, retainedUiAssets);
+    return returnFocusedWorktree(scratch, parent, options);
   } catch (error) {
     if (!missingOrOccupied(error)) throw error;
     return false;

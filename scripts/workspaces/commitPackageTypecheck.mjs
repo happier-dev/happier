@@ -2135,8 +2135,8 @@ const completeTypecheckRows = (byTree, trees, packages) => trees.every(
 const APP_TYPECHECK_COMMAND = ['pnpm', 'run', 'typecheck'];
 
 // The executor owns the command pool, exclusions and connection addresses.
-async function typecheckWorkerConnections(primary, env, resourceClass, includeDiskFloor, rankingScope, includeExecutorRepo = false) {
-  const launcher = join(primary, 'apps/stack/bin/hstack-exec');
+async function typecheckWorkerConnections(primary, env, resourceClass, includeDiskFloor, rankingScope, includeExecutorRepo = false, launcherRoot = primary) {
+  const launcher = join(launcherRoot, 'apps/stack/bin/hstack-exec');
   const connections = new Map();
   if (process.platform === 'win32' || !existsSync(launcher)) return { connections, resourceClass };
   // The primary launcher ranks by the app's compiler class. A host may accept
@@ -2152,7 +2152,7 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
   const queryArgument = `${query}=${resourceClass}`;
   let output;
   try {
-    output = execFileSync(launcher, [queryArgument], { cwd: primary, env, encoding: 'utf8' });
+    output = execFileSync(launcher, [queryArgument], { cwd: launcherRoot, env, encoding: 'utf8' });
   } catch (error) {
     // Older primary launchers reject this option before dispatch. Other usage
     // errors also use status 64, so require the refusal for this exact operand.
@@ -2259,7 +2259,7 @@ function retryableGitConnection({ status, stderr }) {
 }
 
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
-  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false, exactWait }) {
+  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false, exactWait, directFocused }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const { resolveRemoteStackStorageDir } = await import('../../apps/stack/scripts/utils/dev_targets/stack_paths.mjs');
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
@@ -2280,6 +2280,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     '   mv "$runner/worker-request.json.waiting" "$runner/recovery-phase" && cat "$runner/recovery-phase" >&9; then :',
     `else rm -f -- ${waiting}; ${cleanupRef}fi`,
   ].join('\n') : cleanupRef;
+  const focusedScope = directFocused ? ' HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1' : '';
+  const slot = directFocused ? `node apps/stack/scripts/utils/dev_targets/focused_slot.mjs ${posixQuote(`/var/tmp/${execution}`)} ${Math.max(20 * 1024 ** 3, ssh.hostDiskFloorBytes ?? 0)} -- ` : '';
   const command = wrapRemoteScript(target, [
     'set -euo pipefail',
     `repository="$HOME/"${posixQuote(remoteRepo)}`,
@@ -2317,7 +2319,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     ...(gateArrival ? [`export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(gateArrival)}`] : []),
     ...(compiler ? [`export HAPPIER_TYPESCRIPT_COMPILER=${posixQuote(compiler)}`] : []),
     `export HAPPIER_STACK_PM_CACHE_BASE_DIR=${posixQuote(`${ssh.cliHomeDir}/cache`)}`,
-    `HAPPIER_REMOTE_EXEC_LIFELINE=1 bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh run ${[pidFile, execution].map(posixQuote).join(' ')} node "$runner/"${posixQuote(entry)} ${args.map(posixQuote).join(' ')}${exactWait ? ' 9>&-' : ''}`,
+    `HAPPIER_REMOTE_EXEC_LIFELINE=1${focusedScope} ${slot}bash apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh run ${[pidFile, execution].map(posixQuote).join(' ')} node "$runner/"${posixQuote(entry)} ${args.map(posixQuote).join(' ')}${exactWait ? ' 9>&-' : ''}`,
   ].join('\n'));
   const sshCommand = remoteCommand => buildSshWorkerArgs(target, {
     remoteCommand, sshArgs: ['-F', ssh.config, '-o', 'ConnectTimeout=20'], tty: false,
@@ -2366,7 +2368,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   }
   const record = serviceOutput && (await import('../testing/lib/exactTreeOutput.mjs')).recordExactOutput;
   const completion = new Promise(resolveResult => {
-    const child = spawnWorker('ssh', sshArgs, { cwd, env, stdio: ['pipe', streamOutput && !record ? 'inherit' : 'pipe', workerRows || capturesRefusal || record ? 'pipe' : 'inherit'] });
+    const child = spawnWorker('ssh', sshArgs, { cwd, env, stdio: ['pipe', streamOutput && !record && !directFocused ? 'inherit' : 'pipe', workerRows || capturesRefusal || record ? 'pipe' : 'inherit'] });
     // EOF gives remote custody time to tear down the execution before the next dispatch.
     const release = () => child.stdin.end();
     signal?.addEventListener('abort', release, { once: true });
@@ -2403,8 +2405,14 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       if (!record) child.stderr.on('data', chunk => process.stderr.write(chunk));
       createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', observeRefusal);
     }
+    if (directFocused && child.stdout) {
+      child.stdout.pipe(process.stdout, { end: false });
+      createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => {
+        if (line === '[focused-slot] granted') directFocused.onGranted();
+      });
+    }
     const output = [];
-    if (!record) child.stdout?.setEncoding('utf8').on('data', chunk => output.push(chunk));
+    if (!record && !directFocused) child.stdout?.setEncoding('utf8').on('data', chunk => output.push(chunk));
     child.stdin.on('error', () => {});
     if (request !== undefined) child.stdin.write(JSON.stringify(request) + '\n');
     let failure;
@@ -2525,16 +2533,17 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     delete env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
     return spawnSync('git', ['cat-file', '-e', '--', `${rev}^{commit}^{tree}`], { cwd: repo, env }).status === 0;
   };
-  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, projects, granted }) => {
+  return async (treeIds, { label, args, unavailable, toolingTree, retry, signal, request, projects, granted, directFocused }) => {
     const exactTests = lane === EXACT_TESTS_LANE;
     if (!transport) workerSsh ??= await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
-    const primary = transport || granted ? undefined : git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
+    const primary = transport || granted || directFocused ? undefined : git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
     const placement = primary ? await typecheckWorkerConnections(primary, env, resourceClass, exactTests, rankingScope) : undefined;
-    const connections = granted ? new Map([[granted.worker, granted.connection]]) : placement?.connections;
+    const assigned = granted ?? directFocused;
+    const connections = assigned ? new Map([[assigned.worker, assigned.connection]]) : placement?.connections;
     // An explicit typecheck worker list restricts the executor pool.
     const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
     const rollingCli = activeWorkers && rankingScope === 'apps/cli';
-    const pool = granted ? [granted.worker] : transport ? filterExecutionWorkers(workers ?? [], env)
+    const pool = assigned ? [assigned.worker] : transport ? filterExecutionWorkers(workers ?? [], env)
       : (workers ?? configured ?? [...(connections?.keys() ?? [])]).filter(worker => connections?.has(worker));
     // The projected pool already applies each target's configured admission classes.
     const needsFlock = lane === CHANGED_TESTS_LANE && request.some(file => FLOCK_TESTS.has(file));
@@ -2548,7 +2557,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const lockScope = lane === RUNTIME_ENTRY_LANE
       ? `${WORKER_STATE}/${slug}/lane-${lane}/worktree.lock` : undefined;
     let exact;
-    if (exactTests && !transport && !granted) {
+    if (exactTests && !transport && !assigned) {
       // Only the chosen worker receives the command. Candidates get the same
       // compact identity as admission, with opaque interpreter bodies omitted.
       const { admissionCommandIdentity } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
@@ -2570,7 +2579,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       const eligible = [...remaining].filter(worker => !activeWorkers?.get(worker)?.has(rankingScope));
       if (!eligible.length) break;
       const excluded = [...(connections?.keys() ?? pool)].filter(worker => !eligible.includes(worker));
-      const ranking = !granted && rankingScope && (!transport || transport.selectWorker);
+      const ranking = !assigned && rankingScope && (!transport || transport.selectWorker);
       const worker = ranking ? select(eligible, excluded) : eligible[0];
       if (!remaining.delete(worker)) break;
       const ssh = !granted && transport ? io.ssh(worker) : connections.get(worker);
@@ -2584,7 +2593,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       try {
         const controllerTree = toolingTree ?? (transport ? undefined : git(['rev-parse', 'HEAD^{tree}']).trim());
         // In-flight packets may still archive a runner from before turn refs.
-        const isolated = Boolean(granted) || (controllerTree && EXACT_TURN_LANES.has(refSuffix) && spawnSync('git', [
+        const isolated = Boolean(assigned) || (controllerTree && EXACT_TURN_LANES.has(refSuffix) && spawnSync('git', [
           'grep', '-q', '-F', 'function exactWorkerTurnRef(', controllerTree, '--', 'scripts/workspaces/commitPackageTypecheck.mjs',
         ], { cwd: repo, env: gitEnv() }).status === 0);
         // Use a sibling namespace because deployed workers already have refs/heads/rolling-<lane>.
@@ -2661,7 +2670,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           return lastFailure;
         }
         if (exactTests) {
-          const identity = granted ? ` request=${granted.requestId} phase=${granted.phase}` : '';
+          const identity = assigned ? ` request=${assigned.requestId} phase=${assigned.phase}` : '';
           const lockWait = ((transferStarted - transferRequested) / 1000).toFixed(3);
           log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s${identity} transferLockWait=${lockWait}s`);
         }
@@ -2680,8 +2689,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         }
         const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
           ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
-        { env, request, streamOutput: exactTests,
-          exactWait: replaceExactClient && isolated && exactTests && !transport
+        { env, request, streamOutput: exactTests, directFocused,
+          exactWait: !directFocused && replaceExactClient && isolated && exactTests && !transport
             ? { expected: commit } : undefined });
         try {
           const result = !lane && publicationScope
@@ -2766,7 +2775,7 @@ function isSourceOnlyCliRequest(request) {
     && request.cliTestPreparations?.[request.green]?.scope === CLI_SOURCE_ONLY_PREPARATION;
 }
 
-export async function exactConnections(primary, env, resourceClass, configured, request) {
+export async function exactConnections(primary, env, resourceClass, configured, request, directFocusedRoot) {
   // Only the ordinary worktree route and its explicitly pinned checkout seed
   // can use the dedicated target. Exact pairs can share the same resource class.
   const focused = request?.focusedWorktree === true && !request.red && request.literalTests?.length
@@ -2774,7 +2783,8 @@ export async function exactConnections(primary, env, resourceClass, configured, 
     && (resourceClass === 'focused-validation-cli' ? isSourceOnlyCliRequest(request)
       : supportsFocusedTestTools(request.component, request.requiredTools));
   const placement = await typecheckWorkerConnections(primary,
-    { ...env, HSTACK_EXEC_FOCUSED_WORKTREE: focused ? '1' : '0' }, resourceClass, true, EXACT_TESTS_LANE, true);
+    { ...env, HSTACK_EXEC_FOCUSED_WORKTREE: directFocusedRoot ? 'direct' : focused ? '1' : '0' },
+    resourceClass, true, EXACT_TESTS_LANE, true, directFocusedRoot);
   const eligible = [...placement.connections.keys()].filter(name => LINUX_EXACT_GIT_WORKERS.includes(name));
   const workers = eligible.filter(name => !configured || configured.includes(name))
     .map(name => {
@@ -2788,7 +2798,7 @@ export async function exactConnections(primary, env, resourceClass, configured, 
 }
 
 export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt, arrivedAt,
-  signal, env = process.env }) {
+  signal, env = process.env, directFocused = false }) {
   const sourceOnly = isSourceOnlyCliRequest(request);
   if (request.seedFocusedCheckout) {
     if (!sourceOnly) return { code: 'exact-tree-test-not-run' };
@@ -2833,12 +2843,30 @@ export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(i
   const { exactPlacementVersion } = await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
   const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
   const placement = { path, version: exactPlacementVersion(path), automatic: !configured };
-  const { workers, eligible, resourceClass } = await exactConnections(primary, env, request.resourceClass, configured, request);
-  if (!workers.length) {
+  const { workers: pool, eligible, resourceClass } = await exactConnections(primary, env, request.resourceClass, configured, request, directFocused ? toolingRoot : undefined);
+  const focusedWorker = directFocused && pool.find(({ connection }) => connection.focusedPrimary);
+  const workers = focusedWorker ? pool.filter(worker => worker !== focusedWorker) : pool;
+  if (!workers.length && !focusedWorker) {
     console.error(describeEmptyGitWorkerPool(resourceClass, configured, eligible));
     return { code: 'worker-unavailable' };
   }
-  return { repo, toolingTree, request, id, submittedAt, arrivedAt, selection: { repo: primary, workers, placement }, phaseRequests };
+  return { repo, toolingTree, request, id, submittedAt, arrivedAt, selection: { repo: primary, workers, placement }, phaseRequests, focusedWorker };
+}
+
+/** Send an ordinary literal selection straight to its dedicated warm worker.
+ * Returns nothing when no slot was granted: no test ran, so the scheduled route can take it. */
+export async function runDirectFocusedValidation({ repo, toolingTree, request, signal, worker, env = process.env, id }) {
+  const state = commitPackageTypecheckStateDir(repo, env);
+  mkdirSync(state, { recursive: true });
+  const dispatch = gitTreeWorker({ repo, state, env, log: console.error, lane: EXACT_TESTS_LANE,
+    resourceClass: request.resourceClass, entry: 'scripts/testing/runExactTree.mjs' });
+  let granted = false;
+  const result = await dispatch([request.green], { label: 'focused slot tests', toolingTree, request, signal,
+    args: ['--worker', '--phase=GREEN', '--direct-focused'], retry: () => false,
+    directFocused: { worker: worker.name, connection: worker.connection, phase: 'GREEN', requestId: id, onGranted() { granted = true; } },
+    unavailable: (code, worker) => ({ code, worker }),
+  });
+  return granted ? result : undefined;
 }
 
 /** Send judgment trees through the same worker object store as the commit gates. */
@@ -3275,7 +3303,7 @@ function exactGateWorktreeSlots(state) {
   });
 }
 
-export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch, focusedSourceClaimed = false,
+export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch, dedicated = false, focusedSourceClaimed = false,
   seedFocusedCheckout = false }) {
   // The existing worker store supplies the objects. The command scratch
   // owner can remove the entire checkout without a linked registration.
@@ -3299,7 +3327,7 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
   if (focusedScratch) {
     const started = performance.now();
     try {
-      if (focusedSourceClaimed || (!seedFocusedCheckout && claimFocusedWorktree(focusedScratch, repo))) {
+      if (focusedSourceClaimed || (!seedFocusedCheckout && claimFocusedWorktree(focusedScratch, repo, { dedicated }))) {
         // The terminal custody owner restores the index saved before the
         // payload ran. Recreate other metadata from the worker store so prior
         // checkout configuration or local attributes cannot change the bytes.
@@ -3337,7 +3365,7 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
       // A READY claim holds checkout bytes but no cold materialization turn.
       if (focusedSourceClaimed) throw Object.assign(new Error('Warm checkout unavailable. Retry with a writer.', { cause: error }),
         { code: 'HSTACK_DISK_UNAVAILABLE' });
-      console.error(`[exact-tree] warm checkout preparation failed (${error.code ?? error.name})`);
+      console.error(`[exact-tree] warm checkout preparation failed (${error.code ?? error.message})`);
       removeOwnedDirectorySync(state);
     }
   }

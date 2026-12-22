@@ -89,7 +89,7 @@ async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
 /** Prepare a dependency view, then protect the publication during the payload. */
 export async function withRemoteValidationDependencies({
   repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, reuseWorkerClients = false, localTooling = false, retainedPins, prepared = false,
-  expectedInstallIdentity, prepareServerClients = true, sharePinnedView = false, env = process.env, signal, log = message => console.error(message),
+  expectedInstallIdentity, ownsCapacity = false, prepareServerClients = true, sharePinnedView = false, env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const requirePreparedIdentity = identity => {
     if (expectedInstallIdentity !== undefined && expectedInstallIdentity !== identity) {
@@ -272,7 +272,7 @@ export async function withRemoteValidationDependencies({
   }
 
   const result = await withBasisDependencyInstall({
-    repoDir, workspaceDirs: dirs, env, signal, snapshotOnly, mutation, retainedPins, snapshotRepo: retainedPins ? workerRepoDir : undefined,
+    repoDir, workspaceDirs: dirs, env, signal, snapshotOnly, ownsCapacity, mutation, retainedPins, snapshotRepo: retainedPins ? workerRepoDir : undefined,
     needsBasis: async () => commandOwned || await allAbsent(),
     useCurrent: () => ({ existing: true }),
   }, (sourceDir, workspaceLinks, identity, custody) => {

@@ -177,3 +177,41 @@ test('exact source transfers serialize per worker and release before dispatch co
   assert.equal(workerDispatches, 2);
   assert.equal(otherWorkerOverlapped, true);
 });
+
+test('a direct focused run holds the SSH lifeline, enters slot custody and reports its grant', async () => {
+  const { PassThrough } = await import('node:stream');
+  const { EventEmitter, once } = await import('node:events');
+  const { runGitTypecheckWorker } = await import('./commitPackageTypecheck.mjs');
+  const request = { green: 'a'.repeat(40), literalTests: ['src/calc.test.ts'] };
+  let granted = 0;
+  let slotAnswers;
+  const spawnWorker = (_command, args, options) => {
+    const script = args.at(-1);
+    assert.match(script, /focused_slot\.mjs/);
+    assert.match(script, /remote_execution_custody\.sh/);
+    assert.match(script, /HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1/);
+    assert.match(script, /--direct-focused/);
+    assert.equal(options.stdio[0], 'pipe');
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stdin.once('data', async bytes => {
+      assert.deepEqual(JSON.parse(bytes), request);
+      assert.equal(child.stdin.writableEnded, false);
+      const answer = slotAnswers.shift();
+      child.stdout.end(`${answer}\n`);
+      await once(child.stdout, 'close');
+      child.emit('close', answer ? 0 : 76, null);
+    });
+    return child;
+  };
+  const run = () => runGitTypecheckWorker({ ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture/.happier' },
+    remoteRepo: 'store/repo.git', controllerTree: 'b'.repeat(40), entry: 'scripts/testing/runExactTree.mjs',
+    args: ['--worker', '--phase=GREEN', '--direct-focused'], cwd: process.cwd(), env: {}, request,
+    streamOutput: true, directFocused: { onGranted() { granted += 1; } }, spawnWorker });
+  slotAnswers = ['[focused-slot] granted', ''];
+  assert.equal((await run()).status, 0);
+  assert.equal(granted, 1);
+  assert.equal((await run()).status, 76);
+  assert.equal(granted, 1, 'a refusal before the grant leaves the scheduled route available');
+});

@@ -8,6 +8,7 @@ execution_target_accepts_resource_class() {
   eval 'candidate_role_name=${target_'"$1"'_name-}'
   if [ -n "${focused_primary_name-}" ] && [ "$candidate_role_name" = "$focused_primary_name" ]; then
     case "${3-}:${HSTACK_EXEC_FOCUSED_WORKTREE-}:$2" in
+      3:direct:focused-validation-ui|3:direct:focused-validation-cli) return 0 ;;
       3:1:focused-validation-ui|3:1:focused-validation-cli) ;;
       *) return 1 ;;
     esac

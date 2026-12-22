@@ -9,7 +9,13 @@
 set -u
 lifetime_stdin=${HAPPIER_REMOTE_EXEC_LIFELINE-0}
 control_stdin=${HAPPIER_REMOTE_EXEC_CONTROL_STDIN-0}
-unset HAPPIER_REMOTE_EXEC_LIFELINE
+focused_slot_lease_fd=${HAPPIER_FOCUSED_SLOT_LEASE_FD-}
+unset HAPPIER_REMOTE_EXEC_LIFELINE HAPPIER_FOCUSED_SLOT_LEASE_FD
+
+# Only this wrapper keeps a direct slot occupied. Its children never hold the lock.
+close_focused_slot_lease() {
+  [ -z "$focused_slot_lease_fd" ] || exec {focused_slot_lease_fd}>&-
+}
 . "${BASH_SOURCE[0]%/*}/../proc/native_process_identity.sh"
 . "${BASH_SOURCE[0]%/*}/../proc/native_process_priority.sh" || exit 1
 . "${BASH_SOURCE[0]%/*}/native_execution_signals.sh" || exit 1
@@ -608,14 +614,14 @@ if [ "$lifetime_stdin" = 1 ]; then
     control_pipe="$pid_file.stdin"
     mkfifo -m 600 "$control_pipe" || exit 1
     exec 4<> "$control_pipe"
-    (exec 3<&- 4>&-; exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" < "$control_pipe") &
+    (exec 3<&- 4>&-; close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" < "$control_pipe") &
   else
     # The lifeline belongs only to the custody reader. A payload's descendant
     # tree must not inherit this private descriptor as it launches more work.
-    (exec 3<&-; exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" </dev/null) &
+    (exec 3<&-; close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" </dev/null) &
   fi
 else
-  bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" <&0 &
+  (close_focused_slot_lease && exec bash "${BASH_SOURCE[0]}" payload "$pid_file" "$execution_id" "$$" "$wrapper_token" "$@" <&0) &
 fi
 remote_child_pid=$!
 command_temp_group=$remote_child_pid
@@ -631,6 +637,7 @@ register_command_temp() {
 if [ -n "$command_temp" ] && [ -z "$reserved_temp" ]; then register_command_temp; fi
 if [ "$lifetime_stdin" = 1 ]; then
   (
+    close_focused_slot_lease || exit 1
     [ -z "$control_pipe" ] || exec 4>&-
     # Read until the controller-owned writer disappears. No heartbeat, timeout,
     # external registry, or process-name scan supplies execution authority.

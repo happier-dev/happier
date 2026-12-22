@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import type { Alias } from 'vite';
 import { fileURLToPath } from 'node:url';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
@@ -113,9 +113,14 @@ function isRelativeImport(id: string): boolean {
     return id.startsWith('./') || id.startsWith('../');
 }
 
+// Vite ids use forward slashes on Windows, where paths also ignore case.
+const comparablePath = sep === '/' ? (path: string) => path : (path: string) => path.replaceAll('\\', '/').toLowerCase();
+
+// Every import asks this for every package, so compare the resolved strings.
 function isPathInsideDirectory(filePath: string, directoryPath: string): boolean {
-    const relativePath = relative(directoryPath, filePath);
-    return relativePath === '' || (!relativePath.startsWith('..') && relativePath !== '..');
+    const file = comparablePath(filePath);
+    const directory = comparablePath(directoryPath);
+    return file === directory || file.startsWith(`${directory}/`);
 }
 
 /** Compose real host sources while retaining each importer's package-local @ alias. */

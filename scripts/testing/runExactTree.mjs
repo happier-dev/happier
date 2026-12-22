@@ -266,7 +266,7 @@ function countFile(phase) {
   return `${process.env.HAPPIER_GIT_WORKER_REQUEST}.${phase}-count`;
 }
 
-async function runAdmittedPhase(args, signal, isolatedPhaseRequest, reportTestStart) {
+async function runAdmittedPhase(args, signal, isolatedPhaseRequest, reportTestStart, directFocused) {
   if (waitingPhase) await unlink(waitingPhase);
   delete process.env.HAPPIER_EXACT_WAIT;
   const scoped = isolatedPhaseRequest !== undefined;
@@ -277,7 +277,7 @@ async function runAdmittedPhase(args, signal, isolatedPhaseRequest, reportTestSt
   let validated = false;
   let failures;
   try {
-    failures = await executeAdmittedPhase([name, ...args.slice(1)], signal, request, { scoped, reportTestStart,
+    failures = await executeAdmittedPhase([name, ...args.slice(1)], signal, request, { scoped, reportTestStart, directFocused,
       onCount: executed => { count = executed; } });
     validated = true;
   } catch (error) {
@@ -316,7 +316,7 @@ export async function resolveExactCheckoutPolicy({ source, cwd, argv, env, envir
 }
 
 async function executeAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, request,
-  { scoped, onCount, reportTestStart }) {
+  { scoped, onCount, reportTestStart, directFocused }) {
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
     prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations, workspaceCustody } = request;
   const admittedPreparationScope = cliTestPreparations?.[tree]?.scope;
@@ -355,7 +355,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   try {
     const { clone, materialize, policies, reused } = await prepareExactGateWorktree({
       repo: repository, state: source, ref: revision, tree, signal,
-      focusedScratch: focusedScope ? scratch : undefined, focusedSourceClaimed, seedFocusedCheckout: request.seedFocusedCheckout,
+      focusedScratch: focusedScope ? scratch : undefined, dedicated: directFocused, focusedSourceClaimed, seedFocusedCheckout: request.seedFocusedCheckout,
     });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
       + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=${reused}`);
@@ -371,10 +371,10 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
       }
     }
     const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native', request.literalTests);
-    const unitFiles = sourceOnly ? request.literalTests
+    const unitFiles = sourceOnly || directFocused ? request.literalTests
       : flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration ? tests : undefined;
     const failures = await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      prepared: focusedSourceClaimed || seedCount !== undefined, expectedInstallIdentity,
+      prepared: focusedSourceClaimed || seedCount !== undefined, expectedInstallIdentity, ownsCapacity: directFocused,
       serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, reuseWorkerClients: scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
@@ -493,7 +493,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     try {
       if (canRetainSource && completedTest && !signal.aborted) {
         if (seedCount === undefined) {
-          await writeFile(focusedSourceScopeFile(scratch), `${focusedScopeCompletion(focusedScope, { retainedUiAssets })}\n`,
+          await writeFile(focusedSourceScopeFile(scratch), `${focusedScopeCompletion(focusedScope, { retainedUiAssets, dedicated: directFocused })}\n`,
             { flag: 'wx', mode: 0o600 });
         }
       } else {
@@ -508,7 +508,8 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
 async function runWorker(request, options, signal) {
   if (request.focusedWorktree && options.phase === 'GREEN') {
     // Older scopes do not carry a test-start descriptor.
-    const reportTestStart = process.env.HAPPIER_EXACT_TEST_START_FD === '1'
+    const reportTestStart = options.directFocused ? elapsedMs => console.log(`[focused-slot] test-start=${elapsedMs}`)
+      : process.env.HAPPIER_EXACT_TEST_START_FD === '1'
       ? (await import('../../apps/stack/scripts/utils/dev_targets/exact_test_start.mjs')).takeExactTestStart(process.env)
       : undefined;
     try { return await executeWorker(request, options, signal, {}, reportTestStart); }
@@ -534,7 +535,7 @@ async function runWorker(request, options, signal) {
   }
 }
 
-async function executeWorker(request, { ref, phase, repository, scratch }, signal, counts, reportTestStart) {
+async function executeWorker(request, { ref, phase, repository, scratch, directFocused }, signal, counts, reportTestStart) {
   if (process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' || !isRoutedCommandScratch(scratch)) {
     throw new Error('Exact tree testing requires Linux worker scratch custody');
   }
@@ -600,7 +601,7 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
     if (phase !== undefined) {
       if (paired && name === 'RED') flags.push('--paired-red');
       if (reuseUiAssets) flags.push('--paired-ui-assets');
-      await runAdmittedPhase([name, tree, commits.get(tree), expected, undefined, ...flags], signal, request, reportTestStart);
+      await runAdmittedPhase([name, tree, commits.get(tree), expected, undefined, ...flags], signal, request, reportTestStart, directFocused);
       continue;
     }
     if (waitingPhase) {
@@ -656,13 +657,21 @@ async function runFocusedWorktree(argv, signal) {
   return await main([`--repo=${repo}`, `--base=${tree}`, `--component=${component}`, ...options, '--', ...command], signal, context);
 }
 
+// Schema, server and priority requests keep the scheduled route.
+export function isOrdinaryFocusedRequest(request) {
+  return request.focusedWorktree === true && !request.red && !request.queueFirst && !request.baselineProbe
+    && !request.serverSource && !request.workspaceCustody && request.validationKind !== 'typecheck' && request.literalTests?.length > 0
+    && ['apps/ui', 'apps/cli'].includes(request.component) && request.preparationComponent === request.component
+    && isDirectVitestCommand(readExactTreeCommand(request.command).argv, request.component);
+}
+
 async function main(argv, signal, focused) {
   if (argv[0] === '--focused-worktree') return await runFocusedWorktree(argv.slice(1), signal);
   if (argv[0] === '--admitted') return await runAdmittedPhase(argv.slice(1), signal);
   if (argv[0] === '--worker') {
     const request = await readWorkerRequest();
     return await runWorker(request, { ref: argv.find(arg => arg.startsWith('--ref='))?.slice(6),
-      phase: argv.find(arg => arg.startsWith('--phase='))?.slice('--phase='.length),
+      phase: argv.find(arg => arg.startsWith('--phase='))?.slice('--phase='.length), directFocused: argv.includes('--direct-focused'),
       repository: process.env.HAPPIER_GIT_WORKER_REPOSITORY, scratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP }, signal);
   }
   const submittedAt = focused?.submittedAt ?? Date.now();
@@ -694,7 +703,7 @@ async function main(argv, signal, focused) {
     process.exitCode = result.code;
     return;
   }
-  const { prepareExactTreeSubmission, runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
+  const { prepareExactTreeSubmission, runDirectFocusedValidation, runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
   if (localExact) {
     const { reportExactResult } = await import('./lib/exactTreeSubmit.mjs');
     const id = focused?.id ?? randomUUID();
@@ -704,7 +713,15 @@ async function main(argv, signal, focused) {
       const prepared = { ...input, arrivedAt };
       const runnerTree = () => git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
       const toolingTree = request.red ? runnerTree() : undefined;
-      const submission = replaceExactClient && await prepareExactTreeSubmission({ ...prepared, toolingTree });
+      const directFocused = Boolean(focused) && !supersessionKeyFile && isOrdinaryFocusedRequest(request);
+      const submission = replaceExactClient && await prepareExactTreeSubmission({ ...prepared, toolingTree, directFocused });
+      if (submission?.focusedWorker) {
+        const result = await runDirectFocusedValidation({ ...prepared, toolingTree: runnerTree(), worker: submission.focusedWorker });
+        if (result) return result;
+        signal.throwIfAborted();
+        if (!submission.selection.workers.length) return { code: 'worker-unavailable', worker: submission.focusedWorker.name };
+        delete submission.focusedWorker;
+      }
       if (!submission) {
         if (request.seedFocusedCheckout) return { code: 'worker-unavailable' };
         if (supersessionKeyFile) return { code: 'exact-tree-supersession-unsupported-route' };

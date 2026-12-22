@@ -294,20 +294,32 @@ try_run_self_dispatching_package_command() {
   exec "$@"
 }
 
+# A literal Vitest file in a sparse lane. The answer needs no installed packages,
+# so a lane without node_modules can start its own test from the package folder.
+is_sparse_focused_test() {
+  if [ -z "${sparse_focused_status-}" ]; then
+    sparse_focused_status=1
+    focused_component=${invoked_cwd#"$command_cwd_root/"}
+    case "$focused_component: $* " in
+      apps/*:*vitest*|packages/*:*vitest*)
+        run_dependency_free_node "$executor_repo_root/scripts/testing/lib/focusedWorktreeInput.mjs" \
+          --probe "$command_cwd_root" "$focused_component" "$@"
+        sparse_focused_status=$? ;;
+    esac
+  fi
+  return "$sparse_focused_status"
+}
+
 try_run_sparse_focused_test() {
   [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "${CI-}" ] \
     && [ "${command_mode-}" = auto ] && [ "${target_count-0}" -gt 0 ] \
     && [ -z "$explicit_target" ] && [ "$control_stdin" = 0 ] && [ "$(uname -s 2>/dev/null || true)" = Linux ] || return 1
-  focused_component=${invoked_cwd#"$command_repo_root/"}
-  case "$focused_component" in apps/*|packages/*) ;; *) return 1 ;; esac
-
-  if run_dependency_free_node "$executor_repo_root/scripts/testing/lib/focusedWorktreeInput.mjs" \
-    --probe "$command_repo_root" "$focused_component" "$@"; then :
+  if is_sparse_focused_test "$@"; then :
   else
-    focused_probe_status=$?
-    [ "$focused_probe_status" = 1 ] && return 1
-    exit "$focused_probe_status"
+    [ "$sparse_focused_status" = 1 ] && return 1
+    exit "$sparse_focused_status"
   fi
+  ensure_launcher_control_scope "$@"
 
   # Carry the ordinary dispatcher's named environment to the same worker
   # command. A caller's explicit `env` assignments retain precedence.
@@ -323,7 +335,7 @@ try_run_sparse_focused_test() {
   [ "$focused_environment" = 0 ] || set -- env "$@"
   HAPPIER_EXEC_CONFIG_PATH="$config_path" \
     exec node "$executor_repo_root/scripts/testing/runExactTree.mjs" --foreground \
-    --focused-worktree "$command_repo_root" "$focused_component" \
+    --focused-worktree "$command_cwd_root" "$focused_component" \
     ${queue_first_option:+--queue-first} -- "$@"
 }
 
@@ -1251,10 +1263,11 @@ fi
 # this wrapper makes a second placement decision or reserves local capacity.
 # Explicit target/local requests retain their established placement semantics.
 if [ "${1-}" = -- ]; then shift; fi
-if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ]; then
+command_cwd_root=${command_repo_root:-$repo_root}
+if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "$explicit_target" ] && [ "$explicit_relative_cwd_set" != 1 ] \
+  && ! is_sparse_focused_test "$@"; then
   try_run_self_dispatching_package_command "$@"
 fi
-command_cwd_root=${command_repo_root:-$repo_root}
 case "$invoked_cwd" in
   "$command_cwd_root"|"$command_cwd_root"/*) ;;
   *)
@@ -1427,10 +1440,10 @@ if [ -z "$projection_path" ]; then
   run_local_without_target_config "$@"
 fi
 
+# Re-entry must precede sibling replica preparation, so it does not bootstrap twice.
+[ -z "$command_repo_root" ] || ensure_launcher_control_scope "$@"
+try_run_sparse_focused_test "$@"
 if [ -n "$command_repo_root" ]; then
-  # Re-entry must precede replica preparation, so it does not bootstrap twice.
-  ensure_launcher_control_scope "$@"
-  try_run_sparse_focused_test "$@"
   command_executor_config_path=$config_path
   yarn_predecessor=$(node --input-type=module -e '
     import { writeSync } from "node:fs";

@@ -11,7 +11,7 @@ import { basisTreesRoot, isRevisionInstallComplete } from '../../build/source_re
 /** A cold basis lends staging tools under the target writer. The payload
  * mounts the pinned publication after the install grant has been released. */
 export async function withBasisDependencyInstall({
-  repoDir, workspaceDirs, env, signal, snapshotOnly = false,
+  repoDir, workspaceDirs, env, signal, snapshotOnly = false, ownsCapacity = false,
   snapshotRepo, retainedPins, mutation, needsBasis = async () => true, useCurrent,
 }, consume) {
   const pins = retainedPins ?? [];
@@ -27,7 +27,8 @@ export async function withBasisDependencyInstall({
   const writerBusy = Symbol('replica dependency writer busy');
   const publicationChanged = Symbol('revision installation publication changed');
   const inheritedAdmission = env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT || env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
-  const queuesForInstall = !inheritedAdmission && process.platform === 'linux'
+  // A direct slot already holds its share of the worker, so its install never queues.
+  const queuesForInstall = !ownsCapacity && !inheritedAdmission && process.platform === 'linux'
     && String(env.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1';
   let admissionEnv = env;
   try {
@@ -54,7 +55,8 @@ export async function withBasisDependencyInstall({
         observer?.subscribe(() => publication.abort(publicationChanged));
         if (observer && await isRevisionInstallComplete(dir, identity)) continue;
         const admissionSignal = observer ? AbortSignal.any([signal, publication.signal].filter(Boolean)) : signal;
-        installation = await withDependencyInstallAdmission({ installDir: repoDir, env: admissionEnv, signal: admissionSignal,
+        const admit = ownsCapacity ? ({ env, signal }, action) => action(env, signal) : withDependencyInstallAdmission;
+        installation = await admit({ installDir: repoDir, env: admissionEnv, signal: admissionSignal,
           disk: revisionInstallDiskDemand(treesRoot, env) }, async (installEnv, installSignal) => {
           observer?.close();
           const ownsSlot = !inheritedAdmission && installEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT === String(process.pid);
