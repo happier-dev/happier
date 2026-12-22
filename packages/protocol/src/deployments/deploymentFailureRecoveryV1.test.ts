@@ -39,6 +39,16 @@ it('recovers the missing Compose file from the typed cause retained on a failed 
     expect(recovery?.remedy).not.toBe(broad.remedy);
 });
 
+it('names a Compose file that is not valid YAML from the typed parse cause, not as an incomplete request', () => {
+    const failureCause = { phase: 'deployment.compose.parse', errorCode: 'BAD_FLOW_SEQ', errorClass: 'YAMLParseError', httpStatus: null };
+    const recovery = readDeploymentRefusalRecoveryV1('invalid_request', { code: 'invalid_request', failureCause });
+    expect(recovery?.remedy).toMatch(/Compose file/);
+    expect(recovery?.remedy).toMatch(/YAML/);
+    expect(recovery?.remedy).not.toMatch(/incomplete/);
+    // Any other invalid request keeps the review wording.
+    expect(readDeploymentRefusalRecoveryV1('invalid_request', { code: 'invalid_request' })?.remedy).toMatch(/incomplete/);
+});
+
 it('names and opens the Machine whose native Domain setup was refused', () => {
     const details = { step: 'native_execution', machineId: 'origin-machine' };
     const code = 'machine_admin_access_required';
