@@ -5,10 +5,15 @@ execution_target_is_automatic() {
 }
 
 execution_target_accepts_resource_class() {
+  # Quick-test slots sit beside a host's other work and its class list.
+  if [ "${HSTACK_EXEC_FOCUSED_WORKTREE-}" = direct ]; then
+    case "$2" in focused-validation-ui|focused-validation-cli) ;; *) return 1 ;; esac
+    [ -n "$(value_for_target focused_slots "$1")" ]
+    return
+  fi
   eval 'candidate_role_name=${target_'"$1"'_name-}'
   if [ -n "${focused_primary_name-}" ] && [ "$candidate_role_name" = "$focused_primary_name" ]; then
     case "${3-}:${HSTACK_EXEC_FOCUSED_WORKTREE-}:$2" in
-      3:direct:focused-validation-ui|3:direct:focused-validation-cli) return 0 ;;
       3:1:focused-validation-ui|3:1:focused-validation-cli) ;;
       *) return 1 ;;
     esac
@@ -64,6 +69,7 @@ print_execution_worker_connections() (
             # The retired memory field keeps the eight-field endpoint layout.
             role=
             if [ "$worker_name" = "${focused_primary_name-}" ]; then role=focused-primary; fi
+            if [ "${HSTACK_EXEC_FOCUSED_WORKTREE-}" = direct ]; then role=focused-slots:$(value_for_target focused_slots "$worker_number"); fi
             printf '%s\0%s\0%s\0' "$role" "$(value_for_target host_disk_floor_bytes "$worker_number")" \
               "$(value_for_target executor_repo_dir "$worker_number")" ;;
         esac

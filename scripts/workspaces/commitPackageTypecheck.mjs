@@ -2281,7 +2281,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     `else rm -f -- ${waiting}; ${cleanupRef}fi`,
   ].join('\n') : cleanupRef;
   const focusedScope = directFocused ? ' HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1' : '';
-  const slot = directFocused ? `node apps/stack/scripts/utils/dev_targets/focused_slot.mjs ${posixQuote(`/var/tmp/${execution}`)} ${Math.max(20 * 1024 ** 3, ssh.hostDiskFloorBytes ?? 0)} -- ` : '';
+  const slot = directFocused ? `node apps/stack/scripts/utils/dev_targets/focused_slot.mjs ${posixQuote(`/var/tmp/${execution}`)} ${Math.max(20 * 1024 ** 3, ssh.hostDiskFloorBytes ?? 0)} ${ssh.focusedSlots} ${directFocused.waitingLimit} -- ` : '';
   const command = wrapRemoteScript(target, [
     'set -euo pipefail',
     `repository="$HOME/"${posixQuote(remoteRepo)}`,
@@ -2775,7 +2775,7 @@ function isSourceOnlyCliRequest(request) {
     && request.cliTestPreparations?.[request.green]?.scope === CLI_SOURCE_ONLY_PREPARATION;
 }
 
-export async function exactConnections(primary, env, resourceClass, configured, request, directFocusedRoot) {
+export async function exactConnections(primary, env, resourceClass, configured, request) {
   // Only the ordinary worktree route and its explicitly pinned checkout seed
   // can use the dedicated target. Exact pairs can share the same resource class.
   const focused = request?.focusedWorktree === true && !request.red && request.literalTests?.length
@@ -2783,8 +2783,8 @@ export async function exactConnections(primary, env, resourceClass, configured, 
     && (resourceClass === 'focused-validation-cli' ? isSourceOnlyCliRequest(request)
       : supportsFocusedTestTools(request.component, request.requiredTools));
   const placement = await typecheckWorkerConnections(primary,
-    { ...env, HSTACK_EXEC_FOCUSED_WORKTREE: directFocusedRoot ? 'direct' : focused ? '1' : '0' },
-    resourceClass, true, EXACT_TESTS_LANE, true, directFocusedRoot);
+    { ...env, HSTACK_EXEC_FOCUSED_WORKTREE: focused ? '1' : '0' },
+    resourceClass, true, EXACT_TESTS_LANE, true);
   const eligible = [...placement.connections.keys()].filter(name => LINUX_EXACT_GIT_WORKERS.includes(name));
   const workers = eligible.filter(name => !configured || configured.includes(name))
     .map(name => {
@@ -2795,6 +2795,13 @@ export async function exactConnections(primary, env, resourceClass, configured, 
         : connection };
     });
   return { ...placement, eligible, workers };
+}
+
+/** Hosts with quick-test slots, beside whatever else each host runs. */
+export async function focusedSlotWorkers(launcherRoot, env, resourceClass) {
+  const { connections } = await typecheckWorkerConnections(launcherRoot,
+    { ...env, HSTACK_EXEC_FOCUSED_WORKTREE: 'direct' }, resourceClass, true, EXACT_TESTS_LANE, true, launcherRoot);
+  return [...connections].filter(([, connection]) => connection.focusedSlots).map(([name, connection]) => ({ name, connection }));
 }
 
 export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt, arrivedAt,
@@ -2843,30 +2850,39 @@ export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(i
   const { exactPlacementVersion } = await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
   const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
   const placement = { path, version: exactPlacementVersion(path), automatic: !configured };
-  const { workers: pool, eligible, resourceClass } = await exactConnections(primary, env, request.resourceClass, configured, request, directFocused ? toolingRoot : undefined);
-  const focusedWorker = directFocused && pool.find(({ connection }) => connection.focusedPrimary);
-  const workers = focusedWorker ? pool.filter(worker => worker !== focusedWorker) : pool;
-  if (!workers.length && !focusedWorker) {
+  const { workers, eligible, resourceClass } = await exactConnections(primary, env, request.resourceClass, configured, request);
+  const focusedWorkers = directFocused && !configured ? await focusedSlotWorkers(toolingRoot, env, request.resourceClass) : [];
+  if (!workers.length && !focusedWorkers.length) {
     console.error(describeEmptyGitWorkerPool(resourceClass, configured, eligible));
     return { code: 'worker-unavailable' };
   }
-  return { repo, toolingTree, request, id, submittedAt, arrivedAt, selection: { repo: primary, workers, placement }, phaseRequests, focusedWorker };
+  return { repo, toolingTree, request, id, submittedAt, arrivedAt, selection: { repo: primary, workers, placement }, phaseRequests, focusedWorkers };
 }
 
-/** Send an ordinary literal selection straight to its dedicated warm worker.
+/** Send an ordinary literal selection straight to a host with quick-test slots: first where one is free, then in line.
  * Returns nothing when no slot was granted: no test ran, so the scheduled route can take it. */
-export async function runDirectFocusedValidation({ repo, toolingTree, request, signal, worker, env = process.env, id }) {
+export async function runDirectFocusedValidation({ repo, toolingTree, request, signal, workers, env = process.env, id }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, lane: EXACT_TESTS_LANE,
     resourceClass: request.resourceClass, entry: 'scripts/testing/runExactTree.mjs' });
-  let granted = false;
-  const result = await dispatch([request.green], { label: 'focused slot tests', toolingTree, request, signal,
-    args: ['--worker', '--phase=GREEN', '--direct-focused'], retry: () => false,
-    directFocused: { worker: worker.name, connection: worker.connection, phase: 'GREEN', requestId: id, onGranted() { granted = true; } },
-    unavailable: (code, worker) => ({ code, worker }),
-  });
-  return granted ? result : undefined;
+  // Spread the first question by slot count, so no host is always asked first.
+  const lots = workers.flatMap(worker => Array(worker.connection.focusedSlots).fill(worker));
+  const first = lots[Number.parseInt(id.replaceAll('-', '').slice(0, 8), 16) % lots.length];
+  const ordered = [first, ...workers.filter(worker => worker !== first)];
+  const attempts = ordered.length > 1 ? ordered.map(worker => ({ worker, waitingLimit: 0 })) : [];
+  attempts.push({ worker: first, waitingLimit: first.connection.focusedSlots });
+  for (const { worker, waitingLimit } of attempts) {
+    let granted = false;
+    const result = await dispatch([request.green], { label: 'focused slot tests', toolingTree, request, signal,
+      args: ['--worker', '--phase=GREEN', '--direct-focused'], retry: () => false,
+      directFocused: { worker: worker.name, connection: worker.connection, phase: 'GREEN', requestId: id, waitingLimit,
+        onGranted() { granted = true; } },
+      unavailable: (code, worker) => ({ code, worker }),
+    });
+    if (granted) return result;
+    signal?.throwIfAborted();
+  }
 }
 
 /** Send judgment trees through the same worker object store as the commit gates. */

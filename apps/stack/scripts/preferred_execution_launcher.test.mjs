@@ -3163,6 +3163,27 @@ test('a focused primary permits only a mirror flush without dispatching the main
   assert.doesNotMatch(await readFile(invocation.env.FIXTURE_TRACE, 'utf8'), /^ssh:/mu);
 });
 
+test('quick-test slots name their hosts and leave each host its other work', async t => {
+  const { focusedSlotWorkers, exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);
+  config.commandExecution.targets = ['nl2', 'nl3'];
+  config.targets.forEach((target, index) => {
+    target.sshConfigFile = '/dev/null';
+    target.name = config.commandExecution.targets[index];
+  });
+  config.targets[0].focusedPrimary = true;
+  config.targets[1].focusedSlots = 8;
+  config.targets[1].autoResourceClasses = ['runtime-build'];
+  await writeFile(configPath, JSON.stringify(config));
+  await writeNativeProjectionFixture(join(stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(config, { repoRoot }));
+  const hosts = await focusedSlotWorkers(repoRoot, invocation.env, 'focused-validation-ui');
+  assert.deepEqual(hosts.map(({ name, connection }) => [name, connection.focusedSlots]), [['nl2', 16], ['nl3', 8]]);
+  assert.deepEqual(await focusedSlotWorkers(repoRoot, invocation.env, 'runtime-build'), []);
+  const names = async resource => (await exactConnections(repoRoot, invocation.env, resource)).workers.map(({ name }) => name);
+  assert.deepEqual(await names('runtime-build'), ['nl3']);
+  assert.deepEqual(await names('focused-validation-ui'), []);
+});
+
 test('a focused primary is visible only to ordinary UI and CLI worktree endpoints', async t => {
   const { exactConnections } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
   const { config, invocation, stackDir, configPath } = await memoryRoutingFixture(t);

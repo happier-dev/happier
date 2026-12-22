@@ -3653,6 +3653,7 @@ export function parseExecutionWorkerConnections(output, { resourceFloors, endpoi
     connections.set(name, { alias, config, cliHomeDir,
       ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
       ...(endpoints && role === 'focused-primary' ? { focusedPrimary: true } : {}),
+      ...(endpoints && role.startsWith('focused-slots:') ? { focusedSlots: Number(role.slice('focused-slots:'.length)) } : {}),
       ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
   }
   return connections;

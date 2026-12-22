@@ -62,6 +62,7 @@ export function resolveCommandRepositoryConfig(config, { repoRoot, executorRepoR
     const commandTarget = targets.get(target.name);
     targets.set(target.name, { ...target,
       focusedPrimary: commandTarget?.focusedPrimary,
+      focusedSlots: commandTarget?.focusedSlots,
       autoResourceClasses: commandTarget ? commandTarget.autoResourceClasses : target.autoResourceClasses,
       hostDiskFloorBytes: commandTarget?.hostDiskFloorBytes ?? target.hostDiskFloorBytes,
       // Linked worktrees share a Git-based Stack identity and can inherit the
@@ -112,6 +113,7 @@ export function renderNativeExecutionProjection(config, { repoRoot = '', executo
       assignment(`${prefix}_cli_home`, target.cliHomeDir),
       assignment(`${prefix}_stack_storage_dir`, resolveRemoteStackStorageDir(target.cliHomeDir)),
       assignment(`${prefix}_remote_path`, target.remotePath?.join(':') ?? ''),
+      assignment(`${prefix}_focused_slots`, target.focusedSlots ?? (target.focusedPrimary ? 16 : '')),
       assignment(`${prefix}_automatic`, commandExecutionUsesTarget(policy, target.name) ? '1' : '0'),
       assignment(`${prefix}_auto_resource_classes`, target.autoResourceClasses?.join(' ') ?? '*'),
       assignment(`${prefix}_host_disk_floor_bytes`, target.hostDiskFloorBytes),

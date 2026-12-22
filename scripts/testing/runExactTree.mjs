@@ -715,12 +715,12 @@ async function main(argv, signal, focused) {
       const toolingTree = request.red ? runnerTree() : undefined;
       const directFocused = Boolean(focused) && !supersessionKeyFile && isOrdinaryFocusedRequest(request);
       const submission = replaceExactClient && await prepareExactTreeSubmission({ ...prepared, toolingTree, directFocused });
-      if (submission?.focusedWorker) {
-        const result = await runDirectFocusedValidation({ ...prepared, toolingTree: runnerTree(), worker: submission.focusedWorker });
+      if (submission?.focusedWorkers?.length) {
+        const result = await runDirectFocusedValidation({ ...prepared, toolingTree: runnerTree(), workers: submission.focusedWorkers });
         if (result) return result;
         signal.throwIfAborted();
-        if (!submission.selection.workers.length) return { code: 'worker-unavailable', worker: submission.focusedWorker.name };
-        delete submission.focusedWorker;
+        if (!submission.selection.workers.length) return { code: 'worker-unavailable', worker: submission.focusedWorkers.map(({ name }) => name).join(',') };
+        delete submission.focusedWorkers;
       }
       if (!submission) {
         if (request.seedFocusedCheckout) return { code: 'worker-unavailable' };

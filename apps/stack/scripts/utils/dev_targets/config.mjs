@@ -206,6 +206,9 @@ function normalizeTarget(raw, index, version) {
   if (raw.focusedPrimary !== undefined && typeof raw.focusedPrimary !== 'boolean') {
     throw new Error(`[dev-targets] target ${name}: focusedPrimary must be a boolean`);
   }
+  if (raw.focusedSlots !== undefined && (!Number.isSafeInteger(raw.focusedSlots) || raw.focusedSlots < 1)) {
+    throw new Error(`[dev-targets] target ${name}: focusedSlots must be a positive integer`);
+  }
   const autoResourceClasses = normalizeTargetAutoResourceClasses(raw.autoResourceClasses, name);
   const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
   if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
@@ -239,6 +242,7 @@ function normalizeTarget(raw, index, version) {
     ...(remotePath.length ? { remotePath } : {}),
     ...(raw.watchPrimarySource === true ? { watchPrimarySource: true } : {}),
     ...(raw.focusedPrimary ? { focusedPrimary: true } : {}),
+    ...(raw.focusedSlots ? { focusedSlots: raw.focusedSlots } : {}),
     ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
     ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
     ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),

@@ -205,10 +205,10 @@ test('a direct focused run holds the SSH lifeline, enters slot custody and repor
     });
     return child;
   };
-  const run = () => runGitTypecheckWorker({ ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture/.happier' },
+  const run = () => runGitTypecheckWorker({ ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture/.happier', focusedSlots: 8 },
     remoteRepo: 'store/repo.git', controllerTree: 'b'.repeat(40), entry: 'scripts/testing/runExactTree.mjs',
     args: ['--worker', '--phase=GREEN', '--direct-focused'], cwd: process.cwd(), env: {}, request,
-    streamOutput: true, directFocused: { onGranted() { granted += 1; } }, spawnWorker });
+    streamOutput: true, directFocused: { waitingLimit: 0, onGranted() { granted += 1; } }, spawnWorker });
   slotAnswers = ['[focused-slot] granted', ''];
   assert.equal((await run()).status, 0);
   assert.equal(granted, 1);

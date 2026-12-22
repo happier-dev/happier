@@ -2629,7 +2629,7 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 | Schema, migration, encryption envelope, release packet | Exact-tree runner below, RED and GREEN in one submission |
 
 - Placement belongs to `hstack-exec` and the scheduler. Lane briefs name no hosts.
-- Named UI and CLI Vitest files from a sparse lane worktree skip the scheduler. They run in one of sixteen warm checkouts on the focused worker, in arrival order. The scheduler takes the run only when that worker is unreachable, below its memory or disk floor, or has sixteen runs waiting. RED/GREEN pairs, `--queue-first`, whole suites and other packages stay on the scheduled route.
+- Named UI and CLI Vitest files from a sparse lane worktree skip the scheduler. They run in warm checkouts on the hosts with `focusedSlots` in `dev-targets.json`, where one is free or else in arrival order. The scheduler takes the run only when no such host is reachable and above its memory and disk floors, or when a run per slot is already waiting. RED/GREEN pairs, `--queue-first`, whole suites and other packages stay on the scheduled route.
 - A stale generated file never stops a development or test run. Preparation regenerates it in the run's own copy. Releases, CI and pushes to other refs still refuse it.
 - A run counts only when every requested spec executed and reached its assertions. A setup failure, or a run with zero relevant assertions, is no verdict.
 - After the change lands, cancel your own queued exact units for it. Keep a healthy pending request that still provides unique evidence.
