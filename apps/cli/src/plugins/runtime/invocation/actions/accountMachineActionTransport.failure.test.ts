@@ -12,6 +12,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
+import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 
 // HTTP is the system boundary; exact-Machine admission and RPC disposition remain real.
 const httpGet = vi.hoisted(() => vi.fn());
@@ -130,6 +131,11 @@ describe('Account Machine Action failure cause', () => {
     const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
     const sourceCustody = createManagedPluginSourceCustody('transport-fixture', 'archive');
     const children: Array<Readonly<{ actionId: string; input: unknown; options: unknown }>> = [];
+    // The SDK stamps the calling plugin over the Session that started it.
+    const actionCaller = resolvePluginActionCaller({ plugin: { id: manifest.id }, surface: 'agent',
+      contribution: { id: 'fixture', qualifiedId: `${manifest.id}/actions/fixture` }, occurrenceId: 'caller-occurrence', sourceCustody,
+      initiatingActionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 } });
+    if (!actionCaller) throw new Error('The plugin caller did not resolve');
     const result = await invokeAccountMachineSourceAction({
       credentials: { token: 'installed-account', encryption: null }, serverUrl: 'https://transport.example.test', machineId: 'owner-machine',
       callerManifest: manifest, callerSourceCustody: sourceCustody,
@@ -140,7 +146,7 @@ describe('Account Machine Action failure cause', () => {
           contribution: { id: 'fixture', qualifiedId: `${manifest.id}/actions/fixture` }, sourceCustody, originSurface: 'agent' },
         originSurface: 'agent', requestId: 'session-child', signal: new AbortController().signal,
         approvalContext: {
-          actionCaller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+          actionCaller,
           // The Session's own executor port: it mints at Home with the Session witness.
           executeOrdinaryChildAction: async (actionId, input, options) => {
             children.push({ actionId, input, options });

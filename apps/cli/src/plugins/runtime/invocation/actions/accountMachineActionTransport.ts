@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -98,10 +99,12 @@ export async function invokeAccountMachineSourceAction(input: AccountMachineTran
     });
     // A Session's child crosses Machines through its own Session executor: Home mints the child
     // with the Session witness and binds this immediate plugin caller, then relays the signed root.
+    // The SDK stamps the calling plugin as the immediate caller, so read the Session that started it.
     // A child already admitted under its own signed root stays on that root's transport.
-    const sessionChild = input.request.approvalContext?.actionCaller?.kind === 'session'
-        && !input.request.approvalContext.externalActionExecutionAuthorization
-        ? input.request.approvalContext.executeOrdinaryChildAction : undefined;
+    const approvalContext = input.request.approvalContext;
+    const sessionChild = readInitiatingActionCallerV1(approvalContext?.actionCaller)?.kind === 'session'
+        && !approvalContext?.externalActionExecutionAuthorization
+        ? approvalContext?.executeOrdinaryChildAction : undefined;
     if (sessionChild && !input.request.readObservation && request.invocation?.kind === 'clientPluginAction') {
         return projectContributedActionExecuteResult(await sessionChild('action.invoke', {
             action: input.request.action, ...(input.request.input === undefined ? {} : { input: input.request.input }),
