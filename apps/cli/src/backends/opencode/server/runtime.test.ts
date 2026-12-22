@@ -11308,6 +11308,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
       expect.objectContaining({ callId: 'background-task' }),
     ]));
+    expect(sentAgentMessagesOfType(session, 'tool-call').filter((value) => (value as { callId?: string }).callId === 'background-task')).toHaveLength(1);
     expect(sentAgentMessagesOfType(session, 'task_started')).toHaveLength(parentStarts);
     expect(onThinkingChange.mock.calls.at(-1)).toEqual([false]);
     await client.__emit({ directory: '/tmp', payload: { type: 'question.asked', properties: {

@@ -1379,8 +1379,15 @@ export function createOpenCodeServerRuntime(params: {
     pendingTaskChildSessionDiscoveryCallKeys.clear();
     // Native child sessions belong to the runtime, not the parent foreground turn.
     // Preserve their projection/dedupe state across completion, cancellation and new turns.
-    const clearForegroundEntries = (entries: Map<string, unknown> | Set<string>): void => {
+    const isPendingBackgroundTaskCallKey = (key: string): boolean => {
+      for (const tasks of backgroundTasksByRemoteSessionId.values()) {
+        if (tasks.has(key)) return true;
+      }
+      return false;
+    };
+    const clearForegroundEntries = (entries: Map<string, unknown> | Set<string>, keepPendingBackgroundCallKeys = false): void => {
       for (const key of entries.keys()) {
+        if (keepPendingBackgroundCallKeys && isPendingBackgroundTaskCallKey(key)) continue;
         if (![...sidechainIdByRemoteSessionId.keys()].some((id) => key.startsWith(`${id}:`))) entries.delete(key);
       }
     };
@@ -1389,8 +1396,8 @@ export function createOpenCodeServerRuntime(params: {
     clearForegroundEntries(partTypeByPartKey);
     clearForegroundEntries(suppressedLivePartKeys);
     clearForegroundEntries(liveMessageProjectionByKey);
-    clearForegroundEntries(toolCallForwardingByCallKey);
-    clearForegroundEntries(toolResultSentByCallId);
+    clearForegroundEntries(toolCallForwardingByCallKey, true);
+    clearForegroundEntries(toolResultSentByCallId, true);
     if (turnControlAbort) {
       try {
         turnControlAbort.abort();
@@ -2107,7 +2114,12 @@ export function createOpenCodeServerRuntime(params: {
         parentSidechainId: resolveSidechainIdForRemoteSession(task.sessionID),
       });
     }
-    await flushStreamWritersForSidechainBoundary(sidechainId);
+    await flushStreamWritersForSidechainBoundary(sidechainId).catch((flushError) => {
+      logger.debug('[OpenCodeServer] child settlement transcript flush failed (non-fatal)', {
+        sessionId: remoteSessionId,
+        error: flushError,
+      });
+    });
     for (const { task, callKey: taskCallKey, parentSidechainId } of settledEntries) {
       let pendingCallForwarding = toolCallForwardingByCallKey.get(taskCallKey);
       if (!pendingCallForwarding) {
