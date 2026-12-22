@@ -28,12 +28,17 @@ export function resolveAuthCredentialsScopeKey(credentials: AuthCredentials): st
     return scopeKey;
 }
 
+/** The Home sign-in a bearer belongs to. Homes issue it as the top-level `sid` claim. */
+export function readTokenSignInId(claims: Readonly<Record<string, unknown>>): string | null {
+    return typeof claims.sid === 'string' && claims.sid.length > 0 ? claims.sid : null;
+}
+
 /** A local lifetime discriminator for a credential already installed for a Home. */
 function fingerprintBearerScope(token: string): string {
     try {
         const { jti: _jti, iat: _iat, nbf: _nbf, exp: _exp, ...claims } = parseTokenPayload(token);
         const kind = readAuthTokenProvenance(claims, { allowLegacyHome: false })?.provenance.kind;
-        if (typeof claims.sid === 'string' && claims.sid.length > 0
+        if (readTokenSignInId(claims) !== null
             && (kind === 'account' || kind === 'terminal' || kind === 'account_directory')) {
             // Access-token renewal reissues these signed claims and changes only the JWT lifetime.
             return `sign-in:${fingerprintCredentialPart(createCanonicalJsonSigningInput(claims))}`;
