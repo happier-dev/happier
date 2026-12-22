@@ -522,6 +522,33 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lets an API-token Run root read its own Run and invocations for a step, and no other Run effect', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const runId = crypto.randomUUID();
+            const root = await mint(app, fixture, 'workflow.run.start', { ...fixture.envelope, input: WorkflowRunStartRequestV1Schema.parse({
+                runId, source: { kind: 'inline', definition: { version: 1, blocks: ['work'] } } }) });
+            expect(root.binding).not.toHaveProperty('authentication');
+            const path = '/v3/automations/runs/workflow-storage';
+            const post = (effectActionId: string, body: Record<string, unknown>) => app.inject({ method: 'POST', url: path, payload: body,
+                headers: { ...machineHeaders({ authorizationToken: root.token, effectActionId, method: 'POST', path, body,
+                    privateKey: fixture.keyPair.secretKey }),
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair: fixture.keyPair, machineId: fixture.machine.id, installationId: fixture.machine.installationId!, path, body }) } });
+            const publisherMachineId = fixture.machine.id;
+            // The Run is not admitted here; the authorization must pass and the storage route answers for the missing Run.
+            const get = await post('workflow.run.get', { operation: 'get', publisherMachineId, runId });
+            expect(get.statusCode, get.body).not.toBe(401);
+            const list = await post('workflow.run.invocations.list', { operation: 'invocations.list', publisherMachineId, runId, pageByteLimit: 4096 });
+            expect(list.statusCode, list.body).not.toBe(401);
+            // Other Run effects and operations stay outside the root's declaration.
+            expect((await post('workflow.run.cancel', { operation: 'cancel', publisherMachineId, runId, expectedRevision: 0 })).statusCode).toBe(401);
+            expect((await post('workflow.run.get', { operation: 'cancel', publisherMachineId, runId, expectedRevision: 0 })).statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it('stamps the custodian display name beside the custodian account on a foreign Session spawn root only', async () => {
         const requester = await createFixture({ qualifiedPat: false });
         const custodian = await createFixture({ qualifiedPat: false });

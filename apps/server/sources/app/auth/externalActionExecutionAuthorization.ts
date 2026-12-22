@@ -6092,7 +6092,11 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     };
     // A Review's declared child keeps the root credential and original target;
     // its storage purposes are exactly those of the child Workflow operation.
-    const actionId = verified.signedChildPurpose.sibling.reviewWorkflowAction ? verified.effectActionId : verified.binding.actionId;
+    // A Run root's declared read effects keep the root credential and use the effect's own storage purposes.
+    const declaredRunRead = verified.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        && verified.signedChildPurpose.sibling.declaredEffect;
+    const actionId = verified.signedChildPurpose.sibling.reviewWorkflowAction || declaredRunRead
+        ? verified.effectActionId : verified.binding.actionId;
     const allowed = Object.hasOwn(purposes, actionId) ? purposes[actionId] : undefined;
     if (!allowed || verified.effectActionId !== actionId
         || !verified.signedChildPurpose.sibling.reviewWorkflowAction && verified.target.kind !== 'machine') return false;

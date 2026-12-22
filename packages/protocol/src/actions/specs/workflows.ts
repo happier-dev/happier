@@ -205,6 +205,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       } : {}),
     ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
     executionPlacement: actionId === 'workflow.run.start' ? 'machine' : 'account',
+    // Every Action a Run's step executes opens that Run's own ancestry first (readActionWorkflowInvocationContextV1).
+    ...(actionId === 'workflow.run.start' ? { executionChildEffects: ['workflow.run.get', 'workflow.run.invocations.list'] as const } : {}),
     ...(repositoryScopedDefinition ? {
         executionPlacementForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input) ? 'machine' : 'account',
         requesterAccountContentDemandForInput: (input: unknown) => workflowActionAddressesRepositoryV1(actionId, input),
