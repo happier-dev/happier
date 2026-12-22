@@ -825,6 +825,7 @@ export async function fetchAndApplyArtifactsList(params: {
         let retained: ArtifactInventoryWarmCache | null = null;
         let coverageLoss: 'cursor_rewound' | 'cursor_gone' | undefined;
         let persistedHeaders: ArtifactInventoryWarmCache['artifacts'] | null = null;
+        let skippedRows = false;
         try { retained = scope && binding ? loadArtifactInventoryWarmCache(scope.serverId, scope.accountId, binding) : null; }
         catch { /* Unreadable device storage means an unknown cursor and a cold listing. */ }
         if (retained) {
@@ -885,7 +886,8 @@ export async function fetchAndApplyArtifactsList(params: {
                 });
                 if (!shouldContinue()) return;
                 for (const item of reads) if (!item.ok && item.error !== 'artifact_not_found') {
-                    throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
+                    if (!isUnreadableArtifactRow(item)) throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
+                    skippedRows = true;
                 }
                 const opened = await decryptArtifactListItems({ artifacts: reads.flatMap(item => item.ok ? [item.artifact] : []),
                     encryption, artifactDataKeys, previousArtifacts: params.inventoryReadStartedWith,
@@ -893,7 +895,7 @@ export async function fetchAndApplyArtifactsList(params: {
                 if (!shouldContinue()) return;
                 const byId = new Map(rows.map(row => [row.id, row]));
                 const changedHeaders = new Map<string, ArtifactInventoryWarmCache['artifacts'][number]>();
-                for (const item of reads) if (!item.ok) byId.delete(item.artifactId);
+                for (const item of reads) if (!item.ok && item.error === 'artifact_not_found') byId.delete(item.artifactId);
                 for (const row of opened) if (row) {
                     byId.set(row.id, row);
                     changedHeaders.set(row.id, projectInventoryHeader(row));
@@ -946,6 +948,7 @@ export async function fetchAndApplyArtifactsList(params: {
                         includeStoredSize: params.browserListed,
                         readTransport: params.readTransport, signal: params.signal, retry: 'none' });
                     if (!shouldContinue()) return { items: [] };
+                    if (page.skippedRows) skippedRows = true;
                     // The decoder batches changed envelopes, retaining locked structural rows.
                     const opened = await decryptArtifactListItems({ artifacts: page.items, encryption, artifactDataKeys,
                         previousArtifacts: params.inventoryReadStartedWith,
@@ -962,8 +965,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     // A readable positive does not depend on exhausting historical pages.
                     // Keep filtering at the canonical selector and publish without certifying
                     // completeness, retiring absent rows or advancing the warm checkpoint.
-                    const last = page.items.at(-1);
-                    const hasFullPage = last !== undefined && page.items.length === limit;
+                    const hasFullPage = page.nextCursor !== undefined;
                     const needsContinuation = hasFullPage || page.kindCoverage?.status === 'partial' || page.hasUnclassified === true;
                     const stopsAtWindow = selected && needsContinuation && params.readFirstPageLimit?.() !== undefined;
                     if (hasFullPage || stopsAtWindow) {
@@ -980,8 +982,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     return { items, ...(page.kindCoverage ? { kindCoverage: page.kindCoverage } : {}),
                         ...(page.hasUnclassified !== undefined ? { hasUnclassified: page.hasUnclassified } : {}),
                         ...(opened.some(artifact => !artifact?.isDecrypted) ? { coverage: 'partial' as const } : {}),
-                        ...(hasFullPage
-                        ? { nextCursor: encodeArtifactListCursor({ artifactId: last.id, updatedAt: last.updatedAt }) } : {}) };
+                        ...(hasFullPage ? { nextCursor: page.nextCursor } : {}) };
                 },
             });
             if (!shouldContinue()) return;
@@ -1035,7 +1036,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     request: params.request, readTransport: params.readTransport, signal: params.signal, projection: 'headers',
                 });
                 if (!shouldContinue()) return;
-                for (const item of reads) if (!item.ok && item.error !== 'artifact_not_found') {
+                for (const item of reads) if (!item.ok && item.error !== 'artifact_not_found' && !isUnreadableArtifactRow(item)) {
                     throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
                 }
                 const opened = await decryptArtifactListItems({ artifacts: reads.flatMap(item => item.ok ? [item.artifact] : []),
@@ -1045,7 +1046,8 @@ export async function fetchAndApplyArtifactsList(params: {
                 decryptedArtifacts.push(...opened.filter((row): row is DecryptedArtifact => row !== null));
             }
         }
-        if (scope && binding && cursor !== null) {
+        // A checkpoint that omits a skipped row would hide it from a newer App that can read it.
+        if (scope && binding && cursor !== null && !skippedRows) {
             try {
                 const artifacts = persistedHeaders ?? decryptedArtifacts.map(row => projectInventoryHeader(row));
                 const checkpoint = retained && cursor === retained.cursor && artifacts === retained.artifacts
@@ -1071,6 +1073,11 @@ export async function fetchAndApplyArtifactsList(params: {
         // Failed or retired attempts wake readers too; they must recheck coverage.
         finishInventory();
     }
+}
+
+/** A row only this read could not use; its neighbours still settle. */
+function isUnreadableArtifactRow(item: Readonly<{ error: string; retryable: boolean }>): boolean {
+    return item.error === 'artifact_content_unavailable' && !item.retryable;
 }
 
 function projectInventoryHeader(row: DecryptedArtifact,

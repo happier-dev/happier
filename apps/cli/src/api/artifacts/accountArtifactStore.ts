@@ -525,6 +525,29 @@ function readStoredAccess(value: Record<string, unknown>): Pick<StoredArtifact, 
   return { ...projection.data, ownerAccountId: projection.data.ownerAccountId };
 }
 
+/** Every wire fact one list row needs, checked together before any of its content opens. */
+function admitListRow(value: Record<string, unknown>) {
+  if ('availability' in value) {
+    const row = ArtifactHttpLockedListItemV1Schema.parse(value);
+    if (row.ownerAccountId === undefined) throw new ArtifactEncryptionMaterialUnavailableError();
+    return { locked: true, row: { ...row, ownerAccountId: row.ownerAccountId } } as const;
+  }
+  if ((value.provenance != null && typeof value.provenance !== 'string')
+    || (value.provenanceDataEncryptionKey != null && typeof value.provenanceDataEncryptionKey !== 'string')) {
+    throw new ArtifactEncryptionMaterialUnavailableError();
+  }
+  const storedSizeBytes = ArtifactStoredSizeBytesV1Schema.parse(value.storedSizeBytes);
+  const hasBinaryBody = ArtifactBinaryBodyPresenceV1Schema.parse(value.hasBinaryBody);
+  return { locked: false, access: readStoredAccess(value), facts: {
+    ...(storedSizeBytes === undefined ? {} : { storedSizeBytes }),
+    ...(hasBinaryBody ? { hasBinaryBody } : {}),
+    ...(value.ownerDisplayName === undefined ? {} : { ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(value.ownerDisplayName) }),
+    ...(value.sharedTeamIds === undefined ? {} : { sharedTeamIds: ArtifactHttpReadV1Schema.shape.sharedTeamIds.parse(value.sharedTeamIds) }),
+    ...(value.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(value.sharedWithTeamScope) }),
+    publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(value.publicAudience),
+  } } as const;
+}
+
 type RetainedNoticeScanResult = Readonly<{
   artifactIdsByOccurrence: ReadonlyMap<string, string>;
   sawUnreadable: boolean;
@@ -1344,9 +1367,11 @@ export function createAccountArtifactStore(params: Readonly<{
       options.signal?.throwIfAborted();
       if (!raw || typeof raw !== 'object') continue;
       const value = raw as Record<string, unknown>;
-      if ('availability' in value) {
-        const row = ArtifactHttpLockedListItemV1Schema.parse(value);
-        if (row.ownerAccountId === undefined) throw new ArtifactEncryptionMaterialUnavailableError();
+      let admitted: ReturnType<typeof admitListRow>;
+      // A row this CLI cannot read never fails its neighbours; the page reports partial coverage.
+      try { admitted = admitListRow(value); } catch { continue; }
+      if (admitted.locked) {
+        const row = admitted.row;
         items.push({ artifactId: row.id, ownerAccountId: row.ownerAccountId,
           ownerDisplayName: row.ownerDisplayName, access: row.access, sharedTeamIds: row.sharedTeamIds,
           publicAudience: row.publicAudience, availability: row.availability, sharedWithTeamScope: row.sharedWithTeamScope, header: {},
@@ -1361,7 +1386,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const createdAt = readNonnegativeSafeInteger(value.createdAt);
       const updatedAt = readNonnegativeSafeInteger(value.updatedAt);
       if (headerVersion === null || seq === null || createdAt === null || updatedAt === null) continue;
-      const access = readStoredAccess(value);
+      const access = admitted.access;
       let codec: Codec;
       let header: unknown;
       try {
@@ -1385,10 +1410,6 @@ export function createAccountArtifactStore(params: Readonly<{
       const knownBodyVersion = readNonnegativeSafeInteger(value.bodyVersion);
       let content: Pick<AccountArtifactHeader, 'body' | 'bodyVersion' | 'provenance'> = knownBodyVersion === null ? {} : { bodyVersion: knownBodyVersion };
       if (options.includeProvenance !== false && knownBodyVersion !== null) {
-        if ((value.provenance != null && typeof value.provenance !== 'string')
-          || (value.provenanceDataEncryptionKey != null && typeof value.provenanceDataEncryptionKey !== 'string')) {
-          throw new ArtifactEncryptionMaterialUnavailableError();
-        }
         const provenance = readProvenance(await openProvenanceCodec({ encryptionMode: access.encryptionMode,
           provenanceDataEncryptionKey: typeof value.provenanceDataEncryptionKey === 'string' ? value.provenanceDataEncryptionKey : null }, history),
           typeof value.provenance === 'string' ? value.provenance : null, value.id, knownBodyVersion);
@@ -1408,16 +1429,8 @@ export function createAccountArtifactStore(params: Readonly<{
           }
         }
       }
-      const storedSizeBytes = ArtifactStoredSizeBytesV1Schema.parse(value.storedSizeBytes);
-      const hasBinaryBody = ArtifactBinaryBodyPresenceV1Schema.parse(value.hasBinaryBody);
       items.push({ artifactId: value.id, header: header as Readonly<Record<string, unknown>>,
-        ...content, ...(storedSizeBytes === undefined ? {} : { storedSizeBytes }),
-        ...(hasBinaryBody ? { hasBinaryBody } : {}),
-        ...(value.ownerDisplayName === undefined ? {} : { ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(value.ownerDisplayName) }),
-        ownerAccountId: access.ownerAccountId, access: access.access,
-        ...(value.sharedTeamIds === undefined ? {} : { sharedTeamIds: ArtifactHttpReadV1Schema.shape.sharedTeamIds.parse(value.sharedTeamIds) }),
-        ...(value.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(value.sharedWithTeamScope) }),
-        publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(value.publicAudience),
+        ...content, ...admitted.facts, ownerAccountId: access.ownerAccountId, access: access.access,
         headerVersion, seq, createdAt, updatedAt });
     }
     return items;
@@ -2314,7 +2327,11 @@ export function createAccountArtifactStore(params: Readonly<{
     const httpMs = performance.now() - startedAt;
     const timing = { accountModeMs: 0, codecMs: 0 };
     const items = await projectHeaderRows(rows, { ...(options ?? {}), ...(internal ?? {}), authorizationHeaders }, timing, readAccountMode);
-    logger.infoFile('[Artifacts] List page timing', { rows: rows.length, items: items.length,
+    // One unreadable row is skipped. A page where no row states the caller's access comes from a Home that predates it.
+    if (items.length === 0 && rows.length > 0 && !rows.some(row => row && typeof row === 'object' && 'access' in row)) {
+      throw new ArtifactEncryptionMaterialUnavailableError();
+    }
+    logger.infoFile('[Artifacts] List page timing', { rows: rows.length, items: items.length, skippedRows: rows.length - items.length,
       includeBody: options?.includeBody === true, httpMs: Math.round(httpMs),
       accountModeMs: Math.round(timing.accountModeMs), codecMs: Math.round(timing.codecMs),
       decodeAndProjectionMs: Math.round(performance.now() - startedAt - httpMs - timing.accountModeMs - timing.codecMs),

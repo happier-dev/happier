@@ -56,7 +56,71 @@ function plainHead(index: number): Artifact {
         headerVersion: 1, bodyVersion: 1, seq: index, createdAt: index, updatedAt: index };
 }
 
+/** A Team-owned row as the Home returns it: `owner` names the Team and there is no owner Account. */
+function teamOwnedHead(index: number) {
+    const { ownerAccountId: _owner, ...row } = plainHead(index);
+    return { ...row, owner: { kind: 'team', teamId: 'team-1' }, access: 'edit', canManageGrants: false, canDelete: false,
+        publicAudience: 'none', provenance: null, provenanceDataEncryptionKey: null };
+}
+
+function openAsk(index: number) {
+    const request = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'Read sessions' });
+    return { ...plainHead(index), publicAudience: 'none' as const, kindHint: 'approval_request.v1', approvalState: 'open', approvalSessionId: 's1',
+        header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)) };
+}
+
 describe('fetchAndApplyArtifactsList', () => {
+    it('keeps every readable row and the next page when a full page ends in a Team-owned row', async () => {
+        const { approvalState: _state, approvalSessionId: _session, ...ask } = openAsk(400);
+        const pages = [
+            [...Array.from({ length: 499 }, (_, index) => 502 - index).map(index => index === 400 ? ask : plainHead(index)), teamOwnedHead(3)],
+            [plainHead(2), plainHead(1)],
+        ];
+        const cursors: Array<string | null> = [];
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        const { fetchAndApplyArtifactsList } = await import('./syncArtifacts');
+        const { encodeArtifactListCursor } = await import('@/sync/api/artifacts/apiArtifacts');
+        await fetchAndApplyArtifactsList({ credentials: { token: 'team-row' }, encryption: null, artifactDataKeys: new Map(),
+            request: async path => {
+                const cursor = new URL(path, 'https://team-row.test').searchParams.get('cursor');
+                cursors.push(cursor);
+                return json(pages[cursor === null ? 0 : 1]);
+            },
+            applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, source === undefined ? undefined : {}, undefined, source) });
+        expect(cursors).toEqual([null, encodeArtifactListCursor({ artifactId: teamOwnedHead(3).id, updatedAt: 3 })]);
+        expect(Object.keys(store.getState().artifacts)).toHaveLength(501);
+        expect(store.getState().artifacts[ask.id]?.header?.approvalStatus).toBe('open');
+        expect(store.getState().artifacts[teamOwnedHead(3).id]).toBeUndefined();
+        expect(store.getState().artifactsLoaded).toBe(true);
+    });
+
+    it('shows open Asks from the Inbox read and from a live change that also names a Team-owned row', async () => {
+        const { fetchAndApplyArtifactsList, fetchAndApplyArtifactChanges } = await import('./syncArtifacts');
+        const { isArtifactInventoryLoaded } = await import('@/sync/domains/artifacts/artifactInventory');
+        const listed = openAsk(1), { approvalState: _state, approvalSessionId: _session, ...arrived } = openAsk(2);
+        const team = { ...teamOwnedHead(3), kindHint: 'approval_request.v1' };
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        const request = async (path: string, init?: RequestInit) => {
+            const url = new URL(path, 'https://team-ask.test');
+            // The strict batch fixture refuses this row, so its answer is framed here.
+            if (url.pathname === '/v1/artifacts/read') return json({ projection: 'headers', items:
+                JSON.parse(String(init?.body)).artifactIds.map((id: string) => ({ artifactId: id, ok: true, artifact: id === team.id ? team : arrived })) });
+            // Boundary fixture: a Team-owned row is wider than this App's Artifact type.
+            return createArtifactListHttpResponse(url, [listed, { ...team, approvalState: 'open' } as unknown as Artifact]);
+        };
+        await fetchAndApplyArtifactsList({ ...artifactInventorySelectionOptions('inboxOpen'), credentials: { token: 'team-ask' }, encryption: null,
+            artifactDataKeys: new Map(), request, inventoryReadStartedWith: {}, inventorySelectionReadStartedWith: {},
+            applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, {}, 'inboxOpen', source) });
+        expect(Object.keys(store.getState().artifacts)).toEqual([listed.id]);
+        expect(isArtifactInventoryLoaded(store.getState(), 'inboxOpen')).toBe(true);
+        await fetchAndApplyArtifactChanges({ credentials: { token: 'team-ask' }, encryption: null, artifactDataKeys: new Map(), request,
+            artifactIds: [team.id, arrived.id], getCurrentArtifacts: () => store.getState().artifacts,
+            applyArtifacts: store.getState().applyArtifacts, deleteArtifact: store.getState().deleteArtifact });
+        expect(store.getState().artifacts[arrived.id]?.header?.approvalStatus).toBe('open');
+        expect(store.getState().artifacts[team.id]).toBeUndefined();
+    });
+
     it('preserves a concurrent Session receipt when a pending-state census observes settlement and proves true deletion by exact id', async () => {
         const { fetchAndApplyArtifactsList, decryptArtifactListItems } = await import('./syncArtifacts');
         const approval = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,

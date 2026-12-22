@@ -990,7 +990,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     storage.getState().applyArtifacts(openedArtifacts, skillInventoryReadStartedWith, undefined, 'partial');
                 }
                 const items = [];
-                let coverage: 'complete' | 'partial' = 'complete';
+                let coverage: 'complete' | 'partial' = page.skippedRows ? 'partial' : 'complete';
                 let openedIndex = 0;
                 for (const artifact of artifacts) {
                     if ('availability' in artifact) {
@@ -1009,12 +1009,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     }
                     items.push(projectArtifactListItem(artifact, opened, options.includeBody));
                 }
-                const last = artifacts.at(-1);
-                const nextCursor = options.limit !== undefined && artifacts.length === options.limit && last
-                    ? encodeArtifactListCursor({ artifactId: last.id, updatedAt: last.updatedAt }) : undefined;
                 return { items, coverage, ...(page.kindCoverage ? { kindCoverage: page.kindCoverage } : {}),
                     ...(page.hasUnclassified === undefined ? {} : { hasUnclassified: page.hasUnclassified }),
-                    ...(nextCursor ? { nextCursor } : {}) };
+                    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
         };
         const createArtifactDocument = async ({ artifactId, idScope, header, body, savedBy, source, memoryDecisionSource, reviewMetadata, signal: operationSignal }: ArtifactCreateOperation) => {
             assertCurrent();

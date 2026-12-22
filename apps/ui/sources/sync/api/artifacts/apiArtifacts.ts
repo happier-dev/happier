@@ -34,6 +34,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { log } from '@/log';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import type { ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -153,6 +154,11 @@ function readArtifactResponse(value: unknown): Artifact {
         publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(Reflect.get(value, 'publicAudience')) };
 }
 
+/** One row this App cannot read never fails its neighbours. The log names no content. */
+function reportSkippedArtifactRows(source: 'list' | 'batch', skippedRows: number, rows: number): void {
+    if (skippedRows > 0) log.log(`📦 Artifacts: skipped ${skippedRows} of ${rows} ${source} rows this App cannot read`);
+}
+
 function readArtifactListItem(value: unknown): ArtifactListItem {
     if (value && typeof value === 'object' && Object.hasOwn(value, 'availability')) {
         const locked = ArtifactHttpLockedListItemV1Schema.safeParse(value);
@@ -201,7 +207,11 @@ type ArtifactSharedFolderListApiOptions = ArtifactApiOptions & Readonly<{ shared
 type ArtifactReadBatchItem = ArtifactReadBatchResponseV1['items'][number] | ArtifactReadHeadersBatchResponseV1['items'][number];
 type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh'>;
 type PreparedArtifactReadBatch<T> = Readonly<{ release: () => void; read: (artifactIds: readonly string[]) => Promise<T> }>;
-type ArtifactListPage<T = Artifact> = Readonly<{ items: T[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1 }>;
+type ArtifactListPage<T = Artifact> = Readonly<{ items: T[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1;
+    /** Follows the rows the Home returned, so a skipped row cannot end or repeat the list. */
+    nextCursor?: string;
+    /** This App could not read one or more rows of the page. */
+    skippedRows?: number }>;
 const artifactDetailReads = createScopedBatchResolutionSingleFlight<ArtifactReadBatchItem>();
 
 const ARTIFACTS_LIST_CACHE_NAMESPACE = 'artifacts-list';
@@ -378,8 +388,17 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
                                 || parsed.data.items.some((item, index) => item.artifactId !== ids[index])) {
                                 throw new HappyError('Artifact detail inventory is incomplete', false, { code: 'artifact_content_unavailable' });
                             }
-                            for (const item of parsed.data.items) if (item.ok) readArtifactResponse(item.artifact);
-                            return parsed.data.items;
+                            let skippedRows = 0;
+                            const read = parsed.data.items.map((item): ArtifactReadBatchItem => {
+                                if (!item.ok) return item;
+                                try { readArtifactResponse(item.artifact); return item; }
+                                catch {
+                                    skippedRows += 1;
+                                    return { artifactId: item.artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
+                                }
+                            });
+                            reportSkippedArtifactRows('batch', skippedRows, read.length);
+                            return read;
                         };
                         const init = { method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
                             body: JSON.stringify({ ...inputShell, artifactIds: ids }), signal: sharedSignal };
@@ -790,11 +809,27 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                 if (!Array.isArray(items) || (filtered && typeof hasUnclassified !== 'boolean')) {
                     throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
                 }
-                const data = items.map(scopeSelected ? readArtifactListItem : readArtifactResponse);
+                const data: ArtifactListItem[] = [];
+                let last: Readonly<{ artifactId: string; updatedAt: number }> | undefined;
+                for (const row of items as readonly unknown[]) {
+                    const id: unknown = row && typeof row === 'object' ? Reflect.get(row, 'id') : undefined;
+                    const updatedAt: unknown = row && typeof row === 'object' ? Reflect.get(row, 'updatedAt') : undefined;
+                    if (typeof id === 'string' && typeof updatedAt === 'number') last = { artifactId: id, updatedAt };
+                    try { data.push(scopeSelected ? readArtifactListItem(row) : readArtifactResponse(row)); }
+                    catch { /* Counted and reported below. */ }
+                }
+                const skippedRows = items.length - data.length;
+                // One unreadable row is skipped. A page where no row states the caller's access comes from a Home that predates it.
+                if (data.length === 0 && skippedRows > 0 && !items.some((row: unknown) => row && typeof row === 'object' && 'access' in row)) {
+                    throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
+                }
+                reportSkippedArtifactRows('list', skippedRows, items.length);
                 const page: ArtifactListPage<ArtifactListItem> = {
                     items: opts.ownerAccountId === undefined ? data : data.filter(artifact => artifact.ownerAccountId === opts.ownerAccountId),
                     ...(filtered ? { hasUnclassified: hasUnclassified as boolean } : {}),
                     ...(kindCoverage ? { kindCoverage } : {}),
+                    ...(last && items.length === opts.limit ? { nextCursor: encodeArtifactListCursor(last) } : {}),
+                    ...(skippedRows > 0 ? { skippedRows } : {}),
                 };
                 if (conditional) {
                     const responseEtag = response.headers?.get?.('etag')?.trim();

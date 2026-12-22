@@ -3064,7 +3064,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect((await store.read(artifactId))?.header).toMatchObject({ previewSteps: ['Updated step'] });
   });
 
-  it('rejects incomplete current Artifact authority projections on read and list', async () => {
+  it('refuses a read without owner Account authority and leaves only that row out of a list', async () => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
       getAccountEncryptionMode: async () => 'plain' });
     const row = { id: 'artifact-1', header: encodePlainArtifactStoredContent({ title: 'Private' }),
@@ -3072,8 +3072,32 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 1 };
     mockGet.mockResolvedValueOnce({ status: 200, data: row });
     await expect(store.read('artifact-1')).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
-    mockGet.mockResolvedValueOnce({ status: 200, data: [row] });
-    await expect(store.list()).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    // A Team-owned row as the Home returns it: `owner` names the Team and there is no owner Account.
+    const team = { ...row, id: 'team-owned', owner: { kind: 'team', teamId: 'team-1' }, access: 'edit', encryptionMode: 'plain',
+      canManageGrants: false, canDelete: false, publicAudience: 'none' };
+    const ask = { ...row, id: 'ask', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      header: encodePlainArtifactStoredContent({ kind: 'approval_request.v1', title: 'Read sessions' }) };
+    mockGet.mockResolvedValueOnce({ status: 200, data: [row, team, ask] });
+    expect(await store.list()).toMatchObject({ coverage: 'partial', items: [{ artifactId: 'ask', header: { kind: 'approval_request.v1' } }] });
+  });
+
+  it('answers the readable rows of a batch that also names a Team-owned row', async () => {
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    const ask = { id: 'ask', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      header: encodePlainArtifactStoredContent({ kind: 'approval_request.v1', title: 'Read sessions' }),
+      body: encodePlainArtifactStoredContent({ body: 'private' }), headerVersion: 1, bodyVersion: 1,
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 1 };
+    const { ownerAccountId: _owner, ...unowned } = ask;
+    const team = { ...unowned, id: 'team-owned', owner: { kind: 'team', teamId: 'team-1' }, access: 'edit', canManageGrants: false, canDelete: false };
+    const batch = (projection?: 'headers') => ({ status: 200, data: { ...(projection ? { projection } : {}), items: [team, ask].map(({ body, ...header }) =>
+      ({ artifactId: header.id, ok: true, artifact: projection ? header : { ...header, body }, ...(projection ? {} : { recipientCensus: null }) })) } });
+    mockPost.mockResolvedValueOnce(batch('headers'));
+    expect(await store.readHeaders(['team-owned', 'ask'])).toMatchObject([
+      { status: 'rejected', reason: { code: 'artifact_encryption_material_unavailable' } }, { status: 'fulfilled', value: { artifactId: 'ask' } }]);
+    mockPost.mockResolvedValueOnce(batch());
+    expect(await store.readArtifactContents(['team-owned', 'ask'])).toMatchObject([
+      { status: 'rejected', reason: { code: 'artifact_encryption_material_unavailable' } }, { status: 'fulfilled', value: { artifactId: 'ask', body: 'private' } }]);
   });
 
   it('searches and sorts decrypted headers across transport pages without sending private filters', async () => {
