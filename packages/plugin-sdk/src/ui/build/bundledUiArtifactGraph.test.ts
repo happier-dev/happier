@@ -8,7 +8,12 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS } from '@happier-dev/protocol/plugins/ui';
+import { pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../../../../apps/cli/scripts/build-owned/bundledPluginMembership.js';
+import { bundledPluginManifestAssetRelativePath } from '../../../../../apps/cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs';
+import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { PLUGIN_MANIFEST as deepSeekManifest } from '../../../../plugins/deepseek/src/manifest.js';
 import { packageNameOfSpecifier, readWorkspacePackages, resolveWorkspaceSource } from '../../../../cli-common/sourceRuntimeEntries.mjs';
+import type { ProviderUsageParser } from '../../providers/index.js';
 import { buildUniversalPluginUiArtifacts } from './buildUniversalUiArtifacts.js';
 import { discoverExecutablePluginUiArtifacts, discoverPluginUiArtifactsFromManifest } from './manifestArtifactDiscovery.js';
 import { compileUniversalPluginUiCommonJs } from './universalCommonJsCompiler.js';
@@ -60,26 +65,72 @@ describe('portable Connected Account authentication entry graphs', () => {
 });
 
 describe('bundled Account Provider parser artifacts', () => {
-    it.each(['claude', 'cloudflare-ai-gateway', 'deepseek', 'kilo', 'openrouter', 'vercel-ai-gateway'])(
-        'ships %s Account parsers in the App build', async (plugin) => {
-            const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
-            const projectRoot = join(repositoryRoot, 'packages/plugins', plugin);
-            const [app, pkg, { PLUGIN_MANIFEST: manifest }] = await Promise.all([
-                readFile(join(repositoryRoot, 'apps/ui/package.json'), 'utf8').then(JSON.parse),
-                readFile(join(projectRoot, 'package.json'), 'utf8').then(JSON.parse),
-                import(pathToFileURL(join(projectRoot, 'src/manifest.ts')).href),
-            ]);
+    const repositoryRoot = resolve(import.meta.dirname, '../../../../..');
+
+    it('ships the Account parser slots from bundled plugin manifests in the App build', async () => {
+        const app = JSON.parse(await readFile(join(repositoryRoot, 'apps/ui/package.json'), 'utf8'));
+        const parserPackages = await Promise.all(readBundledPluginPackageNames(repositoryRoot).map(async (packageName) => {
+            const id = pluginPackageNameToPackageId(packageName);
+            const projectRoot = join(repositoryRoot, 'packages/plugins', id);
+            const manifest = readIndexedBundledDeclarationManifest(join(repositoryRoot, 'apps/cli', bundledPluginManifestAssetRelativePath(id)));
             const slots = derivePluginAccountExecutionArtifactSlots(manifest.contributes)
                 .filter(({ registrationRight }) => registrationRight.family === 'providers');
-            expect(slots, 'the authored contribution grants Account parser activation').not.toHaveLength(0);
+            if (slots.length === 0) return false;
+
+            const pkg = JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8'));
+            expect.soft(app.dependencies[packageName], `the App includes ${packageName}`).toBe(pkg.version);
             const { executable } = discoverPluginUiArtifactsFromManifest(projectRoot, pkg, manifest, ['happier-source']);
             for (const { registrationRight: { target } } of slots) {
                 expect.soft(executable.find(entry => entry.artifactId === target.artifactId)?.requestedExports,
-                    'the compiler emits the admitted Account parser export').toContain(target.exportName);
+                    `the compiler emits ${packageName}/${target.artifactId}:${target.exportName}`).toContain(target.exportName);
             }
-            expect(app.dependencies[pkg.name], 'the App includes the exact parser package').toBe(pkg.version);
-        },
-    );
+            return true;
+        }));
+        expect(parserPackages).toContain(true);
+    }, 120_000);
+
+    it('emits and runs a real Account parser at the normalized export name', async () => {
+        const projectRoot = join(repositoryRoot, 'packages/plugins/deepseek');
+        const packages = await readWorkspacePackages(repositoryRoot);
+        const scratch = await mkdtemp(join(tmpdir(), 'happier-provider-parser-graph-'));
+        try {
+            const manifestPath = join(scratch, 'manifest.json');
+            // A serialized export name is normalized by the Account registration owner.
+            const providers = deepSeekManifest.contributes.providers?.map(provider => ({
+                ...provider,
+                accountParsers: provider.accountParsers && {
+                    ...provider.accountParsers,
+                    exportName: ` ${provider.accountParsers.exportName} `,
+                },
+            }));
+            await writeFile(manifestPath, JSON.stringify({ contributes: { providers } }), 'utf8');
+            const publication = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath, {
+                outputDir: join(scratch, 'artifacts'),
+                exportConditions: ['happier-source'],
+                resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
+                    ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
+            });
+            const artifact = publication.manifest.entries.find(entry =>
+                entry.tier === 'reactNative' && entry.artifactId === 'provider-parsers');
+            if (!artifact || artifact.tier !== 'reactNative') throw new Error('DeepSeek Account artifact is missing');
+            expect(artifact.executable.exports).toEqual(['activate']);
+
+            const module = { exports: {} as Record<string, unknown> };
+            evaluatePortableCommonJs(await readFile(join(publication.artifactsRoot, artifact.entry), 'utf8'), module);
+            const activate = module.exports.activate;
+            if (typeof activate !== 'function') throw new Error('DeepSeek Account activation is missing');
+            const registerUsageParser = vi.fn<(providerId: string, parserId: string, parse: ProviderUsageParser) => void>();
+            activate({ providers: { registerCatalogParser() {}, registerUsageParser } });
+            const [providerId, parserId, parse] = registerUsageParser.mock.calls[0]!;
+            expect([providerId, parserId]).toEqual(['deepseek', 'deepseek-balance']);
+            expect(parse({
+                is_available: true,
+                balance_infos: [{ currency: 'USD', total_balance: '12.30' }],
+            })).toMatchObject({ meters: [{ meterId: 'balance-USD', currency: 'USD', remaining: 12.3 }] });
+        } finally {
+            await rm(scratch, { recursive: true, force: true });
+        }
+    }, 120_000);
 });
 
 describe('bundled Plugin UI artifact graph', () => {

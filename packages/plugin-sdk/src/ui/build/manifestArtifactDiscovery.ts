@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep, type win32 } from 'node:path';
 
+import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { PluginCollectionMigrationArtifactReferenceV1Schema } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 
 import { PluginUiBuildError } from './errors.js';
@@ -70,36 +71,28 @@ function addReference(
 
 function discoverReferences(manifest: UnknownRecord) {
   const references = new Map<string, Set<string>>();
-  const contributes = asRecord(manifest.contributes);
-  const ui = asRecord(contributes?.ui);
+  const contributes = asRecord(manifest.contributes) ?? {};
+  const ui = asRecord(contributes.ui);
   for (const renderer of asRecords(ui?.renderers)) {
     if (renderer.kind === 'reactNative')
       addReference(references, renderer.artifact, 'renderSurface');
   }
-  for (const action of [...asRecords(contributes?.actions), ...asRecords(contributes?.resources)]) {
+  for (const action of [...asRecords(contributes.actions), ...asRecords(contributes.resources)]) {
     const execution = asRecord(action.execution);
     const client = asRecord(execution?.client);
     if (execution?.target === 'client')
       addReference(references, client?.artifactId, client?.exportName);
-    const account = asRecord(execution?.account);
-    if (execution?.target === 'account')
-      addReference(references, account?.artifactId, account?.exportName);
   }
-  for (const descriptor of asRecords(contributes?.connectedAccountDescriptors)) {
-    const account = asRecord(asRecord(descriptor.authentication)?.account);
-    addReference(references, account?.artifactId, account?.exportName);
+  for (const { registrationRight: { target } } of derivePluginAccountExecutionArtifactSlots(contributes)) {
+    addReference(references, target.artifactId, target.exportName);
   }
-  for (const provider of asRecords(contributes?.providers)) {
-    const accountParsers = asRecord(provider.accountParsers);
-    addReference(references, accountParsers?.artifactId, accountParsers?.exportName);
-  }
-  for (const provider of asRecords(contributes?.voiceProviders)) {
+  for (const provider of asRecords(contributes.voiceProviders)) {
     if (provider.kind !== 'conversation') continue;
     const client = asRecord(provider.client);
     addReference(references, client?.artifactId, client?.exportName);
   }
   for (const family of ['dragSources', 'dropTargets', 'workItems'] as const) {
-    for (const contribution of asRecords(contributes?.[family])) {
+    for (const contribution of asRecords(contributes[family])) {
       const client = asRecord(contribution.client);
       addReference(references, client?.artifactId, client?.exportName);
     }
@@ -108,7 +101,7 @@ function discoverReferences(manifest: UnknownRecord) {
     artifactId: string;
     exportName: 'collectionMigrations';
   }> | null = null;
-  for (const collection of asRecords(contributes?.accountCollections)) {
+  for (const collection of asRecords(contributes.accountCollections)) {
     if (asRecords(collection.migrations).length === 0) continue;
     const parsed = PluginCollectionMigrationArtifactReferenceV1Schema.safeParse(
       collection.migrationArtifact,
