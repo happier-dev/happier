@@ -85,6 +85,44 @@ test('a WSL2 guest admits against the Windows drive that holds its virtual disk'
   assert.equal(result.filesystems[0].hostFilesystem, '/mnt/c');
 });
 
+test('cold validation probes each mount once per inspection and refreshes after reclamation', { skip: process.platform !== 'linux' }, async t => {
+  const { admitWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
+  const { revisionInstallDiskDemand } = await import('../../build/source_revision_install_disk.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-cold-validation-' });
+  const [repoDir, diskScratch, cacheBaseDir, trees, store, procRoot] =
+    ['repo', 'scratch', 'cache', 'trees', 'store', 'proc'].map(name => join(root, name));
+  await Promise.all([repoDir, diskScratch, cacheBaseDir, trees, store, procRoot].map(path => mkdir(path)));
+  const revisionInstall = { ...revisionInstallDiskDemand(trees, process.env), cacheBaseDir: store };
+  const options = { repoDir, diskScratch, cacheBaseDir, scratchRoot: diskScratch, procRoot, revisionInstall,
+    commandClass: 'validation', minimumFreeBytes: 8_600_000_000 };
+  const probes = [];
+  let mounts = '/dev/root / ext4 rw 0 0\n';
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => path === '/proc/self/mounts' ? mounts : read(path, ...args));
+  const spawn = childProcess.spawnSync;
+  t.mock.method(childProcess, 'spawnSync', (command, args, settings) => {
+    if (command !== 'df') return spawn(command, args, settings);
+    probes.push(args.at(-1));
+    const availableKiB = probes.length < 3 ? 10_000_000 : 20_000_000;
+    return { status: 0, stdout: `fixture 40000000 0 ${availableKiB} 0% /\n` };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const cold = await inspectWorkerDiskBudget(options);
+  assert.equal(cold.filesystems[0].additionalBytes, measuredValidationScratchBytes + revisionInstall.requiredAdditionalBytes);
+  assert.equal(probes.length, 1, 'checkout, scratch, store and install trees share one mount');
+  probes.length = 0;
+  const recovered = await admitWorkerDiskBudget(options);
+  assert.equal(recovered.admitted, true);
+  assert.equal(recovered.reclamation.length, 2);
+  assert.equal(probes.length, 3, 'each reclaim step gets a fresh reading');
+  probes.length = 0;
+  // A bind mount shares the device number but must still be observed separately.
+  mounts += `/dev/root ${store} ext4 rw 0 0\n`;
+  await inspectWorkerDiskBudget(options);
+  assert.deepEqual(probes, [repoDir, store]);
+});
+
 test('cold Yarn admission measures matching copies and warns without refusing an unmeasured identity', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-yarn-footprint-' });
   const repoDir = join(root, 'cold'), reference = join(root, 'installed');
