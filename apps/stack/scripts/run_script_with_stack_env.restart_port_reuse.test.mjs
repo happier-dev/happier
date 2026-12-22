@@ -21,7 +21,7 @@ import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runt
 import { observeTcpPortAvailability, pickNextFreeTcpPort } from './utils/net/ports.mjs';
 import { withJsonOwnerFileLock } from './utils/proc/jsonOwnerFileLock.mjs';
 import { markDependencyMutation, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
-import { resolveStackCleanupExecutorLockTimeoutMs } from './utils/stack/stop.mjs';
+import { resolveStackCleanupExecutorLockTimeoutMs, retireStackQaBrowsersAfterStop } from './utils/stack/stop.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../packages/cli-common/fileChangeObserver.mjs';
 
 import * as stackEnvRunner from './stack/run_script_with_stack_env.mjs';
@@ -1333,6 +1333,21 @@ for (const [outcome, title] of [
     }
   });
 }
+
+test('restart identifies the remote browser workers it retired so callers can attribute pre-ready exits', async t => {
+  const { fixture, rootDir, stackName, runtimeStatePath } = await createRestartPreflightFixture(t, 'run.mjs');
+  const baseDir = dirname(runtimeStatePath);
+  const lines = [];
+  t.mock.method(console, 'error', line => lines.push(line));
+  const actions = await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir,
+    env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: rootDir }),
+      HAPPIER_STACK_STORAGE_DIR: dirname(baseDir), HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
+      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_NO_DEV_TARGETS: '' },
+  }, { runCaptureResultImpl: async command => ({ ok: true, exitCode: 0,
+    out: command === 'ssh' ? JSON.stringify({ stackName, pids: [1800881, 1848216] }) : '[]' }) });
+  assert.deepEqual(actions.browsers.remote, [{ target: 'remote', stackName, pids: [1800881, 1848216] }]);
+  assert.ok(lines.some(line => [stackName, 'remote', '1800881', '1848216'].every(value => line.includes(value))));
+});
 
 test('a restart retires browsers only after it launched the replacement, never on the stop critical path', async t => {
   // P03 ORCH 2026-11-18: browser cleanup across every QA host (including an

@@ -458,6 +458,11 @@ export async function retireStackQaBrowsersAfterStop({ rootDir, stackName, baseD
     console.warn(`[stack] ${warning.code}${warning.target ? ` for ${warning.target}` : ''}${warning.reason ? ` (${warning.reason})` : ''}; cleanup will retry at the next boundary`);
   };
   await retireStackQaBrowsers({ stackName, baseDir, sourceDir: getRepoDir(rootDir, env), env, capture: runCaptureResultImpl, warn, actions });
+  if (actions.browsers) {
+    for (const { target = 'local', pids } of [actions.browsers.local, ...actions.browsers.remote]) {
+      if (pids.length) console.error(`[stack] restart retired QA browsers stack=${stackName} target=${target} pids=${pids.join(',')}`);
+    }
+  }
   return actions;
 }
 
