@@ -30,12 +30,7 @@ export function presentMachineAgentSetupRow(row: MachineAgentSetupRow, params: R
     const install = params.installMachineAgent;
     return {
         disabled: false,
-        muted: row.placement.group !== 'onMachine',
-        ...(row.placement.group === 'onMachine' ? {} : {
-            section: row.placement.group === 'notOnMachine'
-                ? { id: 'notOnMachine', label: t('machineAgents.notOnThisMachineYet'), rank: 1 }
-                : { id: 'cantRun', label: t('machineAgents.cantRunOnThisMachine'), rank: 2 },
-        }),
+        ...presentMachineAgentPlacementGroup(row.placement),
         statusMarker: <MachineAgentPickerMarker marker={row.placement.marker} />,
         ...(row.placement.marker === 'download' && row.agent.install.available && install && canPerformMachineAgentAction(row.agent, 'install', params.canManageMachine !== false) ? {
             statusAction: {
@@ -45,6 +40,25 @@ export function presentMachineAgentSetupRow(row: MachineAgentSetupRow, params: R
             },
         } : {}),
     };
+}
+
+/**
+ * Which rail group a row sits in, from the Machine's placement, for every Agent row whether or not it opens setup:
+ * a retained "not installed" row keeps its group through a re-check instead of rejoining the top group. A pending row
+ * waits unnamed after the groups (see `MachineAgentPickerPlacement`).
+ */
+export function presentMachineAgentPlacementGroup(placement: MachineAgentPickerPlacement):
+    Pick<SessionAgentPickerOptionPresentation, 'muted' | 'section' | 'placementPending'> {
+    switch (placement.group) {
+        case 'onMachine':
+            return { muted: false };
+        case 'pending':
+            return { muted: false, placementPending: true };
+        case 'notOnMachine':
+            return { muted: true, section: { id: 'notOnMachine', label: t('machineAgents.notOnThisMachineYet'), rank: 1 } };
+        case 'cantRun':
+            return { muted: true, section: { id: 'cantRun', label: t('machineAgents.cantRunOnThisMachine'), rank: 2 } };
+    }
 }
 
 /**

@@ -54,6 +54,14 @@ export const SkeletonItem = React.memo(function SkeletonItem(props: Readonly<{ t
         showChevron={false} />;
 });
 
+/** A mark still arriving (an Agent's logo in a rail or strip): one quiet square at the mark's own size. */
+export const SkeletonMark = React.memo(function SkeletonMark(props: Readonly<{ size: number; testID?: string }>) {
+    const { theme } = useUnistyles();
+    const reducedMotion = useReducedMotionPreference();
+    return <HappierSkeletonBlock width={props.size} height={props.size} radius={4} color={theme.colors.surface.skeleton} reducedMotion={reducedMotion}
+        {...(props.testID === undefined ? {} : { testID: props.testID })} />;
+});
+
 const SECTION_TITLE_LINE_HEIGHT = happierPageTextMetrics('sectionTitle').lineHeight;
 
 /**

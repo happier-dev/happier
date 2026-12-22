@@ -21,6 +21,9 @@ import { useAgentInputChipPickerRovingFocus } from './useAgentInputChipPickerRov
 import { AgentInputChipPickerSectionLabel } from './AgentInputChipPickerSectionLabel';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { SkeletonMark } from '@/components/ui/lists/SkeletonRows';
+import { t } from '@/text';
+import { AGENT_INPUT_CHIP_PICKER_OPTION_ICON_SIZE } from './agentInputChipPickerOptionStyles';
 
 export type AgentInputChipPickerTopSelectorProps = Readonly<{
     sections: ReadonlyArray<AgentInputChipPickerOptionSection>;
@@ -56,8 +59,11 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
     );
     const blockedSections = React.useMemo(() => props.sections.filter((section): section is AgentInputChipPickerOptionSection & { label: string } => Boolean(section.label)
         && section.options.length > 0 && section.options.every((option) => option.disabled === true)), [props.sections]);
+    // Marks still waiting for their place trail the strip and take no focus.
+    const placedOptions = React.useMemo(() => options.filter((option) => option.placementPending !== true), [options]);
+    const pendingCount = options.length - placedOptions.length;
     const roving = useAgentInputChipPickerRovingFocus({
-        options,
+        options: placedOptions,
         currentOptionId: props.focusedOptionId ?? props.selectedOptionId,
     });
 
@@ -73,9 +79,9 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                 fadeLeftStyle={styles.fadeLeft}
                 fadeRightStyle={styles.fadeRight}
             >
-                {options.map((option, index) => {
+                {placedOptions.map((option, index) => {
                     // A new labelled group ("Not on devbox yet") starts after a thin divider (lab agent-setup E1p).
-                    const startsGroup = index > 0 && option.sectionId !== undefined && option.sectionId !== options[index - 1]?.sectionId;
+                    const startsGroup = index > 0 && option.sectionId !== undefined && option.sectionId !== placedOptions[index - 1]?.sectionId;
                     const active = props.focusedOptionId === option.id || props.selectedOptionId === option.id;
                     const disabled = option.disabled === true;
                     const muted = option.muted === true;
@@ -127,6 +133,14 @@ export function AgentInputChipPickerTopSelector(props: AgentInputChipPickerTopSe
                         </React.Fragment>
                     );
                 })}
+                {pendingCount > 0 ? (
+                    <View testID="agent-input-chip-picker.top-selector-pending" style={styles.pendingMarks}
+                        accessible accessibilityLabel={t('machineAgents.checkingAgents')}>
+                        {options.slice(placedOptions.length).map((option) => (
+                            <View key={option.id} style={styles.optionButton}><SkeletonMark size={AGENT_INPUT_CHIP_PICKER_OPTION_ICON_SIZE} /></View>
+                        ))}
+                    </View>
+                ) : null}
             </HorizontalScrollableRow>
             {/*
               * The strip draws marks only, so a group whose every Agent is blocked says why under it, once: the
@@ -172,6 +186,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     iconSlot: {
         position: 'relative',
+    },
+    pendingMarks: {
+        flexDirection: 'row',
+        gap: theme.space.s8,
     },
     // Under the strip, on the text edge of the detail's section titles below it.
     reason: {

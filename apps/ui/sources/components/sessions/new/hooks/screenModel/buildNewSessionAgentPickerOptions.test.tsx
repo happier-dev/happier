@@ -210,6 +210,53 @@ describe('buildNewSessionAgentPickerOptions', () => {
         expect(byLabel.get('codex')?.subtitle).toBe('profiles.machineLogin.status.notLoggedIn');
     });
 
+    it('keeps every Agent row it draws by name in place when the first install check settles', () => {
+        const entry = (id: 'claude' | 'codex' | 'gemini' | 'opencode') => createEntry({
+            backendId: id, kind: 'builtInAgent', title: id, providerId: id, catalogAgentId: id, builtInAgentId: id,
+            capabilities: { session: { supported: true } },
+        });
+        const [claude, codex, gemini, opencode] = (['claude', 'codex', 'gemini', 'opencode'] as const).map(entry);
+        const facts = (agentId: string, installed: boolean) => MachineAgentInventoryItemSchema.parse({ agentId, title: agentId,
+            installed, version: installed ? '1.0.0' : null, latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true },
+            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] });
+        const project = (agentId: string, installed: boolean | undefined, settled: boolean) => projectMachineAgent({ agentId, title: agentId,
+            facts: settled ? facts(agentId, installed === true) : null, ...(installed === undefined ? {} : { installed }),
+            checking: !settled, stale: false, connectedServices: [], job: null });
+        const build = (settled: boolean) => {
+            // Before: the Machine published Codex as installed; nothing is known about Gemini or OpenCode, nor about
+            // the selected Claude. After: Codex and OpenCode are installed, Gemini is not.
+            const agents = new Map(settled
+                ? [[claude, project('claude', true, true)], [codex, project('codex', true, true)], [gemini, project('gemini', false, true)], [opencode, project('opencode', true, true)]]
+                : [[codex, project('codex', true, false)]]);
+            const selectable = (candidate: ResolvedBackendCatalogEntry) => settled && candidate !== gemini;
+            return buildNewSessionAgentPickerOptions({
+                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                resolvedBackendEntries: [claude, codex, gemini, opencode],
+                getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: selectable,
+                getBackendEntryUnavailabilityReason: (candidate) => selectable(candidate) ? null : `agent-not-ready:${candidate.agentId as 'claude'}`,
+                getBackendEntryMachineAgent: (candidate) => agents.get(candidate) ?? null,
+                renderMachineAgentSetup: () => null,
+                selectedMachineName: 'devbox', machineAgentsStatus: settled ? 'ready' : 'loading', machineAgentsLastCheckedAt: settled ? 1_000 : null,
+                getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+                selectBackendTarget: vi.fn(), selectEngineSelection: vi.fn(), selectedMachineId: 'machine-1', capabilityServerId: 'server-1',
+                selectedPath: '/repo', selectedBackendTargetKey: claude.backendTargetKey, selectedModelId: 'default',
+            }).agentPickerOptions ?? [];
+        };
+        const before = build(false);
+        const after = build(true);
+        const ids = (options: typeof before) => options.map(option => option.id);
+        const named = before.filter(option => option.placementPending !== true);
+        // No row drawn by name moves when the check settles: its index before and after is the same.
+        expect(named.map(option => [option.label, ids(after).indexOf(option.id)]))
+            .toEqual(named.map(option => [option.label, ids(before).indexOf(option.id)]));
+        // The selected Agent shows by name while the others wait; unanswered rows wait last, under no heading.
+        expect(ids(named)).toEqual([claude.backendTargetKey, codex.backendTargetKey]);
+        expect(ids(before.filter(option => option.placementPending === true))).toEqual([gemini.backendTargetKey, opencode.backendTargetKey]);
+        expect(before.some(option => option.sectionId === 'notOnMachine')).toBe(false);
+        expect(after.some(option => option.placementPending === true)).toBe(false);
+    });
+
     it('says once, in the open Agent pane, that the machine is offline instead of leaving every greyed Agent unexplained', () => {
         const entry = (id: 'claude' | 'codex') => createEntry({
             backendId: id, kind: 'builtInAgent', title: id, providerId: id, catalogAgentId: id, builtInAgentId: id,

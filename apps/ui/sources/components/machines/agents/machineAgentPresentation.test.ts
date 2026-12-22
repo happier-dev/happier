@@ -272,3 +272,27 @@ describe('machine agent presentation', () => {
         expect(shouldOfferFirstAgentSetup({ status: 'loading', agents: [] })).toBe(false);
     });
 });
+
+describe('Agent rail placement while install state is unknown', () => {
+    const firstCheck = { status: 'loading', lastCheckedAt: null } as const;
+
+    it('holds a row with no install answer during the first check, and places a published installation at once', () => {
+        expect(resolveMachineAgentPickerPlacement(null, null, firstCheck).group).toBe('pending');
+        expect(resolveMachineAgentPickerPlacement(null, null, { status: 'idle', lastCheckedAt: null }).group).toBe('pending');
+        expect(resolveMachineAgentPickerPlacement(agent({ state: 'checking' }), null, firstCheck)).toEqual({ group: 'pending', marker: 'none', opensSetup: false });
+        // The Machine published this Agent as installed: it is placed with no probe.
+        expect(resolveMachineAgentPickerPlacement(agent({ state: 'checking', installed: true }), null, firstCheck).group).toBe('onMachine');
+    });
+
+    it('places last-known rows from the retained inventory instead of waiting again', () => {
+        const retained = { status: 'loading', lastCheckedAt: 1_000 } as const;
+        expect(resolveMachineAgentPickerPlacement(agent({ stale: true }), null, retained).group).toBe('notOnMachine');
+        expect(resolveMachineAgentPickerPlacement(null, null, retained).group).toBe('onMachine');
+    });
+
+    it.each(['ready', 'offline', 'error'] as const)('ends the wait on the inventory settling as %s, showing an unanswered row as unknown, never not installed', (status) => {
+        const settled = { status, lastCheckedAt: null };
+        expect(resolveMachineAgentPickerPlacement(null, null, settled)).toEqual({ group: 'onMachine', marker: 'none', opensSetup: false });
+        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown' }), null, settled).group).toBe('onMachine');
+    });
+});

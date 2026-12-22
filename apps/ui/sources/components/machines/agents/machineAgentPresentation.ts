@@ -263,19 +263,35 @@ export function resolveMachineAgentStatus(
  * Where an agent sits in the engine popover's rail for the composer's machine (user ruling 2026-09-30:
  * the real rail + pane popover): agents on the machine first, then "Not on <machine> yet" marked with a
  * download glyph, then the ones that can't run there. `opensSetup`: selecting the row shows the setup
- * form in the right pane instead of the models, and never makes it the session's agent. Null (nothing
- * known yet) keeps today's placement: a row is never hidden or blocked on a missing answer.
+ * form in the right pane instead of the models, and never makes it the session's agent. `pending`: the Machine's
+ * first check is still running and nothing places this row yet (no last-known inventory, no published installation),
+ * so the rail holds its place below the placed rows instead of drawing it where it may not stay.
  */
 export type MachineAgentPickerPlacement = Readonly<{
-    group: 'onMachine' | 'notOnMachine' | 'cantRun';
+    group: 'onMachine' | 'notOnMachine' | 'cantRun' | 'pending';
     marker: 'none' | 'needsSignIn' | 'download' | 'installing' | 'failed' | 'unsupported';
     opensSetup: boolean;
 }>;
 
+/** The inventory facts that decide whether a row's place is known yet: its status and whether any check settled. */
+export type MachineAgentPlacementInventory = Pick<MachineAgentsSnapshot, 'status' | 'lastCheckedAt'>;
+
+/**
+ * Only the first check of a Machine waits: a retained (last-known) inventory or a Machine-published installation
+ * places a row at once, and the inventory's own settled status (ready, offline, error) ends the wait, leaving an
+ * unanswered row unknown on the Machine, never "not installed".
+ */
+function isMachineAgentPlacementPending(agent: MachineAgent | null, inventory: MachineAgentPlacementInventory | undefined): boolean {
+    if (!inventory || inventory.lastCheckedAt !== null || (inventory.status !== 'idle' && inventory.status !== 'loading')) return false;
+    return !agent || (!agent.installed && !agent.stale && (agent.state === 'checking' || agent.state === 'unknown'));
+}
+
 export function resolveMachineAgentPickerPlacement(
     agent: MachineAgent | null,
     session?: MachineAgentSignInSession | null,
+    inventory?: MachineAgentPlacementInventory,
 ): MachineAgentPickerPlacement {
+    if (isMachineAgentPlacementPending(agent, inventory)) return { group: 'pending', marker: 'none', opensSetup: false };
     if (!agent) return { group: 'onMachine', marker: 'none', opensSetup: false };
     const opensSetup = !(agent.stale && agent.staleReason === 'offline');
     const phase = resolveAgentSetupPhase(agent, session);

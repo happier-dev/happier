@@ -70,6 +70,27 @@ describe("AgentInputChipPickerOptionSelector state semantics", () => {
         expect(screen.findByTestId('agent-input-chip-picker.rail-group:__default__')).toBeFalsy();
     });
 
+    it.each(['rail', 'stacked'] as const)('holds rows still waiting for their place as one announced skeleton group after the placed rows (%s)', async (variant) => {
+        const { AgentInputChipPickerOptionSelector } = await import('./AgentInputChipPickerOptionSelector');
+        const pending = (id: string) => ({ id, label: id, placementPending: true as const, sectionId: 'placementPending' });
+        const screen = await renderScreen(
+            <AgentInputChipPickerOptionSelector
+                sections={[{ id: '__default__', options: [ARMED] }, { id: 'placementPending', options: [pending('engine:gemini'), pending('engine:opencode')] }]}
+                focusedOptionId={null}
+                selectedOptionId={ARMED.id}
+                onFocusOption={() => {}}
+                variant={variant}
+            />,
+        );
+        const placed = variant === 'rail' ? `agent-input-chip-picker.option:${ARMED.id}` : `agent-input-chip-picker.top-selector-option:${ARMED.id}`;
+        expect(screen.findByTestId(placed)).toBeTruthy();
+        // Unnamed and not pressable: the place they will take is not known yet.
+        expect(screen.findAll((node) => typeof node.props.testID === 'string'
+            && /option:engine:(gemini|opencode)$/.test(node.props.testID))).toHaveLength(0);
+        const group = screen.findByTestId(variant === 'rail' ? 'agent-input-chip-picker.rail-pending' : 'agent-input-chip-picker.top-selector-pending');
+        expect(group?.props.accessibilityLabel).toBeTruthy();
+    });
+
     it("publishes selection as state, and each row's own accessible name, in the rail", async () => {
         const { AgentInputChipPickerOptionSelector } = await import("./AgentInputChipPickerOptionSelector");
 

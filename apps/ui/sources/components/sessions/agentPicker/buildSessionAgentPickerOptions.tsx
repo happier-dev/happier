@@ -34,6 +34,8 @@ export type SessionAgentPickerOptionPresentation = Readonly<{
     statusMarker?: React.ReactNode;
     /** The status mark's own operation (install from the download glyph). */
     statusAction?: AgentInputChipPickerOption['statusAction'];
+    /** Where the row belongs is not known yet: it waits, unnamed, after every placed row. */
+    placementPending?: true;
 }>;
 
 export type SessionAgentPickerOptionBehavior = Pick<
@@ -94,6 +96,8 @@ export function resolveSessionAgentPickerOptionIcon(
  * Favorites lead, then applicable rows, then de-emphasized rows, then blocked rows,
  * so the eye lands on what can actually be chosen before what cannot.
  */
+const PENDING_PLACEMENT_SECTION_ID = 'placementPending';
+
 export function buildSessionAgentPickerOptions(
     params: BuildSessionAgentPickerOptionsParams,
 ): ReadonlyArray<AgentInputChipPickerOption> {
@@ -109,6 +113,7 @@ export function buildSessionAgentPickerOptions(
     const available: AgentInputChipPickerOption[] = [];
     const muted: AgentInputChipPickerOption[] = [];
     const disabled: AgentInputChipPickerOption[] = [];
+    const pending: AgentInputChipPickerOption[] = [];
 
     for (const entry of sortedEntries) {
         const presentation = params.resolvePresentation(entry);
@@ -126,6 +131,7 @@ export function buildSessionAgentPickerOptions(
             disabled: presentation.disabled,
             muted: presentation.muted,
             ...(presentation.section ? { sectionId: presentation.section.id, sectionLabel: presentation.section.label } : {}),
+            ...(presentation.placementPending ? { placementPending: true as const, sectionId: PENDING_PLACEMENT_SECTION_ID } : {}),
             ...(presentation.statusMarker ? { statusMarker: presentation.statusMarker } : {}),
             ...(presentation.statusAction ? { statusAction: presentation.statusAction } : {}),
             railAction: params.resolveRailAction?.(context),
@@ -133,6 +139,10 @@ export function buildSessionAgentPickerOptions(
         };
         if (presentation.section) sectionRankById.set(presentation.section.id, presentation.section.rank);
 
+        if (option.placementPending) {
+            pending.push(option);
+            continue;
+        }
         if (option.disabled) {
             disabled.push(option);
             continue;
@@ -154,5 +164,7 @@ export function buildSessionAgentPickerOptions(
     return [
         ...(params.leadingOptions ?? []),
         ...byGroup([...available, ...muted, ...disabled]),
+        // Rows whose place is not known yet wait after every group, so none lands above a row already drawn.
+        ...pending,
     ];
 }
