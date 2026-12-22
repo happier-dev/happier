@@ -191,7 +191,6 @@ function usePromptAutomaticChecksPresentation(
     artifactId: string,
     serverId: string | null,
     unavailable: boolean,
-    override: boolean,
 ) {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
@@ -199,11 +198,11 @@ function usePromptAutomaticChecksPresentation(
         request: isTargetActionApproval(approval) || approval.v === 2 ? approval : null,
         serverId, artifactId, unavailable, scope,
     });
-    const overrideDecision = override ? readApprovalRequestViewerDecision(
+    const viewerDecision = readApprovalRequestViewerDecision(
         readDirectApprovalRequesterAccountId(approval, readApprovalRequesterSurface(approval, !isTargetActionApproval(approval))),
         scope?.accountId,
-    ) : null;
-    return { presentation: { ...presentation, accountLifetime: binding }, overrideDecision };
+    );
+    return { presentation: { ...presentation, accountLifetime: binding }, viewerDecision };
 }
 
 function useRequesterDecisionPresentation(
@@ -254,8 +253,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const checksCarryRefusal = readApprovalAutomaticChecksCarryRefusal(automaticChecks);
     const checks = useApprovalAutomaticChecksControls({ checks: automaticChecks, decide, unavailable: decisionDisabled,
         isDeciding, setIsDeciding });
-    const { presentation: automaticChecksPresentation, overrideDecision } = usePromptAutomaticChecksPresentation(
-        props.approval, props.artifact.id, approvalHome.serverId, decisionDisabled, checks.decision?.kind === 'override',
+    const { presentation: automaticChecksPresentation, viewerDecision } = usePromptAutomaticChecksPresentation(
+        props.approval, props.artifact.id, approvalHome.serverId, decisionDisabled,
     );
     const openChecksRoute = React.useMemo(() => transcriptSource.navigate
         ? (route: string) => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(route)) : undefined, [transcriptSource]);
@@ -291,14 +290,14 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             {...(checks.decision?.kind === 'consent' ? { testIDPrefix: 'approval-prompt-consent',
                 approveLabel: t('workflows.triggers.checks.allow'), rejectLabel: t('workflows.triggers.checks.skip'),
                 approveHidden: !automaticChecksPresentation.canAllow }
-                : overrideDecision ? { approveLabel: t('workflows.triggers.checks.approveAnyway'),
-                    rejectLabel: overrideDecision.label } : {})}
+                : { rejectLabel: viewerDecision.label,
+                    ...(checks.decision?.kind === 'override' ? { approveLabel: t('workflows.triggers.checks.approveAnyway') } : {}) })}
             disabled={accessDisabled}
             decisionDisabled={approvalRouteUnavailable}
             disabledReason={approvalDisabledReason}
             isDeciding={isDeciding}
             onApprove={() => { void (checks.decision?.kind === 'consent' ? checks.answerConsent('allow') : onDecision('approve')); }}
-            onReject={() => { void (checks.decision?.kind === 'consent' ? checks.answerConsent('skip') : onDecision(overrideDecision?.decision ?? 'reject')); }}
+            onReject={() => { void (checks.decision?.kind === 'consent' ? checks.answerConsent('skip') : onDecision(viewerDecision.decision)); }}
         />
     );
     return (
@@ -452,9 +451,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const { decision: checksDecision, answerConsent: onTriggerConsent, cancelChecks: onCancelChecks,
         cancelDisabled, isCancellingChecks } = useApprovalAutomaticChecksControls({
         checks: automaticChecks, decide, unavailable: decisionDisabled, isDeciding, setIsDeciding });
-    const { presentation: automaticChecksPresentation, overrideDecision } = usePromptAutomaticChecksPresentation(
-        props.approval, props.artifact.id, approvalHome.serverId, decisionDisabled, checksDecision?.kind === 'override',
+    const { presentation: automaticChecksPresentation, viewerDecision } = usePromptAutomaticChecksPresentation(
+        props.approval, props.artifact.id, approvalHome.serverId, decisionDisabled,
     );
+    // A Project command keeps its own words; every other request of the viewer's own is taken back, as on its page.
+    const ownDecision = checksDecision?.kind === 'override' || !projectCommand && viewerDecision.decision === 'cancel' ? viewerDecision : null;
     const openChecksRoute = React.useMemo(() => transcriptSource.navigate
         ? (route: string) => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(route)) : undefined, [transcriptSource]);
 
@@ -636,7 +637,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                         : secretPrompt ? t('approvals.confidential.review')
                         : projectCommandDecisions?.approve ?? proposalLabels?.approve ?? discussionDraft?.postLabel ?? review.approveVerb ?? undefined}
                     irreversible={review.irreversible && !secretPrompt}
-                    rejectLabel={overrideDecision?.label ?? projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraft?.declineLabel}
+                    rejectLabel={ownDecision?.label ?? projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraft?.declineLabel ?? viewerDecision.label}
                     disabled={accessDisabled}
                     decisionDisabled={approvalRouteUnavailable}
                     approveDisabled={approvalWithheld}
@@ -644,7 +645,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     disabledReason={approvalDisabledReason}
                     isDeciding={isDeciding}
                     onApprove={() => { void onDecision('approve'); }}
-                    onReject={() => { void onDecision(overrideDecision?.decision ?? 'reject'); }}
+                    onReject={() => { void onDecision(ownDecision?.decision ?? 'reject'); }}
                 />
             )}
         >

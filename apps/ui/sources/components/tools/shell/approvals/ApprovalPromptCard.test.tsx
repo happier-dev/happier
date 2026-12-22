@@ -1482,6 +1482,33 @@ describe('ApprovalPromptCard', () => {
         expect(runtimePermissionDecisionSpy).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { asker: 'the viewer', accountId: 'account-1', createdBy: { surface: 'cli' as const, sessionId: 'session-1' },
+            label: 'approvals.cancelRequest', status: 'canceled' },
+        { asker: 'another person', accountId: 'account-2', createdBy: { surface: 'cli' as const, sessionId: 'session-1' },
+            label: 'common.decline', status: 'rejected' },
+        { asker: 'an agent signed in as the viewer', accountId: 'account-1',
+            createdBy: { surface: 'agent' as const, sessionId: 'session-1', agentId: 'codex' }, label: 'common.decline', status: 'rejected' },
+    ])('answers a request from $asker as the Inbox does', async ({ accountId, createdBy, label, status }) => {
+        const request = localUiApprovalRequest();
+        const surface = createdBy.surface;
+        const approval = ApprovalRequestV2Schema.parse({ ...request, createdBy, requestedSurface: surface,
+            executionOriginV1: { ...request.executionOriginV1, surface, accountId } });
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        try {
+            const screen = await renderCard(approval);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(label), { timeout: 5_000 });
+            await screen.pressByTestIdAsync('approval-prompt-reject');
+            await vi.waitFor(() => expect(readApproval().status).toBe(status), { timeout: 5_000 });
+            await screen.unmount();
+        } finally {
+            publishAppliedActiveServerSnapshot(previous, available);
+        }
+    });
+
     it('routes a V2 durable approval through this device profile for the same stable Home', async () => {
         home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
