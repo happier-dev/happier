@@ -279,6 +279,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     [index, onRemove, onUpdate],
   );
   const commandPrefix = `review.start.step.${index}`;
+  const updateFocus = (instructions: string) => onUpdate(index, current => ({ ...current, instructions }));
   const onExpandedChange = React.useCallback(
     (next: boolean) => onToggle(index, next),
     [index, onToggle],
@@ -299,8 +300,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       description: `${commandPrefix}.focus — Set this step's Focus with {value: string}.`,
       invoke: input => {
         if (!isJsonObject(input) || typeof input.value !== 'string') return false;
-        const instructions = input.value;
-        onUpdate(index, current => ({ ...current, instructions }));
+        updateFocus(input.value);
       },
     },
     ...(index > 0 ? [{
@@ -467,7 +467,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
         {(!props.compact || props.focusExpanded) && <FieldTextInput
           testID={`${testID}:focus`}
           value={step.instructions}
-          onChangeText={value => { void commands.invoke(`${commandPrefix}.focus`, { value }); }}
+          onChangeText={updateFocus}
           placeholder={t(
             verifies
               ? 'reviewWalkthrough.start.focusVerifyPlaceholder'

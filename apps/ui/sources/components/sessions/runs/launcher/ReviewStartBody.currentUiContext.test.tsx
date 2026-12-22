@@ -128,7 +128,13 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(stepHeader()?.props.accessibilityState).toEqual({ expanded: false });
     expect(await invoke('review.start.step.0.expanded', { value: true })).toMatchObject({ ok: true });
     expect(stepHeader()?.props.accessibilityState).toEqual({ expanded: true });
-    expect(screen.findByTestId('review-start-step:0:focus')).not.toBeNull();
+    const focus = () => screen.findByTestId('review-start-step:0:focus')!;
+    act(() => { focus().props.onChangeText('F'); });
+    expect(focus().props.value).toBe('F');
+    act(() => { focus().props.onChangeText(focus().props.value + 'ocus QA 04'); });
+    expect(await invoke('review.start.step.0.expanded', { value: false })).toMatchObject({ ok: true });
+    expect(await invoke('review.start.step.0.expanded', { value: true })).toMatchObject({ ok: true });
+    expect(focus().props.value).toBe('Focus QA 04');
     expect(await invoke('review.start.step.0.focus', { value: 'Check account isolation' })).toMatchObject({ ok: true });
     expect(screen.findByTestId('review-start-step:0:focus')?.props.value).toBe('Check account isolation');
     expect(await invoke('review.start.step.0.reviewer.0.transcript', { value: true })).toMatchObject({ ok: true });
