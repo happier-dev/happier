@@ -71,7 +71,7 @@ export function createSessionBoundScmAction(
     invokeSessionPullRequestBinding: (input: ResolvedSessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => Promise<SessionPullRequestBindingResultV1>;
     normalizeStringValue: (value: unknown) => string | null;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
-    readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+    readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
@@ -481,7 +481,7 @@ export function createSessionBoundScmAction(
       return { ok: false, errorCode: transport.code, error: transport.code };
     }
 
-    const metadata = readTransportSessionOwnerMetadata(transport);
+    const metadata = readTransportSessionOwnerMetadata(transport, context);
     // The bound host's location includes a child Run's cwd. An authored cwd
     // never replaces it, and another Session cannot borrow this host's location.
     const boundHostPath = sessionId === params.sessionId ? normalizeStringValue(params.rawSession?.path) : null;

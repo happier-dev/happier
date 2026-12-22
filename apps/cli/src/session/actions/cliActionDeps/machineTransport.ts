@@ -448,7 +448,15 @@ export function createCliMachineActionTransport(
     // Session-scoped SCM evidence needs verified ingress. This local adapter
     // cannot synthesize it; preserve already-admitted private requester custody
     // and let the canonical protocol map classify ordinary SCM callers.
-    const requiresScmSessionIngress = input.authorization && !admittedLocalRequester && !retainedLocalRequester
+    // An approved Workflow step holds its Run's requester custody and no signed root. Home's Session
+    // relay would drop that requester and the admitted page reader, so its comparison stays here.
+    // The requester's own read resolved this Session; the receiver still checks the Run's Machine role.
+    const runAdmission = input.context?.machineAdmission;
+    const admittedRunComparison = input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE
+      && input.effectActionId === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmSessionWorkspace !== undefined
+      && Boolean(input.context?.executionRunWorkflowRunId) && runAdmission?.machineId === input.machineId
+      && input.context?.requesterSessionBootstrap?.attribution.accountId === runAdmission.actorAccountId;
+    const requiresScmSessionIngress = input.authorization && !admittedLocalRequester && !retainedLocalRequester && !admittedRunComparison
       && input.method.startsWith('scm.') && resolveSocketRpcSessionAuthorization(input.method) !== null;
     // Native command delegation retains its host-private receiving admission;
     // the installed receiver still owns target/currentness and execution identity.
