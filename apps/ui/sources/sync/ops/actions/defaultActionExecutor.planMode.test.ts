@@ -650,10 +650,16 @@ describe('default Action executor mode and catalog contracts', () => {
         failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
       const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
       const { t } = await import('@/text');
-      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.stoppedSessionOnOthersMachine'));
     } else {
       expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
         failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+      if (kind === 'files' || kind === 'reply') {
+        // The Session still runs, so only this request is unavailable: nothing tells the person to start another.
+        const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
+        const { t } = await import('@/text');
+        expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+      }
     }
     expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST'))
       .toHaveLength(isText && (!afterStop || queued) ? 1 : 0);

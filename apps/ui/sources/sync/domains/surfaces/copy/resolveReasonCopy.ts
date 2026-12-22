@@ -1061,7 +1061,10 @@ export function resolveRequesterAccountMaterialCauseCopy(
         && cause.nativeErrorReason === REQUESTER_READMISSION_REQUIRED_REASON_V1) return t('errors.requesterReadmissionRequired');
     if (cause.phase !== 'execution_authorization') return null;
     if ((code === 'requester_account_material_unavailable' || code === 'requester_session_custody_unavailable')
-        && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return t('errors.sessionOnOthersMachineUnavailable');
+        && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) {
+        // Only the reopen refusal concerns a stopped Session; the other also refuses work on a running one.
+        return t(code === 'requester_session_custody_unavailable' ? 'errors.stoppedSessionOnOthersMachine' : 'errors.sessionOnOthersMachineUnavailable');
+    }
     if (code !== 'requester_account_material_unavailable') return null;
     if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');
     // A foreign Session spawn requires Home to affirm the requester's effective Machine class.
