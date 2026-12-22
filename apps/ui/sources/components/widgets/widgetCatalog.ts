@@ -187,6 +187,15 @@ export function readWidgetFrameCaptionNamed(
     return isUsageWidgetCaptionNamed(readUsageWidgetCaptionKind(definition.id, style), scopeSaidByPage);
 }
 
+/**
+ * How a built-in's Home card keeps still while its first read settles (UI SYSTEM ORCH p289): `holdsFootprint`, an
+ * empty or loading body keeps the size's rows; `keepsTitle`, its body's lent name never replaces the title.
+ */
+export function readWidgetHomeFrameHold(definition: WidgetDefinitionRefV1): Readonly<{ holdsFootprint: boolean; keepsTitle: boolean }> {
+    const id = definition.kind === 'builtin' ? definition.id : null;
+    return { holdsFootprint: id === 'usage_daily' || id === 'local_services_app', keepsTitle: id === 'usage_daily' };
+}
+
 /** Whether the Usage page already says this card's period and Session (`isUsageCardScopeSaidByPage`); its body reads the same answer. */
 export function readWidgetFrameScopeSaidByPage(
     definition: WidgetDefinitionRefV1,

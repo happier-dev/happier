@@ -140,14 +140,14 @@ describe('Home widget switched off by its atmosphere moment', () => {
     });
 });
 
-it('holds the Usage over time caption line while the card has no read, without showing its configured cost basis', async () => {
-    const definition = { kind: 'builtin', id: 'usage_daily' } as const;
-    const daily: WidgetInstanceV1 = { v: 1, id: 'daily-usage', definition, bindings: { costBasis: { kind: 'value', value: 'auto' } } };
+it.each(['usage_daily', 'usage_breakdowns'] as const)('holds the %s caption line while the card has no read, without showing its configured cost basis', async id => {
+    const definition = { kind: 'builtin', id } as const;
+    const daily: WidgetInstanceV1 = { v: 1, id: `home-${id}`, definition, bindings: { costBasis: { kind: 'value', value: 'auto' } } };
     const screen = await renderScreen(<Projection><HubWidgetSection instance={daily} widget={readWidgetDescriptor(null, definition)!}
         frameStyle="card" menu={null} tracker={createNearViewportTracker({ quantum: 40, initialViewportHeight: 0 })}
         testID="home-daily" /></Projection>);
 
-    expect(screen.getTextContent()).toContain('usage.widgets.usage_daily');
+    expect(screen.getTextContent()).toContain(`usage.widgets.${id}`);
     expect(screen.getTextContent()).not.toContain('widgetAdd.inputLabels.bestAvailableCost');
     expect(screen.findByTestId('home-daily.frame.source.held')).not.toBeNull();
 });

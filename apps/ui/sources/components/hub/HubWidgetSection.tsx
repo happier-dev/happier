@@ -12,7 +12,7 @@ import { getWidgetSizeFootprintV1, type WidgetInputBindingsV1, type WidgetSizeV1
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
-import { isBuiltinWidgetSwitchedOff, readWidgetFrameCaptionNamed, readWidgetSourcePluginName, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { isBuiltinWidgetSwitchedOff, readWidgetFrameCaptionNamed, readWidgetFrameSourcePolicy, readWidgetHomeFrameHold, readWidgetSourcePluginName, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 import { t } from '@/text';
 
@@ -92,19 +92,22 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     // Copies are named by what they are bound to, in the source slot (lab dbind H, N1).
     const bindingLabel = useWidgetInstanceBindingLabel(props.instance, descriptor);
     const definition = props.instance.definition;
-    const usageOverTime = definition.kind === 'builtin' && definition.id === 'usage_daily';
-    const localServices = definition.kind === 'builtin' && definition.id === 'local_services_app';
-    const holdUsageCaption = usageOverTime && readWidgetFrameCaptionNamed(definition, props.instance.bindings, false);
+    const { holdsFootprint, keepsTitle } = readWidgetHomeFrameHold(definition);
+    // A card whose body names what it shows never says its binding or plugin in that place first.
+    const bodyNamesSource = readWidgetFrameSourcePolicy(definition, HOME_OWNER) === 'bodyCaption';
     const defaultCaption = definition.kind === 'builtin' && definition.id === 'usage_capacity'
         ? t('usage.board.plans.capacityCaption')
-        : bindingLabel;
+        : bodyNamesSource ? null : bindingLabel ?? (descriptor && definition.kind !== 'builtin' ? pluginName : null);
+    // Until the body names it, the line it will fill keeps its room.
+    const holdsCaption = bodyNamesSource && defaultCaption === null
+        && readWidgetFrameCaptionNamed(definition, props.instance.bindings, false);
     // The body may name what it shows ("Tokens by agent · last 7 days"), as it does in every area.
     const [bodyCaption, setBodyCaption] = React.useState<string | null>(null);
     // …and may say its one live fact in the header's meta slot ("1 needs you").
     const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
     // …and, when nobody named the widget, its name and mark ("CPU", not the generic "Metric").
     const [bodyIdentity, setBodyIdentity] = React.useState<WidgetFrameBodyIdentity | null>(null);
-    const lentIdentity = props.instance.displayName == null && !usageOverTime ? bodyIdentity : null;
+    const lentIdentity = props.instance.displayName == null && !keepsTitle ? bodyIdentity : null;
     // A built-in withdrawn by its own switch (Your Home's atmosphere moment) keeps its place in the layout, undrawn.
     const switchedOff = isBuiltinWidgetSwitchedOff(props.instance.definition, useAtmosphereMoments());
     const followed = props.followSource?.value;
@@ -116,7 +119,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     );
     // A widget whose plugin is not here says that once, in its body.
     const source = groupNamesValue ? bodyCaption ?? undefined
-        : groupFollowSource ?? bodyCaption ?? (usageOverTime ? undefined : defaultCaption ?? (descriptor && definition.kind !== 'builtin' ? pluginName : undefined));
+        : groupFollowSource ?? bodyCaption ?? defaultCaption ?? undefined;
     const savedSize = props.size ?? 'medium';
     // Carried, the card keeps its mark and says its source and the size it keeps (lab wgdnd 1).
     const carried = useWidgetCarriedIdentity({ kind: 'widget', mark: descriptor?.icon ?? 'squares-four',
@@ -148,7 +151,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             <View testID={`${props.testID}.body`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
                 <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
                 <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
-                <WidgetFrameBodyIdentityContext.Provider value={usageOverTime ? null : setBodyIdentity}>
+                <WidgetFrameBodyIdentityContext.Provider value={keepsTitle ? null : setBodyIdentity}>
                     <PluginUiScrollActivityProvider tracker={props.tracker}>
                         <WidgetFrameInstanceIdContext.Provider value={props.instance.id}>
                             <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
@@ -162,7 +165,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             // The body's last height, so leaving and returning never moves the page.
             <View testID={`${props.testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />
         ),
-    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, size, usageOverTime]);
+    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, size, keepsTitle]);
 
     const settledMatch = React.useMemo<EntityDropSettledMatch>(() => ({
         item: item => item.kind === 'home-section' && item.sectionId === props.instance.id,
@@ -179,13 +182,13 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
                 mark: lentIdentity?.mark ?? descriptor?.icon ?? 'squares-four',
                 title: props.titleEditor ?? lentIdentity?.title ?? frameTitle,
                 source,
-                ...(holdUsageCaption ? { sourcePlacement: 'below' as const, sourceHeld: true } : {}),
+                ...(holdsCaption ? { sourcePlacement: 'below' as const, sourceHeld: true } : {}),
                 meta: bodyMeta,
             })}
             grouped={props.grouped === true || props.sectionHost === true}
             fill
             // A page section sizes to its body like a Home card does, though it draws grouped.
-            bodyHeight={props.sectionHost ? 'content' : localServices || usageOverTime ? 'footprint' : undefined}
+            bodyHeight={props.sectionHost ? 'content' : holdsFootprint ? 'footprint' : undefined}
             {...(props.entityDrag && props.showGrip ? { leading: <SessionSurfaceEntityDragHandle drag={drag} title={props.entityDrag.title} testID={`${props.testID}.move`} /> } : {})}
             menu={props.menu}
             accessory={props.accessory}
@@ -227,7 +230,7 @@ function HubWidgetBody(props: Readonly<{ widget?: WidgetCandidate; instance: Wid
     const runtime = useAppShellPluginUiProjectionCurrentness();
     const accountScope = useActiveServerAccountScope();
     const scope = React.useMemo<WidgetSurfaceRefV1 | null>(() => accountScope
-        ? { ...accountScope, owner: { kind: 'home' } } : null, [accountScope]);
+        ? { ...accountScope, owner: HOME_OWNER } : null, [accountScope]);
     if (!scope) return null;
     return (
         <WidgetSurface
@@ -248,6 +251,7 @@ function HubWidgetBody(props: Readonly<{ widget?: WidgetCandidate; instance: Wid
 }
 
 const EMPTY_CONTEXT = Object.freeze({});
+const HOME_OWNER = Object.freeze({ kind: 'home' } as const);
 
 const styles = {
     // The frame fills its grid cell, so cards in one row share a height.
