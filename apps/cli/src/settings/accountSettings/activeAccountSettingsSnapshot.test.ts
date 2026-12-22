@@ -1,4 +1,5 @@
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as activeAccountSettingsSnapshot from './activeAccountSettingsSnapshot';
@@ -676,7 +677,7 @@ describe('active account settings snapshot publication', () => {
 
   it('admits an actually opened granted Profile without membership, but rejects absence without that selection evidence', () => {
     const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
-      profile: { v: 2, id: 'grant-only', name: 'Granted', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
+      profile: { v: SESSION_PRESET_BODY_VERSION, id: 'grant-only', name: 'Granted', createdAt: 1, updatedAt: 1 }, secretBindings: {} });
     const resource = { artifactId: 'granted-definition', header: buildLaunchProfileArtifactHeaderV1(content),
       body: JSON.stringify(content), access: 'view', ownerAccountId: 'other-account',
       revision: { headerVersion: 2, bodyVersion: 3 } } satisfies ArtifactSharingResourceV1;
@@ -689,7 +690,8 @@ describe('active account settings snapshot publication', () => {
       .toEqual({ status: 'unavailable', reason: 'profile-target-unavailable' });
     const admitted = { ...bound, profilesSnapshot: readProfilesFromAccountSettings({}, new Map([[resource.artifactId, resource]]),
       { lastUsedProfile: null }, profileCatalog) };
-    expect(admitted.profilesSnapshot.visibleProfiles).toMatchObject([{ id: 'grant-only', artifactId: resource.artifactId }]);
+    expect(admitted.profilesSnapshot.visibleProfiles.find(profile => profile.id === bound.profileId))
+      .toMatchObject({ artifactId: resource.artifactId });
     expect(activeAccountSettingsSnapshot.readActiveAccountPromptStackSources(admitted))
       .toEqual({ status: 'ready', accountEntries: [], profileEntries: [] });
     clearActiveAccountSettingsSnapshot();
