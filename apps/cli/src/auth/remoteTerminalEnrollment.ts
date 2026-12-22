@@ -37,6 +37,9 @@ import { retryHomeOperation, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS } from '@/a
 import { configuration } from '@/configuration';
 import { adoptServerProfileHomeConnectionDescriptor, readExactServerProfileForHomeIdentity, setServerProfileEndpointsById, upsertServerProfileByUrl } from '@/server/serverProfiles';
 import { readSavedCliHomeProfile } from '@/server/homeTarget';
+import { stopDaemon } from '@/daemon/controlClient';
+import { restartDaemonAndWait } from '@/daemon/restartDaemonAndWait';
+import { logger } from '@/ui/logger';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 
 const MAX_PROVISIONING_RESPONSE_B64_CHARS = 4096;
@@ -138,6 +141,20 @@ async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, home
   }
   return { profileId: (await upsertServerProfileByUrl({ name: 'custom', serverUrl: target.canonicalAuthUrl,
     localServerUrl: target.applicationUrl, webappUrl: target.webappUrl })).id };
+}
+
+/** A running daemon still holds the replaced sign-in and would send it to the new routes, so it stops before they are saved. */
+async function publishWithoutRunningDaemon(publishRoutes: () => Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  const stopped = await stopDaemon({ ...(signal ? { signal } : {}) });
+  try {
+    await publishRoutes();
+  } finally {
+    // The computer may be reachable only through its daemon, so it comes back even when the routes were not saved.
+    if (stopped.status === 'stopped') {
+      const restarted = await restartDaemonAndWait().catch(() => ({ ok: false }));
+      if (!restarted.ok) logger.warn('[AUTH] The daemon did not restart after enrollment. Run: happier daemon start');
+    }
+  }
 }
 
 /**
@@ -353,7 +370,8 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
         : await selectRemoteUrlEnrollmentProfile(params.target, claimedIdentity, authenticatedSnapshot);
       const remoteProfileId = selected.profileId;
       const completion = params.target.descriptor ? await complete() : await runWithServerProfileSelection(remoteProfileId, complete);
-      await selected.publishRoutes?.();
+      const { publishRoutes } = selected;
+      if (publishRoutes) await runWithServerProfileSelection(remoteProfileId, () => publishWithoutRunningDaemon(publishRoutes, params.signal));
       return {
         success: true,
         homeServerIdentityId: verified.homeServerIdentityId,
