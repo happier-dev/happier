@@ -95,11 +95,19 @@ export async function previewImage(input: ReturnType<typeof previewImageInput.pa
 
 type MediaProject = { machineId: string; directory: string };
 
-async function publishArtifact(path: string, type: Media['type'], project: MediaProject, context: PluginInvocationContext) {
-    return context.services.actions.execute('artifact.publish_from_file', {
+async function publishArtifact(path: string, type: Media['type'], project: MediaProject, context: PluginInvocationContext,
+    expectedSha256?: string) {
+    const source = {
         path: path.replaceAll('\\', '/'), mime: type,
         workspace: { machineId: project.machineId, rootPath: project.directory },
-    }, { signal: context.signal });
+        ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
+    };
+    try {
+        return await context.services.actions.execute('artifact.publish_from_file', source, { signal: context.signal });
+    } catch (error) {
+        if (isPluginError(error) && error.code === 'artifact_source_digest_mismatch') throw refusal('media_changed', { path });
+        throw error;
+    }
 }
 
 async function localMedia(attachment: StoredAttachment, context: PluginInvocationContext, scheduled = false, project?: MediaProject) {
@@ -116,7 +124,7 @@ async function localMedia(attachment: StoredAttachment, context: PluginInvocatio
             if (attachment.artifactId) return artifactBytes(attachment, context);
             // App Pages can publish a file through the saved Automation's admitted workspace.
             if (project && type && error.code === 'plugin_fs_root_unavailable') {
-                const saved = await publishArtifact(path, type, project, context);
+                const saved = await publishArtifact(path, type, project, context, expectedHash);
                 if (isPluginActionApprovalRequestCreated(saved)) throw refusal('approval_required');
                 snapshot = { artifactId: saved.artifactId, artifactRevision: saved.revision };
                 return artifactBytes({ ...attachment, ...snapshot }, context);
@@ -164,15 +172,15 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
 }
 
 export async function hashParts(drafts: readonly StoredPart[], prepared: readonly MediaPart[]) {
-    return Promise.all(drafts.map(async (part, index) => part.media?.length ? ({
+    return Promise.all(drafts.map(async ({ media: attachments, ...part }, index) => ({
         ...part,
-        media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
+        ...(attachments ? { media: await Promise.all(attachments.map(async (attachment, mediaIndex) => {
             const media = prepared[index]!.media![mediaIndex]!;
             const sha256 = media.admittedSha256 ?? hashBytes(await media.read(0, media.size));
             if (attachment.sha256 && attachment.sha256 !== sha256) throw refusal('media_changed', { path: attachment.path });
             return { ...attachment, sha256 };
-        })),
-    }) : part));
+        })) } : {}),
+    })));
 }
 
 type MediaPart = { media?: readonly Media[] };
@@ -189,11 +197,9 @@ function artifactUnavailable(error: unknown) {
 }
 
 export async function snapshotParts(
-    draft: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>,
+    draft: Awaited<ReturnType<typeof hashParts>>, prepared: Awaited<ReturnType<typeof localParts>>,
     project: MediaProject | undefined, context: PluginInvocationContext,
 ) {
-    const { actions } = context.services;
-    const { signal } = context;
     return Promise.all(draft.map(async (part, index) => ({
         ...part,
         ...(part.media ? { media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
@@ -203,12 +209,8 @@ export async function snapshotParts(
             if (attachment.artifactId) return attachment;
             if (!project) throw refusal('artifact_source_unavailable');
             try {
-                const saved = await publishArtifact(path, media.type, project, context);
+                const saved = await publishArtifact(path, media.type, project, context, attachment.sha256);
                 if (isPluginActionApprovalRequestCreated(saved)) return attachment;
-                const opened = await actions.execute('artifact.get', { artifactId: saved.artifactId, revision: saved.revision }, { signal });
-                if (isPluginActionApprovalRequestCreated(opened) || !opened.artifact) return attachment;
-                const body = opened.artifact.body;
-                if (!body || typeof body !== 'object' || body.sha256 !== attachment.sha256) throw refusal('media_changed', { path });
                 return { ...attachment, artifactId: saved.artifactId, artifactRevision: saved.revision };
             } catch (error) {
                 if (artifactUnavailable(error)) return attachment;

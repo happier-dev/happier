@@ -3,6 +3,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactHtmlBundleV1Schema } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -104,6 +105,36 @@ it.each(['session', 'workspace'] as const)('publishes a present user copy from t
             machineId: 'source-machine', path: 'docs/note.txt' },
     });
     if (sourceKind === 'workspace') expect(opened?.provenance?.source).not.toHaveProperty('sessionId');
+});
+
+it('refuses a changed workspace digest before writing and acknowledges the matching copy', async () => {
+    fixture = await createPlainArtifactHomeFixture('https://workspace-publication-digest.test');
+    const captured = await captureLazyActionAccountContext(fixture.home.id);
+    account = captured;
+    getStorage().setState({ machineListByServerId: { [fixture.home.id]: [createMachineFixture({ id: 'source-machine' })] } });
+    const body = 'The selected workspace copy\n';
+    const bytes = new TextEncoder().encode(body);
+    const execute = createUiArtifactAction(captured, { workspaceDownload: async request => {
+        expect(request.request.path).toBe('docs/note.txt');
+        await request.destination.writeBytes(bytes);
+        return { ok: true, name: 'note.txt', sizeBytes: bytes.length };
+    } });
+    const publish = (expectedSha256: string) => execute({
+        actionId: 'artifact.publish_from_file',
+        input: { path: 'docs/note.txt', expectedSha256, workspace: { machineId: 'source-machine', rootPath: '/repo' } },
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: captured.serverId, runtimeAccountId: captured.accountId },
+    });
+
+    const refused = await publish(computeSha256HexDigest('The copy changed after review\n'));
+    expect(refused).toMatchObject({ ok: false, errorCode: 'artifact_source_digest_mismatch' });
+    expect(fixture.requests.filter(request => request.method === 'POST' && request.path.startsWith('/v1/artifacts'))).toEqual([]);
+    expect(fixture.boundary.list()).toHaveLength(0);
+
+    const acknowledged = await publish(computeSha256HexDigest(bytes));
+    const receipt = ArtifactActionOutputSchemasV1['artifact.publish_from_file'].parse(acknowledged);
+    expect(fixture.boundary.readPlainBody(receipt.artifactId)).toBe(body);
+    expect(fixture.boundary.read(receipt.artifactId)).toMatchObject(receipt.revision);
 });
 
 it.each([

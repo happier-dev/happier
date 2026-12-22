@@ -424,6 +424,10 @@ CLI hosts route an explicit workspace to that exact Machine through the same
 publication Action. The receiving host proves its local Machine identity and
 uses the existing confined workspace transfer and Artifact publication owners;
 it never publishes the invoking host's ambient Session file instead.
+When a caller supplies `expectedSha256`, App and CLI hosts compare it to the
+bytes they will publish before creating an Artifact. A mismatch returns
+`artifact_source_digest_mismatch`. If the caller requests capabilities for an
+HTML bundle, the digest covers the bundle with those capabilities applied.
 Required approval replays on that captured Machine; the mounted dialog consumes
 the same publication receipt rather than reserving client-only execution.
 Generated Action references own the exact input; File-page rendering and live

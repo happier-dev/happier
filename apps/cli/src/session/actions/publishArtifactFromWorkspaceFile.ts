@@ -67,6 +67,7 @@ type ReadArtifactWorkspaceFileInput = Readonly<{
   kind?: string;
   title?: string;
   requestedCapabilities?: UiSurfaceCapabilityRequestV1;
+  expectedSha256?: string;
   signal?: AbortSignal;
 }>;
 
@@ -180,7 +181,7 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   store: ReturnType<typeof createAccountArtifactStore>;
   caller: ArtifactWorkspaceCaller;
   input: Readonly<{ path: string; entrypoint?: string; title?: string; mime?: string; kind?: string;
-    requestedCapabilities?: UiSurfaceCapabilityRequestV1 }>;
+    requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
   savedBy?: ArtifactSavedByV1;
   signal?: AbortSignal;
 }>) {

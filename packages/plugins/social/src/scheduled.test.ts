@@ -1429,6 +1429,51 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
+    it('refuses changed workspace media before creating an Artifact when the caller has no workspace root', async () => {
+        const fixture = harness();
+        const context = fixture.context(1000);
+        const stat = vi.spyOn(context.services.fs, 'stat').mockRejectedValue(new PluginError({ code: 'plugin_fs_root_unavailable' }));
+        const artifactId = 'project-photo';
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        let source = Uint8Array.of(3, 2, 1);
+        let sourceDigest = 'b11546c0ad0e7659284b3e575dcaf1bca271a87afe8a5a6fbdf9e398a8af1edf';
+        const creations: string[] = [];
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation(async (id, raw, options) => {
+            if (id === 'artifact.publish_from_file') {
+                const input = getActionSpec(id).inputSchema.parse(raw);
+                expect(input).toMatchObject({ path: photo.path, mime: 'image/png',
+                    workspace: { machineId: project.machineId, rootPath: project.directory } });
+                if (input.expectedSha256 !== undefined && input.expectedSha256 !== sourceDigest) {
+                    throw new PluginError({ code: 'artifact_source_digest_mismatch' });
+                }
+                creations.push(sourceDigest);
+                return { artifactId, revision };
+            }
+            if (id === 'artifact.get') {
+                expect(raw).toEqual({ artifactId, revision });
+                options?.artifactBinaryTransfer?.opened?.(artifactId, source);
+                return { artifact: { revision, body: { sha256: sourceDigest } } };
+            }
+            return execute(id, raw, options);
+        });
+        const schedule = () => social.actions['post-schedule'].run({ account, project,
+            parts: [{ text: 'Photo', media: [photo] }], scheduledAt: 2000,
+        }, context);
+        try {
+            await expect(schedule()).rejects.toMatchObject({ code: 'media_changed', details: { path: photo.path } });
+            expect(creations).toEqual([]);
+            expect(fixture.automations.size).toBe(0);
+            source = Uint8Array.of(1, 2, 3);
+            sourceDigest = photo.sha256;
+            const { scheduledPostId } = await schedule();
+            expect(creations).toEqual([photo.sha256]);
+            expect((await fixture.store.get(scheduledPostId))?.value.parts).toMatchObject([
+                { media: [{ artifactId, artifactRevision: revision, sha256: photo.sha256 }] },
+            ]);
+        } finally { stat.mockRestore(); }
+    });
+
     it('sends the snapshotted Artifact bytes when the workspace file is gone', async () => {
         const fixture = harness();
         const original = Uint8Array.of(1, 2, 3);
@@ -1442,7 +1487,7 @@ describe('Social scheduled publication', () => {
             return { artifactId: 'learning-artifact' };
         }
         if (id === 'artifact.publish_from_file') {
-                expect(raw).toMatchObject({ path: 'media/photo.png', mime: 'image/png',
+                expect(raw).toMatchObject({ path: 'media/photo.png', mime: 'image/png', expectedSha256: artifact.body.sha256,
                     workspace: { machineId: project.machineId, rootPath: project.directory } });
                 return { artifactId, revision };
             }
@@ -1456,6 +1501,8 @@ describe('Social scheduled publication', () => {
         const parts = [{ text: 'Photo', media: [photo] }];
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
         expect((await fixture.store.get(scheduledPostId))?.value.parts).toMatchObject([{ media: [{ artifactId, sha256: artifact.body.sha256 }] }]);
+        expect(fixture.trigger.mock.calls.filter(([id]) => id === 'artifact.publish_from_file')).toHaveLength(1);
+        expect(fixture.trigger.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(0);
         fixture.removeFile();
         await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
             .resolves.toMatchObject({ status: 'published' });
