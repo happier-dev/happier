@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { act, type ReactNode } from 'react';
-import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/events';
 import {
   createPluginUiActionControlTestHost,
   createPluginUiTestkit,
@@ -42,6 +43,9 @@ const instance = {
   configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration,
 };
 
+/** The signed-in viewer, the same for the source's exact read and for the mounted page. */
+const ACCOUNT_SCOPE = { serverId: 'home-1', accountId: 'account-1' };
+const ENVIRONMENT_ISSUES_READ = databaseActionLocalIdV1(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1);
 const NOW = Date.UTC(2026, 10, 17, 19, 50);
 const record = {
   id: 'issue-1',
@@ -78,6 +82,16 @@ async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind
     get: async () => row,
     sharing: { get: async () => row },
   };
+  // A Team-shared issue is read again from its Environment's collector as the viewer, without the owner's fingerprint.
+  const { fingerprint: _fingerprint, ...memberIssue } = row.value;
+  const actions = {
+    execute: async (action: string | Readonly<{ localId: string }>) => {
+      if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
+        return { ok: true, environment: { id: record.environmentId, serverId: ACCOUNT_SCOPE.serverId, telemetryMachineId: 'collector-1' } };
+      if (typeof action === 'object' && action.localId === ENVIRONMENT_ISSUES_READ) return { kind: 'present', item: memberIssue };
+      throw new Error('Unexpected Action while reading the issue');
+    },
+  };
   const got = await getTelemetryException(
     {
       v: 1,
@@ -86,7 +100,8 @@ async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind
     },
     {
       signal: new AbortController().signal,
-      services: { storage: { account: { collection: () => collection } } },
+      accountScope: ACCOUNT_SCOPE,
+      services: { storage: { account: { collection: () => collection } }, actions },
     } as never,
   );
   if (got.kind !== 'present') throw new Error('fixture issue absent');
@@ -168,7 +183,7 @@ async function mount(
   });
   const surfaceContext = createSurfaceContextFixture({
     locale: 'en-GB',
-    accountScope: { serverId: 'home-1', accountId: 'account-1' },
+    accountScope: ACCOUNT_SCOPE,
   });
   const environment = projectHappierUiEnvironment(surfaceContext);
   let fixture!: PluginUiTestkit;
@@ -596,7 +611,7 @@ describe('the Happier exception detail', () => {
     await act(async () => {
       await page.updateSurface(createSurfaceContextFixture({
         locale: 'en-GB',
-        accountScope: { serverId: 'home-1', accountId: 'account-1' },
+        accountScope: ACCOUNT_SCOPE,
         textScale: 1.2,
       }));
     });
@@ -711,8 +726,7 @@ describe('the Happier exception detail', () => {
       await expect(page.getByText('The collector is restarting.')).resolves.toBeDefined();
     });
     await page.press(await page.getByRole('button', { name: 'Details' }));
-    await expect(page.getByText(action === 'capture/trace/get'
-      ? 'Code: telemetry_collector_read_failed' : 'telemetry_collector_read_failed')).resolves.toBeDefined();
+    await expect(page.getByText('telemetry_collector_read_failed')).resolves.toBeDefined();
   });
 
   it('loads the Team-shared issue’s occurrences by its Issue ID through the presented control', async () => {
