@@ -36,10 +36,10 @@ test('server shared prerequisite adapter passes its package root and caller envi
   assert.deepEqual(result, { ok: true, built: [], skipped: [] });
 });
 
-test('server source tests verify generated schemas without rebuilding shared runtime packages', () => {
+test('server source tests refresh generated schemas without rebuilding shared runtime packages', () => {
   assert.match(packageJson.scripts['test:local'], /\btest:prepare\b/);
   assert.doesNotMatch(packageJson.scripts['test:prepare'], /\bbuild:shared\b/);
-  assert.match(packageJson.scripts['test:prepare'], /scripts\/schemaSync\.ts --check\b/);
+  assert.match(packageJson.scripts['test:prepare'], /scripts\/schemaSync\.ts\b/);
   assert.match(packageJson.scripts['typecheck:runtime'], /scripts\/generateClients\.ts --check\b/);
   assert.doesNotMatch(
     packageJson.scripts['typecheck:runtime'],

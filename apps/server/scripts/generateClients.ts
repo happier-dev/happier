@@ -243,7 +243,6 @@ export function resolveSchemaSyncInvocation(params: Readonly<{
     checkOnly: boolean;
     processExecPath?: string;
 }>): Readonly<{ command: string; args: string[] }> {
-    const check = params.checkOnly || String(params.env.HAPPIER_DEV_TARGET_EXECUTION ?? "").trim() === "1";
     return {
         command: params.processExecPath ?? process.execPath,
         args: [
@@ -251,7 +250,7 @@ export function resolveSchemaSyncInvocation(params: Readonly<{
             "--tsconfig",
             "./tsconfig.json",
             "./scripts/schemaSync.ts",
-            ...(check ? ["--check"] : []),
+            ...(params.checkOnly ? ["--check"] : []),
             "--quiet",
         ],
     };

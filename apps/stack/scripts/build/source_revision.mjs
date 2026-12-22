@@ -602,7 +602,6 @@ async function generateMountedServerClients({ captureDir, env, signal, started, 
   const scriptPath = await realpath(join(captureDir, 'apps/server/scripts/generateClients.ts'));
   await run(process.execPath, sourceBuildNodeArgs({ repoDir: captureDir, scriptPath }), {
     cwd: join(captureDir, 'apps/server'), signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true,
-    // Schema sync only checks: the capture's schemas are the revision's bytes.
     env: { ...env, HAPPIER_BUILD_DB_PROVIDERS: 'all', HAPPIER_DEV_TARGET_EXECUTION: '1' } });
   const remaining = readStaleCapturedClients(captureDir, clients);
   if (remaining.length) throw new Error(`[source-revision] generated server clients still differ from the captured schema: ${remaining.join(', ')}`);

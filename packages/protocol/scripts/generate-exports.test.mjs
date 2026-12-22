@@ -265,7 +265,6 @@ test('local preparation publishes once for concurrent callers and leaves current
 
 test.each([
   { env: { CI: 'true' } },
-  { env: { HAPPIER_DEV_TARGET_EXECUTION: '1' } },
   { env: { npm_lifecycle_event: 'prepack' } },
   { env: { npm_lifecycle_event: 'publish' } },
   { env: {}, publicationMode: 'artifact' },
@@ -283,6 +282,21 @@ test.each([
     expect(await readFile(manifestPath, 'utf8')).toBe(original);
     await generateProtocolExports({ packageRoot });
     await prepareProtocolExports({ packageRoot, ...context });
+  } finally {
+    await rm(packageRoot, { recursive: true, force: true });
+  }
+});
+
+test('a worker regenerates stale exports in its own copy and continues', async () => {
+  const packageRoot = await mkdtemp(join(tmpdir(), 'protocol-worker-'));
+  try {
+    await mkdir(join(packageRoot, 'src'));
+    await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol', exports: {} }));
+    await writeFile(join(packageRoot, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
+    await writeFile(join(packageRoot, 'export-aliases.json'), '{}');
+    await writeFile(join(packageRoot, 'src/added.ts'), 'export const value = 1;');
+    await prepareProtocolExports({ packageRoot, env: { HAPPIER_DEV_TARGET_EXECUTION: '1' } });
+    await generateProtocolExports({ packageRoot, check: true });
   } finally {
     await rm(packageRoot, { recursive: true, force: true });
   }

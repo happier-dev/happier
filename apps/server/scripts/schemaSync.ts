@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdir } from 'node:fs/promises';
@@ -994,7 +995,10 @@ async function writeIfChanged(path: string, next: string, normalize: (s: string)
         return false;
     }
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, next, 'utf-8');
+    // A captured revision can share this file with its base. Replace it, never write through.
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    await writeFile(temporary, next, 'utf-8');
+    await rename(temporary, path);
     return true;
 }
 

@@ -134,12 +134,12 @@ export async function generateProtocolExports({ packageRoot = defaultPackageRoot
   });
 }
 
-// Preparation publishes the authoring projection before workspace capture.
-// Workers, CI and publication consume the projection without repairing it.
+// Preparation refreshes the projection in its own checkout, workers included:
+// v0.3 publishes sources before their generated files. CI and publication verify it.
 export async function prepareProtocolExports({
   packageRoot = defaultPackageRoot, env = process.env, publicationMode = 'live', signal,
 } = {}) {
-  const check = Boolean(env.CI) || env.HAPPIER_DEV_TARGET_EXECUTION === '1' || publicationMode === 'artifact'
+  const check = Boolean(env.CI) || publicationMode === 'artifact'
     || /^(?:prepack|pack|publish|prepublishOnly)$/.test(String(env.npm_lifecycle_event ?? ''));
   return generateProtocolExports({ packageRoot, check, signal });
 }

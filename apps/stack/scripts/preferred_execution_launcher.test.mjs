@@ -4755,7 +4755,7 @@ test('AUTO queue selection excludes a worker whose final sync flush fails', asyn
   assert.doesNotMatch(result.stderr, /running locally/);
 });
 
-test('routed validation checks synchronized Protocol on the worker without repairing either checkout', {
+test('routed validation regenerates stale Protocol exports on the worker and leaves the controller alone', {
   skip: process.platform !== 'linux',
 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
@@ -4781,22 +4781,12 @@ test('routed validation checks synchronized Protocol on the worker without repai
   await writeFile(join(checkout, 'focused.test.mjs'), "process.stdout.write('payload ran\\n');\n");
   const invoke = () => spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved',
     '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
-  const failed = invoke();
-  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale, 'dispatch must not publish controller exports');
-  assert.match(failed.stderr, /Protocol exports are stale/, failed.stderr + failed.stdout);
-  assert.notEqual(failed.status, 0);
-  assert.doesNotMatch(failed.stdout, /payload ran/);
-  assert.equal(await readFile(join(workerRoot, 'package.json'), 'utf8'), stale);
-  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved']);
-
-  // The fake transport supplies corrected worker bytes. Leave the controller
-  // stale so a verifier aimed at the wrong checkout cannot pass.
-  const { generateProtocolExports } = await import(generator.href);
-  await generateProtocolExports({ packageRoot: workerRoot });
   const ready = invoke();
-  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale);
+  assert.equal(await readFile(join(controllerRoot, 'package.json'), 'utf8'), stale, 'dispatch must not publish controller exports');
   assert.equal(ready.status, 0, ready.stderr + ready.stdout);
   assert.match(ready.stdout, /payload ran/);
+  assert.notEqual(await readFile(join(workerRoot, 'package.json'), 'utf8'), stale);
+  assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved']);
 });
 
 test('hosted CI public compiler scripts execute locally on a small host and preserve nested dispatch and failure', async (t) => {
