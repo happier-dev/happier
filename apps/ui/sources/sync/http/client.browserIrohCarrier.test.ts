@@ -39,7 +39,8 @@ function createCarrier(): Readonly<{
 async function loadClientWithActiveCarrier(carrier: HomeCarrier | null) {
     // The mocks below only take effect for a module graph built after them.
     vi.resetModules();
-    vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+    vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+        ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
         // A browser Iroh Home publishes no runtime origin: there is no loopback
         // listener to bind, and inventing one would put an untrue origin into
         // the request URL, the auth same-origin check, and the logs.

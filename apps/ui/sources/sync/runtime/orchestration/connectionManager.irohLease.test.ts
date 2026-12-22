@@ -50,7 +50,8 @@ let recoveryRequiredListener: ((event: Readonly<{
 }>) => void) | null = null;
 
 function mockActiveSnapshot(snapshot: Record<string, unknown>): void {
-    vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+    vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+        ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
         getActiveServerSnapshot: () => snapshot,
         subscribeActiveServer: () => () => {},
         captureActiveServerRuntimeTarget: () => ({
@@ -161,6 +162,9 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         expect(readStored()?.token).toBe(renewed);
     });
     afterEach(async () => {
+        // A failed cold restore can still own a reachability watch. Drain it before
+        // the next case replaces the saved Home and credential fixtures.
+        await (await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')).resetServerReachabilitySupervisors();
         (await import('@/utils/system/runtimeFetch')).resetRuntimeFetch();
         vi.resetModules();
         vi.clearAllMocks();
@@ -830,7 +834,8 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
     it('never switches to a stale target while a later explicitly requested current generation switches normally', async () => {
         let generation = 9;
         let ensureOutcome: 'stale' | 'verified' = 'stale';
-        vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+        vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+            ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
             getActiveServerSnapshot: () => ({
                 serverId: 'srv_home_a',
                 serverUrl: 'https://iroh-stale.example.test',
@@ -911,7 +916,8 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
             kind: 'custom',
             generation: 11,
         };
-        vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+        vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+            ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
             getActiveServerSnapshot: () => activeSnapshot,
             subscribeActiveServer: () => () => {},
             captureActiveServerRuntimeTarget: () => ({
