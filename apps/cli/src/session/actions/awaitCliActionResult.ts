@@ -4,6 +4,8 @@ import type { ActionExecuteResult } from '@happier-dev/protocol';
 export async function awaitCliActionResult(
   execute: () => Promise<ActionExecuteResult>,
   signal: AbortSignal | undefined,
+  /** The Action owner returns its accepted effect after Stop, so its settlement ends this wait. */
+  ownerSettlesStop = false,
 ): Promise<ActionExecuteResult> {
   if (!signal) return await execute();
   const cancelled: ActionExecuteResult = {
@@ -13,6 +15,7 @@ export async function awaitCliActionResult(
     details: { outcome: 'unknown' },
   };
   if (signal.aborted) return cancelled;
+  if (ownerSettlesStop) return await execute();
   let onAbort!: () => void;
   const cancellation = new Promise<ActionExecuteResult>(resolve => {
     onAbort = () => resolve(cancelled);

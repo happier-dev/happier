@@ -5,6 +5,7 @@ import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
+import { retainAutomaticPaidActionResultAfterStop } from '@/daemon/workflows/paidWorkAction';
 import { awaitCliActionResult } from './awaitCliActionResult';
 import {
   DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
@@ -885,7 +886,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
         // The same admitted invocation settles once when its caller runs it.
         let result: Promise<ActionExecuteResult> | undefined;
         return { kind: 'ready' as const, invocation: { run: () =>
-          result ??= awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal) } };
+          result ??= awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal,
+            retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext)) } };
       }
       const prepared = await base.prepare(actionId, input, resolvedContext, options);
       // The committed Action owner handles Stop for the Workflow and can return an accepted effect after cancellation.
@@ -901,7 +903,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (denied) return denied;
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context, { actionId, input }));
       if (!resolvedContext) return actionStartTargetUnavailableV1(context, 'cli_context', 'requester_projection_unavailable');
-      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal);
+      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext),
+        context?.signal, retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext));
     },
     continueConfidentialApprovalRequest: async (input, context) => {
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context));

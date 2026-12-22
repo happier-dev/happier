@@ -1078,7 +1078,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const inactiveStartDetails = actionId === 'execution.run.start'
             ? withExecutionRunStartFailureDetails(undefined, 'outcomeUnknown')
             : undefined;
-        throwIfInactive(params.seed, signal, inactiveStartDetails);
+        // A contributed child's owner decides what a Stop returns. Its settled effect, such as an
+        // accepted provider bill, is reported as it happened; retirement applies at the next call.
+        if (!contributionRef) throwIfInactive(params.seed, signal, inactiveStartDetails);
         if (!result.ok) {
             if (canonicalActionId === 'action.invoke') {
                 const failure = projectContributedActionExecuteResult(result);

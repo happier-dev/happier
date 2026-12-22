@@ -1,3 +1,4 @@
+import fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
@@ -6,20 +7,24 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { abortAutomationRunForAuthoritativeCancellation } from '@/daemon/automation/automationRunCancellation';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
+import { ANALYTICS_VIEW_ACTION_IDS } from '../../../../../packages/plugins/analytics-views/src/actionIds';
+import { plugin as analyticsViewsPlugin } from '../../../../../packages/plugins/analytics-views/src/manifest';
 import { bigQueryEngine } from '../../../../../packages/plugins/database-bigquery/src/connection';
 import { createDatabaseActions } from '../../../../../packages/plugins/database-workbench/src/actions';
 import { createDatabaseRuntime } from '../../../../../packages/plugins/database-workbench/src/runtime';
 import { createCliActionExecutor } from './createCliActionExecutor';
 
-it('returns the provider receipt for a committed Workflow Action after Stop cancels its first results read', async () => {
+it.each(['Statement', 'View'] as const)('returns the provider receipt for a committed Workflow %s after Stop cancels its first results read', async (entry) => {
   const ownerAccountId = 'sql-requester';
   const machineId = 'sql-machine';
   const installationId = 'sql-installation';
-  const serverId = 'sql-home';
+  const serverId = 'srv_sql_fixture';
   const connectionRef = { ownerAccountId, connectionId: 'approved-connection' };
   const descriptor: DatabaseDescriptorV1 = { label: 'Fixture data', engine: 'bigquery', origin: { label: 'Fixture' },
     target: { kind: 'connection', ...connectionRef }, capabilities: bigQueryEngine.declaration.capabilities,
@@ -40,11 +45,23 @@ it('returns the provider receipt for a committed Workflow Action after Stop canc
   if (!action) throw new Error('The Statement Action must have a registration');
   const plugin = definePlugin({ id: 'happier.database', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: { [localId]: action } });
   const settings = normalizeActionsSettingsV1(undefined);
-  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest,
-    files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: ownerAccountId })).toString('base64url')}.fixture`;
+  const home = fastify();
+  home.all('/*', async (_request, reply) => reply.code(503).send({ error: 'unsupported_fixture_transport' }));
+  const origin = 'http://workflow-plugin-stop.test';
+  const restoreTransport = installAxiosFastifyAdapter({ app: home, origin });
+  const fixture = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: plugin.manifest,
+    files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) },
+    ...(entry === 'View' ? [{ manifest: analyticsViewsPlugin.manifest,
+      files: { [requireDaemonEntrypoint(analyticsViewsPlugin.manifest)]: 'export function activate() {}' },
+      instantiateCommittedModule: () => ({ activate: analyticsViewsPlugin.activate }) }] : [])],
     runtimeOptions: { resolveCurrentMachineId: () => machineId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),
-      scopedActionRuntime: { credentials: null, actionsSettingsProvider: { getActionsSettings: () => settings } } },
+      scopedActionRuntime: { credentials: { token, encryption: null }, actionsSettingsProvider: { getActionsSettings: () => settings } } },
+  })).catch(async (error) => {
+    restoreTransport();
+    await home.close();
+    throw error;
   });
   const reachedFirstResults = Promise.withResolvers<string>();
   const providerCancelArrived = Promise.withResolvers<void>();
@@ -80,7 +97,7 @@ it('returns the provider receipt for a committed Workflow Action after Stop canc
     });
   });
   try {
-    const executor = createCliActionExecutor({ token: 'fixture-token', sessionId: 'cli-global', mode: 'plain', ctx: null,
+    const executor = createCliActionExecutor({ token, sessionId: 'cli-global', mode: 'plain', ctx: null,
       pluginActionExecutionOwner: 'current_process', accountPluginActions: true,
       actionsSettingsProvider: { getActionsSettings: () => settings },
       listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(fixture.registry, selection),
@@ -92,19 +109,34 @@ it('returns the provider receipt for a committed Workflow Action after Stop canc
       runId: 'sql-run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
       source: { kind: 'automation', automationId: 'sql-automation' }, automationCause: cause, signal: stop.signal,
     }), serverId, serverIdentityId: serverId, runtimeAccountId: ownerAccountId };
-    const prepared = await executor.prepare(ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId: plugin.manifest.id, localId }, input: {
-      operation: 'statement.run', mode: 'read', savedQuery: { ownerAccountId, rowId: 'approved-query', revision: 1 }, parameters: [],
-    } }, context);
+    const savedQuery = { ownerAccountId, rowId: 'approved-query', revision: 1 };
+    const statementInput = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [] };
+    const input = entry === 'View'
+      ? { action: { pluginId: analyticsViewsPlugin.manifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.read }, input: {
+        definition: { title: 'Saved View', source: { kind: 'database-query', savedQuery }, presentation: { kind: 'table' } },
+      } }
+      : { action: { pluginId: plugin.manifest.id, localId }, input: statementInput };
+    const stoppedBeforeAdmission = new AbortController();
+    abortAutomationRunForAuthoritativeCancellation(stoppedBeforeAdmission);
+    const refused = await runWithServerHttpBaseUrl(origin, () => executor.prepare(ACTION_INVOKE_ACTION_ID_V1, input,
+      { ...context, signal: stoppedBeforeAdmission.signal }));
+    expect(refused).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'cancelled' } });
+    expect(submissions).toBe(0);
+    expect(cancelledJobs).toEqual([]);
+
+    const prepared = await runWithServerHttpBaseUrl(origin, () => executor.prepare(ACTION_INVOKE_ACTION_ID_V1, input, context));
     expect(prepared.kind).toBe('ready');
     if (prepared.kind !== 'ready') throw new Error('The Workflow Action must be prepared');
-    const pending = prepared.invocation.run();
+    const pending = runWithServerHttpBaseUrl(origin, () => prepared.invocation.run());
     const acceptedJob = await Promise.race([reachedFirstResults.promise,
       pending.then(result => { throw new Error(`Action settled before first results: ${result.ok ? 'ok' : result.errorCode}`); })]);
     abortAutomationRunForAuthoritativeCancellation(stop);
     await providerCancelArrived.promise;
     finishProviderCancel.resolve();
-    expect(await pending).toMatchObject({ ok: true, result: { ok: false, status: 'cancelled', code: 'database_cancelled',
-      cost: { billingPending: { id: `bigquery:${acceptedJob}`, cursor: expect.any(String) } } } });
+    const settled = await pending;
+    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { ok: false, status: 'cancelled', code: 'database_cancelled',
+      cost: { billingPending: { id: `bigquery:${acceptedJob}`, cursor: expect.any(String) } },
+      ...(entry === 'View' ? { sourceBillingOperand: statementInput } : {}) } });
     expect(submissions).toBe(1);
     expect(cancelledJobs).toEqual([acceptedJob]);
   } finally {
@@ -112,5 +144,7 @@ it('returns the provider receipt for a committed Workflow Action after Stop canc
     finishProviderCancel.resolve();
     await fixture.dispose();
     network.mockRestore();
+    restoreTransport();
+    await home.close();
   }
 });

@@ -3299,6 +3299,15 @@ Account-to-Machine calls release their per-call RPC connection on cancellation;
 they do not retain an acknowledgement that would keep an abandoned CLI alive.
 This does not terminate plugin code or promise that an outward effect stopped.
 
+In unreleased 0.3 source, automatic paid database reads are the exception to both
+rules. The provider may already have accepted a billable job, so the read waits
+for its handler and returns the provider's receipt after Stop, at any nesting
+depth. `retainAutomaticPaidActionResultAfterStop` decides which reads qualify.
+A Stop before the handler starts still prevents dispatch. When one plugin Action
+calls another through `services.actions.execute`, the caller receives the child's
+settled result even if the caller was stopped or replaced meanwhile. Its next
+call refuses.
+
 `options.observeAction(ref, input, invalidate, { signal })` installs dependencies
 without running the read handler. The target registers `observeRead` beside
 `run` in `definePlugin`, or through

@@ -1,5 +1,6 @@
 import { ACTION_INVOKE_ACTION_ID_V1, REPORTS_BOARD_DIGEST_ACTION_ID_V1,
   WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseStatementReadSavedQueryInputV1Schema } from '@happier-dev/database-protocol/v1';
@@ -44,10 +45,10 @@ export function readWorkflowPaidWorkAction(actionId: string | undefined, input: 
 
 /** A SQL read can incur an external charge before its handler acknowledges Stop. */
 export function retainAutomaticPaidActionResultAfterStop(
-  actionId: string, input: unknown, context: ActionExecutorContext | undefined, caller: PluginInvocationCaller | undefined,
+  actionId: string, input: unknown, context: ActionExecutorContext | undefined, caller?: PluginInvocationCaller,
 ): boolean {
-  const root = context?.actionCaller;
-  const cause = context?.workflowAutomationCause ?? (root?.kind === 'workflowRun' ? root.automation?.cause
+  const root = readInitiatingActionCallerV1(context?.actionCaller);
+  const cause = context?.workflowAutomationCause ?? (root?.kind === 'workflowRun' && 'automation' in root ? root.automation?.cause
     : root?.kind === 'automationRun' ? root.cause : caller?.kind === 'automationRun' ? caller.cause : undefined);
   if (!cause || cause.kind === 'manual') return false;
   const effect = readWorkflowPaidWorkAction(actionId, input);
