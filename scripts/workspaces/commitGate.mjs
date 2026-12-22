@@ -489,7 +489,7 @@ async function publishFrozenCommit({
   const changedPaths = changed.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
-    PROTOCOL_EXPORTS_MANIFEST, isRegisteredGeneratedOutput, isWebsiteSliceOutput, publicationRenderScope,
+    PROTOCOL_EXPORTS_MANIFEST, isRegisteredGeneratedOutput, isServerSchemaOutput, isWebsiteSliceOutput, publicationRenderScope,
     renderRegisteredProductOutputs, renderBundledProductOutputs,
     canReuseObservedBundledOutputs } = await import('./commitTreeEntryLoads.mjs');
   const usesRollingWriter = targetRef === 'refs/heads/v0.3';
@@ -549,8 +549,9 @@ async function publishFrozenCommit({
       closureBase: proofOnly.closureBase, checkUncommitted: false });
     return currentTooling('generated-proof') ?? { gate };
   }
-  const excludedOutputs = sourcePublisher ? changed.filter(copiedOutput).map(({ path }) => path) : [];
-  const sourcePaths = sourcePublisher ? changed.filter(change => !copiedOutput(change)).map(({ path }) => path) : changedPaths;
+  const excludedOutput = change => copiedOutput(change) && !isServerSchemaOutput(change.path);
+  const excludedOutputs = sourcePublisher ? changed.filter(excludedOutput).map(({ path }) => path) : [];
+  const sourcePaths = sourcePublisher ? changed.filter(change => !excludedOutput(change)).map(({ path }) => path) : changedPaths;
   let authoredManifest;
   if (sourcePublisher && afterManifest && exportsChanged) {
     const source = { ...afterManifest.manifest };

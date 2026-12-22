@@ -93,6 +93,20 @@ for (const [label, source, entry, output] of [
   assert.equal(existsSync(marker), false);
 });
 
+test('a database schema change lands with its generated provider schemas', async t => {
+  allowFixtureCapture(t);
+  const schema = 'apps/server/prisma/schema.prisma';
+  const copies = ['apps/server/prisma/sqlite/schema.prisma', 'apps/server/prisma/mysql/schema.prisma'];
+  const { repo, git, base, commit } = fixture(t, Object.fromEntries([schema, ...copies].map(path => [path, 'model Before {}\n'])));
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  let candidate;
+  for (const path of [schema, ...copies]) candidate = commit(path, 'model After {}\n');
+  const result = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.ok(result.commit, JSON.stringify(result));
+  for (const path of [schema, ...copies]) assert.equal(git('show', ref + ':' + path), 'model After {}');
+});
+
 for (const missing of ['export', 'module']) {
   test('source-first publication renders a registered output needed by its newly authored ' + missing + ' import', async t => {
     allowFixtureCapture(t);

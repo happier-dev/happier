@@ -1109,6 +1109,11 @@ export function isRegisteredGeneratedOutput(path) {
     || isWebsiteSliceOutput(path);
 }
 
+/** Installs refuse a stale provider schema, so these copies land with the schema change that needs them. */
+export function isServerSchemaOutput(path) {
+  return SERVER_SCHEMA_SYNC.outputs.includes(path);
+}
+
 export function isProductGeneratedOutput(path) {
   return !isRollingGeneratedOutput(path) && (isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
     || isPluginProductOutput(path) || isStandaloneProductOutput(path)

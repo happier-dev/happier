@@ -201,7 +201,9 @@ RED. A worker that cannot complete the check reports `not run`.
 On `v0.3`, the private-index publisher publishes authored source after its quick
 checks, without rendering the registered generated files. The rolling writer
 regenerates them for everything that landed, so the newest commits can carry
-outdated generated files for some minutes. A packet that imports a generated
+outdated generated files for some minutes. The SQLite and MySQL schemas are the
+exception: installs refuse a stale copy, so run `schema:sync` and commit them with
+the `schema.prisma` change. A packet that imports a generated
 module that doesn't exist yet is rendered before it publishes. The writer renders bundled manifests before the website Action catalog so the catalog
 can read their declarations in the same captured tree.
 
