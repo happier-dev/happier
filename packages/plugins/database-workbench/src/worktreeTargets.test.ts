@@ -264,9 +264,14 @@ it('resolves the discovered service original into a native operation and withdra
     }
 });
 
-it('opens only the addressed existing SQLite file through Worktree acquisition', async () => {
+it('opens only the addressed SQLite file and labels it by its filename', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dbw-selected-sqlite-'));
     const path = join(directory, 'selected file.sqlite');
+    const rootPath = process.platform === 'win32' ? 'C:\\selected' : '/selected';
+    const selectedScope = { ...scope, workspace: { ...workspace, rootPath } };
+    // A POSIX filename can contain literal backslashes and colons.
+    const fileName = process.platform === 'win32' ? 'selected file.sqlite' : 'selected: local\\file.sqlite';
+    const selectedPath = join(rootPath, 'data', fileName);
     const db = openSqliteDatabaseSync(path);
     db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('chosen-file');");
     db.close();
@@ -277,19 +282,19 @@ it('opens only the addressed existing SQLite file through Worktree acquisition',
             async readDotenv() { return undefined; },
             async resolveExistingFile(selected) {
                 return selected.workspace.workspaceId === workspace.workspaceId && selected.projectKey === scope.projectKey
-                    && selected.path === 'selected file.sqlite' ? path : undefined;
+                    && selected.path === selectedPath ? path : undefined;
             },
         } satisfies WorktreeEnvironmentServiceV1,
     };
     const operation = { operation: 'statement.run' as const, mode: 'read' as const,
         statement: { sql: 'SELECT label FROM selected', parameters: [] },
-        target: { ...scope, source: { kind: 'sqlite_file' as const, path: 'selected file.sqlite', readOnly: true as const } },
+        target: { ...selectedScope, source: { kind: 'sqlite_file' as const, path: selectedPath, readOnly: true as const } },
     };
     try {
         const opened = await targets.resolve({ ...request, input: operation });
         try {
             expect(opened.descriptor).toMatchObject({
-                engine: 'sqlite', label: 'selected file.sqlite', target: operation.target,
+                engine: 'sqlite', label: fileName, origin: { label: selectedPath }, target: operation.target,
                 access: { canRead: true, canWrite: false, reason: 'database_editing_off' },
             });
             expect(JSON.stringify(opened.descriptor)).not.toContain(directory);
@@ -305,10 +310,10 @@ it('opens only the addressed existing SQLite file through Worktree acquisition',
         }
         await expect(targets.resolve({ ...request, access: 'write', input: write }))
             .rejects.toMatchObject({ code: 'database_editing_off' });
-        await expect(targets.admit({ ...request, access: 'write', input: { ...write, target: { ...scope,
-            source: { kind: 'sqlite_file', path: 'selected file.sqlite' } } } }))
+        await expect(targets.admit({ ...request, access: 'write', input: { ...write, target: { ...selectedScope,
+            source: { kind: 'sqlite_file', path: selectedPath } } } }))
             .resolves.toMatchObject({ access: { canWrite: true } });
-        await expect(targets.resolve({ ...request, input: { ...operation, target: { ...scope,
+        await expect(targets.resolve({ ...request, input: { ...operation, target: { ...selectedScope,
             source: { kind: 'sqlite_file', path: 'absent.sqlite' } } } })).rejects.toMatchObject({ code: 'database_target_unavailable' });
         await expect(targets.resolve({ ...request, requester: 'agent', input: operation,
             identity: { ...identity, requesterAccount: { accountId: 'visitor' } } }))
