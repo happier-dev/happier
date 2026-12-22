@@ -15,6 +15,7 @@ import { buildMcpEventContributionLocalId } from '../../../../apps/cli/src/mcp/e
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const run = createRunDirs({ runLabel: 'core' });
 const eventName = 'workflow.history-gap';
@@ -98,7 +99,8 @@ it('retains the socket history gap when a later event produces a Run', async ({ 
   const peer = await startPushEventPeer();
   const features = { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
     HAPPIER_FEATURE_ACTIONS__APPROVALS__ENABLED: '1' };
-  const fixture = await startProjectDaemonFixture({ testDir: run.testDir(task.name), dbProvider: 'sqlite',
+  const testDir = run.testDir(task.name);
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
     daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction', daemonEnv: features,
     serverEnv: { ...features, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
       HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
@@ -118,8 +120,19 @@ it('retains the socket history gap when a later event produces a Run', async ({ 
     origin: { kind: 'machine', machineId, agentId: 'opencode' },
     createdAt: Date.now(), updatedAt: Date.now(),
   } })).toMatchObject({ ok: true, result: { status: 'updated' } });
-  expect(await actor.executeReviewed('mcp.servers.test', { t: 'byId', serverId, ...project }))
-    .toMatchObject({ ok: true, result: { ok: true } });
+  const beforeTest = peer.methods.length;
+  const test = await runCliJson({
+    testDir, cliHomeDir: machine.homeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+    env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
+    label: 'mcp.servers.test', acceptedExitCodes: [1, 2],
+    launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+    args: ['actions', 'invoke', 'mcp.servers.test', '--server-id', machine.cliServerId,
+      '--machine-id', machineId, '--yes', '--input-json', JSON.stringify({ t: 'byId', serverId, ...project }), '--json'],
+  });
+  expect({
+    action: test.ok ? test.data : { errorCode: (test.error as { code?: string } | undefined)?.code },
+    peer: peer.methods.slice(beforeTest),
+  }).toMatchObject({ action: { ok: true }, peer: expect.arrayContaining(['initialize', 'tools/list', 'events/list']) });
 
   async function readEventDeclaration() {
     const result = await actor.execute('workflow.events.list', { machineId });
