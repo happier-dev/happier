@@ -127,10 +127,12 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
         localId: params.localId,
         status: disposition.status,
         code: disposition.code,
+        ...('failureCause' in disposition && disposition.failureCause ? { failureCause: disposition.failureCause } : {}),
         ...(!sent.ok && sent.message ? { reason: sent.message } : {}),
       });
     }
-    return disposition;
+    // Message admission explains a refusal in more detail than the published start result carries.
+    return disposition.status === 'rejected' ? { status: 'rejected', code: disposition.code } : disposition;
   } catch (error) {
     const parsedCause = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
       error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined,
