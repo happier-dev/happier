@@ -1,5 +1,6 @@
 import {
     LocalServicePublicPreviewAdmissionFailureV1Schema,
+    LocalServicePublicPreviewCreateFailureV1Schema,
     LocalServicePublicPreviewAdmissionResponseV1Schema,
 } from '@happier-dev/protocol/local/services/public/v1';
 
@@ -29,7 +30,11 @@ export async function requestLocalServicePublicPreviewAdmission(exposureId: stri
         return admitted.success ? { kind: 'admitted', admissionUrl: admitted.data.admissionUrl } : { kind: 'unavailable' };
     }
     const refusal = LocalServicePublicPreviewAdmissionFailureV1Schema.safeParse(payload);
-    if (!refusal.success) return { kind: 'unavailable' };
+    if (!refusal.success) {
+        // A Home with public previews turned off refuses with the create vocabulary; no retry can open the link.
+        const disabled = LocalServicePublicPreviewCreateFailureV1Schema.safeParse(payload);
+        return { kind: disabled.success && disabled.data.reasonCode === 'public_preview_disabled' ? 'ended' : 'unavailable' };
+    }
     switch (refusal.data.reasonCode) {
         case 'not_in_audience':
         case 'not_people_share':
