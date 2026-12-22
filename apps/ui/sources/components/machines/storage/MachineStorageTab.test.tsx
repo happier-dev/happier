@@ -637,6 +637,50 @@ describe('MachineStorageTab', () => {
         expect(reads().map((count, i) => count - before[i]!)).toEqual(Array(3).fill(expectedReadCount));
     });
 
+    it('reads the latest pushed Local History due notice once after review dismissal', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const earliest = Date.now() - 10_000;
+        const rows: LocalHistorySessionRowV1[] = Array.from({ length: 3 }, (_, i) => ({
+            source, remoteSessionId: `notice-${i}`, title: `Due Session ${i}`, project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+        }));
+        let released = 0;
+        const machineAtNotice = (i: number) => machine({
+            metadata: { ...machine().metadata!, keptDueAtMs: earliest + i * 1_000 },
+        });
+        const { screen, serverId } = await mount({ id: 'storage', page: 'agentSessions' }, machineAtNotice(0), rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: earliest + released * 1_000 };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows, nextCursor: null, totalCount: rows.length };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: rows.slice(released) };
+            if (rpc.method === LOCAL_HISTORY_ACTION.letGo) {
+                released += 1;
+                return (async () => {
+                    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machineAtNotice(released)]);
+                    return { changed: 1 };
+                })();
+            }
+        });
+        const dueReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.due).length;
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as {
+            component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>;
+        };
+        const Sheet = shown.component;
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
+        const before = dueReads();
+        for (const i of [1, 2]) {
+            await sheet.pressByTestIdAsync('keep-stack-let-go');
+            await vi.waitFor(() => expect(sheet.getTextContent()).toContain(`Due Session ${i}`));
+        }
+        const during = dueReads() - before;
+        await sheet.unmount();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.dueCount', { count: 1 })));
+        expect([during, dueReads() - before]).toEqual([0, 1]);
+    });
+
     it('sets Never from the Keep review for that card’s native source', async () => {
         const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
         const unrelated = { agentId: 'claude', sourceKey: 'claudeConfig::work' };

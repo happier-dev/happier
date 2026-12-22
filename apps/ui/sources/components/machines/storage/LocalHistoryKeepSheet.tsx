@@ -8,7 +8,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { MachineStorageResult } from '@/sync/domains/machines/storage/machineRpc';
-import type { useMachineLocalHistory } from '@/sync/domains/machines/storage/useMachineLocalHistory';
+import type { useLocalHistoryDue, useMachineLocalHistory } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternalSessions';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { t } from '@/text';
@@ -25,6 +25,7 @@ type SheetProps = Readonly<{
     rows: readonly LocalHistorySessionRowV1[];
     sources?: readonly LocalHistorySourceStatus[];
     target: Pick<ReturnType<typeof useMachineLocalHistory>, 'key' | 'keep' | 'letGo' | 'setNever'>;
+    beginDueReview: ReturnType<typeof useLocalHistoryDue>['beginReview'];
     onChanged?: () => void;
 }>;
 
@@ -39,21 +40,27 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     const [reads] = React.useState(() => ({ current: new Map<string, Promise<string | null>>() }));
     const lifetime = React.useRef<AbortController | null>(null);
     const changes = React.useRef({ pending: 0, changed: false, finished: false });
-    const { onChanged } = props;
+    const settleDueReview = React.useRef<((changed: boolean) => void) | null>(null);
+    const { beginDueReview, onChanged } = props;
+    const closeDuplicate = React.useEffectEvent(() => props.onClose());
     const flush = React.useCallback(() => {
         const batch = changes.current;
-        if (!batch.finished || batch.pending > 0 || !batch.changed) return;
+        if (!batch.finished || batch.pending > 0 || !settleDueReview.current) return;
+        settleDueReview.current(batch.changed);
+        settleDueReview.current = null;
+        if (batch.changed) onChanged?.();
         batch.changed = false;
-        onChanged?.();
     }, [onChanged]);
     const finish = React.useCallback(() => {
         changes.current.finished = true;
         flush();
     }, [flush]);
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         changes.current.finished = false;
+        settleDueReview.current = beginDueReview();
+        if (!settleDueReview.current) closeDuplicate();
         return finish;
-    }, [finish]);
+    }, [beginDueReview, finish]);
     React.useEffect(() => () => {
         lifetime.current?.abort();
         lifetime.current = null;

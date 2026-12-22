@@ -124,8 +124,32 @@ export function useLocalHistoryPage(target: ReturnType<typeof useMachineLocalHis
 }
 
 export function useLocalHistoryDue(target: ReturnType<typeof useMachineLocalHistory>, dueAt: number | null) {
-    const readNextNotice = React.useCallback((now: number) => dueAt !== null && dueAt > now ? dueAt : null, [dueAt]);
-    const now = useSessionListRuntimeDeadlineNowMs(readNextNotice, target.enabled && dueAt !== null);
-    const due = dueAt !== null && dueAt <= now;
-    return useLocalHistoryRead({ ...target, enabled: target.enabled && due }, DUE_IDENTITY, dueAt, readLocalHistoryDue);
+    const { key } = target;
+    type Review = Readonly<{ key: typeof key; notice: number | null }>;
+    const activeReview = React.useRef<Review | null>(null);
+    const [review, setReview] = React.useState<Review | null>(null);
+    // The Machine keeps publishing; only this consumer holds its notice while reviewing.
+    const notice = review?.key === key ? review.notice : dueAt;
+    const readNextNotice = React.useCallback((now: number) => notice !== null && notice > now ? notice : null, [notice]);
+    const now = useSessionListRuntimeDeadlineNowMs(readNextNotice, target.enabled && notice !== null);
+    const due = notice !== null && notice <= now;
+    const read = useLocalHistoryRead({ ...target, enabled: target.enabled && due }, DUE_IDENTITY, notice, readLocalHistoryDue);
+    const { retry } = read;
+
+    React.useLayoutEffect(() => () => {
+        if (activeReview.current?.key === key) activeReview.current = null;
+    }, [key]);
+    const beginReview = React.useCallback(() => {
+        if (activeReview.current?.key === key) return null;
+        const held = { key, notice: dueAt };
+        activeReview.current = held;
+        setReview(held);
+        return (changed: boolean) => {
+            if (activeReview.current !== held) return;
+            activeReview.current = null;
+            setReview(null);
+            if (changed) retry();
+        };
+    }, [dueAt, key, retry]);
+    return { ...read, beginReview };
 }

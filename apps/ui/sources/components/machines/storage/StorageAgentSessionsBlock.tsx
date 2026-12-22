@@ -41,7 +41,7 @@ export function StorageAgentSessionsBlock({ history, onOpen }: Readonly<{
             ))}
             {dueRows?.length ? (
                 <Item title={t('machineStorage.localHistory.dueCount', { count: dueRows.length })}
-                    onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, onChanged: () => { totals.retry(); due.retry(); } })} />
+                    onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, beginDueReview: due.beginReview, onChanged: totals.retry })} />
             ) : null}
             <Item testID="machine-storage-agent-sessions-entry"
                 title={t('machineStorage.localHistory.openTable')}
