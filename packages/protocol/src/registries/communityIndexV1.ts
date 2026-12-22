@@ -15,6 +15,7 @@ const indexedText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191))
 const nonemptyText = z.string().check(z.trim(), z.minLength(1));
 const count = z.number().check(z.int(), z.nonnegative());
 const publicReportKinds = ['abuse', 'malware', 'impersonation'] as const;
+export const COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1 = [...publicReportKinds, 'copyright_dmca'] as const;
 export const CommunityIndexSlugV1Schema = indexedText.check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   z.refine(value => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value), 'UUIDs identify Artifact packs'));
 export const CommunityIndexVersionV1Schema = indexedText.check(z.regex(/^[0-9A-Za-z][0-9A-Za-z._+-]*$/));
@@ -137,9 +138,9 @@ export const CommunityIndexPublicReportInputV1Schema = z.strictObject({
 export const CommunityIndexReportDetailsInputV1Schema = z.strictObject({ details: nonemptyText });
 export const CommunityIndexPresentUserReportInputV1Schema = z.strictObject({
   ...CommunityIndexReportDetailsInputV1Schema.shape,
-  kind: z.enum([...publicReportKinds, 'copyright_dmca']),
+  kind: z.enum(COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1),
 });
-export const CommunityIndexReportKindV1Schema = z.enum([...publicReportKinds, 'copyright_dmca', 'appeal_counter_notice']);
+export const CommunityIndexReportKindV1Schema = z.enum([...COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1, 'appeal_counter_notice']);
 export const CommunityIndexReportV1Schema = z.strictObject({
   id: z.string(), slug: CommunityIndexSlugV1Schema,
   kind: CommunityIndexReportKindV1Schema, details: z.string(),

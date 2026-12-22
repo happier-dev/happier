@@ -1,5 +1,5 @@
 // Happier Store: one presentation for every kind, a listing sheet, and an honest "Add to Happier".
-import { HAPPIER_COMMUNITY_SOURCE_ID, communityStoreListingPageUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1, HAPPIER_COMMUNITY_SOURCE_ID, communityStoreListingPageUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
 import { createField } from '../engines/field.js';
 import { fieldOptions, skyOptions } from '../engines/calm.js';
@@ -526,6 +526,40 @@ document.addEventListener('click', (e) => {
   else if (t.matches('[data-add-close]')) closeAdd();
 });
 
+const reportKindLabels = { abuse: 'Abuse', malware: 'Malware', impersonation: 'Impersonation', copyright_dmca: 'Copyright' };
+
+document.addEventListener('change', event => {
+  const target = event.target;
+  if (!(target instanceof HTMLSelectElement) || !target.matches('[data-store-report] select[name="kind"]')) return;
+  const consent = target.form.querySelector('[data-copyright-consent]');
+  consent.hidden = target.value !== 'copyright_dmca';
+  consent.querySelector('input').required = !consent.hidden;
+});
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.matches('[data-store-report]')) return;
+  event.preventDefault();
+  if (!form.reportValidity()) return;
+  const data = new FormData(form);
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  const status = form.querySelector('[role="status"]');
+  button.disabled = true;
+  status.textContent = '';
+  try {
+    const result = await storeData.report(form.dataset.itemId, { kind: data.get('kind'), details: data.get('details') });
+    if (result.ok) {
+      status.dataset.sent = 'true';
+      status.textContent = 'Report sent to this Store’s moderators.';
+      return;
+    }
+    status.textContent = `Report refused (${result.cause?.error ?? result.cause?.code ?? result.status}).`;
+  } catch {
+    status.textContent = 'The report could not be sent. Try again.';
+  }
+  button.disabled = false;
+});
+
 /* Spotlight follows the pointer over rows and job cards (one listener, one frame) */
 let spotRaf = 0, spotEvt = null;
 document.addEventListener('pointermove', (e) => {
@@ -607,6 +641,20 @@ function listingStrip(it) {
   if (it.covers?.length) out.push(['Covers', nOf(it.covers.length, 'topic')]);
   return out.slice(0, 4);
 }
+function listingReport(it) {
+  return it.reportItemId ? `<details data-listing-report>
+          <summary>Report listing</summary>
+          <form data-store-report data-item-id="${esc(it.reportItemId)}">
+            <label>Reason <select name="kind" required>${COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1.map(kind =>
+              `<option value="${esc(kind)}">${esc(reportKindLabels[kind] ?? kind)}</option>`).join('')}</select></label>
+            <label>What is wrong? <textarea name="details" required></textarea></label>
+            <label data-copyright-consent hidden><input type="checkbox" name="consent">I have a good-faith belief that this use is unauthorized by the copyright owner, its agent, or the law.</label>
+            <button type="submit" class="btn btn--ghost">Send report</button>
+            <p role="status" aria-live="polite"></p>
+          </form>
+        </details>` : '';
+}
+
 function listingBody(it, { related = '#page-', lede = null } = {}) {
   const page = related !== '#item-';
   const k = KIND[it.kind], verified = verifiedLabel(it), src = DATA?.sources[it.sourceId];
@@ -683,6 +731,7 @@ function itemHTML(it) {
     </div>
     ${strip.length ? `<dl class="ls__strip" style="--n:${strip.length}">${strip.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl>` : ''}
     ${listingBody(it, { related: '#item-', lede: headline })}
+    ${listingReport(it)}
   </div>`;
 }
 
@@ -771,10 +820,14 @@ function reconcileListingIndex(surface, stageSelector, renderListing) {
   const template = document.createElement('template');
   template.innerHTML = renderListing();
   const replacementStage = template.content.querySelector(stageSelector);
-  const children = [...replacementStage.parentNode.childNodes];
+  const isReport = node => node instanceof HTMLElement && node.hasAttribute('data-listing-report');
+  const report = [...stage.parentNode.children].find(isReport);
+  const children = [...replacementStage.parentNode.childNodes].filter(child => !report || !isReport(child));
   const stageIndex = children.indexOf(replacementStage);
-  // Keep the mounted stage and its viewer connected while its surrounding facts change.
-  for (const child of [...stage.parentNode.childNodes]) if (child !== stage) child.remove();
+  // Keep the live viewer and the visitor's report connected while listing facts change.
+  for (const child of [...stage.parentNode.childNodes]) {
+    if (child !== stage && child !== report) child.remove();
+  }
   stage.before(...children.slice(0, stageIndex));
   stage.after(...children.slice(stageIndex + 1));
   armCopy(surface);
@@ -990,7 +1043,8 @@ function pageHTML(it) {
       ${step(next, 'next')}
     </header>
     <div class="lp__stage card-surface" data-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
-    ${listingBody(it, { lede: headline })}`;
+    ${listingBody(it, { lede: headline })}
+    ${listingReport(it)}`;
 }
 
 addEventListener('keydown', (e) => {

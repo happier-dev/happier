@@ -1,6 +1,7 @@
 import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema,
+import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexNotFoundV1Schema,
+  CommunityIndexPresentUserReportInputV1Schema, CommunityIndexRestrictedV1Schema,
   CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexV1.js';
 import type { RegistryHttpResultV1 } from './formats/registryFormatAdapterV1.js';
 import type { RegistryItemPointerV1 } from './registryContentRefV1.js';
@@ -24,6 +25,15 @@ export function communityIndexListingUrlV1(catalogUrl: string, slug: string, ver
   if (!parsedSlug.success || parsedVersion?.success === false) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
   const path = `${listingsPath}/${parsedSlug.data}${parsedVersion ? `/versions/${encodeURIComponent(parsedVersion.data)}` : ''}`;
   return new URL(path, catalogUrl).href;
+}
+
+/** The public report route and body used by App and Website. */
+export function communityIndexPublicReportRequestV1(catalogUrl: string, slug: string, input: unknown) {
+  const report = CommunityIndexPresentUserReportInputV1Schema.parse(input);
+  const url = communityIndexListingUrlV1(catalogUrl, slug);
+  return report.kind === 'copyright_dmca'
+    ? { url: `${url}/dmca`, body: { details: report.details } }
+    : { url: `${url}/report`, body: report };
 }
 
 export function communityIndexVersionUrlV1(catalogUrl: string, slug: string, version?: string, creatorProfile?: true): string {

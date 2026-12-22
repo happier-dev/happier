@@ -1,6 +1,8 @@
 import {
   CommunityIndexGalleryKeyV1Schema,
   CommunityIndexListingReadV1Schema,
+  CommunityIndexReportReceiptV1Schema,
+  communityIndexPublicReportRequestV1,
   CommunityIndexNotFoundV1Schema,
   CommunityIndexRestrictedV1Schema,
   HAPPIER_COMMUNITY_SOURCE_ID,
@@ -91,6 +93,7 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
       .map(key => new URL(communityIndexListingMediaHttpPathV1(itemId, key), url).href);
     return projectCommunitySummary(summary, {
       about: markdownDescription,
+      reportItemId: itemId,
       ...(galleryImageUrls.length ? { galleryImageUrls } : {}),
       ...(creatorProfile ? { creatorProfile } : {}),
     });
@@ -157,6 +160,16 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
       return { ...staticSearch, items: [...added, ...staticItems] };
     },
     payload: (slug, version, signal) => readCommunityPayload(slug, version, signal),
+    async report(itemId, input) {
+      const report = communityIndexPublicReportRequestV1(communityCatalogUrl, itemId, input);
+      const response = await fetchFile(report.url, {
+        method: 'POST', credentials: 'omit', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(report.body),
+      });
+      const body = await response.json();
+      if (!response.ok) return { ok: false, status: response.status, cause: body };
+      return { ok: true, receipt: CommunityIndexReportReceiptV1Schema.parse(body) };
+    },
     async detail(slug, signal) {
       if (!/^item-[a-zA-Z0-9-]+$/.test(slug)) return null;
       if (slug.startsWith(communityPrefix)) return communityCatalogUrl ? readCommunityListing(slug, signal) : null;

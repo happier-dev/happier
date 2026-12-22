@@ -13,13 +13,11 @@ import {
   CommunityIndexListingUpdateReceiptV1Schema,
   CommunityIndexMineV1Schema,
   CommunityIndexPublisherPreviewV1Schema,
-  CommunityIndexPublicReportInputV1Schema,
-  CommunityIndexReportDetailsInputV1Schema,
   CommunityIndexReportReceiptV1Schema,
   CommunityIndexPublishReceiptV1Schema,
   CommunityIndexGalleryKeyV1Schema,
   communityIndexListingMediaHttpPathV1,
-  communityIndexListingUrlV1,
+  communityIndexPublicReportRequestV1,
   type CommunityIndexPresentUserReportInputV1Schema,
   type CommunityIndexMetadataPatchV1,
   type CommunityIndexPublishInputV1,
@@ -356,18 +354,14 @@ async function submitPublicCommunityIndexReport(
   input: z.input<typeof CommunityIndexPresentUserReportInputV1Schema>,
   signal?: AbortSignal,
 ): Promise<CommunityIndexPublisherResult<z.output<typeof CommunityIndexReportReceiptV1Schema>>> {
-  const publicInput = input.kind === 'copyright_dmca'
-    ? CommunityIndexReportDetailsInputV1Schema.safeParse({ details: input.details })
-    : CommunityIndexPublicReportInputV1Schema.safeParse(input);
-  if (!publicInput.success) return { ok: false, code: 'failed' };
   try {
-    const listing = new URL(communityIndexListingUrlV1(target.catalogUrl, slug));
-    const path = `${listing.pathname}/${input.kind === 'copyright_dmca' ? 'dmca' : 'report'}`;
-    const request = createServerFetchAtEndpoint({ endpointUrl: listing.origin, credentials: null });
-    const response = await request(path, {
+    const report = communityIndexPublicReportRequestV1(target.catalogUrl, slug, input);
+    const url = new URL(report.url);
+    const request = createServerFetchAtEndpoint({ endpointUrl: url.origin, credentials: null });
+    const response = await request(url.pathname, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(publicInput.data),
+      body: JSON.stringify(report.body),
       credentials: 'omit',
       ...(signal ? { signal } : {}),
     }, { includeAuth: false, retry: 'none' });

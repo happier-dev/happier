@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1 } from '@happier-dev/protocol/registries';
 import { Checkbox } from '@happier-dev/plugin-ui/components';
 import {
   HappierField,
@@ -24,13 +25,7 @@ import { t } from '@/text';
 
 import { storePublishFailureMessage } from '../publish/storePublication';
 
-const REPORT_KINDS = [
-  'abuse',
-  'malware',
-  'impersonation',
-  'copyright_dmca',
-] as const;
-type ReportKind = (typeof REPORT_KINDS)[number];
+type ReportKind = (typeof COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1)[number];
 
 export type StoreReportSheetProps = CustomModalInjectedProps &
   Readonly<{
@@ -119,7 +114,7 @@ export function StoreReportSheet(
 
   if (phase.kind === 'sent') return <View testID="store.report.sent" />;
   const disabled = phase.kind === 'sending';
-  const options = REPORT_KINDS.map((id) => ({
+  const options = COMMUNITY_INDEX_PRESENT_USER_REPORT_KINDS_V1.map((id) => ({
     id,
     title: t(`capabilities.store.community.report.kinds.${id}.title`),
     description: t(
