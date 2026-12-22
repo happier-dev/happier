@@ -480,7 +480,8 @@ async function publishFrozenCommit({
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
     isRollingDeferredProductOutput, isCommitRegenerableOutput, publicationRenderScope,
-    isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
+    isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs,
+    canReuseObservedBundledOutputs } = await import('./commitTreeEntryLoads.mjs');
   const rollingOutput = path => isRollingGeneratedOutput(path)
     || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
   if (rollingGeneratedOutputs && (mergeParents.length || !changedPaths.length
@@ -498,6 +499,7 @@ async function publishFrozenCommit({
   const scope = usesRollingWriter && !rollingGeneratedOutputs
     ? await publicationRenderScope({ repo, base, tree: originalTree, paths: changedPaths }) : 'none';
   const render = scope !== 'none';
+  const authoredGeneratedOutputs = suppliedProducts.length || excludedOutputs.length;
   let scopedOnly;
   let scratch;
   let syncIndex = false;
@@ -751,8 +753,11 @@ async function publishFrozenCommit({
           // Only the renderer's own changes can authorize an exact checkout
           // update. Packet-supplied paths retain ordinary deletion protection.
           for (const path of packetPaths) changed.delete(path);
-          runtime = { entries, bundled, bundledInputs, inline, projections, renderedPaths: changed, staleProducts,
-            inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
+          // A render can return entries whose bytes and modes already match the
+          // candidate. A source-only packet has no generated entries to carry.
+          const sourceOnly = !authoredGeneratedOutputs && repaired === tree;
+          runtime = { entries: sourceOnly ? [] : entries, bundled, bundledInputs, inline, projections,
+            renderedPaths: changed, staleProducts, inputs: [...bundledInputs, ...projections.inputs, ...inline.inputs] };
           tree = repaired;
           if (entries.length || runtime.inputs.length) {
             const elapsedMs = Math.round(performance.now() - started);
@@ -762,8 +767,22 @@ async function publishFrozenCommit({
             });
             // Generation can outlive the gate that started it. Yield before
             // spending another full import walk on a superseded verdict.
-            const staleTooling = currentTooling('runtime-generated');
+            const currentHead = readHead();
+            const staleTooling = checkTooling(currentHead, 'runtime-generated');
             if (staleTooling) return staleTooling;
+            if (!dry && sourceOnly && !releaseReplay && currentHead !== head && bundledInputs.length) {
+              const moved = commitChangedPaths({ repo, base: head, tree: currentHead, git });
+              if (recordedGeneratedInputsChanged(bundledInputs, moved.map(({ path }) => path))
+                && !canReuseObservedBundledOutputs(bundled, head, moved)) {
+                // The normal planner must settle the new writer inputs before
+                // structural checks on that parent. Keep the completed render for it.
+                previous = { head, runtime };
+                reportCommitPublicationSegment('prepare-retry', {
+                  candidate, head, currentHead, reason: 'parent-moved-after-render',
+                });
+                return { retryOrigin: true };
+              }
+            }
           }
         } catch (error) {
           if (error?.code === COMMIT_RENDERER_STALLED) throw error;
@@ -851,8 +870,10 @@ async function publishFrozenCommit({
       if (renderProtection && overlapsRenderProtection(renderProtection, movedPaths)) return;
       // Reuse a complete writer observation for existing source edits. A
       // captured add, removal or data change still requires ordinary replay.
-      const useObservedBundle = renderProtection && intervening.every(({ status, path }) =>
-        (status === 'M' && COMMIT_SOURCE_PATH.test(path)) || !recordedGeneratedInputsChanged(runtime.bundledInputs, [path]));
+      const useObservedBundle = (!authoredGeneratedOutputs && !runtime.entries.length
+        && canReuseObservedBundledOutputs(runtime.bundled, head, intervening))
+        || (renderProtection && intervening.every(({ status, path }) =>
+          (status === 'M' && COMMIT_SOURCE_PATH.test(path)) || !recordedGeneratedInputsChanged(runtime.bundledInputs, [path])));
       const inputs = useObservedBundle ? [...runtime.inline.inputs, ...runtime.projections.inputs,
         ...runtime.bundledInputs.filter(path => runtime.bundled.verified(path))] : runtime.inputs;
       if (runtimeGeneratedInputsChanged({

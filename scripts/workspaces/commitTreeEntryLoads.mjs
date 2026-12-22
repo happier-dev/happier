@@ -1703,35 +1703,7 @@ function completedBundledWalk(observe, { allowParent = false } = {}) {
   return { files, missingDirectories, generator, parent };
 }
 
-// A retry may have captured entire apps just to resolve imports. Compare the
-// actual merged trees so imports added by the packet participate in replay.
-async function planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded }) {
-  if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
-  const changes = commitChangedPaths({ repo, base: previous.sourceTree, tree });
-  // A reloaded planner cannot inherit observations produced by changed
-  // planning code. An edit to the artifact builder is still checked against
-  // the source writer's reachable imports below.
-  if (toolingReloaded && changes.some(({ path, status }) => path.startsWith('scripts/workspaces/')
-    && path !== 'scripts/workspaces/commitGate.mjs' && !TEST_OR_DOC.test(path)
-    && !(status === 'M' && path === workspacePackageArtifactBuilder))) return;
-  // An empty selection has no outputs to replay. It stays empty only while
-  // the complete reverse walk still describes the same import graph.
-  if (previous.selected?.size === 0) {
-    const walk = previous.walk;
-    if (!walk?.missingDirectories) return;
-    const compared = walk.parent
-      ? [...changes, ...commitChangedPaths({ repo, base: walk.parent, tree: base })] : changes;
-    if (compared.every(change => {
-      const { path, status } = change;
-      // An added plugin source may be a root even if no prior import probed it.
-      if (status !== 'M' && (status !== 'A' || path.startsWith('packages/plugins/') || isPluginProductOutput(path))) return false;
-      return COMMIT_SOURCE_PATH.test(path) && !observedRevisionInputChanged(walk, change)
-        && !generatorReadsPath(walk.generator, path);
-    })) return { reuse: true };
-    return;
-  }
-  if (previous.publicationBase !== base && (!previous.publicationBase || !base
-    || commitChangedPaths({ repo, base: previous.publicationBase, tree: base }).some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path)))) return;
+function compareBundledReplayInputs(previous, changes) {
   const moved = changes.map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
   if (!moved.length) return { reuse: true };
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
@@ -1764,6 +1736,48 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous, tooli
   if (previous.walk && changes.every(({ status }) => status === 'M')
     && moved.every(path => COMMIT_SOURCE_PATH.test(path) && !isPluginSource(path) && !previous.walk.files.has(path)
       && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
+  return { moved, changedPaths };
+}
+
+// Only use a complete source observation from this exact parent under the ref lock.
+export function canReuseObservedBundledOutputs(previous, head, changes) {
+  return previous?.publicationBase === head && previous.walk && previous.selected?.size !== 0
+    && !changes.some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path))
+    && compareBundledReplayInputs(previous, changes)?.reuse === true;
+}
+
+// A retry may have captured entire apps just to resolve imports. Compare the
+// actual merged trees so imports added by the packet participate in replay.
+async function planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded }) {
+  if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
+  const changes = commitChangedPaths({ repo, base: previous.sourceTree, tree });
+  // A reloaded planner cannot inherit observations produced by changed
+  // planning code. An edit to the artifact builder is still checked against
+  // the source writer's reachable imports below.
+  if (toolingReloaded && changes.some(({ path, status }) => path.startsWith('scripts/workspaces/')
+    && path !== 'scripts/workspaces/commitGate.mjs' && !TEST_OR_DOC.test(path)
+    && !(status === 'M' && path === workspacePackageArtifactBuilder))) return;
+  // An empty selection has no outputs to replay. It stays empty only while
+  // the complete reverse walk still describes the same import graph.
+  if (previous.selected?.size === 0) {
+    const walk = previous.walk;
+    if (!walk?.missingDirectories) return;
+    const compared = walk.parent
+      ? [...changes, ...commitChangedPaths({ repo, base: walk.parent, tree: base })] : changes;
+    if (compared.every(change => {
+      const { path, status } = change;
+      // An added plugin source may be a root even if no prior import probed it.
+      if (status !== 'M' && (status !== 'A' || path.startsWith('packages/plugins/') || isPluginProductOutput(path))) return false;
+      return COMMIT_SOURCE_PATH.test(path) && !observedRevisionInputChanged(walk, change)
+        && !generatorReadsPath(walk.generator, path);
+    })) return { reuse: true };
+    return;
+  }
+  if (previous.publicationBase !== base && (!previous.publicationBase || !base
+    || commitChangedPaths({ repo, base: previous.publicationBase, tree: base }).some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path)))) return;
+  const compared = compareBundledReplayInputs(previous, changes);
+  if (!compared || compared.reuse) return compared;
+  const { moved, changedPaths } = compared;
   let bundled = bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   // The writer reads published manifests outside its selected workspaces.
   // A new importer of this packet's shared source can change that selection.

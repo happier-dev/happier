@@ -1203,7 +1203,10 @@ wait notice includes the dependency writer's systemd unit or invocation when
 available. The writer takes
 one publication lock after preparation. If the parent moves, it
 replays against the new parent and reuses checks only while their inputs still
-match. When a full render has to repeat, the gate reserves the next full
+match. A source packet with no generated changes carries no generated entries
+into replay. The gate can reuse that work when the writers can account for the
+parent's changes from their recorded inputs. When a full render has to repeat,
+the gate reserves the next full
 opening until publication settles or preparation waits for disk or dependency
 refresh. Already running renders and quick publications can continue.
 During a multi-plugin retry, new scoped plugin edits wait for its reservation

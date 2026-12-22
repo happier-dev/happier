@@ -489,6 +489,82 @@ for (const change of ['add', 'delete', 'refresh']) {
   });
 }
 
+for (const parentMove of ['unread CLI source', 'new importer', 'incomplete observation', 'parent movement before obsolete checks', 'parent movement during a dry run']) {
+  test('a byte-identical bundled render replays across ' + parentMove, async t => {
+    allowFixtureCapture(t);
+    const shared = 'packages/plugin-sdk/src/sharedReplay.mjs';
+    const design = 'packages/plugins/design/src/manifest.mjs';
+    const peer = 'packages/plugins/peer/src/manifest.mjs';
+    const cli = 'apps/cli/src/unrelated/commands.mjs';
+    const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
+    const bytes = 'export const entries = "baseline";\n';
+    const changed = 'export const entries = "baseline new parent reader";\n';
+    const plugin = value => `import { shared } from '../../../plugin-sdk/src/sharedReplay.mjs';\nexport const ${value} = shared > 0 ? 'baseline' : 'different';`;
+    const dry = parentMove === 'parent movement during a dry run';
+    const movesDuringRender = dry || parentMove === 'parent movement before obsolete checks';
+    const incomplete = movesDuringRender || parentMove === 'incomplete observation';
+    const { repo, git, base, commit } = fixture(t, {
+      'apps/cli/package.json': '{"name":"@fixture/cli"}',
+      'apps/ui/package.json': '{"name":"@fixture/ui"}',
+      'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+      'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+      'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+      'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+      'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      [shared]: 'export const shared = 1;',
+      [design]: plugin('design'),
+      [peer]: plugin('peer'),
+      [cli]: 'export const cli = "new parent reader";',
+      [output]: bytes,
+      'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+        import { writeFileSync } from 'node:fs';
+        import { design } from '../../../../packages/plugins/design/src/manifest.mjs';
+        import { peer } from '../../../../packages/plugins/peer/src/manifest.mjs';
+        ${incomplete ? "import { shared } from '../../../../packages/plugin-sdk/src/sharedReplay.mjs';" : ''}
+        const rendered = design === peer ${incomplete ? '&& shared > 0' : ''} ? peer : design + ' ' + peer;
+        writeFileSync(${JSON.stringify(output)}, 'export const entries = ' + JSON.stringify(rendered) + ';\\n');
+      `,
+    });
+    const candidate = commit(shared, 'export const shared = 2;');
+    git('read-tree', base);
+    const parent = parentMove === 'new importer'
+      ? commit(peer, `import { cli } from '../../../../apps/cli/src/unrelated/commands.mjs';\nexport const peer = cli;`)
+      : commit(cli, 'export const cli = "parent change";');
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+    let moved = false;
+    const log = t.mock.method(console, 'error', line => {
+      if (!moved && movesDuringRender && String(line).includes('"segment":"runtime-generated"')) {
+        git('update-ref', ref, parent, base);
+        moved = true;
+      }
+    });
+    const result = await finalizeFrozenCommit({ repo, candidate, ref, dry }, undefined,
+      (options, run) => withCommitLock(options, grant => {
+        if (!moved && !movesDuringRender) {
+          git('update-ref', ref, parent, base);
+          moved = true;
+        }
+        return run(grant);
+      }));
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(git('rev-parse', result.commit + '^'), dry ? base : parent);
+    assert.equal(git('rev-parse', ref), dry ? parent : result.commit);
+    assert.equal(git('show', result.commit + ':' + output), (parentMove === 'new importer' ? changed : bytes).trimEnd());
+    if (dry) return;
+    assert.deepEqual(git('diff', '--name-only', parent, result.commit).split('\n'), parentMove === 'new importer'
+      ? [output, shared] : [shared]);
+    const segments = log.mock.calls.map(({ arguments: [line] }) => String(line)).filter(line => line.includes('\t{'))
+      .map(line => JSON.parse(line.split('\t')[1]));
+    assert.equal(segments.some(({ segment }) => segment === 'lock-replayed'), parentMove === 'unread CLI source',
+      'only complete unchanged writer observations can replay under the ref lock');
+    if (movesDuringRender) assert.ok(!segments.some(({ head, check }) => head === base && check === 'local import closure'),
+      'a newer parent was already visible before the old candidate import check');
+  });
+}
+
 test('the rolling publisher refuses a removed DTO export still imported by an unchanged consumer', async t => {
   const generator = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
   const projection = 'packages/plugin-sdk/src/actions/dtos/pluginActionDtoShapes.generated.ts';
