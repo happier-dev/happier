@@ -22,6 +22,7 @@ import { HappierStorageSummaryV1Schema } from '@happier-dev/protocol/storage/sto
 import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { CompositionStrip } from '@happier-dev/plugin-ui/presentation';
 
 // HTTP/auth are the Home boundary; the Action, route, codec and Socket.IO path stay real.
 const homes = createHomeGovernanceHarness();
@@ -42,6 +43,7 @@ const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveD
 const { useMachineDaemonReadTarget, useMachineDaemonReadTargets } = await import('../useMachineDaemonReadTarget');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { useMachineStorageSummary } = await import('../storage/useMachineStorageSummary');
+const { StorageVolumeRow } = await import('@/components/machines/storage/StorageVolumes');
 const { machineStorageStore } = await import('../storage/machineStorageStore');
 const { useMachineProcesses } = await import('../processes/useMachineProcesses');
 const { machineProcessesStore, scopedMachineProcessesStore } = await import('../processes/machineProcessesStore');
@@ -232,7 +234,7 @@ function vitals(sampledAt = Date.now()) {
     }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
 }
 
-it.each([500, undefined])('joins live Vitals capacity into Storage with APFS estimate %s', async estimate => {
+it.each([500, undefined])('keeps Storage scan consumers still while Vitals retains exact capacity with APFS estimate %s', async estimate => {
     await withMachineHome(async home => {
         const key = { serverId: home.serverId, expectedAccountId: 'owner', machineId: 'shared-machine' };
         const now = Date.now();
@@ -255,36 +257,61 @@ it.each([500, undefined])('joins live Vitals capacity into Storage with APFS est
         });
         const watches = () => home.calls.filter(call => call.method === RPC_METHODS.DAEMON_VITALS_WATCH);
         const reads = () => home.calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET || call.method === RPC_METHODS.MACHINES_VITALS_GET);
+        const vitalsKey = { ...key, view: 'summary' as const };
+        const vitalsProbe = await renderHook(() => useMachineResourceLiveDemand([key], { detail: 'summary' }));
         let renders = 0;
         const hook = await renderHook(() => { renders++; return useMachineStorageSummary(key); });
+        const capacity = await renderScreen(React.createElement(StorageVolumeRow, {
+            volume: stored.volumes[0]!, capacityKey: key, compact: true,
+        }));
+        const segments = () => capacity.findAllByType(CompositionStrip).find(node => node.props.variant === 'bar')!
+            .props.segments as React.ComponentProps<typeof CompositionStrip>['segments'];
         try {
             await vi.waitFor(async () => {
                 await flushHookEffects();
-                expect(hook.getCurrent().summary?.volumes[0]?.freeBytes).toBe(200);
+                expect(machineStorageStore.getState(key).summary?.volumes[0]?.freeBytes).toBe(100);
+                expect(machineResourceStore.getState(vitalsKey).snapshot?.sample?.disk).toMatchObject({
+                    reported: true, volumes: [{ id: 'disk', availableBytes: 200 }],
+                });
                 expect(watches()).toHaveLength(1);
+                expect(segments()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: 'free', value: 200 }),
+                    expect.objectContaining({ id: 'purgeable', value: (estimate ?? 400) - 200 }),
+                ]));
             });
             const retained = machineStorageStore.getState(key).summary;
             const readCount = reads().length;
+            const renderCount = renders;
             await act(async () => { await watches()[0]!.reply({ changed: true, samples: [sample(now + 100, 300)] }); });
             await vi.waitFor(async () => {
                 await flushHookEffects();
-                expect(hook.getCurrent().summary?.volumes[0]?.freeBytes).toBe(300);
+                expect(machineResourceStore.getState(vitalsKey).snapshot?.sample?.disk).toMatchObject({
+                    reported: true,
+                    volumes: [{ id: 'disk', totalBytes: 1000, availableBytes: 300,
+                        ...(estimate === undefined ? {} : { availableIncludingPurgeableBytes: estimate }) }],
+                });
                 expect(watches()).toHaveLength(2);
+                expect(segments()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: 'free', value: 300 }),
+                    expect.objectContaining({ id: 'purgeable', value: (estimate ?? 400) - 300 }),
+                ]));
             });
-            const joined = hook.getCurrent().summary;
-            const renderCount = renders;
             await act(async () => { await watches()[1]!.reply({ changed: true, samples: [sample(now + 200, 300, 70)] }); });
             await vi.waitFor(() => expect(watches()).toHaveLength(3));
             await flushHookEffects();
-            expect(joined?.volumes[0]).toMatchObject({ freeBytes: 300, availableIncludingPurgeableBytes: estimate ?? 400, happierBytes: 100, pileFreesBytes: 10 });
-            expect(joined?.volumes[1]).toBe(retained?.volumes[1]);
-            expect(joined?.pile).toBe(retained?.pile);
+            expect(renders - renderCount).toBe(0);
+            expect(hook.getCurrent().summary).toBe(retained);
+            expect(hook.getCurrent().summary?.volumes[0]).toMatchObject({ freeBytes: 100, availableIncludingPurgeableBytes: 400, happierBytes: 100, pileFreesBytes: 10 });
+            expect(hook.getCurrent().summary?.volumes[1]).toBe(retained?.volumes[1]);
+            expect(hook.getCurrent().summary?.pile).toBe(retained?.pile);
             expect(machineStorageStore.getState(key).summary).toBe(retained);
-            expect(hook.getCurrent().summary).toBe(joined);
-            expect(renders).toBe(renderCount);
             expect(reads()).toHaveLength(readCount);
             expect(home.calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_WATCH)).toHaveLength(1);
-        } finally { await hook.unmount(); }
+        } finally {
+            await capacity.unmount();
+            await hook.unmount();
+            await vitalsProbe.unmount();
+        }
     });
 });
 

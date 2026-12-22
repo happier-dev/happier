@@ -49,6 +49,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CapacityRing } from '@/components/ui/progress/CapacityRing';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
+import { useMachineStorageVolume } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -86,6 +88,7 @@ const CATEGORY_ROWS: Readonly<Record<WidgetSizeV1, number>> = {
 };
 
 type StorageWidgetView = Readonly<{
+  capacityKey: MachineStorageKey;
   summary: StorageSummary;
   volume: StorageVolume;
   /** This volume's verified "can go" (`volumes[].canGoBytes`); null when unreported, unmeasured or for a recipient. */
@@ -251,6 +254,7 @@ function MachineStorageWidgetBody(
   const volumeCanGo = cleanupKnown ? (volume.canGoBytes ?? null) : null;
   const measuring = cleanupKnown && volume.canGoBytes === undefined;
   const view: StorageWidgetView = {
+    capacityKey: storage.key,
     summary,
     volume,
     measuring,
@@ -327,6 +331,7 @@ function StorageWidgetComposition(
           <StorageVolumeRow
             key={entry.volume.volumeId}
             volume={entry}
+            capacityKey={view.capacityKey}
             compact
             showDivider={index < volumes.length - 1}
           />
@@ -492,6 +497,7 @@ function StorageWidgetComposition(
       />
       {canAct ? (
         <StoragePileDock
+          capacityKey={view.capacityKey}
           serverId={props.target.serverId}
           machineId={props.target.machineId}
           machineName={props.machineName}
@@ -516,7 +522,8 @@ function StorageCapacityRing(
 ) {
   const { theme } = useUnistyles();
   const accent = usageSignatureAccent(theme);
-  const { volume, canGoBytes, reason } = props.view;
+  const { capacityKey, canGoBytes, reason } = props.view;
+  const volume = useMachineStorageVolume(capacityKey, props.view.volume);
   const parts = resolveStorageVolumeParts(volume);
   const total = Math.max(1, volume.totalBytes);
   const happier = parts.happier + parts.pile;
@@ -587,7 +594,8 @@ function StorageCapacityLegend(
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const { volume, canGoBytes, measuring } = props.view;
+  const { capacityKey, canGoBytes, measuring } = props.view;
+  const volume = useMachineStorageVolume(capacityKey, props.view.volume);
   const parts = resolveStorageVolumeParts(volume);
   const segments = React.useMemo(
     (): CompositionSegment[] => [
@@ -678,7 +686,7 @@ function StorageReasonLine(
       ? 'crit'
       : 'warn';
   const color = resolveMachineResourceToneColor(tone, theme.colors);
-  const volume = props.view.volume;
+  const volume = useMachineStorageVolume(reason.kind === 'disk_nearly_full' ? props.view.capacityKey : undefined, props.view.volume);
   const usedPct =
     volume.totalBytes > 0
       ? Math.round((1 - volume.freeBytes / volume.totalBytes) * 100)

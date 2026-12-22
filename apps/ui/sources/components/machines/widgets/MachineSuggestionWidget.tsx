@@ -531,7 +531,7 @@ function ProposalAfterBar(
     [headline, props.bytes],
   );
   if (!volume || props.bytes <= 0) return null;
-  return <StorageVolumeRow volume={volume} compact after="trashEmpties" />;
+  return <StorageVolumeRow volume={volume} capacityKey={storage.key} compact after="trashEmpties" />;
 }
 
 /** After the decision: "N items in Trash" with Undo and Empty now; "freed" only once the Trash is empty (R25). */

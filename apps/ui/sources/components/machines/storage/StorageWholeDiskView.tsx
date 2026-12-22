@@ -54,7 +54,8 @@ import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/use
 import { StorageScanStartNotice } from '@/components/machines/storage/StorageScanStartNotice';
 import { StorageReadNotice } from './StorageReadNotice';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
-import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
+import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
+import { useMachineStorageVolume } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
 import { getPreferredLanguage, t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -157,6 +158,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
     machineId: string;
     machineName: string;
     summary: StorageSummary;
+    capacityKey: MachineStorageKey;
     offline: boolean;
     params: StorageParams;
     setParams: (next: MachinePageTabParams) => void;
@@ -449,52 +451,25 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
   const reading = running && level.rows.length === 0;
   const targetName = root ? storageDiskNodeName(root)
     : 'folderPath' in scan.target ? formatPathRelativeToHome(scan.target.folderPath, facts.homeDir) : volumeName;
-  const targetBytes = root?.size.allocatedBytes
-    ?? ('folderPath' in scan.target ? scan.progress.sizedBytes : volume ? volume.totalBytes - volume.freeBytes : null);
   const unreadable =
     scan.unreadable.counts.permission + scan.unreadable.counts.os_private;
   return (
     <View testID="machine-storage-disk" onLayout={layout.onLayout}>
       {readNotice}
-      <StorageSaySection
-        testID="machine-storage-disk-sentence"
-        lead={volume ? t('machineStorage.sentence.free', { free: formatMachineBytes(volume.freeBytes, 'storage') }) : null}
-        text={[
-          running
-            ? scan.progress.usedBytes !== undefined
-              ? t('machineStorage.disk.scanningSentence', {
-                  volume: targetName,
-                  sized: formatMachineBytes(scan.progress.sizedBytes, 'storage'),
-                  used: formatMachineBytes(scan.progress.usedBytes, 'storage'),
-                })
-              : t('machineStorage.disk.scanningSentenceOpen', {
-                  volume: targetName,
-                  sized: formatMachineBytes(scan.progress.sizedBytes, 'storage'),
-                })
-            : stopped
-              ? 'folderPath' in scan.target
-                ? t('machineStorage.disk.stoppedSentenceFolder', { target: targetName })
-                : t('machineStorage.disk.stoppedSentence')
-              : unreadable > 0
-                ? t('machineStorage.disk.unreadableSentence', {
-                    count: unreadable,
-                    volume: targetName,
-                  })
-                : targetBytes !== null
-                  ? t('machineStorage.disk.holds', {
-                      volume: targetName,
-                      used: formatMachineBytes(targetBytes, 'storage'),
-                    })
-                  : '',
-          !running && !stopped && root?.deltaSincePrevious && scan.previousScanAt
-            ? t('machineStorage.disk.grewSince', { amount: formatMachineBytes(Math.abs(root.deltaSincePrevious), 'storage'), date: formatStorageDay(scan.previousScanAt) })
-            : '',
-        ].filter(Boolean).join(' ')}
+      <WholeDiskSentence
+        capacityKey={props.capacityKey}
+        volume={volume}
+        scan={scan}
+        root={root}
+        targetName={targetName}
+        running={running}
+        stopped={stopped}
+        unreadable={unreadable}
       />
       {volume ? (
         // Its own section like the Happier view's disk: the sentence, the disk and the scan's progress each keep the page's gap.
         <ItemGroup>
-          <StorageVolumeRow volume={volume} compact={layout.compact} />
+          <StorageVolumeRow volume={volume} capacityKey={props.capacityKey} compact={layout.compact} />
         </ItemGroup>
       ) : null}
       {running ? (
@@ -652,6 +627,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
       <ItemGroup header="none">
         {files === 'folders' ? (
           <DiskPath
+            capacityKey={props.capacityKey}
             volume={volume}
             root={root}
             // A folder scan's first page may still be on its way: the path already names the folder it reads.
@@ -716,6 +692,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
         />
       )}
       <StoragePileDock
+        capacityKey={props.capacityKey}
         serverId={props.serverId}
         machineId={props.machineId}
         machineName={props.machineName}
@@ -727,6 +704,59 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
     </View>
   );
 });
+
+function WholeDiskSentence(props: Readonly<{
+  capacityKey: MachineStorageKey;
+  volume: StorageVolume | null;
+  scan: DiskScanStateV1;
+  root: DiskNodeV1 | null;
+  targetName: string;
+  running: boolean;
+  stopped: boolean;
+  unreadable: number;
+}>) {
+  const { scan, root, running, stopped, unreadable } = props;
+  const volume = useMachineStorageVolume(props.capacityKey, props.volume);
+  const targetBytes = root?.size.allocatedBytes
+    ?? ('folderPath' in scan.target ? scan.progress.sizedBytes : volume ? volume.totalBytes - volume.freeBytes : null);
+  return (
+    <StorageSaySection
+      testID="machine-storage-disk-sentence"
+      lead={volume ? t('machineStorage.sentence.free', { free: formatMachineBytes(volume.freeBytes, 'storage') }) : null}
+      text={[
+        running
+          ? scan.progress.usedBytes !== undefined
+            ? t('machineStorage.disk.scanningSentence', {
+                volume: props.targetName,
+                sized: formatMachineBytes(scan.progress.sizedBytes, 'storage'),
+                used: formatMachineBytes(scan.progress.usedBytes, 'storage'),
+              })
+            : t('machineStorage.disk.scanningSentenceOpen', {
+                volume: props.targetName,
+                sized: formatMachineBytes(scan.progress.sizedBytes, 'storage'),
+              })
+          : stopped
+            ? 'folderPath' in scan.target
+              ? t('machineStorage.disk.stoppedSentenceFolder', { target: props.targetName })
+              : t('machineStorage.disk.stoppedSentence')
+            : unreadable > 0
+              ? t('machineStorage.disk.unreadableSentence', {
+                  count: unreadable,
+                  volume: props.targetName,
+                })
+              : targetBytes !== null
+                ? t('machineStorage.disk.holds', {
+                    volume: props.targetName,
+                    used: formatMachineBytes(targetBytes, 'storage'),
+                  })
+                : '',
+        !running && !stopped && root?.deltaSincePrevious && scan.previousScanAt
+          ? t('machineStorage.disk.grewSince', { amount: formatMachineBytes(Math.abs(root.deltaSincePrevious), 'storage'), date: formatStorageDay(scan.previousScanAt) })
+          : '',
+      ].filter(Boolean).join(' ')}
+    />
+  );
+}
 
 function ScanProgress(
   props: Readonly<{
@@ -862,6 +892,7 @@ function PermissionBanner(
 
 function DiskPath(
   props: Readonly<{
+    capacityKey: MachineStorageKey;
     volume: StorageVolume | null;
     root: DiskNodeV1 | null;
     /** The folder a folder scan reads, named in the path until its page names the open level. */
@@ -896,6 +927,7 @@ function DiskPath(
     return foldStorageDiskCrumbs(items, props.compact);
   }, [mount, name, props.compact, props.root, props.targetPath]);
   const last = crumbs.length - 1;
+  const volume = useMachineStorageVolume(props.capacityKey, props.root || props.targetPath ? null : props.volume);
   const meta = props.root
     ? props.reading
       ? ''
@@ -903,13 +935,13 @@ function DiskPath(
         size: formatMachineBytes(props.root.size.allocatedBytes, 'storage'),
         count: props.root.childCount,
       })
-    : props.volume && !props.targetPath
+    : volume
       ? t('machineStorage.disk.volumeMeta', {
           used: formatMachineBytes(
-            props.volume.totalBytes - props.volume.freeBytes,
+            volume.totalBytes - volume.freeBytes,
             'storage',
           ),
-          total: formatMachineBytes(props.volume.totalBytes, 'storage'),
+          total: formatMachineBytes(volume.totalBytes, 'storage'),
         })
       : '';
   return (

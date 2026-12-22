@@ -94,7 +94,7 @@ describe('the sentence and the disks (STO-1)', () => {
     it('speaks of the disk holding Happier, and of what can go only to the person who manages the machine', () => {
         expect(describeStorageSentence(summary(), { recipient: false })).toEqual({
             tidy: false, diskAttention: null,
-            freeBytes: 412 * GB, happierBytes: 96 * GB, where: { kind: 'volume', label: 'Macintosh HD' }, canGoBytes: 46 * GB,
+            headline: summary().volumes[0], happierBytes: 96 * GB, where: { kind: 'volume', label: 'Macintosh HD' }, canGoBytes: 46 * GB,
             trashBytes: 0, trashEmptiesAt: null,
         });
         expect(describeStorageSentence(summary(), { recipient: true }).canGoBytes).toBeNull();

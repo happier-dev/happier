@@ -100,8 +100,8 @@ export type StorageSentenceFacts = Readonly<{
     /** Published disk attention wins over an otherwise tidy cleanup inventory. */
     diskAttention: Extract<MachineResourceReasonV1, { kind: 'disk_nearly_full' | 'disk_full' }> | null;
     tidy: boolean;
-    /** "412 GB free." of the headline disk; null without volumes. */
-    freeBytes: number | null;
+    /** The headline disk supplies the measured fallback for the live free-space sentence. */
+    headline: StorageVolume | null;
     happierBytes: number;
     /** The headline disk's name, or how many disks hold Happier when it is spread over several. */
     where: Readonly<{ kind: 'volume'; label: string }> | Readonly<{ kind: 'across'; count: number }> | Readonly<{ kind: 'none' }>;
@@ -127,7 +127,7 @@ export function describeStorageSentence(summary: StorageSummary, options: Readon
     return {
         diskAttention,
         tidy: managed && !diskAttention && !summary.incomplete?.length && canGoBytes === 0 && summary.suggestionsTop.length === 0,
-        freeBytes: headline ? headline.freeBytes : null,
+        headline,
         happierBytes: readHappierStorageBytes(summary),
         where: !headline ? { kind: 'none' } : holding > 1 ? { kind: 'across', count: holding } : { kind: 'volume', label: storageVolumeName(headline) },
         canGoBytes,

@@ -126,7 +126,7 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
                 <CategoryPageLoading />
             )}
             {summary.summary && summary.status !== 'policy_unavailable' ? (
-                <StoragePileDock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
+                <StoragePileDock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} capacityKey={summary.key}
                     summary={summary.summary} compact={layout.compact} readOnly={offline}
                     omitTrashReceipt={props.categoryId === 'trash'} />
             ) : null}
