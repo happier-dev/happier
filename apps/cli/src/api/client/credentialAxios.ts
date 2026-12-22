@@ -1,4 +1,4 @@
-import { PassThrough, Readable, pipeline } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import axios, { AxiosError, AxiosHeaders, CanceledError, type AxiosInstance, type AxiosRequestConfig, type AxiosRequestTransformer, type AxiosResponse } from 'axios';
 import { assertCredentialRequestRedirectAllowed, CREDENTIAL_REQUEST_REDIRECT_POLICY, CredentialRequestRedirectError,
   resolveCredentialRequestRedirect } from '@happier-dev/cli-common/homeTarget';
@@ -155,11 +155,21 @@ function settleManagedResponse(response: AxiosResponse<unknown>, managed: Manage
     if (response.data instanceof Readable) response.data.destroy();
     throw failure;
   }
-  const data = response.data instanceof Readable ? new PassThrough() : response.data;
-  if (data instanceof PassThrough && response.data instanceof Readable) {
-    // IncomingMessage and decompression streams can retain the private request.
-    // Forward the body without exposing that request and propagate cancellation.
-    pipeline(response.data, data, () => undefined);
+  let data = response.data;
+  if (data instanceof Readable) {
+    // Both the raw body and Axios stream errors can retain the private request.
+    const source = data;
+    const body = new PassThrough();
+    source.on('error', error => body.destroy(axios.isCancel(error) ? new CanceledError()
+      : new AxiosError('Managed Home response stream failed', axios.isAxiosError(error) ? error.code : undefined)));
+    source.once('close', () => {
+      if (!source.readableEnded && !body.destroyed) {
+        body.destroy(new AxiosError('Managed Home response stream closed early', AxiosError.ERR_BAD_RESPONSE));
+      }
+    });
+    body.once('close', () => source.destroy());
+    source.pipe(body);
+    data = body;
   }
   return {
     ...response, data, request: undefined,

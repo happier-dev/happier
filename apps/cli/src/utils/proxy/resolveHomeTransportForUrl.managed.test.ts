@@ -53,6 +53,10 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
       response.writeHead(502, { 'x-happier-home-client-certificate-failure': 'client_certificate_expired' }).end();
       return;
     }
+    if (request.url === '/home/stream') {
+      response.writeHead(200).write('partial');
+      return;
+    }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ path: request.url, binding }));
   });
   const socketServer = new Server(http, {
@@ -106,6 +110,16 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     let payload = '';
     for await (const chunk of stream.data) payload += String(chunk);
     expect(JSON.parse(payload)).toEqual({ path: '/home/v1/machines', binding: 'home' });
+    const streamController = new AbortController();
+    const { data: openStream } = await credentialAxios.get<NodeJS.ReadableStream>(`${endpoint}/stream`, {
+      responseType: 'stream', signal: streamController.signal,
+    });
+    const streamError = once(openStream, 'error');
+    streamController.abort();
+    const [cancelled] = await streamError;
+    expect(cancelled).toMatchObject({ code: 'ERR_CANCELED' });
+    expect(Object.hasOwn(cancelled, 'request')).toBe(false);
+    expect(Object.hasOwn(cancelled, 'config')).toBe(false);
     await expect(credentialAxios.get(`${endpoint}/off-origin`)).rejects.toMatchObject({ code: 'client_certificate_unavailable' });
     const refusedRedirect = await fetchWithConfiguredHomeTransport(`${endpoint}/off-origin`, { redirect: 'manual' });
     expect(refusedRedirect.status).toBe(307);
