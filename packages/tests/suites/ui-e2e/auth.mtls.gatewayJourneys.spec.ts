@@ -16,7 +16,7 @@ import {
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance/settings';
 import {
-  errors, expect, test, type Browser, type BrowserContext, type Locator, type Page, type Request, type WebSocket,
+  expect, test, type Browser, type BrowserContext, type Locator, type Page, type Request, type WebSocket,
 } from '@playwright/test';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -183,7 +183,39 @@ async function startPasswordAccountFixture() {
   if (!gateway) throw new Error('The certificate browser gateway is unavailable');
   const protectedGateway = gateway;
   const mailbox = await startLoopbackAuthEmailSmtp();
+  async function receiveVerificationLink(email: string) {
+    await expect.poll(() => mailbox.findVerificationUrl(email) !== undefined).toBe(true);
+    const link = mailbox.findVerificationUrl(email);
+    if (!link) throw new Error('The Account verification mail omitted its link');
+    const target = new URL(link);
+    expect(target.origin).toBe(origin);
+    return target;
+  }
+  const signIn = async (
+    page: Page,
+    { email, password, accountId }: { email: string; password: string; accountId: string },
+    navigationTimeout?: number,
+  ) => {
+    const certificateRequests = certificateSignInRequests(page);
+    const method = page.getByTestId('welcome-email-password-login');
+    await expect(method).toBeVisible({ timeout: navigationTimeout });
+    await method.click();
+    await page.getByTestId('email-password-email').fill(email);
+    await page.getByTestId('email-password-password').fill(password);
+    const [login] = await Promise.all([
+      page.waitForResponse(response => isHomeRequest(response.request(), NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, 'POST')),
+      page.getByTestId('email-password-submit').click(),
+    ]);
+    expect(login.status()).toBe(200);
+    const { token } = NativeEmailPasswordLoginResponseV1Schema.parse(await login.json());
+    expect(readAccountIdFromToken(token)).toBe(accountId);
+    await expectSignedIn(page);
+    expect(certificateRequests).toHaveLength(0);
+    return token;
+  };
   return {
+    receiveVerificationLink,
+    signIn,
     config: {
       HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
       HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED: '1',
@@ -199,7 +231,7 @@ async function startPasswordAccountFixture() {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
       });
       expect((await post(NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, { v: 1, email })).status).toBe(200);
-      await expect.poll(() => mailbox.findVerificationToken(email) !== undefined).toBe(true);
+      await receiveVerificationLink(email);
       const verification = mailbox.findVerificationToken(email);
       if (!verification) throw new Error('The password Account verification mail omitted its token');
       const provisioned = await post(NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, {
@@ -212,23 +244,8 @@ async function startPasswordAccountFixture() {
       return {
         accountId,
         async signIn(page: Page, navigationTimeout?: number) {
-          const certificateRequests = certificateSignInRequests(page);
           await open(page);
-          const method = page.getByTestId('welcome-email-password-login');
-          await expect(method).toBeVisible({ timeout: navigationTimeout });
-          await method.click();
-          await page.getByTestId('email-password-email').fill(email);
-          await page.getByTestId('email-password-password').fill(password);
-          const [login] = await Promise.all([
-            page.waitForResponse(response => isHomeRequest(response.request(), NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, 'POST')),
-            page.getByTestId('email-password-submit').click(),
-          ]);
-          expect(login.status()).toBe(200);
-          const { token } = NativeEmailPasswordLoginResponseV1Schema.parse(await login.json());
-          expect(readAccountIdFromToken(token)).toBe(accountId);
-          await expectSignedIn(page);
-          expect(certificateRequests).toHaveLength(0);
-          return token;
+          return await signIn(page, { email, password, accountId }, navigationTimeout);
         },
       };
     },
@@ -289,15 +306,6 @@ function certificateChoice(page: Page) {
   return page.getByTestId('welcome-mtls-primary').or(page.getByTestId('welcome-mtls-login')).filter({ visible: true });
 }
 
-async function requireCertificateEntry(control: Locator, reason: string, timeout?: number, presence = control) {
-  try {
-    await control.waitFor({ state: 'visible', timeout });
-  } catch (error) {
-    if (error instanceof errors.TimeoutError && await presence.count() === 0) test.fail(true, reason);
-    throw error;
-  }
-}
-
 async function openCertificateOptions(page: Page, timeout?: number) {
   await page.getByTestId('settings-account-identity-mtls-options').click({ timeout });
 }
@@ -325,19 +333,12 @@ async function confirmCertificateConnection(page: Page, intent: 'connect' | 'rep
 }
 
 async function confirmCertificateSignIn(
-  page: Page, trigger: () => Promise<void>, navigationTimeout?: number, missingEntryReason?: string,
+  page: Page, trigger: () => Promise<void>, navigationTimeout?: number,
 ) {
   const requests = certificateSignInRequests(page);
   const signInResponse = page.waitForResponse(response =>
     [directPath, claimPath].some(path => isHomeRequest(response.request(), path, 'POST')),
-  { timeout: navigationTimeout }).catch(async error => {
-    if (missingEntryReason && error instanceof errors.TimeoutError && requests.length === 0) {
-      await waitForInitialAppUi({ page, reloadOnFailure: false, timeoutMs: navigationTimeout });
-      await expect(page.getByTestId('welcome-server-unavailable')).toHaveCount(0);
-      test.fail(true, missingEntryReason);
-    }
-    throw error;
-  });
+  { timeout: navigationTimeout });
   const [, response] = await Promise.all([trigger(), signInResponse]);
   console.info(`[mtls-qa] Certificate sign-in returned HTTP ${response.status()}`);
   expect(response.ok()).toBe(true);
@@ -389,7 +390,12 @@ async function operatorCheckpoint<T>(name: string, runCheckpoint: () => Promise<
 test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and disable in Policies', async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
   const navigationTimeout = testInfo.project.use.navigationTimeout;
-  let home = await startHome('operator', disposablePlainAccountPolicy);
+  const passwordFixture = await startPasswordAccountFixture();
+  const accountConfig = { ...disposablePlainAccountPolicy, ...passwordFixture.config };
+  let home = await startHome('operator', accountConfig).catch(async (error: unknown) => {
+    await passwordFixture.stop();
+    throw error;
+  });
   const operatorBrowser = await gatewayBrowser(browser);
   const loginBrowser = await gatewayBrowser(browser);
   let operatorDiagnostics: (() => string) | undefined;
@@ -495,7 +501,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       if (peer?.applied?.pending) {
         if (await testButton.isVisible()) await expect(testButton).toBeDisabled();
         await home.stop();
-        home = await startHome('operator', disposablePlainAccountPolicy, true);
+        home = await startHome('operator', accountConfig, true);
         await open(page, providersPath);
         const effectivePeer = (await readSettings(home, operator.token)).entries.find(entry => entry.key === peer.key);
         expect(effectivePeer?.applied?.pending).toBe(false);
@@ -555,15 +561,13 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       if (enable) {
         expect(firstResponse.status()).toBe(409);
         expect(await firstResponse.json()).toMatchObject({ error: 'home_policy_widening_unconfirmed' });
-        const applied = await requestPolicyChange(page.getByTestId('home-policy-auth-widening-confirm'));
-        expect(applied.status()).toBe(200);
-      } else {
-        expect(firstResponse.status()).toBe(200);
+        return await requestPolicyChange(page.getByTestId('home-policy-auth-widening-confirm'));
       }
+      return firstResponse;
     };
-    await changePolicy(true);
+    expect((await changePolicy(true)).status()).toBe(200);
 
-    // Both routes must remain valid to exercise an allowed Policy disable.
+    // The existing member can still use their key after certificate sign-in is disabled.
     const member = await createTestAuth(home.baseUrl, { allowPlain: true });
     if ('accountMachineKey' in member) throw new Error('The plain certificate login fixture requires a content key');
     const memberId = readAccountIdFromToken(member.token);
@@ -572,8 +576,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     await restoreFixtureAccountThroughBrowser(security, member, memberId, navigationTimeout);
     await open(security, accountSettingsPath);
     await expect(security.getByTestId('settings-account-email-password')).toBeVisible({ timeout: navigationTimeout });
-    await requireCertificateEntry(security.getByTestId('settings-account-identity-mtls-connect'),
-      'MTLS-ACCOUNT U3 must publish the signed-in connection entry', navigationTimeout);
+    await expect(security.getByTestId('settings-account-identity-mtls-connect')).toBeVisible({ timeout: navigationTimeout });
     await previewCertificateConnection(security, 'connect', 'A');
     await confirmCertificateConnection(security, 'connect');
     await expect.poll(() => certificateAccountState(home).identities).toEqual([{ accountId: memberId, providerUserId: 'A' }]);
@@ -594,9 +597,79 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     await page.getByTestId(`${certificateId}.section:newAccounts.body.create`).click();
     const enrollmentPolicy = page.waitForResponse(response => isHomeRequest(response.request(), settingsSet, 'POST'));
     await page.getByTestId(`${certificateId}.save`).click();
-    expect((await enrollmentPolicy).status()).toBe(200);
+    const enrollmentSaved = await enrollmentPolicy;
+    expect(enrollmentSaved.status()).toBe(200);
+    const enrollmentProjection = HomeSettingsProjectionV1Schema.parse(await enrollmentSaved.json());
+    expect(enrollmentProjection.entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION', value: true }),
+    ]));
+    const certificateOnlyBrowser = await gatewayBrowser(browser, 'B');
+    const credential = {
+      email: 'certificate-f1-member@example.test',
+      password: `Test Account password ${randomBytes(12).toString('hex')}`,
+    };
+    let fallbackAccountId: string;
+    try {
+      const certificateOnly = await certificateOnlyBrowser.newPage();
+      const enrolledAccountId = await operatorCheckpoint('enroll a certificate-only member through the protected Home', async () => {
+        await open(certificateOnly);
+        const enrolled = await confirmCertificateSignIn(certificateOnly, () => certificateChoice(certificateOnly).click(), navigationTimeout);
+        if (!enrolled) throw new Error('The certificate enrollment did not return an Account identity');
+        expect(enrolled).not.toBe(memberId);
+        const database = new DatabaseSync(join(home.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+        try {
+          expect(database.prepare('SELECT encryptionMode, publicKey IS NULL AS lacksKey FROM Account WHERE id = ?').get(enrolled))
+            .toMatchObject({ encryptionMode: 'plain', lacksKey: 1 });
+        } finally {
+          database.close();
+        }
+        return enrolled;
+      });
+      fallbackAccountId = enrolledAccountId;
+      await open(page, `${adminPath}/policies`);
+      await operatorCheckpoint('leave certificate sign-in enabled when a member would lose their last route', async () => {
+        const beforeDisable = diagnosticSideEffects(home).policy;
+        const refused = await changePolicy(false);
+        expect(refused.status()).toBe(409);
+        expect(await refused.json()).toMatchObject({ error: 'account_would_lose_all_login_routes' });
+        expect(diagnosticSideEffects(home).policy).toEqual(beforeDisable);
+        const retry = await gatewayBrowser(browser, 'B');
+        try {
+          const returning = await retry.newPage();
+          await open(returning);
+          expect(await confirmCertificateSignIn(returning, () => certificateChoice(returning).click(), navigationTimeout))
+            .toBe(enrolledAccountId);
+        } finally {
+          await retry.close();
+        }
+      });
+      await operatorCheckpoint('add a viable password on the linked Account', async () => {
+        await open(certificateOnly, '/settings/account/security');
+        await certificateOnly.getByTestId('settings-account-sign-in-email').click();
+        await certificateOnly.getByTestId('settings-account-password-enroll-email').fill(credential.email);
+        await certificateOnly.getByTestId('settings-account-change-password-submit').click();
+        const verification = await passwordFixture.receiveVerificationLink(credential.email);
+        try {
+          await open(certificateOnly, `${verification.pathname}${verification.search}`);
+        } catch {
+          throw new Error('The issued password enrollment link did not open on the protected Home');
+        }
+        await certificateOnly.getByTestId('native-auth-verify-password-enrollment').click();
+        await certificateOnly.getByTestId('settings-account-new-password').fill(credential.password);
+        await certificateOnly.getByTestId('settings-account-confirm-password').fill(credential.password);
+        await certificateOnly.getByTestId('settings-account-change-password-submit').click();
+        await expect(certificateOnly.getByTestId('settings-account-password-outcome')).toBeVisible({ timeout: navigationTimeout });
+      });
+    } finally {
+      await certificateOnlyBrowser.close();
+    }
     await open(page, `${adminPath}/policies`);
-    await changePolicy(false);
+    expect((await changePolicy(false)).status()).toBe(200);
+    const linked = certificateAccountState(home).identities;
+    expect(linked).toHaveLength(2);
+    expect(linked).toEqual(expect.arrayContaining([
+      { accountId: memberId, providerUserId: 'A' }, { accountId: fallbackAccountId, providerUserId: 'B' },
+    ]));
     if (!gateway) throw new Error('The certificate browser gateway is unavailable');
     const independentRoute = await connectToStrictHomeGateway(gateway, 'protected', 'A');
     const recovered = await createTestAccountRecoveryAuth(endpoint, member, 'ed25519', independentRoute.requestJson);
@@ -610,6 +683,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       await discovery;
       await waitForInitialAppUi({ page: signedOut, reloadOnFailure: false });
       await expect(certificateChoice(signedOut)).toHaveCount(0);
+      await passwordFixture.signIn(signedOut, { ...credential, accountId: fallbackAccountId }, navigationTimeout);
     } finally {
       await afterDisable.close();
     }
@@ -621,7 +695,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
   } catch (error) {
     throw operatorDiagnostics ? appendBrowserDiagnostics(error, operatorDiagnostics()) : error;
   } finally {
-    await Promise.all([operatorBrowser.close(), loginBrowser.close(), home.stop()]);
+    await Promise.all([operatorBrowser.close(), loginBrowser.close(), home.stop(), passwordFixture.stop()]);
   }
 });
 
