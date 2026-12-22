@@ -136,7 +136,7 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
-    it("persists a saved certificate format under its deployment lock", async () => {
+    it("shows a recorded certificate format separately from its deployment lock", async () => {
         const key = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
         vi.stubEnv(key, "nginx_escaped_pem");
         try {
@@ -148,6 +148,15 @@ describe("Home settings routes", () => {
             expect(save.statusCode, save.body).toBe(200);
             expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toMatchObject({
                 revision: 1, values: { [key]: "nginx_escaped_pem" },
+            });
+            const read = () => post(app, "/v1/home/settings/get", owner.token, {});
+            const entry = async () => (await read()).json().entries.find((row: { key: string }) => row.key === key);
+            expect(await entry()).toMatchObject({
+                value: "nginx_escaped_pem", source: "deployment", fixed: true, recordedMappingValue: "nginx_escaped_pem",
+            });
+            vi.stubEnv(key, "rfc9440_client_cert");
+            expect(await entry()).toMatchObject({
+                value: "rfc9440_client_cert", source: "deployment", fixed: true, recordedMappingValue: "nginx_escaped_pem",
             });
         } finally {
             vi.unstubAllEnvs();

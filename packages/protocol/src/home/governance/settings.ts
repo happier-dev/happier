@@ -71,6 +71,8 @@ export const HomeSettingEntryV1Schema = lazyZodSchema(() => z.strictObject({
   apply: HomeSettingApplyV1Schema,
   /** Present for secret entries only. */
   secretSet: z.optional(z.boolean()),
+  /** Home's recorded certificate source or format when the deployment sets the effective value. */
+  recordedMappingValue: z.optional(z.string()),
   /** Present for read-only (`bootstrap`) entries: why the console cannot change the key. */
   readOnlyReason: z.optional(z.string().check(z.minLength(1))),
   /** The entry's registry declaration (additive; always sent by current servers). */
