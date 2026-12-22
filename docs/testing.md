@@ -2750,10 +2750,11 @@ Pending phases share a carrier per compatible worker. When placement changes,
 the next offer refreshes worker endpoints and resource floors before acceptance.
 Automatic submissions can regain eligible Linux workers. Explicit pins stay
 within their submitted pool. The request keeps its original arrival time.
-When the same checkout is next on compatible workers, the controller prefers
-workers with room for its class estimate, then a free disk writer, then more
-available memory. A protected head retains its turn on its own worker.
-The existing capacity watch supplies these hints. Ties and workers without
+A ready protected turn that is next on its nominated worker takes precedence
+over writer and memory hints even when a peer wakes first. While the nominee
+waits for capacity, another compatible worker can still grant the phase.
+For other offers, the controller prefers a free disk writer, then more
+available memory. The existing capacity watch supplies these hints. Ties and workers without
 comparable hints use lower full I/O pressure when both Linux PSI avg10
 readings are within ten seconds. Otherwise the existing order stands.
 Only the broker prices the individual job and grants work.

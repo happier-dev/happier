@@ -13,7 +13,7 @@ const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\
 // producers drain their jobs; new requests reach only this lifetime owner.
 // Older exact residents settle an empty placement instead of waiting for rejoin.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v10' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v11' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -437,7 +437,10 @@ async function createExactPendingQueue(onIdle) {
       const current = preferred.session.placement;
       const other = candidate.session.placement;
       let reason;
-      if (current && other) {
+      // A peer can wake first while a different offer is retiring. Give the
+      // ready nominee the same precedence regardless of which worker woke.
+      if (candidate === call.capacityHead?.worker) reason = 'protected-head';
+      else if (current && other) {
         if (needsWriter && current.writerBusy !== other.writerBusy) {
           if (other.writerBusy) continue;
           reason = 'free-writer';
@@ -453,6 +456,7 @@ async function createExactPendingQueue(onIdle) {
       peer.position = next ? 'front' : 'not-next';
       if (!next) continue;
       attempt.ioDecision.reason = reason ?? 'lower-pressure';
+      if (reason === 'protected-head') return candidate;
       preferred = candidate;
       pressure = observed;
     }

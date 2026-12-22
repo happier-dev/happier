@@ -61,9 +61,9 @@ test('exact request status finds a draining resident after the new resident repo
   const { controllerAddress } = await import('./controller_coalescing.mjs');
   const address = controllerAddress(root, { exact: true });
   await mkdir(dirname(address), { recursive: true, mode: 0o700 });
-  const previous = address.replace(/\/v\d+-/u, '/v9-');
   const residents = [
-    { path: previous, id: randomUUID(), turn: { phase: 'RED', state: 'pending' } },
+    ...['v9', 'v10'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
+      id: randomUUID(), turn: { phase: 'RED', state: 'pending' } })),
     { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
   ];
   for (const { path, id, turn } of residents) {
@@ -821,6 +821,8 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
 });
 
 for (const [scenario, title, className, expectedWorker] of [
+  ['inactive', 'a worker can still grant while the nominee is waiting for its capacity edge', 'focused-validation'],
+  ['reacquire', 'a ready nominee reacquires before a competing disk wake can repeat the offer', 'focused-validation'],
   ['placement', 'a compiler without a checkout write prefers available memory even when the writer is busy', 'compilation-cli', 'primary'],
   ['placement', 'a dependency install needs a free writer even before its byte demand is measured', 'dependency-install', 'peer'],
   ['placement', 'an installed QA browser does not need the free checkout writer', 'qa-browser', 'primary'],
@@ -851,7 +853,7 @@ for (const [scenario, title, className, expectedWorker] of [
   const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
 const { createConnection } = require('node:net');
 const socket = createConnection(${JSON.stringify(carrierPath)}, () => {
-  const name = process.argv.includes('primary') ? 'primary' : 'peer';
+  const name = process.argv.find(arg => ['primary', 'peer', 'third'].includes(arg));
   socket.write(JSON.stringify({ name }) + '\\n');
   process.stdin.pipe(socket);
 });
@@ -872,7 +874,7 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const transfers = [];
   const submit = (id, arrivedAt, workers, phase = 'GREEN', signal = t.signal) => {
     const result = runScheduledExactPhase({ repo: fixture.root, signal,
-      request: { id, phase, arrivedAt, workers, admission: { className } },
+      request: { id, phase, arrivedAt, workers, queueFirst: scenario === 'reacquire', admission: { className } },
       preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
     });
     // The test may fail before it reaches every caller's result.
@@ -913,11 +915,63 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
 
   const missing = status('older');
   const cancelOlder = new AbortController();
-  const original = submit('older', 1700000000000, [primary, peer], 'RED', AbortSignal.any([t.signal, cancelOlder.signal]));
-  const scopes = [await nextCarrier(), await nextCarrier()];
+  const pool = scenario === 'reacquire' ? [primary, peer, endpoint('third')] : [primary, peer];
+  const original = submit('older', 1700000000000, pool, 'RED', AbortSignal.any([t.signal, cancelOlder.signal]));
+  const scopes = await Promise.all(pool.map(() => nextCarrier()));
   const first = scopes.find(scope => scope.name === 'primary');
   const alternate = scopes.find(scope => scope.name === 'peer');
   assert.ok(first && alternate);
+  if (scenario === 'reacquire' || scenario === 'inactive') {
+    // While the nominee waits for memory, another worker can try this phase.
+    const third = scopes.find(scope => scope.name === 'third');
+    const start = (scope, gib) => scope.send({ kind: 'baseline', offerVersion: 2,
+      capacityWatchId: scope.name, capacityWatchSequence: 0,
+      placement: { writerBusy: false, unreservedMemoryKiB: gib * 1024 * 1024 } });
+    start(alternate, 8);
+    const retained = await offer(alternate, 1700000000000, alternate.name);
+    park(alternate, retained, true);
+    const refuseDisk = (scope, attemptId) => scope.send({ kind: 'settled', attemptId, status: 75,
+      code: 'HSTACK_DISK_UNAVAILABLE', preGrant: true, capacityWatchArmed: true,
+      capacityWatchSequence: 0, capacityReason: 'disk' });
+    start(first, 24);
+    const roomier = await offer(first, 1700000000000, first.name);
+    if (scenario === 'inactive') {
+      grant(first, roomier);
+      assert.deepEqual(await alternate.next(), { kind: 'drop-capacity-head',
+        capacityWatchId: alternate.name, capacityHeadId: 'older:RED' });
+      await transfer(first, roomier);
+      first.send({ kind: 'settled', attemptId: roomier, status: 0 });
+      assert.deepEqual(await original, { worker: 'primary', status: 0 });
+      assert.deepEqual(transfers, ['older']);
+      return;
+    }
+    refuseDisk(first, roomier);
+    start(third, 16);
+    const retiring = await offer(third, 1700000000000, third.name);
+
+    // Earlier arrivals prove both edges have crossed the carriers before
+    // the third refusal settles. No offer can duplicate the in-flight phase.
+    for (const [scope, target, reason, id] of [[first, primary, 'disk', roomier], [alternate, peer, 'memory', retained]]) {
+      scope.send({ kind: 'edge', capacityWatchId: scope.name, capacityWatchSequence: 1,
+        capacityReason: reason, capacityOfferIds: [id] });
+      const sibling = submit(scope.name, 1699999999999, [target]);
+      const siblingAttempt = await offer(scope, 1699999999999, scope.name);
+      grant(scope, siblingAttempt);
+      await transfer(scope, siblingAttempt);
+      scope.send({ kind: 'settled', attemptId: siblingAttempt, status: 0 });
+      assert.deepEqual(await sibling, { worker: scope.name, status: 0 });
+    }
+    refuseDisk(third, retiring);
+    const { scope, frame } = await Promise.race(scopes.map(async scope => ({ scope, frame: await scope.next() })));
+    assert.equal(scope.name, 'peer');
+    assert.equal(frame.capacityHeadId, 'older:RED');
+    grant(scope, frame.attemptId);
+    await transfer(scope, frame.attemptId);
+    scope.send({ kind: 'settled', attemptId: frame.attemptId, status: 0 });
+    assert.deepEqual(await original, { worker: 'peer', status: 0 });
+    assert.deepEqual(transfers, ['primary', 'peer', 'older']);
+    return;
+  }
   if (scenario === 'placement') {
     // Only the peer can write a checkout. It can fit the measured UI case
     // below the cold default, but the other payloads need primary's memory.
@@ -3007,7 +3061,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v10-/u);
+  assert.match(exactStatus.socketPath, /\/v11-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);
