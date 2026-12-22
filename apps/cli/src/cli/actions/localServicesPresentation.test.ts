@@ -183,7 +183,7 @@ describe('compiled Services command presentation', () => {
       expect(composed).toMatchObject({ ok: true, input: { requestId: 'reviewed-control', action, target, confirmationNonce } });
       const presentation = await loadActionCliPresentation(command.actionId);
       expect(presentation?.classifyResult?.({ v: 1, requestId: 'reviewed-control', action, status: 'denied',
-        reasonCode: 'service_unavailable', auditEvents: [] }, { command, json: true, input: {}, callerInput: {} }))
+        reasonCode: 'service_unavailable', auditEvents: [] }, { actionId: command.actionId }))
         .toMatchObject({ errorCode: 'service_unavailable', details: { status: 'denied' } });
     },
   );

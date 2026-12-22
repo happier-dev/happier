@@ -41,6 +41,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getSessionStatus } from '@/session/services/getSessionStatus';
+import { rejectMissingOrArchivedSessionInputV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -94,6 +95,30 @@ it('exits 1 and prints the failure code when Action status cannot find an exact 
   });
 
   expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, kind: 'actions_invoke', error: { code: 'session_not_found' } });
+  expect(process.exitCode).toBe(1);
+});
+
+it('exits 1 with the typed refusal when a no-wait Session send is rejected at admission', async () => {
+  const sessionId = 'c123456789012345678901234';
+  const credentials = { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' } as const;
+  // The Home refused this Account's Session lookup (no grant); this is the send owner's projection of that refusal.
+  const refusal = rejectMissingOrArchivedSessionInputV1();
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    sessionSendMessage: async () => refusal,
+  });
+  const output = captureStdoutJsonOutput<unknown>();
+
+  await handleActionsCommand(['invoke', 'session.message.send', '--input-json',
+    JSON.stringify({ sessionId, message: 'Reply with only OUTSIDE.', reply: 'none' }), '--yes', '--json'], {
+    readCredentialsFn: async () => credentials,
+    createExecutorFn: () => ({ ...executor, resolveSessionTarget: async id => ({ ok: true, sessionId: id }) }),
+  });
+
+  expect(output.json(), output.chunks.join('')).toMatchObject({ ok: false, kind: 'actions_invoke', error: {
+    code: 'session_input_target_unavailable',
+    details: { status: 'rejected', failureCause: { errorCode: 'session_input_target_unavailable' } },
+  } });
   expect(process.exitCode).toBe(1);
 });
 

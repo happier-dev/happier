@@ -37,8 +37,7 @@ function presentPublicExposure(exposure: LocalServicePublicExposureV1): void {
 }
 
 export const LOCAL_SERVICES_PRESENTATION: ActionCliPresentation = {
-  classifyResult: (payload, context) => {
-    const actionId = context.command.actionId;
+  classifyResult: (payload, { actionId }) => {
     if (!Object.hasOwn(LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS, actionId)) return null;
     const schema = LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS[actionId as keyof typeof LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS];
     const result = schema.parse(payload);

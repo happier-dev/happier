@@ -780,6 +780,14 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     executionPlacement: localInvocation ? resolveActionExecutionPlacementForInput(
       localInvocation.spec, resolvedInput, undefined, sessionMcp ? 'agent' : 'cli') : contributedExecutionPlacement,
   })) return;
+  // A finished `--wait` outcome keeps its own exit contract; otherwise a refused,
+  // failed or unknown outcome never prints as success (the friendly commands' demotion).
+  const refused = wait ? null : await (await import('@/cli/actions/commandPresentation')).classifyActionCliResult(
+    invocation.actionId, (await import('./session/shared/normalizeActionExecuteResult')).unwrapCliActionSuccessPayload(data));
+  if (refused) throwActionFailure({ ok: false, errorCode: refused.errorCode, error: refused.errorMessage ?? refused.errorCode,
+    ...(refused.details === undefined ? {} : { details: refused.details }),
+    ...(refused.failureCause ? { failureCause: refused.failureCause } : {}),
+    ...(automationNotices ? { automationNotices } : {}) });
   if (json) {
     await printJsonEnvelope({ ok: true, kind: 'actions_invoke', data, ...operationReceipt,
       ...(automationNotices ? { automationNotices } : {}) });

@@ -12455,6 +12455,10 @@ so `ActionCliPresentation.classifyResult` exists: after `executeCommand` unwraps
 success payload and handles a created approval request, it gives the presenter one chance to
 demote the payload into a typed `ActionCliFailure`, which then flows through the same
 `failureFields` / `describeFailure` / `reportFailure` path as every other CLI failure.
+Generic `happier actions invoke <id>` consumes the same classifier through
+`classifyActionCliResult` before it prints, so a refused `session.message.send` exits 1 with
+`ok: false` and the admission `code` on both routes. A `--wait` finite outcome keeps its own exit
+contract. A classifier reads only the payload and the executed Action id, never argv.
 
 `SESSION_SEND_PRESENTATION` is the worked example. The executor has already validated the payload
 against the Action's output schema, so the presenter demotes only the canonical undelivered

@@ -696,7 +696,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     // The Action succeeded; its outcome union may still report a pending or
     // refused operation. Classify that canonical payload before generic nested
     // failure normalization discards the domain-specific receipt.
-    const classified = presentation?.classifyResult?.(payload, context) ?? null;
+    const classified = presentation?.classifyResult?.(payload, { actionId: command.actionId }) ?? null;
     if (classified) {
       await reportFailure({
         json,

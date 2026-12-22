@@ -15,6 +15,9 @@ export type ActionCliPresentationContext = Readonly<{
   callerInput: Readonly<Record<string, unknown>>;
 }>; 
 
+/** What a result classifier may read: the executed Action, never argv or the compiled command. */
+export type ActionCliClassificationContext = Readonly<{ actionId: ActionId }>;
+
 export type ActionCliFailure = CliActionFailure;
 
 /**
@@ -37,7 +40,7 @@ export type ActionCliPresentation = Readonly<{
    */
   classifyResult?: (
     payload: unknown,
-    context: ActionCliPresentationContext,
+    context: ActionCliClassificationContext,
   ) => ActionCliFailure | null;
   /** Returns true when it fully presented the payload. */
   presentSuccess?: (
@@ -238,6 +241,15 @@ export async function loadActionCliPresentation(
 ): Promise<ActionCliPresentation | null> {
   const loader = PRESENTATION_LOADERS[actionId];
   return loader ? await loader() : null;
+}
+
+/**
+ * The one CLI demotion of a refused, failed or unknown outcome that an Action
+ * returns as successful output. Friendly commands and `actions invoke` both
+ * consume it, so neither prints success or exits zero for such a payload.
+ */
+export async function classifyActionCliResult(actionId: ActionId, payload: unknown): Promise<ActionCliFailure | null> {
+  return (await loadActionCliPresentation(actionId))?.classifyResult?.(payload, { actionId }) ?? null;
 }
 
 /** Human output only: the Action already ran, so this never changes its result or exit code. */
