@@ -803,6 +803,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             : null;
         // A message that wasn't sent needs the person, so its reason reads whole instead of on one line.
         const statesWholeReason = visualState.kind === 'send_failed' && blockedDeliveryLabel !== null;
+        const blockedDeliveryTestID = deliveryBlockedPresentation?.isUnknown
+            ? `pendingMessages.unknownDeliveryStatus:${message.id}` : `pendingMessages.blockedDeliveryReason:${message.id}`;
         // A block the start-failure banner states keeps "Queued" on the line; assistive tech still hears that cause here.
         const startFailureCauseLabel = deliveryBlockedPresentation?.statedByStartFailure ? deliveryBlockedPresentation.message : null;
         const deliveryStateAccessibilityLabel = [deliveryStateLabel, blockedDeliveryLabel ?? startFailureCauseLabel, queuedReasonLabel]
@@ -1145,23 +1147,31 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 ) : (
                                     <Icon name={visualState.iconName} size={PENDING_AFFORDANCE_ICON_SIZE_PX} color={theme.colors.text.secondary} />
                                 )}
-                                <Text
-                                    testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}
-                                    style={[styles.pendingAffordanceText, statesWholeReason ? styles.wholeReasonText : null,
-                                        { color: theme.colors.text.secondary }]}
-                                >
-                                    {deliveryStateLabel}
-                                </Text>
-                                {blockedDeliveryLabel ? <>
-                                    {statesWholeReason ? null : <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>·</Text>}
-                                    <Text
-                                        testID={deliveryBlockedPresentation?.isUnknown ? `pendingMessages.unknownDeliveryStatus:${message.id}` : `pendingMessages.blockedDeliveryReason:${message.id}`}
-                                        numberOfLines={statesWholeReason ? undefined : 1}
-                                        style={[styles.pendingAffordanceReasonText, { color: theme.colors.text.secondary }]}
-                                    >
-                                        {blockedDeliveryLabel}
+                                {statesWholeReason ? (
+                                    // One text, so the reason follows its state and wraps with it on a phone.
+                                    <Text style={[styles.wholeReasonText, { color: theme.colors.text.secondary }]}>
+                                        <Text testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}>{deliveryStateLabel}</Text>
+                                        {' · '}
+                                        <Text testID={blockedDeliveryTestID}>{blockedDeliveryLabel}</Text>
                                     </Text>
-                                </> : null}
+                                ) : <>
+                                    <Text
+                                        testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}
+                                        style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}
+                                    >
+                                        {deliveryStateLabel}
+                                    </Text>
+                                    {blockedDeliveryLabel ? <>
+                                        <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>·</Text>
+                                        <Text
+                                            testID={blockedDeliveryTestID}
+                                            numberOfLines={1}
+                                            style={[styles.pendingAffordanceReasonText, { color: theme.colors.text.secondary }]}
+                                        >
+                                            {blockedDeliveryLabel}
+                                        </Text>
+                                    </> : null}
+                                </>}
                             </View>}
                         </View>
                     </View>
@@ -1840,10 +1850,10 @@ const styles = StyleSheet.create((theme) => ({
         maxWidth: '100%',
         gap: theme.space.s8,
     },
-    // On a phone the reason takes its own line and wraps, and the action drops below it when both don't fit.
+    // On a phone the reason wraps, and the action drops below it when both don't fit.
     wholeReasonRow: { flexWrap: 'wrap-reverse', justifyContent: 'flex-end' },
-    wholeReason: { flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: '100%' },
-    wholeReasonText: { flexShrink: 1 },
+    wholeReason: { alignItems: 'flex-start', maxWidth: '100%' },
+    wholeReasonText: { ...Typography.variant('meta'), flexShrink: 1, minWidth: 0, textAlign: 'right' },
     // A notice carries the transcript's row rhythm as space below it; its delivery mark reads as that row's
     // own caption, not as the heading of the next one.
     // It starts under the notice's own words (past its glyph column); its status reads at the queue's edge.
