@@ -6,6 +6,7 @@ import { requiresPresentUserExecutionAuthorityForActionInputV1, resolveCredentia
 import { isAgentInitiatedApprovalRequiredByDefault } from '../actions/actionApprovalPolicy.js';
 import { DiscussionMessageContentV1Schema } from '../discussions/content.js';
 import { DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
+import { normalizeStrictJsonValue } from '../json/strictJsonValue.js';
 
 const passage = {
   ref: { kind: 'doc' as const, artifactId: 'doc-1', serverId: 'home-1' },
@@ -55,6 +56,23 @@ it('retains a closed visual candidate with stable operations and without decisio
   expect(CanvasEditProposalV1Schema.parse(proposal)).toEqual(proposal);
   expect(CanvasEditProposalV1Schema.safeParse({ ...proposal, operations: [{ op: 'insert_html', parentId: 'label', html: '<div />' }] }).success).toBe(false);
   expect(CanvasEditProposalV1Schema.safeParse({ ...proposal, disposition: 'accepted' }).success).toBe(false);
+});
+
+it.each([undefined, 'Shorten the label'])('prepares strict JSON for a canvas proposal with rationale %s', rationale => {
+  const ref = { serverId: 'home', artifactId: 'work' };
+  const baseRevision = { headerVersion: 2, bodyVersion: 3 };
+  const target = { v: 1, ref, baseRevision, frameId: 'frame', frameRevision: 7, nodeId: 'label' };
+  const operations = [{ op: 'set_text', nodeId: 'label', text: 'New label' }];
+  const reason = rationale === undefined ? {} : { rationale };
+  const proposal = { target, operations, ...reason, localId: 'proposal' };
+  const content = { kind: 'canvas_edit_proposal', proposal: { v: 1, target, operations, ...reason } };
+  const create = prepareCanvasDiscussionMutationV1(proposal, ref.serverId);
+  expect(create.actionId).toBe('discussion.create');
+  expect(normalizeStrictJsonValue(create.input)).toMatchObject({ firstMessage: { content } });
+  const parentMessageRef = { kind: 'discussion', discussion: { serverId: ref.serverId, discussionId: 'thread' }, messageId: 'root' };
+  const reply = prepareCanvasDiscussionMutationV1({ ...proposal, parentMessageRef }, ref.serverId);
+  expect(reply.actionId).toBe('discussion.reply');
+  expect(normalizeStrictJsonValue(reply.input)).toMatchObject({ content });
 });
 
 describe('Doc collaboration authored content', () => {

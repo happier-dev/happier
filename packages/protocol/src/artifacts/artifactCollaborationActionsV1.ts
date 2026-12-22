@@ -118,7 +118,8 @@ export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: stri
   }
   const authored = 'operations' in request
     ? DiscussionCanvasEditProposalContentV1Schema.parse({ kind: 'canvas_edit_proposal',
-      proposal: { v: 1, target, operations: request.operations, rationale: request.rationale } })
+      proposal: { v: 1, target, operations: request.operations,
+        ...(request.rationale === undefined ? {} : { rationale: request.rationale }) } })
     : DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
       content: sessionId === undefined ? request.content : {
         ...request.content, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }, ...request.content.parts],
