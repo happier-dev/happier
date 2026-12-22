@@ -1,4 +1,4 @@
-import { ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/protocol/scm/comparison';
+import { ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 /**
  * The source-native GitLab detail Action contracts.
  *

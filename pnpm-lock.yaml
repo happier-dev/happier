@@ -3479,13 +3479,13 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
       '@happier-dev/vercel-api':
         specifier: 0.0.0
         version: link:../../vercel-api
     devDependencies:
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       '@types/node':
         specifier: ^22.15.3
         version: 22.20.5

@@ -1,6 +1,5 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
-import { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
-import { resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isWindowsSystemEnvKey, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
 import { resolveOpenCodeRequestAuthPluginPath, resolveOpenCodeRequestAuthV2PluginDir, resolveOpenCodeRequestAuthV2PluginSourcePath } from '../../auth/services/requestAuth/assets.js';
 

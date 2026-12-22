@@ -1,4 +1,4 @@
-import { VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1 } from '@happier-dev/plugin-sdk/deployment-targets';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectDeploymentTargetHttpFailureV1, projectPluginFailureText } from '@happier-dev/plugin-sdk';

@@ -1,6 +1,5 @@
-import { ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/protocol/scm/comparison';
 import { ForgeCiSelectionV1Schema } from '@happier-dev/triage-protocol/ci/v1';
-import { ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
+import { ScmPullRequestHeadEvidenceV1ProtocolSchema, ScmSuggestionV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
   defineProtocolArray,
   defineProtocolLiteral,
