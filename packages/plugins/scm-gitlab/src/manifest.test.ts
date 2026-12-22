@@ -38,6 +38,16 @@ function withScanBinding(binding: Readonly<{ path: string; purpose: string }>): 
 }
 
 describe('GitLab plugin manifest', () => {
+  it('ships a localized title for the merge request status Action in every packaged locale', () => {
+    const action = PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === GITLAB_TRIAGE_ACTION_IDS.readPullRequestStatus);
+    const title = action?.title;
+    if (!title || typeof title === 'string') throw new Error('Merge request status needs a localized title');
+    for (const [locale, messages] of Object.entries(PACKAGED_UI_TRANSLATIONS)) {
+      expect(messages[title.key], locale).toEqual(expect.any(String));
+      if (locale !== 'en') expect(messages[title.key], locale).not.toBe(title.fallback);
+    }
+  });
+
   it('makes authenticated push and merged-MR sources reachable through the existing Event setup Actions', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
     for (const event of PLUGIN_MANIFEST.contributes.events) {

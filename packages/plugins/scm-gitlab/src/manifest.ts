@@ -44,7 +44,7 @@ import { prepareGitlabReviewWorkspaceAction, verifyGitlabReviewWorkspaceAction }
 export const GITLAB_PLUGIN = definePlugin({
   id: GITLAB_PLUGIN_ID,
   version: '0.0.0',
-  displayName: 'GitLab SCM hosting provider',
+  displayName: 'GitLab',
   description: 'Detects GitLab remotes and provides GitLab repository operations.',
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {

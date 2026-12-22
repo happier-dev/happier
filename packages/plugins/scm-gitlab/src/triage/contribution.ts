@@ -1,3 +1,4 @@
+import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1 } from '@happier-dev/triage-protocol/v1';
 import { GITLAB_TRIAGE_SORT_FIELDS } from './mapping/gitlabInvolvement.js';
 import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
@@ -288,7 +289,7 @@ export const GITLAB_ACCOUNT_EXECUTION = { target: 'account', account: { artifact
 
 type TriageActionDeclaration = Readonly<{
   id: string;
-  title: string;
+  title: PluginLocalizedStringV2;
   description: string;
   scopes: readonly ['settings'] | readonly ['global'];
   surfaces: readonly [
@@ -337,7 +338,7 @@ type GitlabMutationActionDeclaration = Readonly<{
 
 function declareOperationAction(input: Readonly<{
   id: string;
-  title: string;
+  title: PluginLocalizedStringV2;
   description: string;
   scopes: readonly ['settings'] | readonly ['global'];
   role: 'listInstances' | 'listScopeUnits' | 'scan' | 'get' | 'resolveResource' | 'readPullRequestStatus' | 'prepareReviewWorkspace' | 'verifyReviewWorkspace';
@@ -439,7 +440,10 @@ export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration
   }),
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.readPullRequestStatus,
-    title: 'Read GitLab merge request status',
+    title: {
+      key: 'plugins.gitlab.actions.readMergeRequestStatus',
+      fallback: 'Read GitLab merge request status',
+    },
     description: 'Reads checks, review, merge and branch facts when one merge request is expanded.',
     scopes: ['global'],
     role: 'readPullRequestStatus',
