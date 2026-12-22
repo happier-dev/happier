@@ -199,7 +199,7 @@ If the CLI answers that the Home gives a different address as its own, add both 
 happier auth login --key "your-recovery-key" --server-url https://home.example.com --local-server-url http://192.168.1.20:3005 --persist
 ```
 
-If sign-in still says that a different Home answered for the saved entry, the entry also keeps the old Home's connection details. After signing out, replace the entry too, then sign in as above:
+If sign-in still says that a different Home answered for the saved entry, the entry also keeps the old Home's connection details. Replace the entry, then sign in as above. Removing it also deletes its sign-in:
 
 ```bash
 happier server remove personal --force

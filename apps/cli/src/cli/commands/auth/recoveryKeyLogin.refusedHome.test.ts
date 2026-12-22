@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { MachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
+import { MachineSignInRePairRequiredError, MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
 import { configuration, reloadConfiguration } from '@/configuration';
 import * as persistence from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
@@ -75,6 +75,11 @@ function serveHome(canonicalServerUrl: string, endpointId: string) {
       signInActive = true;
       return reply(200, { success: true, token });
     }
+    if (path === '/v1/auth/email/prelogin') return reply(200, { v: 1, kind: 'plain_password' });
+    if (path === '/v1/auth/email/login') {
+      signInActive = true;
+      return reply(200, { token });
+    }
     if (path === '/v1/account/encryption/currentness') return reply(200, createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
     if (path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
       signInActive = false;
@@ -84,11 +89,14 @@ function serveHome(canonicalServerUrl: string, endpointId: string) {
   };
 }
 
-async function login(...options: string[]) {
+async function run(...command: string[]) {
   output = [];
-  await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(randomBytes(32)), '--json', ...options]);
+  await handleAuthEmailNativeCommand([...command, '--json']);
   return JSON.parse(output.join(''));
 }
+
+const login = (...options: string[]) => run('recovery-key', 'login', '--key', formatRecoveryKey(randomBytes(32)), ...options);
+const emailLogin = () => run('login', '--email', 'person@example.test', '--password', 'private-password');
 
 it('leaves no Machine or sign-in behind when this computer refuses to save the Home, and names the saved address', async () => {
   await setServerProfileEndpointsById({ id: 'owner', serverUrl: ownerUrl, webappUrl: ownerUrl });
@@ -120,9 +128,7 @@ it('tells a person who reinstalled the Home how to replace the saved entry', asy
   expect(result).toMatchObject({ ok: false, error: { code: 'home-identity-mismatch' } });
   expect(signInActive).toBe(false);
 
-  const [, signOutEntry, remove, set] = result.error.message.match(
-    /run "happier --server (\S+) auth logout", then "happier server (remove [^"]+)", then "happier server (set [^"]+)", and sign in again\.$/);
-  expect(signOutEntry).toBe(serverId);
+  const [, remove, set] = result.error.message.match(/run "happier server (remove [^"]+)", then "happier server (set [^"]+)", and sign in again\.$/);
   await handleServerCommand(remove.split(' '));
   expect(await getActiveServerProfile({ required: false })).toBeNull();
   await handleServerCommand(set.split(' '));
@@ -162,13 +168,26 @@ it('completes a second login after saving the Home succeeded and registering the
   expect((await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId))?.token === token).toBe(true);
 });
 
-it('says how to sign in again when the Home already has this Machine on another sign-in', async () => {
+it.each([
+  { signIn: 'recovery key', command: () => login() },
+  { signIn: 'email and password', command: emailLogin },
+].flatMap(item => [
+  { ...item, refusal: new MachineSignInRePairRequiredError(), says: '--force --keep-machine-id' },
+  { ...item, refusal: new MachineSignInRePairUnavailableError('The Home could not re-pair this sign-in.'), says: 'could not re-pair' },
+]))('gives the reason and ends the new sign-in when the Home refuses this Machine: $signIn, $refusal.name', async ({ command, refusal, says }) => {
   serveHome(new URL(configuration.serverUrl).origin, 'b'.repeat(64));
-  vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockRejectedValue(new MachineSignInRePairRequiredError());
+  vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockRejectedValue(refusal);
 
-  const result = await login();
+  const result = await command();
 
-  expect(result).toMatchObject({ ok: false, error: { code: 'machine_registration_sign_in_required', phase: 'machine_registration' } });
-  expect(result.error.message).toContain('--force --keep-machine-id');
+  expect(result).toMatchObject({ ok: false, error: { code: refusal.code } });
+  expect(result.error.message).toContain(says);
   expect(signInActive).toBe(false);
+});
+
+it('keeps the new email sign-in when it is unknown whether this Machine was registered', async () => {
+  serveHome(new URL(configuration.serverUrl).origin, 'b'.repeat(64));
+  vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockRejectedValue(new Error('Machine registration unavailable'));
+  expect(await emailLogin()).toMatchObject({ ok: false, error: { code: 'authentication_failed' } });
+  expect(signInActive).toBe(true);
 });

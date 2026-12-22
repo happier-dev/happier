@@ -32,7 +32,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -49,7 +49,7 @@ import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
 import { logger } from '@/ui/logger';
-import { isMachineSignInRePairRequiredError } from '@/api/machine/machineRegistrationErrors';
+import { isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
 import { projectSafeAuthError } from './errorDiagnostic';
 import { expandAuthSecretsFromStdin } from './stdinSecrets';
 
@@ -114,7 +114,7 @@ function throwAccountSecurityResponseFailure(data: unknown, fallback = 'authenti
 }
 
 function projectNativeCommandFailure(error: unknown, fallback: string): Readonly<{ code: string; message: string }> {
-  if (error instanceof NativeEmailCommandError) return { code: error.code, message: error.message };
+  if (error instanceof NativeEmailCommandError || isMachineSignInRefusedError(error)) return { code: error.code, message: error.message };
   if (
     (error instanceof Error && error.name === 'AbortError')
     || (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ERR_CANCELED')
@@ -474,6 +474,23 @@ export async function handleAuthEmailNativeCommand(args: string[], signal?: Abor
   }
 }
 
+/** Ends a new sign-in that nothing on this computer uses. False when the Home didn't confirm it. */
+async function signOutUnusedSignIn(serverApiUrl: string, token: string): Promise<boolean> {
+  return await runWithServerHttpBaseUrl(serverApiUrl, () =>
+    confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs))).catch(() => false);
+}
+
+/** Registers this computer with the new email sign-in. A sign-in refused for its Machine is ended again. */
+async function registerMachineForEmailSignIn(credentials: StoredCredentials, serverApiUrl: string): Promise<Readonly<{ machineId: string }>> {
+  const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+  return await registerMachineWithAuthenticatedHomeRuntime({ credentials, forceNew: true, runtimeOrigin: serverApiUrl }).catch(async (error: unknown) => {
+    if (isMachineSignInRefusedError(error) && !await signOutUnusedSignIn(serverApiUrl, credentials.token)) {
+      console.error('Could not confirm sign-out of the incomplete email sign-in.');
+    }
+    throw error;
+  });
+}
+
 async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_email_login';
   const jsonRequested = wantsJson(args);
@@ -551,12 +568,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         });
         assertStillCaptured(captured);
         const credentials = { token, encryption: { type: 'legacy' as const, secret, recoveryLocator, legacyContentKey } };
-        const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
-        const registration = await registerMachineWithAuthenticatedHomeRuntime({
-          credentials,
-          forceNew: true,
-          runtimeOrigin: captured.serverApiUrl,
-        });
+        const registration = await registerMachineForEmailSignIn(credentials, captured.serverApiUrl);
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         await writeCredentialsLegacy({ token, secret, recoveryLocator, legacyContentKey });
@@ -599,12 +611,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     // Captured continuation: exact Home identity plus the optional bounded
     // invitation reference survive into the stored result. Invitation
     // consumption stays with the Lane 01 owner; login never mints membership.
-    const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
-    const registration = await registerMachineWithAuthenticatedHomeRuntime({
-      credentials: { encryption: null, token },
-      forceNew: true,
-      runtimeOrigin: captured.serverApiUrl,
-    });
+    const registration = await registerMachineForEmailSignIn({ encryption: null, token }, captured.serverApiUrl);
     signal?.throwIfAborted();
     assertStillCaptured(captured);
     await writeCredentialsTokenOnly({ token });
@@ -1131,8 +1138,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const { token, proofSuite } = authenticated;
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
         // The fresh terminal belongs to this attempt until Machine registration takes it.
-        retireUnadmittedSignIn = () => runWithServerHttpBaseUrl(serverApiUrl, () =>
-          confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs)));
+        retireUnadmittedSignIn = () => signOutUnusedSignIn(serverApiUrl, token);
         if (rePair) {
           // Refuse another Account's key before anything is signed or stored for this Machine.
           phase = 'machine_registration';
@@ -1247,7 +1253,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           runtimeOrigin: serverApiUrl,
         }).catch(error => {
           // The Home refused this sign-in for its Machine, so nothing uses it.
-          if (isMachineSignInRePairRequiredError(error)) retireUnadmittedSignIn = signOut;
+          if (isMachineSignInRefusedError(error)) retireUnadmittedSignIn = signOut;
           throw error;
         });
         signal?.throwIfAborted();
@@ -1294,7 +1300,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         contentRoot?.fill(0);
         legacyContentKey?.fill(0);
         parsed.bytes.fill(0);
-        if (retireUnadmittedSignIn && !await retireUnadmittedSignIn().catch(() => false)) {
+        if (retireUnadmittedSignIn && !await retireUnadmittedSignIn()) {
           console.error('Could not confirm sign-out of the incomplete recovery-key login.');
         }
       }
@@ -1307,7 +1313,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       || error instanceof CliAccountModeDowngradeUnverifiedError || error instanceof ServerProfileIdentityMismatchError
-      || isMachineSignInRePairRequiredError(error) || readHomeRefusalCode(error) === 'machine_storage_mode_mismatch'
+      || isMachineSignInRefusedError(error) || readHomeRefusalCode(error) === 'machine_storage_mode_mismatch'
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand

@@ -144,8 +144,8 @@ export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | '
   }
   // `server set` also takes a plain http address on the local network, which --server-url refuses.
   const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
-  // Sign out first: the old sign-in is stored apart from the entry and must not reach the new Home.
-  return `${refusal} If you replaced it, run "happier --server ${profile.id} auth logout", then "happier server remove ${profile.id} --force", `
+  // Removing the entry also deletes its sign-in, so nothing of it reaches the new Home.
+  return `${refusal} If you replaced it, run "happier server remove ${profile.id} --force", `
     + `then "happier server set ${address}", and sign in again.`;
 }
 
@@ -1183,11 +1183,13 @@ export async function removeServerProfile(
     removedProfile = requireProfileProjection(existing, resolvedId);
 
     const { [resolvedId]: _removed, ...rest } = servers as any;
-    if (resolvedId === current?.activeServerId) {
-      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', coerceProfile((rest as Record<string, unknown>).cloud)?.serverUrl ?? '');
-    }
     // Without a saved Cloud entry no Home stays active, as on a fresh install.
     const nextActive = [current?.activeServerId, 'cloud'].find(id => id && id in rest) ?? '';
+    if (resolvedId === current?.activeServerId) {
+      // A locked policy chooses the next active Home. With none left, only its own Home's entry may go, to be saved again.
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home',
+        nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive).serverUrl : removedProfile.serverUrl);
+    }
     activeProfileAfterRemoval = nextActive ? requireProfileProjection((rest as any)[nextActive], nextActive) : null;
     // A later entry can get the same id, so the sign-in goes with its entry, once nothing can refuse the removal anymore.
     await clearCredentials({ serverId: resolvedId, deliberateSignOut: true });

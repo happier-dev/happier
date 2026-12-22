@@ -76,6 +76,13 @@ export function isMachineSignInRePairRequiredError(error: unknown): error is Mac
         && 'code' in error && (error.code === MACHINE_REGISTRATION_SIGN_IN_REQUIRED || error.code === MACHINE_REGISTRATION_SIGN_IN_CONFLICT);
 }
 
+/** The Home or this computer refused the sign-in for its Machine, so nothing was registered with it. */
+export function isMachineSignInRefusedError(error: unknown): error is MachineSignInRePairRequiredError | MachineSignInRePairUnavailableError {
+    return isMachineSignInRePairRequiredError(error)
+        || (error instanceof Error && error.name === 'MachineSignInRePairUnavailableError'
+            && 'code' in error && error.code === MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
+}
+
 export function isMachineIdConflictError(error: unknown): error is MachineIdConflictError {
     // Avoid relying on `instanceof`: bundlers / test runners may load multiple module instances.
     if (!error || typeof error !== 'object') return false;
