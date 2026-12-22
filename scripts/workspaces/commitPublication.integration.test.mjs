@@ -3451,7 +3451,7 @@ protectedRenderTest('renders outside the ref lock and publishes on the newest pa
 protectedRenderTest('returns its renderer refusal for the newest parent', true);
 protectedRenderTest('stops after the same refusal twice across unrelated edits', true, true);
 
-function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden, broadenAfterNarrowReplay, capturedIndependent } = {}) {
+function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden, broadenAfterNarrowReplay, capturedIndependent, prioritizedScoped } = {}) {
   test(description, { skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0 }, async t => {
     allowFixtureCapture(t);
     const control = mkdtempSync(join(tmpdir(), 'happier-publication-overlap-'));
@@ -3461,7 +3461,8 @@ function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden
     const runs = join(control, 'runs');
     const input = 'apps/cli/src/unrelated/rendererInput.mjs';
     const independentSource = 'apps/cli/src/unrelated/standaloneCommand.ts';
-    const authored = 'packages/plugins/design/src/manifest.ts';
+    const authored = prioritizedScoped ? 'packages/protocol/src/authoredReplay.ts'
+      : 'packages/plugins/design/src/manifest.ts';
     const peer = 'packages/plugins/peer/src/manifest.ts';
     const peerInput = 'apps/cli/src/unrelated/rendererPeerInput.mjs';
     const output = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
@@ -3505,11 +3506,13 @@ function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden
         writeFileSync(${JSON.stringify(output)}, 'export const bundledTitle = ' + JSON.stringify(title + '/' + suffix + '/' + peerTitle + '/' + peerSuffix) + ';');
       `,
     });
-    commit(authored, 'export const title = "protected";');
+    const authoredTree = commit(authored, 'export const title = "protected";');
     const changesSharedInput = broaden || broadenAfterNarrowReplay;
     const companion = changesSharedInput ? shared : peer;
-    const render = commit(companion, changesSharedInput ? 'export const name = "peer";' : 'export const peerTitle = "peer";');
-    assert.equal(await publicationRenderScope({ repo, base, tree: render, paths: [authored, companion] }), 'full');
+    const render = prioritizedScoped ? authoredTree
+      : commit(companion, changesSharedInput ? 'export const name = "peer";' : 'export const peerTitle = "peer";');
+    const paths = prioritizedScoped ? [authored] : [authored, companion];
+    assert.equal(await publicationRenderScope({ repo, base, tree: render, paths }), prioritizedScoped ? 'scoped' : 'full');
     git('read-tree', base);
     const introducePeer = () => commit(peer, 'import { name } from "../../../plugin-sdk/src/sharedReplay.ts"; export const peerTitle = name;');
     if (broaden) introducePeer();
@@ -3531,7 +3534,7 @@ function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden
     const waiting = Promise.withResolvers();
     const watcher = watch(control, () => { if (existsSync(started)) waiting.resolve(); });
     let turns = 0;
-    const protectedRun = finalizeFrozenCommit({ repo, candidate: render, ref }, undefined, (options, run) =>
+    const protectedRun = finalizeFrozenCommit({ repo, candidate: render, ref, queueFirst: prioritizedScoped }, undefined, (options, run) =>
       withCommitLock(options, grant => {
         turns += 1;
         if (turns === 1) git('update-ref', ref, moved, base);
@@ -3575,7 +3578,7 @@ function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden
         assert.ok(protectedResult.commit, JSON.stringify(protectedResult));
         assert.equal(git('rev-parse', protectedResult.commit + '^'), unrelated.commit);
         assert.equal(git('show', protectedResult.commit + ':' + output),
-          `export const bundledTitle = "protected/${moveAtGrant ? 'at grant' : 'first'}/peer/base";`);
+          `export const bundledTitle = "protected/${moveAtGrant ? 'at grant' : 'first'}/${prioritizedScoped ? 'base' : 'peer'}/base";`);
       }
       const settled = await Promise.all(overlapping);
       assert.ok(settled.every(result => result.commit), JSON.stringify(settled));
@@ -3606,6 +3609,8 @@ bundledReplayProtectionTest('one bundled replay promotes a narrow renderer witho
 bundledReplayProtectionTest('one bundled replay protects the broad render after a narrow replay', { broadenAfterNarrowReplay: true });
 
 bundledReplayProtectionTest('one bundled replay keeps checked render outputs across an independent captured source edit', { capturedIndependent: true });
+
+bundledReplayProtectionTest('a prioritized scoped packet protects a bundled replay on its full seat', { prioritizedScoped: true });
 
 test('a dry publication reports the rendered candidate on the checked parent when the ref moves', async t => {
   let moved = false;

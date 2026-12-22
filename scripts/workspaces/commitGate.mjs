@@ -651,7 +651,9 @@ async function publishFrozenCommit({
     if (usesRollingWriter && !rollingGeneratedOutputs) {
       if (!runtime) {
         const bundle = previousBundle ?? publication?.previousBundle;
-        const replaying = !releaseReplay?.protection && !dry && scope === 'full' && !intervening && (previousRuntime || publication?.previousBundle);
+        // Scoped admission can take a full render seat, including through --queue-first.
+        const replaying = !releaseReplay?.protection && !dry && render && !scopedOnly && !intervening
+          && (previousRuntime || publication?.previousBundle);
         if (replaying && !bundle && !preparation.protectedReplayAttempted) {
           releaseReplay ??= reserveRenderReplay(repo);
         }
