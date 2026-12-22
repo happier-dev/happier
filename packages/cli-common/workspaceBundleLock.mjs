@@ -327,6 +327,26 @@ function reclaimDecisionFromLocalProcess(snapshot, options = {}) {
   return observedFingerprint !== expectedFingerprint;
 }
 
+function ownerUsesLocalPidSpace(owner, currentHost) {
+  const ownerMachineId = String(owner?.processMachineId ?? '').trim();
+  const ownerBootId = String(owner?.processBootId ?? '').trim();
+  const ownerPidNamespace = String(owner?.processPidNamespace ?? '').trim();
+  // The owner shares this contender's PID space only when the recorded host identity proves it:
+  // Linux also needs the same boot and PID namespace; darwin/win32 have one PID space per host.
+  return Boolean(
+    currentHost
+    && ownerMachineId === currentHost.machineId
+    && (
+      !currentHost.pidNamespaced
+      || (
+        ownerBootId === currentHost.bootId
+        && currentHost.pidNamespace
+        && ownerPidNamespace === currentHost.pidNamespace
+      )
+    )
+  );
+}
+
 function shouldReclaimLockSnapshot(snapshot, staleAfterMs, nowMs, options = {}) {
   if (!snapshot.exists) return true;
   if (!snapshot.readable) return false;
@@ -342,20 +362,7 @@ function shouldReclaimLockSnapshot(snapshot, staleAfterMs, nowMs, options = {}) 
     return true;
   }
   const ownerPidNamespace = String(snapshot.owner?.processPidNamespace ?? '').trim();
-  // The owner shares this contender's PID space only when the recorded host identity proves it:
-  // Linux also needs the same boot and PID namespace; darwin/win32 have one PID space per host.
-  const ownerSharesLocalPidSpace = Boolean(
-    currentHost
-    && ownerMachineId === currentHost.machineId
-    && (
-      !currentHost.pidNamespaced
-      || (
-        ownerBootId === currentHost.bootId
-        && currentHost.pidNamespace
-        && ownerPidNamespace === currentHost.pidNamespace
-      )
-    )
-  );
+  const ownerSharesLocalPidSpace = ownerUsesLocalPidSpace(snapshot.owner, currentHost);
   if (ownerSharesLocalPidSpace && currentHost.pidNamespaced) {
     const localProcessDecision = reclaimDecisionFromLocalProcess(snapshot, options);
     if (localProcessDecision !== null) return localProcessDecision;
@@ -463,7 +470,10 @@ export function observeWorkspaceBundleLock(lockPath, options = {}) {
   const ownerId = stableOwnerIdentity
     ? createHash('sha256').update(stableOwnerIdentity).digest('hex')
     : null;
-  return { active, ownerId };
+  const pid = Number(snapshot.owner?.pid);
+  const localOwnerPid = active && Number.isSafeInteger(pid) && pid > 0
+    && ownerUsesLocalPidSpace(snapshot.owner, readCurrentProcessHostIdentity(options)) ? pid : null;
+  return { active, ownerId, localOwnerPid };
 }
 
 function workspaceLockCleanupError(cause, lockPath, operation) {

@@ -245,10 +245,13 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
   // when a crashed holder leaves every byte untouched.
   const readState = ({ skipPriorityWhileHeld = false } = {}) => {
     const publications = publicationGroups.map(paths => paths.map(path => observeWorkspaceBundleLock(path)));
-    const publicationBlocked = publications.some(group => group.every(publication => publication.active));
+    const heldPublications = publications.filter(group => group.every(publication => publication.active));
+    const publicationBlocked = heldPublications.length > 0;
+    const publicationOwnerPids = [...new Set(heldPublications.flatMap(group =>
+      group.flatMap(publication => publication.localOwnerPid === null ? [] : [publication.localOwnerPid])))];
     // Priority can only affect the next owner after a publication becomes available.
     if (skipPriorityWhileHeld && publicationBlocked) {
-      return { publicationBlocked, snapshot: JSON.stringify(publications) };
+      return { publicationBlocked, publicationOwnerPids, snapshot: JSON.stringify(publications) };
     }
     const lockIdentities = lockPaths.map(path => {
       let value;
@@ -272,7 +275,7 @@ export function createWorkspaceBuildResourceObservation({ locks = [], env = proc
     const observedPublications = publications.flat();
     const firstPreferences = priorities.flatMap(({ firstScopeId }, index) => firstScopeId && !observedPublications[index].active
       ? [[publicationPaths[index], firstScopeId]] : []);
-    return { publicationBlocked, snapshot, firstPreferences };
+    return { publicationBlocked, publicationOwnerPids, snapshot, firstPreferences };
   };
   const readSnapshot = () => readState().snapshot;
   return { directories, publicationGroups, publicationPaths, isRelevant, readSnapshot, readState };

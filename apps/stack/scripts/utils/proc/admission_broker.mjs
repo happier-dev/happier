@@ -16,7 +16,7 @@ import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceReques
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
 import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, appSeatProducerLock, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
-import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryEmergencyKiB, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryEmergencyKiB, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB, readProcessWorkloadUnit } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 // An already-loaded placement caller may still resolve the projection here.
@@ -1145,6 +1145,12 @@ export function createAdmissionBroker({ root,
       .map(slot => ({ ...slot.idleDiagnostic, ageMs: now - slot.admittedAt })) };
   }
 
+  function queueWaitCheck(item) {
+    return item.blocked
+      ? (item.publicationBlocked ? 'publication-blocked' : 'workspace-blocked')
+      : item.waitReason?.check ?? item.waitHold ?? 'unknown';
+  }
+
   function queueSnapshot(projectedWaiters) {
     const sampledAt = Date.now();
     pruneFinished(sampledAt);
@@ -1153,9 +1159,7 @@ export function createAdmissionBroker({ root,
     const budget = slotResourceBudget();
     for (const item of waiting) {
       if (item.slot) continue;
-      const waitCheck = item.blocked
-        ? (item.publicationBlocked ? 'publication-blocked' : 'workspace-blocked')
-        : item.waitReason?.check ?? item.waitHold ?? 'unknown';
+      const waitCheck = queueWaitCheck(item);
       const resourceClass = item.resourceClass ?? item.className;
       const { diskGate } = item.waitReason ?? {};
       judgments.push({ ...item.judgment, arrivedAt: item.arrivedAt, waitCheck,
@@ -1411,14 +1415,19 @@ export function createAdmissionBroker({ root,
     let snapshot;
     for (const [index, item] of queued.entries()) {
       const queuePosition = index + 1;
-      if (item.capacityHeadWatch || item.queuePosition === queuePosition) continue;
-      item.queuePosition = queuePosition;
+      if (item.capacityHeadWatch) continue;
+      const waitCheck = queueWaitCheck(item);
+      const ownerPids = waitCheck === 'publication-blocked' ? item.publicationOwnerPids ?? [] : [];
+      const notice = JSON.stringify([queuePosition, waitCheck, ownerPids]);
+      if (item.queueNotice === notice) continue;
+      item.queueNotice = notice;
+      const publicationHolders = ownerPids.map(pid => ({ pid, unit: readProcessWorkloadUnit(pid) }));
       // One shared status projection keeps a queue advance proportional to
       // its waiters instead of rescanning the queue for every notice.
       snapshot ??= status(cpu, false, projectedWaiters);
       // Name the floor this broker reserves (identity peak), not the client's class floor.
       send(item.socket, { kind: 'queued', queuePosition, countAhead: index, queueOrder: item.queueOrder ?? item.arrivalOrder,
-        expectedStartMs: projectedWaiters.get(item) ?? null,
+        waitCheck, ...(publicationHolders.length ? { publicationHolders } : {}), expectedStartMs: projectedWaiters.get(item) ?? null,
         floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB }, snapshot);
     }
   }
@@ -1534,8 +1543,11 @@ export function createAdmissionBroker({ root,
     }
   }
   function readResources(item) {
-    try { return item.observation.readState({ skipPriorityWhileHeld: true }); }
-    catch (error) {
+    try {
+      const resources = item.observation.readState({ skipPriorityWhileHeld: true });
+      item.publicationOwnerPids = resources.publicationOwnerPids;
+      return resources;
+    } catch (error) {
       recordFailure(error);
       refuse(item, 'HSTACK_RESOURCE_OBSERVATION_UNAVAILABLE', error.code ?? error.name);
       return null;

@@ -6962,6 +6962,10 @@ test('a Home blocked on source publication leaves the rotational writer for an A
   const home = await acquire(root, 10, t, { ...server, arrivedAt });
   const sample = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
   assert.deepEqual(sample.queue.waiting.map(row => [row.arrivedAt, row.waitCheck]), [[arrivedAt, 'publication-blocked']]);
+  const wait = await home.next('queued');
+  assert.deepEqual([wait.kind, wait.queuePosition, wait.countAhead, wait.waitCheck],
+    ['queued', 1, 0, 'publication-blocked']);
+  assert.deepEqual(wait.publicationHolders.map(holder => holder.pid), [process.pid]);
   const metro = await (await acquire(root, 10, t, { ...seat, appSeatUnit: 'app-seat-app-metro.service', noWait: true })).admit();
   await producer.release();
   await metro.release();

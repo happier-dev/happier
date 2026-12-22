@@ -656,7 +656,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     let diskSlotAddress;
     const address = brokerAddress(root);
     let unansweredEndpoint;
-    let lastQueuePosition;
+    let lastQueueNotice;
     let wasQueued = false;
     while (!cancellation.signal.aborted) {
       const socketIdentity = readBrokerSocketIdentity(address);
@@ -690,14 +690,17 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             wasQueued = true;
             // Keep the first broker's order for waiters sharing an arrival millisecond.
             if (Number.isSafeInteger(response.queueOrder) && response.queueOrder > 0) request.queueOrder ??= response.queueOrder;
-          }
-          if (response.kind === 'queued' && (response.queuePosition ?? null) !== lastQueuePosition) {
-            lastQueuePosition = response.queuePosition ?? null;
-            const position = lastQueuePosition === null ? ''
-              : `, position=${lastQueuePosition}, ahead=${response.countAhead}`;
-            const estimate = Number.isFinite(response.expectedStartMs) && response.expectedStartMs >= 0
-              ? `${Math.ceil(response.expectedStartMs / 1000)}s` : 'unknown';
-            console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}, waiting=${response.waitingCount}, estimated start in=${estimate})`);
+            const { queuePosition, waitCheck, publicationHolders } = response;
+            const notice = JSON.stringify([queuePosition, waitCheck, publicationHolders]);
+            if (notice !== lastQueueNotice) {
+              lastQueueNotice = notice;
+              const position = queuePosition == null ? '' : `, position=${queuePosition}, ahead=${response.countAhead}`;
+              const reason = waitCheck ? `, waitCheck=${waitCheck}` : '';
+              const holders = publicationHolders?.map(({ pid, unit }) => `, holderPid=${pid}, holderUnit=${unit ?? 'unknown'}`).join('') ?? '';
+              const estimate = Number.isFinite(response.expectedStartMs) && response.expectedStartMs >= 0
+                ? `${Math.ceil(response.expectedStartMs / 1000)}s` : 'unknown';
+              console.error(`[preferred-execution] waiting for admission (class=${className}, floorKiB=${response.floorKiB ?? floorKiB}${position}${reason}${holders}, waiting=${response.waitingCount}, estimated start in=${estimate})`);
+            }
           }
           if (response.kind === 'capacity-wait') {
             if (response.releasedReservation === true) {

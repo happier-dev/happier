@@ -23,6 +23,13 @@ export function readJobScopePeakKiB() {
 
 const readProcessCgroup = (pid, read) => read(`/proc/${pid ?? 'self'}/cgroup`, 'utf8').match(/^0::(.*)$/m)?.[1] ?? '';
 
+export function readProcessWorkloadUnit(pid, read = readFileSync) {
+  if (process.platform !== 'linux') return null;
+  try {
+    return readProcessCgroup(pid, read).split('/').findLast(part => /\.(scope|service)$/.test(part)) ?? null;
+  } catch { return null; }
+}
+
 function readJobScopePath(pid, read) {
   const path = readProcessCgroup(pid, read);
   return path.startsWith(`${jobsSlice(process.getuid())}/`)
