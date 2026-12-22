@@ -10,6 +10,7 @@ import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
     PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
+    PluginAvailabilityIntentsListActionInputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema,
     PluginAvailabilityMaterializationsReadActionOutputV1Schema,
 } from '@happier-dev/protocol/plugins/availability';
@@ -77,14 +78,18 @@ export function answerSourceDeclaredAccountPluginForHome(
         },
     });
     homes.answer(serverId, `POST ${paths['account.plugins.availability.intents.list']}`, {
-        select: () => {
+        select: body => {
+            const request = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
             const availabilityCursor = intent ? 1 : 0;
-            const intentReads = intent ? [{ pluginId, response: {
-                availabilityCursor, hostingCapability: { enabled: false }, intent, release: null,
+            const savedIds = intent && (request.pluginIds?.includes(pluginId) ?? true) ? [pluginId] : [];
+            const requestedIds = request.pluginIds ?? [...new Set([...savedIds, ...(request.knownPluginIds ?? [])])];
+            const intentReads = requestedIds.map(id => ({ pluginId: id, response: {
+                availabilityCursor, hostingCapability: { enabled: false },
+                intent: id === pluginId ? intent ?? null : null, release: null,
                 uiArtifacts: [], packageAssets: [],
-            } }] : [];
+            } }));
             return { body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({
-                availabilityCursor, pluginIds: intent ? [pluginId] : [], intentReads, failedPluginIds: [],
+                availabilityCursor, pluginIds: savedIds, intentReads, failedPluginIds: [],
             }) };
         },
     });
