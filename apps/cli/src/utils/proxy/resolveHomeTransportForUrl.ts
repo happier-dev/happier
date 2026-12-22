@@ -251,7 +251,7 @@ function retireCertificateRoutes(routes: NonNullable<typeof activeCertificate>['
   routes.clear();
 }
 
-async function fetchWithSelectedHomeTransport(input: Parameters<typeof fetch>[0], init: RequestInit | undefined, recheckFiles: boolean) {
+async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckFiles: boolean) {
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckFiles);

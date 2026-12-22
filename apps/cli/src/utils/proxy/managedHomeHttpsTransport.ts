@@ -147,7 +147,7 @@ export function createManagedHomeHttpsTransport(origin: string, lease: ManagedHo
       let response: Response;
       try {
         response = await mod.fetch(route, {
-          ...init, method: request?.method ?? init?.method, signal, headers, body,
+          ...init, method: request?.method ?? init?.method, signal, headers: Array.from(headers.entries()), body,
           ...(body ? { duplex: 'half' } : {}), credentials: 'omit', redirect: 'manual', dispatcher,
         } as Parameters<typeof mod.fetch>[1]) as unknown as Response;
       } catch {
