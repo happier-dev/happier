@@ -87,6 +87,7 @@ test('a managed exact service waits without Node and reconnects before grant wit
     assert.equal(existsSync(frame), false);
     assert.equal(JSON.stringify(peer.request).includes('private-input'), false);
     assert.equal(peer.request.arrivedAt, arrivedAt);
+    if (focusedWorktree) assert.equal(peer.request.parked, true);
     const exe = await readlink(`/proc/${child.pid}/exe`);
     assert.equal(exe === process.execPath, mode === 'no-python', mode);
     if (mode === 'cancel') {
@@ -133,7 +134,7 @@ test('exact request status finds a draining resident after the new resident repo
   const address = controllerAddress(root, { exact: true });
   await mkdir(dirname(address), { recursive: true, mode: 0o700 });
   const residents = [
-    ...['v9', 'v10', 'v11'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
+    ...['v9', 'v10', 'v11', 'v12'].map(version => ({ path: address.replace(/\/v\d+-/u, '/' + version + '-'),
       id: randomUUID(), turn: { phase: 'RED', state: 'pending' } })),
     { path: address, id: randomUUID(), turn: { phase: 'GREEN', state: 'granted' } },
   ];
@@ -3156,7 +3157,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v12-/u);
+  assert.match(exactStatus.socketPath, /\/v13-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);
