@@ -2,7 +2,7 @@ import { configDefaults, defineConfig } from 'vitest/config'
 import { realpathSync } from 'node:fs'
 import { resolve as resolvePath } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 
 import dotenv from 'dotenv'
@@ -71,6 +71,10 @@ export default defineConfig({
         // Multiple CLI unit tests mutate `process.env.HAPPIER_HOME_DIR` / config at runtime.
         // Running them in isolated forked processes prevents cross-file env races.
         pool: 'forks',
+        // Vitest leaves `.cjs` files to Node. Resolve their workspace imports from
+        // source there too, because test workers have no built packages.
+        execArgv: ['--conditions=happier-source', '--import',
+            pathToFileURL(resolve('../../packages/cli-common/registerSourceRuntime.mjs')).href],
         ...resolveVitestWorkers(),
         globals: false,
         environment: 'node',
