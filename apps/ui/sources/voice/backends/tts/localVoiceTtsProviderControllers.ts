@@ -30,6 +30,7 @@ import { isCapturedVoiceExecutionMachineCurrent, resolveVoiceExecutionMachineId 
 import type { BundledSpeechPreparation } from '@/voice/runtime/bundledSpeech/bundledSpeechRuntime';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
+import { isAbortError } from '@/sync/http/abortError';
 
 /** Ephemeral presentation identity; never included in synthesis or Action payloads. */
 export type VoiceReadAloudSource = Readonly<{ sessionAddress: SessionAddress; routeMessageId: string }>;
@@ -59,7 +60,7 @@ export type LocalVoiceTtsRequest = Readonly<{
 function isTtsAbortError(error: unknown): boolean {
     const candidate = error as { code?: unknown; name?: unknown; message?: unknown } | null;
     if (candidate?.code === 'cancelled') return true;
-    if (candidate?.name === 'AbortError') return true;
+    if (isAbortError(error)) return true;
     const message = typeof candidate?.message === 'string'
         ? candidate.message
         : typeof error === 'string'

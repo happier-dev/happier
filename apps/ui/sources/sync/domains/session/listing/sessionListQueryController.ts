@@ -19,6 +19,7 @@ import {
 } from './sessionListQuerySelection';
 export { canSessionListOrdinaryPageAnswerQuery };
 import { isSessionListQueryHomeCoverageComplete, type SessionListHomeObservation } from './sessionListHomeObservation';
+import { isAbortError } from '@/sync/http/abortError';
 
 type SessionListQueryMembershipCoverage = 'complete' | 'partial' | 'retained';
 
@@ -658,6 +659,12 @@ export function createSessionListQueryHomeController(params: Readonly<{
             } catch (error) {
                 // fallback: a superseded request cannot publish, and a current failure surfaces as an error state.
                 if (!isRequestCurrent(requestRevision, abortController.signal)) return;
+                // A lower layer cancelled this still-current read (the snapshot read it superseded): it reads
+                // again, and a cancellation never shows as a failure.
+                if (isAbortError(error)) {
+                    refreshQueued = true;
+                    return;
+                }
                 const failure = classifySessionListFailure(error);
                 publish({
                     ...state,

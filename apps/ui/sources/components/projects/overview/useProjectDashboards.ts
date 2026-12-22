@@ -25,6 +25,7 @@ import { t } from '@/text';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isAbortError } from '@/sync/http/abortError';
 
 export type ProjectDashboardsState = Readonly<{
   status: 'loading' | 'ready' | 'offline';
@@ -176,7 +177,7 @@ export function useWidgetAreaLayouts(
     try {
       outcome = await run('widgets.area.layout.list', { surface }, undefined, callerContext);
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') return cancelled;
+      if (isAbortError(error)) return cancelled;
       outcome = { ok: false, errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string'
         ? error.code : 'widget_area_unavailable', error: t('errors.operationFailed') };
     }

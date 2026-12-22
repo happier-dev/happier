@@ -38,6 +38,7 @@ import {
     areSessionAddressesEqual,
     type SessionAddress,
 } from '@/sync/domains/session/sessionAddress';
+import { isAbortError } from '@/sync/http/abortError';
 
 export type VoiceSessionLifecycleController = Readonly<{
     observeSyncedConversationMessages: (address: SessionAddress, messages: readonly Message[]) => void;
@@ -170,11 +171,6 @@ function isTerminalRetryableRecovery(snapshot: VoiceSessionSnapshot): boolean {
         && (snapshot.errorRecoveryAction === 'retry' || snapshot.errorRecoveryAction === 'reconnect');
 }
 
-function isAbortError(error: unknown): boolean {
-    return Boolean(error)
-        && typeof error === 'object'
-        && (error as Readonly<{ name?: unknown }>).name === 'AbortError';
-}
 
 function requiresCurrentUiContextToolSetReplacement(adapter: VoiceAdapterController): boolean {
     // Realtime tool definitions are frozen for a connection. Local Agent Voice

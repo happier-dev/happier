@@ -21,6 +21,7 @@ import {
 import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { isAbortError } from '@/sync/http/abortError';
 
 /**
  * The Home family's client transport.
@@ -339,7 +340,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
         }, carry);
     } catch (error) {
         // Cancellation is the caller's own supersession, not a Home failure.
-        if (params.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+        if (params.signal?.aborted || isAbortError(error)) throw error;
         // Before `onIssued`, authority/carrier failure proves no mutation was
         // accepted. After dispatch, a write may have committed even if its
         // response was lost; reads remain safe to repeat. The account-match

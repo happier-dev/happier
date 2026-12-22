@@ -27,6 +27,7 @@ import { createNotAuthenticatedError } from './authErrors';
 import { recordFailedHomeReach } from './homeReachFailures';
 import { isBrowserOffline } from './transientConnectivityErrors';
 import { readServerReachabilityBackgroundRetryMs } from './serverReachabilityTuning';
+import { isAbortError } from '@/sync/http/abortError';
 
 export class ServerReachabilityWaitTimeoutError extends Error {
     constructor() {
@@ -751,7 +752,7 @@ export function reportServerUnreachable(
     serverUrl: string, error: unknown, token?: string | null, certificateEndpoint?: PreparedHomeCertificateEndpoint,
 ): void {
     // A caller's deadline or cancellation is not evidence about the Home.
-    if (error instanceof CredentialRequestRedirectError || error instanceof ServerReachabilityWaitTimeoutError || (error instanceof Error && error.name === 'AbortError')) return;
+    if (error instanceof CredentialRequestRedirectError || error instanceof ServerReachabilityWaitTimeoutError || isAbortError(error)) return;
     const entry = findEntryForRead(serverUrl, token, certificateEndpoint);
     if (!entry) return;
     if (entry.state.phase !== 'online' && entry.state.phase !== 'connecting') {

@@ -32,6 +32,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { persistCreatedSessionAuthoringOrigin } from '@/components/sessions/new/modules/newSessionAuthoringOrigin';
 import { sync } from '@/sync/sync';
+import { isAbortError } from '@/sync/http/abortError';
 
 export function buildTemporaryComputerFirstPrompt(input: Readonly<{
     reviewedText: string;
@@ -384,7 +385,7 @@ export async function recoverMaterializedTemporaryComputerSessionForSession(inpu
         try {
             projection = await input.readActivation(candidate.activationId);
         } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') return 'not_found';
+            if (isAbortError(error)) return 'not_found';
             if (error instanceof RunnerActivationClientError && error.code === 'not_found') return 'not_found';
             // The local accepted binding already correlates this candidate with
             // the open Session. Preserve its staged bytes and expose the existing

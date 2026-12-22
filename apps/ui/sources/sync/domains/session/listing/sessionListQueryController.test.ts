@@ -1918,3 +1918,25 @@ describe('SessionListQueryHomeController', () => {
     });
 
 });
+
+describe('SessionListQueryHomeController cancellation', () => {
+    it('re-reads a page a lower layer cancelled, and never reports it as a failure', async () => {
+        // Live 12-21 (Start review Who list): the snapshot layer threw its "read superseded" AbortError while this
+        // controller's request was still current, and the list showed "Couldn't load your sessions" until Try again.
+        const requests: SessionListQueryPageRequest[] = [];
+        const phases: string[] = [];
+        const controller = createSessionListQueryHomeController({ serverId: 'home-a', fetchPage: async (request) => {
+            requests.push(request);
+            if (requests.length === 1) throw Object.assign(new Error('Session list read superseded'), { name: 'AbortError' });
+            return result(['session-1']);
+        } });
+        const unsubscribe = controller.subscribe(() => { phases.push(controller.getSnapshot().phase); });
+        try {
+            await controller.update({ query: QUERY_A, selected: true, online: true, supported: true });
+            expect(phases).not.toContain('error');
+            expect(requests).toHaveLength(2);
+            await vi.waitFor(() => expect(controller.getSnapshot().phase).toBe('ready'));
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['session-1']);
+        } finally { unsubscribe(); controller.dispose(); }
+    });
+});

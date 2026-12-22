@@ -146,6 +146,7 @@ import type { OrdinarySessionListLifecycle } from '@/sync/domains/session/listin
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
 import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
+import { isAbortError } from '@/sync/http/abortError';
 
 type ConcurrentTarget = Readonly<{
     id: string;
@@ -1257,7 +1258,7 @@ async function runRefresh(
         try {
             await refreshServerSnapshot(entry, abortController.signal, intent);
         } catch (error) {
-            if (abortController.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            if (abortController.signal.aborted || isAbortError(error)) {
                 return;
             }
             if (!isManagedServerActive(entry)) return;

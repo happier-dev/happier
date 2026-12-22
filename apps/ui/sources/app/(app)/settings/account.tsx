@@ -58,6 +58,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { isAbortError } from '@/sync/http/abortError';
 
 export const WorkspaceRouteBody = React.memo(() => {
     const { theme } = useUnistyles();
@@ -234,7 +235,7 @@ export const WorkspaceRouteBody = React.memo(() => {
         try {
             await executeLeavingAction('account.delete');
         } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') return;
+            if (isAbortError(error)) return;
             // The Home's typed verdict names the real obstacle — the last Home
             // or Team owner must hand ownership on first — so it is shown
             // through the same owner that names it for administrators. Only an

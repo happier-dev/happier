@@ -42,6 +42,7 @@ import {
 import { describeHomeCertificateProblem } from '../../add/homeClientCertificatePresentation';
 import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import type { HomeClientCertificateFailure } from '@/hooks/home/useHomeClientCertificate';
+import { isAbortError } from '@/sync/http/abortError';
 
 const LINK_LABEL_ID = 'already-use-happier-home-link-label';
 const ADDRESS_LABEL_ID = 'already-use-happier-home-address-label';
@@ -143,7 +144,7 @@ export function DirectHomePathPane(props: Readonly<{
                 return;
             }
         } catch (error) {
-            if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
+            if (controller.signal.aborted || isAbortError(error)) return;
             setAddressState({
                 kind: 'failed',
                 message: resolveActionExecutionErrorMessage(error, t('errors.operationFailed')),

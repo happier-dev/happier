@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { clampFileAudioSeek, INITIAL_FILE_AUDIO_STATE, type FileAudioPlaybackState, type FileAudioPlayerController } from './fileAudioPlayback';
 import { useMediaPlaybackLifecycle } from './useMediaPlaybackLifecycle';
+import { isAbortError } from '@/sync/http/abortError';
 
 /** A local preview URI is borrowed from the preview-source owner and is never revoked here. */
 export function useFileAudioPlayer(input: Readonly<{ uri: string; isActive: boolean }>): FileAudioPlayerController {
@@ -53,7 +54,7 @@ export function useFileAudioPlayer(input: Readonly<{ uri: string; isActive: bool
             await audio.play();
         } catch (error) {
             if (audioRef.current !== audio) return;
-            if (!allowedRef.current || error instanceof Error && error.name === 'AbortError' && audio.paused) return;
+            if (!allowedRef.current || isAbortError(error) && audio.paused) return;
             setSnapshot(previous => ({ uri, state: {
                 ...(previous?.uri === uri ? previous.state : INITIAL_FILE_AUDIO_STATE),
                 status: 'error', playing: false, error: error instanceof Error ? error.message : String(error),

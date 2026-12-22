@@ -1,4 +1,5 @@
 import { isServerFetchReadSupersededError, shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isAbortError } from '@/sync/http/abortError';
 
 export async function delay(ms: number) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -66,9 +67,6 @@ function abortReason(signal: AbortSignal): unknown {
     return signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
 }
 
-function isAbortError(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
-}
 
 /** Waits out a retry delay, settling at once with the abort when the caller cancels. */
 export function delayUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<void> {

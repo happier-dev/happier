@@ -21,6 +21,7 @@ import type {
     VoiceMachineRecoveryAction,
     VoiceMachineRetryPolicy,
 } from './voiceConversationRuntimeTypes';
+import { isAbortError } from '@/sync/http/abortError';
 
 export type { VoiceMachineError, VoiceMachineErrorKind };
 
@@ -206,9 +207,10 @@ function readErrorReason(error: unknown, fallback: string): string {
     return fallback;
 }
 
-function isAbortError(error: unknown): boolean {
+/** A cancellation, or a voice turn that was aborted (its turn_aborted message). */
+function isAbortedVoiceError(error: unknown): boolean {
     const candidate = error as { name?: unknown; message?: unknown } | null;
-    if (candidate && candidate.name === 'AbortError') {
+    if (isAbortError(error)) {
         return true;
     }
     const message = typeof candidate?.message === 'string'
@@ -241,7 +243,7 @@ export function classifyVoiceMachineError(
 ): VoiceMachineError {
     const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
     if (uxDiagnostic) return createVoiceMachineError({ kind: 'provider_error', reason: uxDiagnostic.code, uxDiagnostic, cause: error });
-    if (isAbortError(error)) {
+    if (isAbortedVoiceError(error)) {
         return createVoiceMachineError({
             kind: 'turn_aborted',
             reason: readErrorReason(error, 'turn_aborted'),

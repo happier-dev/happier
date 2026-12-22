@@ -6,6 +6,7 @@ import type {
 } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
 
 import type { PluginInvocationLogMachineReadTarget } from '@/sync/ops/pluginInvocationLogs';
+import { isAbortError } from '@/sync/http/abortError';
 
 const PLUGIN_INVOCATION_LOG_PAGE_SIZE = 100;
 /** Continuous Follow keeps a bounded window. Explicit pages stay until refresh or Follow. */
@@ -52,9 +53,6 @@ function initialState(correlationId = ''): PluginInvocationLogsControllerState {
     };
 }
 
-function isAbortError(error: unknown): boolean {
-    return Boolean(error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError');
-}
 
 function queryFor(params: Readonly<{
     pluginId: string;

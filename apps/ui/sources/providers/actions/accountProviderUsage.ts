@@ -18,6 +18,7 @@ import { readPluginAccountAvailability } from '@/sync/domains/plugins/availabili
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
+import { isAbortError } from '@/sync/http/abortError';
 
 type Parsers = Awaited<ReturnType<typeof resolvePluginUiAccountProviderParsers>>;
 type ReadJson = (path: string) => Promise<Readonly<{ input: unknown; compatibilityDiagnostic: boolean }>>;
@@ -105,7 +106,7 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
         account.assertCurrent();
         const typed = ProviderErrorV1Schema.safeParse(error);
         if (typed.success) return typed.data;
-        if (error instanceof Error && error.name === 'AbortError') throw error;
+        if (isAbortError(error)) throw error;
         return invalid(request.connectionId);
     };
     return {

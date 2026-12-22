@@ -47,6 +47,7 @@ import {
 } from '@happier-dev/protocol/ephemeralRunner/errors';
 
 import type { ServerFetch } from '@/sync/http/client';
+import { isAbortError } from '@/sync/http/abortError';
 
 const RunnerActivationCreateResponseV1Schema = z.strictObject({
     status: z.literal('created'),
@@ -135,7 +136,7 @@ async function requestAndParse<T>(
         // A caller-canceled safe read is cancellation, not a retryable transport
         // failure. Preserve the exact abort reason so the launch owner keeps its
         // truthful canceling state instead of reporting a failed attempt.
-        if (init?.signal?.aborted === true || (error instanceof Error && error.name === 'AbortError')) throw error;
+        if (init?.signal?.aborted === true || isAbortError(error)) throw error;
         throw new RunnerActivationClientError('request_failed', 0, true);
     }
 }

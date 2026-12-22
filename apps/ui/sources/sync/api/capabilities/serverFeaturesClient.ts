@@ -37,6 +37,7 @@ import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isAbortError } from '@/sync/http/abortError';
 
 export { isServerFeaturesProbeRetryable } from './serverFeaturesProbeRetryability';
 
@@ -455,10 +456,6 @@ function resolveEffectiveProbeRuntimeOrigin(
     return endpointUrl;
 }
 
-function isAbortErrorLike(error: unknown): boolean {
-    if (!error || typeof error !== 'object') return false;
-    return 'name' in error && (error as { name?: unknown }).name === 'AbortError';
-}
 
 async function resolveExplicitServerFeatureTransport(params: Readonly<{
     serverId: string;
@@ -819,7 +816,7 @@ async function getServerFeaturesSnapshotWithRetry(
                     if (error instanceof ServerReachabilityOfflineError) {
                         return publishSnapshot({ status: 'error', reason: 'home_unreachable' });
                     }
-                    const aborted = isAbortErrorLike(error);
+                    const aborted = isAbortError(error);
                     const serverSwitchFailure =
                         error instanceof ServerFetchAbortedForServerSwitchError
                         || error instanceof StaleServerGenerationError;

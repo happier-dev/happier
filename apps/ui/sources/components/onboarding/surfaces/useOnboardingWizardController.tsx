@@ -82,6 +82,7 @@ import { useWizardChromeOverrides } from '../hooks/useWizardChromeOverrides';
 import type { WizardChoice } from './relaySelection/relaySelectionTypes';
 import { resolveAddHomePaths } from '@/components/homes/add/addHomeFlowModel';
 import { Icon } from '@/components/ui/icons/Icon';
+import { isAbortError } from '@/sync/http/abortError';
 
 export type OnboardingWizardSurfaceProps = Readonly<{
     testID?: string;
@@ -326,7 +327,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             if (failureMessage) showFailure(failureMessage);
             return null;
         } catch (error) {
-            if (error instanceof Error && error.name === 'AbortError') return null;
+            if (isAbortError(error)) return null;
             showFailure(t('errors.operationFailed'));
             return null;
         }

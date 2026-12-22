@@ -29,6 +29,7 @@ import { openWebFileInTab } from '@/sync/runtime/files/openWebFileInTab';
 import { Modal } from '@/modal';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { resolveWorkspaceFileDownloadSource, type WorkspaceFileCachedContent } from './workspaceFileDownloadSource';
+import { isAbortError } from '@/sync/http/abortError';
 export type { WorkspaceFileCachedContent } from './workspaceFileDownloadSource';
 
 export type WorkspaceUploadEntry =
@@ -125,9 +126,6 @@ function uploadCanceledResult(): { ok: false; error: string; canceled: true } {
 }
 
 /** An abort (navigation, a retired Account or surface, a dismissed confirmation) is a cancellation, never a failure to word. */
-function isAbortError(error: unknown): boolean {
-    return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
-}
 
 async function openWorkspaceUploadSourceReader(entry: WorkspaceUploadEntry): Promise<{
     sizeBytes: number;

@@ -22,6 +22,7 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCop
 import { createPluginConnectionSettlement } from './connectionSettlement';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { log } from '@/log';
+import { isAbortError } from '@/sync/http/abortError';
 
 /**
  * The CALLER's cancellation for one in-flight request (§3.4).
@@ -294,8 +295,7 @@ export async function settlePluginSurfaceHostApiRequest(
                 diagnostics: error.diagnostics?.map(diagnostic => diagnostic.code) ?? [],
             });
         }
-        const aborted = error !== null && typeof error === 'object'
-            && 'name' in error && error.name === 'AbortError';
+        const aborted = isAbortError(error);
         return settleError(aborted ? {
             code: 'unavailable',
             diagnostics: ['plugin_ui_invocation_aborted'],

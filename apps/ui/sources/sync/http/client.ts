@@ -48,6 +48,7 @@ import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
 import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
 import { bindHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createBufferedReadLifetimeResponse, createTrackedReadLifetimeResponse, type ResponseBodyChunk } from './readLifetimeResponse';
+import { isAbortError } from '@/sync/http/abortError';
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -886,7 +887,7 @@ async function requestAtEndpoint<T>(
                         });
                     } catch (error) {
                         const aborted =
-                            requestController.signal.aborted || (error instanceof Error && error.name === 'AbortError');
+                            requestController.signal.aborted || isAbortError(error);
                         if (aborted) {
                             const reason = (requestController.signal as unknown as { reason?: unknown }).reason;
                             const serverSwitchAbort = context.active
@@ -916,7 +917,7 @@ async function requestAtEndpoint<T>(
                     if (issued && probeReportScope && !requestController.signal.aborted
                         && !(error instanceof StaleServerGenerationError)
                         && !(error instanceof CredentialRequestRedirectError)
-                        && !(error instanceof Error && error.name === 'AbortError')) {
+                        && !isAbortError(error)) {
                         const errorMessage = sanitizeEndpointErrorMessage(error) ?? 'Network request failed';
                         reportServerReachabilityProbeResult(context.endpointUrl, {
                             status: 'server_unreachable', errorMessage,
@@ -940,7 +941,7 @@ async function requestAtEndpoint<T>(
                     error,
                 });
                 const aborted =
-                    requestController.signal.aborted || (error instanceof Error && error.name === 'AbortError');
+                    requestController.signal.aborted || isAbortError(error);
                 if (aborted) {
                     const reason = (requestController.signal as unknown as { reason?: unknown }).reason;
                     const serverSwitchAbort = context.active

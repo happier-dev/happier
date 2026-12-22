@@ -96,6 +96,7 @@ import {
 } from '@/voice/context/voiceHooks';
 
 import { createNativeVoicePermissionInput, type NativeVoicePermissionInput } from './nativeVoicePermissionInput';
+import { isAbortError } from '@/sync/http/abortError';
 
 let activeNativePermissionInput: NativeVoicePermissionInput | null = null;
 let inFlight: Promise<void> | null = null;
@@ -786,8 +787,7 @@ function isUnsupportedVoiceAgentPrewarmError(error: unknown): boolean {
 }
 
 function isAbortedVoiceTurnError(error: unknown): boolean {
-  if (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') return true;
-  if (error instanceof Error && error.name === 'AbortError') return true;
+  if (isAbortError(error)) return true;
   return error instanceof Error && error.message === 'turn_aborted';
 }
 

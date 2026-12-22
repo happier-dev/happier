@@ -1,10 +1,8 @@
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { MAX_VOICE_TIMER_DELAY_MS } from '@/voice/runtime/input/TurnEndpointDetector';
+import { isAbortError } from '@/sync/http/abortError';
 
-function isAbortError(error: unknown): boolean {
-  return Boolean(error && typeof error === 'object' && (error as any).name === 'AbortError');
-}
 
 export function resolveVoiceNetworkTimeoutMs(raw: unknown, fallbackMs: number): number {
   const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : fallbackMs;
