@@ -199,6 +199,19 @@ export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
     }
 }
 
+export function assertLiveUsageCliSignIn(login, accountId, emit) {
+    const accountMatched = login.data?.accountId === accountId;
+    if (login.ok && login.data?.ok !== false && accountMatched) return;
+
+    // Recovery login can refuse either in the CLI error envelope or in its
+    // typed validation result. Only the diagnostic code crosses this boundary.
+    const reportedCode = login.error?.code ?? (login.data?.ok === false ? login.data.reason : undefined);
+    const code = typeof reportedCode === 'string' && /^[a-z][a-z0-9_]*(?:-[a-z][a-z_]*)*$/iu.test(reportedCode)
+        ? reportedCode : 'fixture_cli_sign_in_failed';
+    emit('fixture_cli_sign_in_failed', { code, accountMatched });
+    throw Object.assign(new Error('Signed CLI must enroll the disposable Account'), { code, accountMatched });
+}
+
 /** Enroll a disposable Account and own its signed CLI, daemon and Sessions. */
 export async function withLiveUsageAccount({ app, home, label, emit, prepareDaemon }, run) {
     return withLiveUsageAccountLifetime({ home, label, emit }, async (account, retire) => {
@@ -228,7 +241,7 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
             const cli = (...args) => launch(args);
             const login = await launch(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
                 JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }) + '\n');
-            assert(login.ok && login.data?.accountId === accountId, 'Signed CLI must enroll the disposable Account');
+            assertLiveUsageCliSignIn(login, accountId, emit);
             emit('disposable_account_enrolled');
             try {
                 daemon = await startTestDaemon({ testDir: scratch, happyHomeDir: cliHomeDir, env, cliLaunchSpec, requireMachineControlReady: true });

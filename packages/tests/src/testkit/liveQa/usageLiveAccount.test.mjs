@@ -41,6 +41,35 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         assert.equal(outcome?.code, 'fixture_provisioning_unsupported');
     });
 } else {
+    test('reports only the signed CLI refusal code and Account match', () => {
+        const accountId = '51082e14-8eba-445f-9f7c-c8d483825ff9';
+        const otherAccountId = '58bb75c1-df3f-4d80-b75d-4c8fee7e4f07';
+        const kind = 'auth_recovery_key_login';
+        const outcomes = [];
+        const emit = (step, facts) => outcomes.push({ step, ...facts });
+        liveUsage.assertLiveUsageCliSignIn({ ok: true, kind, data: { accountId } }, accountId, emit);
+
+        assert.throws(() => liveUsage.assertLiveUsageCliSignIn({
+            ok: false, kind,
+            error: { code: 'home-identity-mismatch', message: 'private-response-content' },
+        }, accountId, emit), { code: 'home-identity-mismatch' });
+        assert.throws(() => liveUsage.assertLiveUsageCliSignIn({
+            ok: true, kind, data: { ok: false, reason: 'requires_enrolled_account' },
+        }, accountId, emit), { code: 'requires_enrolled_account' });
+        assert.throws(() => liveUsage.assertLiveUsageCliSignIn({
+            ok: true, kind, data: { accountId: otherAccountId, machineId: 'private-machine-identity' },
+        }, accountId, emit), { code: 'fixture_cli_sign_in_failed' });
+        assert.throws(() => liveUsage.assertLiveUsageCliSignIn({
+            ok: false, kind, error: { code: otherAccountId }, data: { accountId },
+        }, accountId, emit), { code: 'fixture_cli_sign_in_failed' });
+        assert.deepEqual(outcomes, [
+            { step: 'fixture_cli_sign_in_failed', code: 'home-identity-mismatch', accountMatched: false },
+            { step: 'fixture_cli_sign_in_failed', code: 'requires_enrolled_account', accountMatched: false },
+            { step: 'fixture_cli_sign_in_failed', code: 'fixture_cli_sign_in_failed', accountMatched: false },
+            { step: 'fixture_cli_sign_in_failed', code: 'fixture_cli_sign_in_failed', accountMatched: true },
+        ]);
+    });
+
     for (const { name, hasRequest, available, sameAccount } of [
         { name: 'reopens the same Account after present-user refusal', hasRequest: true, available: true, sameAccount: true },
         { name: 'retires an already held Account from its record', hasRequest: false, available: true, sameAccount: true },
