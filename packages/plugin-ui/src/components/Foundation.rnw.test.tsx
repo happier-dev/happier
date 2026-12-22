@@ -259,16 +259,15 @@ describe('foundation presentation families', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(
       <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
-        <HappierLink label="Documentation" onPress={() => {}} theme={context.theme}>
-          Documentation
-        </HappierLink>
+        <HappierLink label="Documentation" onPress={() => {}} theme={context.theme} />
       </PluginUiProvider>,
     );
 
     const link = mount.container.querySelector<HTMLElement>('[role="link"]');
     expect(link).not.toBeNull();
     const style = getComputedStyle(link!);
-    expect(style.minHeight).toBe('0px');
+    // The link keeps its line: no fabricated touch floor above the text's own line height.
+    expect(Number.parseFloat(style.minHeight)).toBeLessThan(44);
     expect(style.minWidth).toBe('0px');
 
     mount.unmount();
@@ -277,13 +276,11 @@ describe('foundation presentation families', () => {
   it('renders an explicitly themed shared link without an environment provider', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(
-      <HappierLink label="Documentation" onPress={() => {}} theme={context.theme}>
-        Documentation
-      </HappierLink>,
+      <HappierLink label="Documentation" onPress={() => {}} theme={context.theme} />,
     );
 
     const link = mount.container.querySelector<HTMLElement>('[role="link"]');
-    const text = link?.firstElementChild as HTMLElement | null;
+    const text = [...(link?.querySelectorAll<HTMLElement>('*') ?? [])].find((node) => node.childElementCount === 0) ?? null;
     const expectedText = document.createElement('span');
     expectedText.style.color = context.theme.colors.accent;
     mount.container.append(expectedText);

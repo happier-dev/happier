@@ -41,8 +41,6 @@ export function ProviderExternalLink(props: Readonly<{
             label={label}
             onPress={open}
             theme={presentationTheme}
-        >
-            {label}
-        </HappierLink>
+        />
     );
 }

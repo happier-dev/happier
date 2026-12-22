@@ -7,8 +7,7 @@ import {
 } from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
-import { happierFocusRingStyle } from '../interaction/focusVisible.js';
-import { HappierPressable } from '../interaction/Pressable.js';
+import { HappierTextLinkButton } from '../interaction/TextLinkButton.js';
 import type {
   HappierFocusable,
   HappierLayoutChangeEvent,
@@ -17,7 +16,6 @@ import type {
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
-import { HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
 import { HAPPIER_PAGE_METRICS, readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import {
   HAPPIER_PAGE_TEXT,
@@ -375,9 +373,12 @@ function HappierPlainMetadata(
   );
 }
 
+/**
+ * The theme-bound inline link: the shared text link (`HappierTextLinkButton`) in the body type role and the
+ * accent ink, underlined at rest, so a link reads in its sentence's typeface.
+ */
 export function HappierLink(
   props: Readonly<{
-    children?: ReactNode;
     label: string;
     disabled?: boolean;
     onPress: () => unknown;
@@ -385,34 +386,20 @@ export function HappierLink(
     testID?: string;
   }>,
 ) {
+  const typography = useOptionalHappierUiTypography();
+  const body = resolveHappierTypeRoleStyle('body', props.theme, typography);
   return (
-    <HappierPressable
-      accessibilityRole="link"
-      accessibilityLabel={props.label}
+    <HappierTextLinkButton
+      presentation="inline"
+      label={props.label}
       disabled={props.disabled}
       onPress={props.onPress}
       testID={props.testID}
-      style={(state) => ({
-        alignSelf: 'flex-start',
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderBottomWidth: 1,
-        borderBottomColor: props.theme.colors.accent,
-        ...happierFocusRingStyle({
-          visible: state.focused,
-          color: props.theme.colors.focus,
-        }),
-        opacity: state.disabled
-          ? 0.4
-          : state.pressed
-            ? HAPPIER_PRESS_FEEDBACK_V1.opacity
-            : 1,
-      })}
-    >
-      <HappierText style={{ color: props.theme.colors.accent }}>
-        {props.children}
-      </HappierText>
-    </HappierPressable>
+      Text={HappierText}
+      labelStyle={{ ...body, color: props.theme.colors.accent }}
+      hoverColor={props.theme.colors.accent}
+      focusColor={props.theme.colors.focus}
+    />
   );
 }
 
