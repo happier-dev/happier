@@ -1151,6 +1151,9 @@ and any web export it was asked to publish. A missing or incomplete
 installation requests the cold-install grant. After getting the grant, the
 installer checks for a completed match again before fetching the archive or
 installing dependencies.
+The runtime producer reuses a completed exact bundle before seeking build
+capacity. A new revision capture stages only its requested components and
+their required inputs. A daemon-only capture skips Home's Prisma generation.
 
 The rolling HEAD typecheck
 (`scripts/workspaces/commitPackageTypecheck.mjs`) requests priority admission for

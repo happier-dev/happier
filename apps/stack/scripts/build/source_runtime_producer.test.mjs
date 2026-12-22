@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
 import { installSourceAdmissionFixture, installSourcePreparationInputs } from '../testkit/core/source_runtime_fixture.mjs';
+import { installServerGeneratorFixture } from '../testkit/core/server_generator_fixture.mjs';
 import { markDependencyMutation, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { existsSync, watch } from 'node:fs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
@@ -931,6 +932,31 @@ test('shared database preflight refuses missing migrations before producer build
     syncBuiltinESMExports();
   }
 });
+
+test('a daemon-only revision publishes the committed entry without generating Home Prisma clients',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { fixture, native, repoDir, entry, env, stacks } = await createProducerFixture(t);
+    await mkdir(join(repoDir, 'apps/server/sources'), { recursive: true });
+    await writeFile(join(repoDir, 'apps/server/package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
+    await writeFile(join(repoDir, 'apps/server/sources/main.light.ts'), 'export const ready = true;');
+    await installServerGeneratorFixture(repoDir);
+    const gitIn = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+    gitIn('init', '--quiet');
+    await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
+    gitIn('add', '-A');
+    gitIn('commit', '--quiet', '-m', 'fixture revision');
+    const revision = gitIn('rev-parse', 'HEAD').toString().trim();
+    await writeFile(entry, 'export const value = 2;');
+    const generatorLog = fixture.path('home-client-generator');
+
+    const daemon = await native.build({ repoDir, stackBaseDir: stacks[0], component: 'daemon',
+      sourceRevision: { rev: revision }, dependencyRootDir: repoDir,
+      env: { ...env, HSTACK_TEST_GENERATOR_LOG: generatorLog }, signal: t.signal });
+
+    assert.equal(daemon.sourceCapture.revision, revision);
+    assert.equal((await import(pathToFileURL(daemon.entrypoint))).value, 1);
+    assert.equal(existsSync(generatorLog), false, 'the daemon does not run the Home schema generator');
+  });
 
 test('a pinned producer fingerprints and builds with the admitted compiler when the mirror has no compiler', { skip: process.platform !== 'linux' }, async t => {
   const { fixture, native, repoDir, cliDir, entry, env, stacks } = await createProducerFixture(t);

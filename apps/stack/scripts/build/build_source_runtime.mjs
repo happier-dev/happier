@@ -115,7 +115,8 @@ function logSourceRuntimePhase(component, phase, started, status, logger = conso
 /** Both roles derive from one authored-input capture, including their imports
  * and manifests. Capturing only Protocol would mix it with later SDK/host bytes.
  * Installed third-party tools retain their existing dependency-publication owner. */
-export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, signal, env = process.env, revision, treesRoot = sourceRevisionTreesRoot(outputDir), revisionArchivePath, requestBaseArchive, dependencyRootDir: selectedDependencyRoot }) {
+export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, components = ['server', 'daemon'], signal, env = process.env, revision,
+  treesRoot = sourceRevisionTreesRoot(outputDir), revisionArchivePath, requestBaseArchive, dependencyRootDir: selectedDependencyRoot }) {
   const installPins = [];
   try {
   repoDir = resolve(repoDir);
@@ -123,14 +124,14 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
   const dependencyRootDir = selectedDependencyRoot ?? (descriptor ? await resolveRevisionDependencyRoot({ pins: installPins, pinPath: outputDir, repoDir, descriptor, treesRoot,
     archivePath: revisionArchivePath, requestBaseArchive, env, signal }) : repoDir);
   const { ensureServerGeneratedProviderOutputs } = await import('../utils/proc/pm.mjs');
-  if (!descriptor) await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps/server'), repoDir, { env, quiet: true, signal });
+  if (!descriptor && components.includes('server')) await ensureServerGeneratedProviderOutputs(join(repoDir, 'apps/server'), repoDir, { env, quiet: true, signal });
   return await withBuildInputDependencies({ sourceDir: dependencyRootDir, env, signal }, async () => {
     let filesByComponent = {};
     let ownerDirsByComponent = {};
     const capture = await captureBuildInputFiles({ sourceDir: repoDir, captureDir: outputDir,
       readPaths: async () => {
         signal?.throwIfAborted();
-        const inputs = Object.fromEntries(await Promise.all(['server', 'daemon'].map(async component => [
+        const inputs = Object.fromEntries(await Promise.all(components.map(async component => [
           component, await readSourceCaptureBuildInputs({ repoDir, component, descriptor })])));
         filesByComponent = Object.fromEntries(Object.entries(inputs).map(([component, { files }]) => [component, files]));
         ownerDirsByComponent = Object.fromEntries(Object.entries(inputs).map(([component, { workspaceDirs }]) => [component, workspaceDirs]));
@@ -164,7 +165,8 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
         .map(([component, files]) => [component, files.filter(path => captured.has(path))]));
     }
     const ownDependencies = dependencyRootDir && dependencyRootDir !== repoDir ? { dependencyRootDir } : {};
-    await writeFile(join(outputDir, SHARED_SOURCE_INPUT_MANIFEST), JSON.stringify({ filesByComponent, capturedAt: capture.capturedAt,
+    await writeFile(join(outputDir, SHARED_SOURCE_INPUT_MANIFEST), JSON.stringify({
+      filesByComponent: { server: [], daemon: [], ...filesByComponent }, capturedAt: capture.capturedAt,
       ...(revisionIdentity ? { revision: revisionIdentity } : {}), ...ownDependencies }));
     return { repoDir: realpathSync(outputDir), ...(revisionIdentity ? { revision: revisionIdentity } : {}) };
   });
@@ -1590,10 +1592,14 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
       });
       // The controller describes its revision only once a capture needs it.
       if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1') await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
+      const captureComponents = components.map(({ component }) => component);
+      if (captureComponents.length === 1 && captureComponents[0] === 'server' && env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1') {
+        captureComponents.push('daemon');
+      }
       const descriptorPath = revision.descriptorPath ?? await writeSourceRevisionDescriptor({ repoDir, identity: revision,
-        outputDir: await allocate('revision-') });
+        outputDir: await allocate('revision-'), components: captureComponents });
       const sharedSourceInputs = await captureSourceRuntimeSharedInputs({ repoDir, env, signal, treesRoot: sourceRevisionTreesRoot(stackBaseDir), revisionArchivePath, dependencyRootDir,
-        outputDir: await allocate('shared-inputs-'), revision: { descriptorPath } });
+        outputDir: await allocate('shared-inputs-'), components: captureComponents, revision: { descriptorPath } });
       const fingerprints = await Promise.all(components.map(component => sourceBundleFingerprint({ repoDir, ...component, sharedSourceInputs, env })));
       // Digest adoption (94ce557e60c) against the revision's bytes, never the checkout's.
       const readCompletedCapture = onSibling => readCompletedProducerComponents({ ...lookup, requireCurrentSource: true,
