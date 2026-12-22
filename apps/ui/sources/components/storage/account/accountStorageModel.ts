@@ -123,8 +123,11 @@ export type AccountStorageItem = Readonly<{
     location: StorageInventoryItemV1['location'];
     /** The Artifact it lives in, once this device has its header; `null` for other kinds, or while it is read. */
     row: ArtifactBrowserRow<DecryptedArtifact> | null;
-    /** A generic Artifact name after the exact header read settled with no name or browser row. */
-    artifactFallbackSettled: boolean;
+    /**
+     * An Artifact the browser does not list (an Account notice, a layout) or whose header the read left out: its
+     * header's title when readable, so the row names it and Kind says "Artifact". `null` while read or with a browser row.
+     */
+    artifactFallback: Readonly<{ title: string | null; readable: boolean }> | null;
     /** A Discussion file as its message names it (the page's exact read); `null` for other kinds, or where the Home left it out. */
     discussionFile: AccountStorageDiscussionFile | null;
     /** An Artifact's header, or a Discussion file's message, this device has not read yet: its name shimmers. */
@@ -195,8 +198,9 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
             createdAt: item.createdAt,
             location: item.location,
             row,
-            artifactFallbackSettled: row === null && (artifact === null
-                || (artifact !== undefined && artifact !== 'failed' && artifact.isDecrypted && !artifact.title)),
+            artifactFallback: row !== null || artifact === undefined || artifact === 'failed' ? null
+                : artifact === null ? { title: null, readable: true }
+                    : { title: artifact.isDecrypted ? artifact.title || null : null, readable: artifact.isDecrypted !== false },
             discussionFile: exact && files && location.kind === 'discussion' ? {
                 name: attachment?.name ?? null,
                 discussionTitle: exact.discussionTitle,

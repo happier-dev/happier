@@ -93,6 +93,20 @@ describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)',
     }
   });
 
+  it('names an Artifact the browser does not list (an Account notice) by its title and fills Kind', async () => {
+    // Every new Account holds Account notices: readable headers with a title and no Artifact browser row.
+    const notice = { ...VIEW_ONLY_HEADER, title: 'Welcome to Happier', rawHeader: { kind: 'account_notice.v1' } };
+    const screen = await renderTable('all', notice);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}`)).not.toBeNull());
+      const row = textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`)).split('|');
+      expect(row).toContain('Welcome to Happier');
+      expect(row.filter((text) => text === ARTIFACT_KIND)).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the authored title of a document whose name matches its kind label', async () => {
     const screen = await renderTable('all', { ...VIEW_ONLY_HEADER, title: DOCUMENT_KIND, rawHeader: {} });
     try {

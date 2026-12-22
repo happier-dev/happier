@@ -779,7 +779,7 @@ function AccountStorageItems(
   // single-item kind (Old versions, Attachments) would say the same word on every row.
   const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
   const tableTitle = React.useCallback((item: AccountStorageItem) =>
-    kindVaries && item.artifactFallbackSettled ? t('artifacts.untitled') : itemTitle(item),
+    kindVaries && item.artifactFallback ? artifactFallbackTitle(item.artifactFallback) : itemTitle(item),
   [kindVaries]);
   const fields = React.useMemo(
     (): CollectionField<AccountStorageItem>[] => [
@@ -1210,6 +1210,11 @@ function itemTitle(item: AccountStorageItem): string {
     default:
       return t('artifacts.untitled');
   }
+}
+
+function artifactFallbackTitle(fallback: NonNullable<AccountStorageItem['artifactFallback']>): string {
+  if (!fallback.readable) return t('artifacts.browser.storageView.items.nameNotReadable');
+  return fallback.title || t('artifacts.untitled');
 }
 
 function itemKindLabel(item: AccountStorageItem): string {
