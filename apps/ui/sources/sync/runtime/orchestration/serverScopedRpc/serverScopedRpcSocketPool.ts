@@ -23,6 +23,7 @@ import {
 import {
     startServerReachabilitySupervisor,
     acquireServerReachabilitySupervisor,
+    recheckPlainHttpHomeForDial,
     subscribeServerReachabilityNetworkAllowed,
     waitForServerReachable,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -58,6 +59,8 @@ type ReachabilityDeps = Readonly<{
 type Deps = Readonly<{
     createSocket: (params: Readonly<{
         serverUrl: string;
+        /** The Home's stable URL; `serverUrl` is where this socket dials. */
+        reachabilityServerUrl?: string;
         token: string;
         sessionId?: string;
         carrier: 'https' | 'iroh';
@@ -153,6 +156,11 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             ...resolveSocketIoDial(params.serverUrl, params.certificateEndpoint, engineOptions),
             transports,
             token: params.token,
+            ...(params.homeCarrier || params.certificateEndpoint ? {} : { resolveToken: async () => {
+                await recheckPlainHttpHomeForDial({ serverUrl: params.reachabilityServerUrl ?? params.serverUrl,
+                    runtimeOrigin: params.serverUrl, token: params.token });
+                return params.token;
+            } }),
             clientType: 'user-scoped',
             clientPurpose: params.sessionId === undefined ? 'scoped-rpc' : 'concurrent-server-cache',
             authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(
@@ -334,7 +342,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         sessionId: string | null = null,
     ): PoolEntry => {
         const key = buildEntryKey(serverUrl, reachabilityServerUrl, homeIdentityId, token, carrier, homeCarrier, certificateEndpoint, sessionId);
-        const { socket, transport } = createSocket({ serverUrl, token, carrier, homeCarrier,
+        const { socket, transport } = createSocket({ serverUrl, reachabilityServerUrl, token, carrier, homeCarrier,
             ...(certificateEndpoint ? { certificateEndpoint } : {}),
             ...(sessionId === null ? {} : { sessionId }) });
         const entry: PoolEntry = {

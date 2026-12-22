@@ -125,6 +125,7 @@ import { actionOperationPresentationCoordinator } from '@/components/inbox/actio
 import {
     assertServerReachabilityAuthenticated,
     invalidateAllServerReachabilitySupervisors,
+    recheckPlainHttpHomesOnReturn,
     isServerReachabilityNetworkAllowed,
     setServerReachabilityNetworkAllowed,
     stopServerReachabilitySupervisors,
@@ -2278,6 +2279,8 @@ class Sync {
           retireNativeRuntimeFetchConnections();
           this.resumeNativeCryptoWorkerDispatchAfterForeground(`${tag}.nativeCryptoWorkerQueue`);
           setServerReachabilityNetworkAllowed(true);
+          // Before any request resumes: the address may belong to another machine on the network we woke up in.
+          if (socketStayedConnected) fireAndForget(recheckPlainHttpHomesOnReturn(), { tag: `${tag}.plainHttpHome` });
           this.pauseController.resume();
           const changesOwed = this.changesCatchUpOwedWhileAway;
           this.changesCatchUpOwedWhileAway = false;

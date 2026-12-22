@@ -149,7 +149,8 @@ export function createEndpointReadinessProbe(params: Readonly<{
                 // verdict and releases only its own demand, including on abort.
                 // An endpoint probe names its exact address: it is the transport.
                 const leasePromise = acquireServerReachabilitySupervisor({ serverUrl: endpoint, token, runtimeOrigin: endpoint,
-                    certificateEndpoint: params.certificateEndpoint, signal: params.signal });
+                    certificateEndpoint: params.certificateEndpoint, signal: params.signal,
+                    ...(params.purpose === 'home_carrier_admission' ? { homeJustChecked: true } : {}) });
                 release = () => {
                     void leasePromise.then((lease) => lease.release()).catch(() => {});
                 };

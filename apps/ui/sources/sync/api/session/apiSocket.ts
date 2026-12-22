@@ -94,6 +94,7 @@ import {
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
     withdrawServerReachabilityTransport,
+    recheckPlainHttpHomeForDial,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/createSocketConnectionSupervisor';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -2064,6 +2065,9 @@ class ApiSocket {
                 resolveToken: async () => {
                     if (this.config !== config || !config.credentials || config.isCurrent?.() === false) {
                         throw createNotAuthenticatedError();
+                    }
+                    if (!homeCarrier && !certificateEndpoint) {
+                        await recheckPlainHttpHomeForDial({ serverUrl: config.endpoint, runtimeOrigin: transportEndpoint, token: config.token });
                     }
                     const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
                     if (this.config !== config || !config.credentials || config.isCurrent?.() === false) {

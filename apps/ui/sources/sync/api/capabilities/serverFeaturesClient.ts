@@ -1435,7 +1435,8 @@ export function resetServerFeaturesClientForTests(): void {
 
 type HomeEndpointIdentityVerification =
     | Readonly<{ kind: 'verified'; hasPublishedReadiness: boolean }>
-    | Readonly<{ kind: 'identity_mismatch' }>
+    /** `namesAnotherHome`: the reply named a different identity, rather than leaving its identity out. */
+    | Readonly<{ kind: 'identity_mismatch'; namesAnotherHome?: true }>
     | Readonly<{ kind: 'unavailable'; observation: Exclude<ServerFeaturesSnapshot, { status: 'ready' }> }>;
 
 /** Verifies the Home before a caller lends the selected endpoint its credential or tests readiness. */
@@ -1489,7 +1490,9 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
     });
     throwIfAborted(target.signal);
     if (observation.status !== 'ready') return { kind: 'unavailable', observation };
-    if (observation.serverIdentityId !== serverIdentityId) return { kind: 'identity_mismatch' };
+    if (observation.serverIdentityId !== serverIdentityId) {
+        return { kind: 'identity_mismatch', ...(observation.serverIdentityId ? { namesAnotherHome: true as const } : {}) };
+    }
     return { kind: 'verified', hasPublishedReadiness: false };
 }
 

@@ -22,6 +22,7 @@ import {
 } from '@/sync/runtime/orchestration/connectionManager';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { storage } from '@/sync/domains/state/storage';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
@@ -51,6 +52,11 @@ export function useReportedHomeServerId(enabled = true): string | null {
 export function useActiveHomeUnavailable(): boolean {
     return React.useSyncExternalStore(subscribeAppliedHomeSummary,
         readAppliedHomeUnavailable, readAppliedHomeUnavailable);
+}
+
+/** Another Home answers at the saved address (this one was reinstalled, or the address was reused). */
+function readAppliedHomeAnsweredAsOther(): boolean {
+    return storage.getState().endpointReason === HOME_IDENTITY_MISMATCH_AUTH_CODE;
 }
 
 function readAppliedHomeUnavailable(): boolean {
@@ -172,6 +178,8 @@ export function HomeReachabilityGate(props: Readonly<{
     asOf?: number | null;
 }>) {
     const unavailable = useActiveHomeUnavailable();
+    const answeredAsOther = React.useSyncExternalStore(subscribeAppliedHomeSummary,
+        readAppliedHomeAnsweredAsOther, readAppliedHomeAnsweredAsOther);
     // Name the Home whose health this reports: the applied one (during a switch the requested Home
     // is not yet the one the transport is talking to), as the footer's Home line does.
     const serverId = useReportedHomeServerId();
@@ -190,12 +198,13 @@ export function HomeReachabilityGate(props: Readonly<{
     }), []);
 
     if (!unavailable || !relevant) return <>{props.children}</>;
+    const line = answeredAsOther ? t('errors.homeIdentityMismatch', { home }) : t('sidebarFooter.homeUnreachableLine', { home });
     if (props.variant === 'line' && props.presentation === 'inline') {
         return (
             <SurfaceFreshnessLine
                 testID="home-unreachable"
                 glyph="cloud-slash"
-                reason={t('sidebarFooter.homeUnreachableLine', { home })}
+                reason={line}
                 action={retry}
                 presentation="inline"
                 {...(props.asOf !== undefined ? { asOf: props.asOf } : {})}
@@ -209,12 +218,12 @@ export function HomeReachabilityGate(props: Readonly<{
                 size="line"
                 kind="unavailable"
                 iconName="cloud-slash"
-                title={t('sidebarFooter.homeUnreachableLine', { home })}
+                title={line}
                 action={retry}
             />
         );
     }
-    return <HomeUnreachablePane home={home} onRetry={retryHome} />;
+    return <HomeUnreachablePane home={home} onRetry={retryHome} {...(answeredAsOther ? { body: line } : {})} />;
 }
 
 /** The requested Home's admission chooses what can mount before the Account opens. */

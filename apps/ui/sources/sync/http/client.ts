@@ -24,6 +24,8 @@ import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEn
 import { sanitizeEndpointErrorMessage } from '@/sync/runtime/connectivity/sanitizeEndpointErrorMessage';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import {
+    assertSameHomeAnswers,
+    holdSignInWhileHomeReconnects,
     peekServerReachabilityScope,
     reportServerReachabilityProbeResult,
     invalidateServerReachabilitySupervisor,
@@ -831,7 +833,10 @@ async function requestAtEndpoint<T>(
         options.onIssued?.();
         issued = true;
     };
+    const signsHomeRequest = Boolean(usedToken) && !isCrossOrigin && !homeCarrier;
+    const homeAddress = { serverUrl: context.endpointUrl, runtimeOrigin: context.runtimeOrigin, signal: requestController.signal };
     try {
+        if (signsHomeRequest && !(isSupervisedOrigin && retryMode !== 'none')) await holdSignInWhileHomeReconnects(homeAddress);
         // A write cannot be retried after a 401: the server may already have
         // acted on it. Renew a bearer nearing expiry before issuing that write.
         if (usedToken && !idempotentRead && mayRecoverUsedCredential
@@ -843,6 +848,7 @@ async function requestAtEndpoint<T>(
                 const readSuccessor = captureHomeCredentialReadSuccessor(context.serverId);
                 let renewed: AuthCredentials | null | undefined;
                 try {
+                    if (!homeCarrier) await holdSignInWhileHomeReconnects(homeAddress);
                     renewed = await refreshStoredCredentialsForServer({
                         serverUrl: context.endpointUrl,
                         serverId: context.serverId,
@@ -925,6 +931,7 @@ async function requestAtEndpoint<T>(
                     }
                     throw error;
                 }
+                if (signsHomeRequest && response.status === 401) await assertSameHomeAnswers(homeAddress);
                 if (probeReportScope && retryMode !== 'none') {
                     const probe = classifyEndpointResponse(response, Boolean(usedToken));
                     if (probe && (probe.status !== 'auth_failed' || !followsCredentialBinding

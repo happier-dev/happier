@@ -56,6 +56,15 @@ describe('HomeReachabilityGate', () => {
         storage.setState(initialStorageState, true);
     });
 
+    it.each(['line', 'pane'] as const)('says that another Home answered, not only that it cannot be reached (%s)', async (variant) => {
+        setHealth('server_unreachable');
+        storage.setState({ endpointReason: 'home-identity-mismatch' });
+        const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+        const screen = await renderScreen(<HomeReachabilityGate variant={variant}>{null}</HomeReachabilityGate>);
+        expect(screen.getTextContent()).toContain('errors.homeIdentityMismatch');
+        expect(screen.findByTestId('home-unreachable-retry')).not.toBeNull();
+    });
+
     it('keeps the quiet loading state while the Home is still connecting', async () => {
         const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
         const screen = await renderScreen(

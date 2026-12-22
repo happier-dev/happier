@@ -10,6 +10,7 @@ import { resolveSocketIoDial, resolveSocketIoTransportOptionsForCarrier } from '
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { recheckPlainHttpHomeForDial } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 
 export type ConcurrentServerSocket = HappierSocket;
@@ -32,6 +33,10 @@ export function createConcurrentServerSocketTransport(params: Readonly<{
         transports,
         connectTimeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
         token: params.token,
+        ...(params.homeCarrier || certificateEndpoint ? {} : { resolveToken: async () => {
+            await recheckPlainHttpHomeForDial(params);
+            return params.token;
+        } }),
         clientType: 'user-scoped',
         clientPurpose: 'concurrent-server-cache',
         authExtras: {

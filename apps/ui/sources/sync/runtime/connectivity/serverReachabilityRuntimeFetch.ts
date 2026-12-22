@@ -20,6 +20,7 @@ import {
 
 import {
     acquireServerReachabilitySupervisor,
+    assertSameHomeAnswers,
     peekServerReachabilityScope,
     reportServerReachabilityProbeResult,
     reportServerUnreachable,
@@ -217,6 +218,9 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
         } catch (error) {
             if (issued && !signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken, certificateEndpoint);
             throw error;
+        }
+        if (hasAuth && response.status === 401) {
+            await assertSameHomeAnswers({ serverUrl: params.serverUrl, runtimeOrigin: requestTransportOrigin, ...(signal ? { signal } : {}) });
         }
         const probe = classifyEndpointResponse(response, hasAuth);
         if (probe) reportServerReachabilityProbeResult(params.serverUrl, probe, probeReportScope ?? undefined, effectiveToken, certificateEndpoint);
