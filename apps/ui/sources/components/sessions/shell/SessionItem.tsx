@@ -179,7 +179,7 @@ import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environmen
 
 const SESSION_ROW_ORGANIZE_LIST_MENU_ITEM_ID = 'session.organizeList';
 
-const CONTEXT_MENU_PRESS_IN_OPEN_DELAY_MS = 350;
+const CONTEXT_MENU_LONG_PRESS_DELAY_MS = 350;
 const CONTEXT_MENU_PRESS_SUPPRESSION_TIMEOUT_MS = 600;
 const SESSION_DELETE_DRAFT_MENU_ITEM_ID = 'session-draft.delete';
 
@@ -1902,17 +1902,17 @@ const SessionItemContent = React.memo(
                         style={[rowStyle, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'root', state: rowSurfaceState } : undefined)]}
                         onPress={handleRowPress}
                         onFocus={Platform.OS === 'web' ? rowSelection.setFocused : undefined}
-                        delayLongPress={isWeb && enableLongPressContextMenu ? CONTEXT_MENU_PRESS_IN_OPEN_DELAY_MS : undefined}
-                        onPressIn={enableLongPressContextMenu ? (event) => {
-                            // The web responder owns pointer holds and skips keyboard long presses.
-                            if (isWeb && !('key' in event.nativeEvent)) return;
+                        delayLongPress={enableLongPressContextMenu ? CONTEXT_MENU_LONG_PRESS_DELAY_MS : undefined}
+                        onPressIn={isWeb && enableLongPressContextMenu ? (event) => {
+                            // The web responder handles pointer holds. RNW keyboard holds use this fallback.
+                            if (!('key' in event.nativeEvent)) return;
                             clearContextMenuPressInTimer();
                             contextMenuPressInTimerRef.current = setTimeout(() => {
                                 contextMenuPressInTimerRef.current = null;
                                 openContextMenuFromLongPress();
-                            }, CONTEXT_MENU_PRESS_IN_OPEN_DELAY_MS);
+                            }, CONTEXT_MENU_LONG_PRESS_DELAY_MS);
                         } : undefined}
-                        onPressOut={enableLongPressContextMenu ? clearContextMenuPressInTimer : undefined}
+                        onPressOut={isWeb && enableLongPressContextMenu ? clearContextMenuPressInTimer : undefined}
                         onLongPress={enableLongPressContextMenu ? openContextMenuFromLongPress : undefined}
                     >
                         {content}
