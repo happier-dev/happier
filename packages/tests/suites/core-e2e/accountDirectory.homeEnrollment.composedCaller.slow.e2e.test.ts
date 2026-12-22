@@ -5,6 +5,8 @@ import {
     AccountDirectoryMeResponseV1Schema,
     HomeConnectionDescriptorV1Schema,
 } from '@happier-dev/protocol';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import * as privacyKit from 'privacy-kit';
 import {
     Agent as UndiciAgent,
@@ -476,6 +478,30 @@ describe('core e2e: Account Directory Home enrollment through the production cal
         });
         expect(provisioned).toEqual({ kind: 'linked', homeServerIdentityId: homeBIdentity });
 
+        const readHomeBSignIns = async (token: string) => {
+            const result = await fetchJson<unknown>(`${homeBBaseUrl}${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}`, {
+                method: 'POST', headers: { ...bearer(token), 'content-type': 'application/json' }, body: '{}',
+            });
+            expect(result.status).toBe(200);
+            return AccountSignInsListOutputSchema.parse(result.data).signIns;
+        };
+        const readHomeBNotices = async (token: string) => {
+            const kinds = encodeURIComponent(JSON.stringify([ACCOUNT_NOTICE_ARTIFACT_KIND_V1]));
+            const result = await fetchJson<{ items: Array<{ id: string }> }>(`${homeBBaseUrl}/v1/artifacts?limit=30&kinds=${kinds}`, { headers: bearer(token) });
+            expect(result.status).toBe(200);
+            return result.data!.items.map(({ id }) => id);
+        };
+        const approverProfile = await fetchJson<{ id: string }>(`${homeBBaseUrl}/v1/account/profile`, {
+            headers: bearer(approverHomeBToken),
+        });
+        expect(approverProfile.status).toBe(200);
+        const homeBAccountId = approverProfile.data?.id;
+        expect(homeBAccountId).toEqual(expect.any(String));
+        const beforeIds = (await readHomeBSignIns(approverHomeBToken)).map(({ id }) => id);
+        expect(beforeIds).toHaveLength(1);
+        await expect.poll(async () => (await readHomeBNotices(approverHomeBToken)).length, { timeout: 15_000 }).toBe(1);
+        const beforeNoticeIds = await readHomeBNotices(approverHomeBToken);
+
         // The second client receives only the restricted Account Service
         // credential. It has no Home B credential before enrollment.
         useProductionClient(requesterClient);
@@ -586,6 +612,7 @@ describe('core e2e: Account Directory Home enrollment through the production cal
         expect(resumed).toEqual({
             kind: 'home_material_required',
             homeServerIdentityId: homeBIdentity,
+            homeAccountId: homeBAccountId,
             reason: 'missing_material',
             intent: { kind: 'enroll', homeServerIdentityId: homeBIdentity },
         });
@@ -652,10 +679,22 @@ describe('core e2e: Account Directory Home enrollment through the production cal
         expect(storedA?.token).toBe(homeACredentialToken);
 
         // --- The enrolled credential reaches the real ordinary Home API ---
-        const profileWithEnrolledToken = await fetchJson<unknown>(`${homeBBaseUrl}/v1/account/profile`, {
+        const profileWithEnrolledToken = await fetchJson<{ id: string }>(`${homeBBaseUrl}/v1/account/profile`, {
             headers: bearer(enrolledHomeBToken),
         });
         expect(profileWithEnrolledToken.status).toBe(200);
+        expect(profileWithEnrolledToken.data?.id).toBe(homeBAccountId);
+
+        const homeBSignIns = await readHomeBSignIns(enrolledHomeBToken);
+        expect(homeBSignIns).toHaveLength(beforeIds.length + 1);
+        expect(homeBSignIns.filter(({ id }) => !beforeIds.includes(id))).toEqual([
+            expect.objectContaining({ current: true, method: 'account_directory', kind: 'account' }),
+        ]);
+        await expect.poll(async () => (await readHomeBNotices(approverHomeBToken)).length, { timeout: 15_000 })
+            .toBe(beforeNoticeIds.length + 1);
+        const noticesAfterApproval = await readHomeBNotices(approverHomeBToken);
+        expect(noticesAfterApproval).toEqual(expect.arrayContaining(beforeNoticeIds));
+        expect(await readHomeBNotices(enrolledHomeBToken)).toEqual(noticesAfterApproval);
 
         // --- A Directory credential cannot use ordinary Home APIs or approvals ---
         const directoryOnOrdinaryHomeApi = await fetchJson<unknown>(`${homeBBaseUrl}/v1/account/profile`, {
@@ -733,6 +772,8 @@ describe('core e2e: Account Directory Home enrollment through the production cal
             { serverId: homeBIdentity },
         );
         expect(storedBAfterReject?.token).toBe(enrolledHomeBToken);
+        expect((await readHomeBSignIns(enrolledHomeBToken)).map(({ id }) => id)).toEqual(homeBSignIns.map(({ id }) => id));
+        expect(await readHomeBNotices(enrolledHomeBToken)).toEqual(noticesAfterApproval);
 
         // --- Directory mutations are idempotent Account Service metadata only. ---
         // Exercise the production session/client/routes twice per mutation and prove
