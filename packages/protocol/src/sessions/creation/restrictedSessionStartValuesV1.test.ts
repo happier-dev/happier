@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
-import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { prepareRestrictedSessionStartV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
@@ -13,7 +13,7 @@ const agentEntry = (env: Record<string, unknown> = {}) => AcpCatalogRecordV1Sche
   createdAt: 1, updatedAt: 1,
 }] }).definitions[0]!;
 const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchProfile> = {}): AiLaunchProfile => ({
-  ...LaunchProfileV2Schema.parse({ v: 2, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
+  ...LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
 
 function prepare(input: Readonly<{
   agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null;
