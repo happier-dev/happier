@@ -111,10 +111,19 @@ function refreshCapturedProfileCatalog(input: Parameters<typeof refreshActivePro
               },
               readArtifactRevisions: async (ids) => {
                 const resourcesByRef = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
-                for (const id of ids) {
-                  const artifact = await runWithServerHttpBaseUrl(serverUrl, () => artifacts.read(id, { signal: input.signal }));
-                  store.assertCurrent();
-                  if (!artifact) return { status: 'partial' as const };
+                const uniqueIds = [...new Set(ids)];
+                if (uniqueIds.length === 0) return { status: 'ready' as const, resourcesByRef };
+                const settled = await runWithServerHttpBaseUrl(serverUrl, () => artifacts.readMany(uniqueIds, { signal: input.signal }));
+                store.assertCurrent();
+                if (settled.length !== uniqueIds.length) {
+                  throw Object.assign(new Error('artifact_read_batch_invalid'), { code: 'artifact_read_batch_invalid' });
+                }
+                for (let index = 0; index < uniqueIds.length; index += 1) {
+                  const id = uniqueIds[index]!;
+                  const entry = settled[index]!;
+                  if (entry.status === 'rejected') throw entry.reason;
+                  const artifact = entry.value;
+                  if (!artifact || artifact.artifactId !== id) return { status: 'partial' as const };
                   resourcesByRef.set(id, artifact.revision);
                 }
                 return { status: 'ready' as const, resourcesByRef };

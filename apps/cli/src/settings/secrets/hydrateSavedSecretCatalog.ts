@@ -781,7 +781,10 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
     ? await context.isCurrent(input.signal) && context.readSnapshot()?.scopeKey === input.expectedScopeKey : ambientIsCurrent());
   let pending: SavedSecretLegacyImportResultV1 | null = sourceComplete ? null : { status: 'pending', reason: 'source-uncharacterized' };
   let historyStarted = false;
-  const readOnlyReceiptChecks: Array<(refreshMaterial?: true) => Promise<boolean>> = [];
+  const readOnlyReceiptChecks: Array<Readonly<{
+    ref: string;
+    verify: (readback: Awaited<ReturnType<ReturnType<typeof createCliProfileStore>['readSourceSnapshot']>>) => boolean;
+  }>> = [];
   let capturedControlRevision: number | 'absent' | undefined;
   const transfers: AccountSettingsHistorySavedSecretTransferV1[] = [];
   const verifiedReferences: Array<Readonly<{ source: SavedSecretImportSourceV1; resourceRef: string; revision: number; value: string }>> = [];
@@ -797,7 +800,8 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
     let acknowledgedSource: Awaited<ReturnType<typeof store.readSourceSnapshot>> | undefined;
     if (sourceFrontier && !matchesSourceFrontier(await store.readSourceSnapshot())) return { status: 'pending', reason: 'conflict' };
     const admitInlineResourceReceipt = async (receipt: InlineVoiceTransferReceiptV1,
-      source: Awaited<ReturnType<typeof store.readSourceSnapshot>>, resources: ActiveAccountSettingsSnapshot, ref: string) => {
+      source: Awaited<ReturnType<typeof store.readSourceSnapshot>>, resources: ActiveAccountSettingsSnapshot, ref: string,
+      verifiedReadback?: Awaited<ReturnType<typeof store.readSourceSnapshot>>) => {
       // A structural binding is not an import receipt: prove the original
       // inline carrier against the actual owned Resource, without creating an alias.
       const parsed = parseSavedSecretRefV1(ref);
@@ -810,12 +814,9 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
         || resource.capabilities?.use !== true || material.status !== 'ready' || material.source !== 'shared_resource'
         || originalValue === null || material.value !== originalValue) return false;
       const expectedReceipt = readCurrentInlineVoiceReceipt(source.raw, receipt);
-      const verify = async (refreshMaterial?: true) => {
-        if (refreshMaterial) await readCatalog({ expectedScopeKey: input.expectedScopeKey,
-          refreshCatalog: true, references: [{ ref }], signal: input.signal, operationContext: context });
+      const verify = (readback: Awaited<ReturnType<typeof store.readSourceSnapshot>>) => {
         const frontier = acknowledgedSource ?? source;
-        const readback = await store.readSourceSnapshot();
-        if (!await isCurrent() || readback.mode !== frontier.mode || readback.version !== frontier.version
+        if (readback.mode !== frontier.mode || readback.version !== frontier.version
           || !sameStrictJsonValue(readback.raw, frontier.raw)
           || !sameStrictJsonValue(readCurrentInlineVoiceReceipt(readback.raw, receipt), expectedReceipt)) return false;
         const current = readSnapshot();
@@ -828,8 +829,9 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
           && currentMaterial.status === 'ready' && currentMaterial.source === 'shared_resource'
           && currentMaterial.value === originalValue && currentMaterial.fingerprint === material.fingerprint;
       };
-      if (!await verify()) return false;
-      readOnlyReceiptChecks.push(verify);
+      const initialReadback = verifiedReadback ?? await store.readSourceSnapshot();
+      if (!await isCurrent() || !verify(initialReadback)) return false;
+      readOnlyReceiptChecks.push({ ref, verify });
       return true;
     };
     const chat = initialSource.legacyChatCredential;
@@ -838,18 +840,26 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       ...(initialSource.legacyVoiceCredentials ?? []).filter(credential => credential.source.kind === 'existing-resource-reference')
         .map(credential => ({ kind: 'voice' as const, credential })),
     ];
-    for (const receipt of readOnlyReceipts) {
+    if (readOnlyReceipts.length > 0) {
       const source = await store.readSourceSnapshot();
-      if (source.version !== captured.settingsVersion || !sameStrictJsonValue(source.raw, raw)
-        || !sameStrictJsonValue(readCurrentInlineVoiceReceipt(source.raw, receipt), receipt.credential)
-        || receipt.credential.source.kind !== 'existing-resource-reference') {
+      if (source.version !== captured.settingsVersion || !sameStrictJsonValue(source.raw, raw)) {
         return { status: 'pending', reason: 'conflict' };
       }
-      const ref = receipt.credential.source.resourceRef;
+      const admittedReceipts: Array<Readonly<{ receipt: InlineVoiceTransferReceiptV1; ref: string }>> = [];
+      for (const receipt of readOnlyReceipts) {
+        if (!sameStrictJsonValue(readCurrentInlineVoiceReceipt(source.raw, receipt), receipt.credential)
+          || receipt.credential.source.kind !== 'existing-resource-reference') {
+          return { status: 'pending', reason: 'conflict' };
+        }
+        admittedReceipts.push({ receipt, ref: receipt.credential.source.resourceRef });
+      }
+      const uniqueRefs = [...new Set(admittedReceipts.map(entry => entry.ref))];
       const resources = await readCatalog({ expectedScopeKey: input.expectedScopeKey,
-        refreshCatalog: true, references: [{ ref }], signal: input.signal, operationContext: context });
-      if (!await admitInlineResourceReceipt(receipt, source, resources, ref)) {
-        return { status: 'pending', reason: 'source-uncharacterized' };
+        refreshCatalog: true, references: uniqueRefs.map(ref => ({ ref })), signal: input.signal, operationContext: context });
+      for (const { receipt, ref } of admittedReceipts) {
+        if (!await admitInlineResourceReceipt(receipt, source, resources, ref, source)) {
+          return { status: 'pending', reason: 'source-uncharacterized' };
+        }
       }
     }
     const personalVoiceReceipts = (initialSource.legacyVoiceCredentials ?? []).filter(credential => credential.source.kind === 'personal-saved-secret');
@@ -1027,8 +1037,15 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
     const retained = readSnapshot()?.rawSettings?.secrets;
     const result: SavedSecretLegacyImportResultV1 = pending ?? (retained === undefined || Array.isArray(retained) && retained.length === 0 ? { status: 'complete' }
       : { status: 'pending', reason: 'source-uncharacterized' });
-    if (result.status === 'complete') for (const verify of readOnlyReceiptChecks) {
-      if (!await verify(true)) return { status: 'pending', reason: 'conflict' };
+    if (result.status === 'complete' && readOnlyReceiptChecks.length > 0) {
+      const checkRefs = [...new Set(readOnlyReceiptChecks.map(check => check.ref))];
+      await readCatalog({ expectedScopeKey: input.expectedScopeKey,
+        refreshCatalog: true, references: checkRefs.map(ref => ({ ref })), signal: input.signal, operationContext: context });
+      const readback = await store.readSourceSnapshot();
+      if (!await isCurrent()) return { status: 'pending', reason: 'conflict' };
+      for (const check of readOnlyReceiptChecks) {
+        if (!check.verify(readback)) return { status: 'pending', reason: 'conflict' };
+      }
     }
     if (result.status === 'complete' && sourceFrontier) {
       if (verifiedReferences.length) {
