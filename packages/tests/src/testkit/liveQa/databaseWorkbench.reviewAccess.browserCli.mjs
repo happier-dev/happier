@@ -25,9 +25,13 @@ const config = databaseWorkbenchConfiguration({
     'own-console-backup-only': { type: 'boolean' },
     'database-index-performance': { type: 'boolean' },
     'expect-index-projections': { type: 'string' },
+    'pages-journey': { type: 'string' },
 });
+const pagesJourney = config.values['pages-journey'];
+assert(pagesJourney === undefined || pagesJourney === 'production-review');
+assert(!(pagesJourney && (config.values['policy-save-only'] || config.values['own-console-backup-only'] || config.values['database-index-performance'])));
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
-const report = step => console.log(JSON.stringify({ step }));
+const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
 
 async function replayPolicySave(resources, { projectSourceId, before }) {
     const { home, homeId, accountId, auth } = resources;
@@ -237,28 +241,52 @@ async function replayDatabaseIndexPerformance({ browserStep }, { action, contain
 }
 
 async function replay(resources) {
-    const { accountId, home, homeId: serverId, signed, installationId, reviewed, browserStep, cli } = resources;
+    const { accountId, home, homeId: serverId, signed, installationId, reviewed, browserStep, cli, testDir } = resources;
     const { machineId } = signed;
     const action = (id, input, { onMachine = true, wait = false } = {}) => reviewed(id,
         resources.action(id, input, { onMachine, change: true, wait }).then(unwrap), args =>
             Object.entries(input).every(([key, value]) => value === null || typeof value === 'object' || args?.[key] === value));
     const signedEnvironment = () => action('deployments.environments.get', address, { onMachine: false });
-    const setEditorMode = async mode => {
+    const updateEnvironment = async patch => {
         const { environment } = await signedEnvironment();
         await action('deployments.environments.update', { ...address, expectedRevision: environment.revision,
             contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
-            contentBodyVersion: environment.contentBodyVersion, patch: { dataEditorMode: mode } }, { onMachine: false });
+            contentBodyVersion: environment.contentBodyVersion, patch }, { onMachine: false });
+    };
+    const setEditorMode = async mode => {
+        await updateEnvironment({ dataEditorMode: mode });
         const { environment: saved } = await signedEnvironment();
         assert.equal(saved.dataEditorMode, mode);
         return saved;
     };
+    const createPassword = title => reviewed('secrets.create', cli('create private fixture login', ['actions', 'invoke', 'secrets.create',
+        '--server-id', serverId, '--name', title, '--kind', 'password', '--yes'], randomUUID()).then(unwrap),
+        input => input?.name === title);
+    const readSecretSource = (secrets, title) => {
+        const matches = secrets.filter(secret => secret.name === title);
+        assert.equal(matches.length, 1);
+        const { secretRef, resourceRevision, updatedAt } = matches[0];
+        assert(secretRef && (resourceRevision ?? updatedAt));
+        return { kind: 'secret', ref: secretRef, resourceRevision: resourceRevision ?? updatedAt };
+    };
+    const bind = async set => {
+        const { environment } = await signedEnvironment();
+        const bound = await action('deployments.bindings.set', { ...address, expectedRevision: environment.revision, set, remove: [] });
+        assert.equal(bound.ok, true);
+    };
+    const password = async title => {
+        await createPassword(title);
+        const { secrets } = await action('secrets.list', {}, { onMachine: false });
+        return readSecretSource(secrets, title);
+    };
+    const production = pagesJourney === 'production-review';
     const { item } = await action('registries.items.read', { kind: 'app', sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql' });
     assert.equal(item.payload.state, 'ready');
-    const name = 'DBW Review policy ' + randomUUID();
+    const name = (production ? 'Production QA billing database ' : 'DBW Review policy ') + randomUUID();
     const created = await action('deployments.environments.create', {
         serverId, name, requestKey: randomUUID(), newProject: { name, requestKey: randomUUID(), owner: { kind: 'account', accountId: accountId } },
         definition: { from: 'catalogApp', templateRef: { sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql', version: item.summary.version, ref: item.payload.ref } },
-        protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
+        protection: production ? 'production' : 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
         buildMachineId: machineId, retainPreviousDeployments: 1,
         firstTargetLink: { machines: [{ machineId: machineId, installationId: installationId }] },
     }, { wait: true });
@@ -298,32 +326,25 @@ async function replay(resources) {
         const sql = async statement => (await exec('docker', ['exec', '--user', 'postgres', container, 'sh', '-ec',
             'exec psql -qAXt -v ON_ERROR_STOP=1 --username="$POSTGRES_USER" --dbname="$1" -c "$2"',
             'psql', selected.target.database, statement])).stdout.trim();
+        if (production) {
+            const { replayProductionReview } = await import('./databaseWorkbenchProductionReview.ts');
+            await replayProductionReview({ name, target: selected.target, machineId, installationId, testDir, home, accountId,
+                admin: sql, password, bind, update: updateEnvironment, action, mounted: browserStep, report });
+            phaseFailed = false;
+            return;
+        }
         await sql("CREATE TABLE dbw_review_policy (id integer primary key, note text); INSERT INTO dbw_review_policy VALUES (1, 'before-authorization');");
         const readerName = name + ' reader';
         const writerName = name + ' writer';
-        for (const title of [readerName, writerName]) {
-            await reviewed('secrets.create', cli('create private fixture login', ['actions', 'invoke', 'secrets.create',
-                '--server-id', serverId, '--name', title, '--kind', 'password', '--yes'], randomUUID()).then(unwrap),
-            input => input?.name === title);
-        }
+        for (const title of [readerName, writerName]) await createPassword(title);
         const { secrets } = await action('secrets.list', {}, { onMachine: false });
-        const secretSource = title => {
-            const matches = secrets.filter(secret => secret.name === title);
-            assert.equal(matches.length, 1);
-            const { secretRef, resourceRevision, updatedAt } = matches[0];
-            assert(secretRef && (resourceRevision ?? updatedAt));
-            return { kind: 'secret', ref: secretRef, resourceRevision: resourceRevision ?? updatedAt };
-        };
-        const reader = secretSource(readerName);
-        const writer = secretSource(writerName);
+        const reader = readSecretSource(secrets, readerName);
+        const writer = readSecretSource(secrets, writerName);
         assert.notEqual(reader.ref, writer.ref);
-        const { environment: unbound } = await signedEnvironment();
-        const bound = await action('deployments.bindings.set', { ...address, expectedRevision: unbound.revision,
-            set: [
-                { purpose: 'dataRole', service: selected.target.serviceId, role: 'readOnlyPassword', source: reader },
-                { purpose: 'dataRole', service: selected.target.serviceId, role: 'write', source: writer },
-            ], remove: [] });
-        assert.equal(bound.ok, true);
+        await bind([
+            { purpose: 'dataRole', service: selected.target.serviceId, role: 'readOnlyPassword', source: reader },
+            { purpose: 'dataRole', service: selected.target.serviceId, role: 'write', source: writer },
+        ]);
         const initial = await setEditorMode('managers');
         assert.equal(initial.capabilities.editData, true);
         const initialRead = await action('happier.database/actions/statement/run', {
