@@ -290,7 +290,7 @@ describe('Machine reach through existing Session Action targets', () => {
     ['session.message.reply', { sessionId: target, requestLocalId: 'request', reply: { kind: 'text', text: 'Done' } }],
     ['session.compact', { sessionId: target }],
     ['session.pendingInput.interruptAndRun', { sessionId: target, localId: 'pending' }],
-    ['session.fork', { parentSessionId: target, forkPoint: { type: 'latest' } }],
+    ['session.fork', { sessionId: target, forkPoint: { type: 'latest' } }],
     ['session.rollback', { sessionId: target, targetMessageId: 'message' }],
     ['session.checkpoint_code_rollback', { sessionId: target, turnId: 'turn' }],
     // Usage-limit recovery resumes the target Session's work; refresh restarts its runner;
