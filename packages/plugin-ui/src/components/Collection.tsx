@@ -3925,7 +3925,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     && detail !== 'none' && enclosingPageSheet === null && props.titleKind !== 'section';
   const transitionTracks = transition?.kind === 'travel' ? HAPPIER_COLLECTION_TRANSITION_TRACKS.columns : NO_TRACKS;
   // The bar above the rows keeps its height in the table and beside a detail, so opening or closing never moves
-  // the rows under it: the table's column titles, or an empty rule beside a detail (the lab's list bar). The
+  // the rows under it: the table's column titles, or the first of them beside a detail (lab dbInsights/detail). The
   // window's coverage is said once, in the footer, never again in this bar.
   const namedOrderHeader = rowGeometry === 'table' && props.sort?.orders !== undefined;
   // A collection resting as a list has no bar at rest, so it draws none beside a detail either: opening an item
@@ -3942,7 +3942,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const headerHeight = columns.some((column) => column.subtitle !== undefined)
     ? TABLE.headerHeight + readCollectionLineHeight('meta', theme, typography, accessibility.textScale) - TABLE.headerSubtitleOverlap
     : TABLE.headerHeight;
-  const headerGlyph = anatomy.loadingGlyph === false ? null : <View style={glyphStyle} />;
   // The table's first label stands on the rows' glyph edge, with the group headings (owner 2026-12-01 21:40Z): its cell
   // takes the glyph's box and gap, so the columns after it keep their place over their cells.
   const headerLead = anatomy.loadingGlyph === false ? 0 : TABLE.glyphBox + TABLE.glyphGap;
@@ -3974,8 +3973,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   };
   const headerTraversal = useMountedRowTraversal();
   const columnHeader = !headerBar ? null : rowGeometry === 'list' && transition === null ? (
-    <View style={[tableRowContentStyle, { height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }]}>
-      {headerGlyph}
+    // No press border here, as in the table's header: the full inset puts the title on the rows' edge.
+    <View style={[tableRowContentStyle, { height: headerHeight, paddingLeft: TABLE.insetStart, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }]}>
+      {/* Read from the rows' own names, as the table's plain titles are. */}
+      <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={flexCellStyle}>
+        <HappierText variant="meta" tone="neutral" numberOfLines={1}>{anatomy.columnTitles.title}</HappierText>
+      </View>
     </View>
   ) : (
     <driver.AnimatedView value={progress} tracks={transitionTracks} style={[{ height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider },
