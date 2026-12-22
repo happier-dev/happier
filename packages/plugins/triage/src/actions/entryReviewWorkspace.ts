@@ -244,11 +244,12 @@ async function captureTriagePullRequestReviewComparison(
             source,
         }, context.signal === undefined ? undefined : { signal: context.signal });
         const capture = typeof captured === 'object' && captured !== null
-            ? captured as Readonly<{ success?: unknown; comparison?: unknown }>
+            ? captured as Readonly<{ success?: unknown; comparison?: unknown; failureCause?: unknown }>
             : undefined;
         const comparison = ScmComparisonSchema.safeParse(capture?.comparison);
         if (capture?.success !== true || !comparison.success) {
-            return { v: 1, status: 'refused', reason: 'sourceUnavailable' };
+            const code = capture?.failureCause === undefined ? null : projectActionFailureCauseV1(capture).errorCode;
+            return { v: 1, status: 'refused', reason: 'sourceUnavailable', ...(code === null ? {} : { failure: { codes: [code] } }) };
         }
         if (!comparison.data.endpoints.before
             || comparison.data.pullRequest?.baseOid !== scope.scope.observed.baseSha

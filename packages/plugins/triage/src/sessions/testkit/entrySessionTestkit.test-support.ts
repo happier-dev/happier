@@ -395,6 +395,8 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
     signal?: AbortSignal;
     executeReview?: (input: unknown) => Promise<unknown>;
     baseRules?: Record<string, unknown>;
+    /** SCM's own answer to the comparison read, in place of the current revision's capture. */
+    captureComparison?: () => unknown;
     rejectPreparation?: () => TriagePrepareReviewWorkspaceResultV1 | undefined;
     observationFailure?: TriageSourceFailureV1;
     repositoryConnected?: () => boolean;
@@ -530,6 +532,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                 }
                 if (actionId === 'scm.diffSummary.capture') {
                     events.push('scm.diffSummary.capture'); captureInputs.push(input);
+                    if (options.captureComparison) return options.captureComparison();
                     const { source } = input as { source: typeof comparisonSource }; // SCM transport fixture.
                     const revision = providerRevisions.get(source.locator.headOid);
                     if (revision?.baseSha !== source.locator.baseOid || source.locator.number !== currentPullRequestNumber) {

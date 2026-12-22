@@ -1216,6 +1216,20 @@ describe('the registered formal Review transition', () => {
         expect(h.captureInputs).toEqual([]);
     });
 
+    it.each([
+        ['the forge refusal', { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'refused',
+            failureCause: { phase: 'scm.comparison.source', errorClass: null, errorCode: 'plugin_connected_account_unavailable', httpStatus: null } },
+        'plugin_connected_account_unavailable'],
+        ['a moved head', { success: true, comparison: { ...REVIEW_COMPARISON,
+            endpoints: { ...REVIEW_COMPARISON.endpoints, after: '3'.repeat(40) } } }, 'revisionMismatch'],
+    ])('names %s when the prepared comparison cannot be verified', async (_label, captured, code) => {
+        const h = await createTriagePullRequestReviewActionTestkit({
+            manualCheckout: { repository: 'example/repository' }, captureComparison: () => captured,
+        });
+        await expect(h.invoke('entries/prepare-pull-request-review-v1', await h.resolveManualInput())).rejects.toMatchObject({ code });
+        expect(h.captureInputs).toHaveLength(1);
+    });
+
     it('prepares distinct occurrence PR targets through one saved source, Account and workspace selection', async () => {
         const h = await createTriagePullRequestReviewActionTestkit();
         const savedBytes = JSON.stringify(h.savedInput);

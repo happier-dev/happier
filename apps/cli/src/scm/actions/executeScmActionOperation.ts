@@ -6,7 +6,7 @@ import { runWithScmHostingActionExecutor } from '../hostingProviders/executionAu
 import { discoverScmRepositories } from '../repositoryDiscovery';
 import type { ScmRepositoryDiscoverRequest } from '@happier-dev/protocol/scm/repositoryDiscovery';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { FileReviewNoteV1, FileReviewNoteOperationV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { scmPathMatchesScopePath } from '@happier-dev/protocol/scm/pathScope';
@@ -371,7 +371,12 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 const code = error && typeof error === 'object' && 'code' in error
                     ? ScmDiffSummaryErrorCodeSchema.safeParse(error.code) : null;
                 return { success: false, errorCode: code?.success ? code.data : 'DIFF_UNAVAILABLE',
-                    error: error instanceof Error ? error.message : 'Comparison evidence is unavailable' };
+                    error: error instanceof Error ? error.message : 'Comparison evidence is unavailable',
+                    // The forge's own refusal reaches the caller unchanged beside this closed code.
+                    ...(isActionExecuteFailure(error) ? { failureCause: {
+                        ...projectActionFailureCauseV1(error, 'scm.comparison.source'),
+                        ...(readActionErrorCodeV1(error) ? { errorCode: readActionErrorCodeV1(error) } : {}),
+                    } } : {}) };
             }
         }
         case 'scm.backend.describe': {

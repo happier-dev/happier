@@ -1,4 +1,5 @@
-import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import * as z from 'zod/mini';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FileChangeKind, ScmComparison, ScmComparisonSource } from '@happier-dev/protocol';
 import { ScmPullRequestChangedFilesPageV1Schema, ScmPullRequestHeadEvidenceV1Schema, type ScmPullRequestChangedFilesPageV1 } from '@happier-dev/protocol/scm/comparison';
 import type { GitComparisonFile } from './readGitComparisonFiles';
@@ -38,6 +39,10 @@ export async function readPullRequestComparisonHead(input: Readonly<{
   if (!observation.success || !matchesPullRequestLocator(locator, observation.data.locator)) return null;
   return observation.data;
 }
+
+/** Every forge's changed-files read answers a provider refusal with this one arm. */
+const PullRequestSourceRefusalSchema = z.looseObject({ kind: z.literal('unavailable'),
+  failure: z.looseObject({ code: z.string().check(z.minLength(1)) }) });
 
 type HostedFile = GitComparisonFile;
 type HostedComparison = Readonly<{ before?: string; after?: string; pullRequest?: ScmComparison['pullRequest']; files: readonly HostedFile[];
@@ -89,7 +94,13 @@ export async function readPullRequestComparison(input: Readonly<{
   if (!input.source.locator.sourceAction || !input.readPage) return { files, reasons: ['Configured pull-request source Action is unavailable'], state: 'unavailable', freshness };
   try {
     do {
-      const page = ScmPullRequestChangedFilesPageV1Schema.parse(await input.readPage({ sourceAction: input.source.locator.sourceAction, ...(continuation ? { continuation } : {}) }));
+      const response = await input.readPage({ sourceAction: input.source.locator.sourceAction, ...(continuation ? { continuation } : {}) });
+      const refusal = PullRequestSourceRefusalSchema.safeParse(response);
+      if (refusal.success) {
+        const { code } = refusal.data.failure;
+        throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+      }
+      const page = ScmPullRequestChangedFilesPageV1Schema.parse(response);
       const facts = page.comparison;
       if (!facts.locator) reasons.push('Pull-request source did not attest the selected locator');
       else if (!matchesPullRequestLocator(input.source.locator, facts.locator)) {
@@ -131,7 +142,8 @@ export async function readPullRequestComparison(input: Readonly<{
       }
     } while (continuation);
   } catch (error) {
-    if (isActionExecuteFailure(error)) throw error;
+    // Without any evidence the refusal is the result. A later page's refusal keeps the usable prefix and names itself.
+    if (isActionExecuteFailure(error) && !files.length) throw error;
     reasons.push(error instanceof Error ? error.message : 'Pull-request source could not be read');
   }
   return { before, after, ...(pullRequest ? { pullRequest } : {}), files, reasons: [...new Set(reasons)], freshness,

@@ -84,6 +84,23 @@ describe('hosted comparison unified evidence', () => {
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
+  it.each(['first', 'later'] as const)('returns a forge refusal on the %s page without losing usable evidence', async (position) => {
+    const refusal = { kind: 'unavailable', failure: { class: 'permission', code: 'forge_repository_forbidden' } };
+    let pages = 0;
+    const read = readPullRequestComparison({
+      source: { kind: 'pullRequest', locator: { providerId: 'gitlab', repository: 'owner/repo', number: 17,
+        sourceAction: { action: { pluginId: 'happier.scm.forge.gitlab', localId: 'triage/list-gitlab-changes' }, input: {} } } },
+      readPage: async () => position === 'first' || pages++ > 0 ? refusal : { kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
+        rows: [{ path: 'prefix.ts', status: 'modified', diffAvailable: true, evidence: { state: 'available', patch: '@@ -1 +1 @@\n-old\n+new\n' } }],
+        continuation: 'second', comparison: { beforeOid: 'c'.repeat(40), baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40),
+          locator: { providerId: 'gitlab', repository: 'owner/repo', number: 17 }, totalFileCount: 2, enumeratedFileCount: 1,
+          freshness: 'current', inventory: 'incomplete', content: 'complete', reasons: ['pages_pending'] } },
+    });
+    if (position === 'first') await expect(read).rejects.toMatchObject({ code: 'forge_repository_forbidden' });
+    else await expect(read).resolves.toMatchObject({ state: 'incomplete', files: [{ path: 'prefix.ts' }],
+      reasons: expect.arrayContaining(['forge_repository_forbidden']) });
+  });
+
   it.each(['beforeOid', 'baseOid', 'headOid'] as const)('retains the usable prefix but refuses a changed %s on the next page', async (endpoint) => {
     let page = 0;
     const comparison = await readPullRequestComparison({

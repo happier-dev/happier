@@ -1,4 +1,4 @@
-import { ActionRefusalDiagnosticV1Schema, createActionRefusalDetailsV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionRefusalDiagnosticV1Schema, createActionExecuteFailureError, createActionRefusalDetailsV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
@@ -217,7 +217,7 @@ export function createSessionBoundScmAction(
     };
     const readPullRequestComparisonPage = createPullRequestComparisonPageReader(async (action, input) => {
       const result = await executeCanonicalAction('action.invoke', { action, input }, { requiredContributedActionDangerLevel: 'safe' });
-      if (!result.ok) throw new Error(`Pull-request source Action unavailable: ${result.errorCode}`);
+      if (!result.ok) throw createActionExecuteFailureError(result);
       return result.result;
     });
     const machineInventory = requiresExplicitScmMachineTarget(actionId);
