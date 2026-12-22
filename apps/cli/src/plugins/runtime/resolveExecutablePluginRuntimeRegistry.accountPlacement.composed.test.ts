@@ -16,6 +16,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { registerAuthoredAccountActionRelease } from './accountPluginActions.testkit';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -151,14 +154,14 @@ it('reads Growth placement through a mounted Account Action on its history Machi
     }
 });
 
-it('reads Growth placement on the Machine for its admitted Account and refuses missing guest custody', async () => {
+it('reads Growth placement on the Machine for its admitted Account through mounted reads and presses, and refuses missing guest custody', async () => {
     const accountId = 'growth-machine-owner';
     const machineId = 'growth-machine';
     const origin = 'http://growth-placement.test';
     const credentials = { token: 'e30.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature', encryption: null };
     const app = fastify();
     const requests: (string | undefined)[] = [];
-    registerAccountHomeHttp(app, { accountId, serverId: 'growth-home' });
+    registerAccountHomeHttp(app, { accountId, serverId: 'srv_growth-home' });
     app.get('/v1/growth/sites/site-one/placement', async request => {
         requests.push(request.headers.authorization);
         return { placement: null };
@@ -166,7 +169,7 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
     const plugin = definePlugin({ id: 'acme.growth-placement', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: {
-        read: { title: 'Read Growth placement', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', readOnly: true, run: async () => null },
+        read: { title: 'Read Growth placement', surfaces: ['cli', 'plugin', 'ui'], dangerLevel: 'safe', readOnly: true, run: async () => null },
     }, resources: {
         history: { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface',
             runtime: { read: () => '', observe: () => ({ dispose() {} }) } },
@@ -175,9 +178,14 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
     try {
         runtime = await runWithServerHttpBaseUrl(origin, () => createAuthoredAdmittedPluginRuntimeFixture({
             runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() },
-                externalActionHomeBinding: { serverId: 'growth-home', serverIdentityId: 'growth-home' },
-                resolveCurrentMachineId: () => machineId },
-            plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': `export function activate(api) {
+                externalActionHomeBinding: { serverId: 'srv_growth-home', serverIdentityId: 'srv_growth-home' },
+                resolveCurrentMachineId: () => machineId,
+                resolveCurrentMachineExecutionOriginContext: () => ({ machineId, serverIdentityId: 'srv_growth-home' }) },
+            plugins: [{ manifest: { ...plugin.manifest, contributes: { ...plugin.manifest.contributes, ui: {
+                ...plugin.manifest.contributes.ui,
+                renderers: [{ id: 'history-panel', kind: 'declarative', root: { kind: 'text', text: 'History' } }],
+                views: [{ id: 'history-page', container: 'appPage', target: { kind: 'app' }, renderer: 'history-panel' }],
+            } } }, files: { 'daemon.mjs': `export function activate(api) {
                 api.actions.register('read', async (_input, context) => ({
                     available: !!context.services.growthPlacement,
                     placement: (await context.services.growthPlacement?.read('site-one')) ?? null,
@@ -191,6 +199,9 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
                     observe() { return { dispose() {} }; },
                 });
             }` } }],
+            // Project the installed view so a mounted page press can name it as its caller.
+            resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
+                loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
         }));
         const invoke = (approvalContext: NonNullable<Parameters<typeof executeContributedAction>[0]['approvalContext']>) =>
             runWithServerHttpBaseUrl(origin, () => executeContributedAction({
@@ -198,23 +209,23 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
                 actionId: buildQualifiedPluginContributionKey({ pluginId: plugin.manifest.id, localId: 'read' }),
                 input: {}, context: { surface: 'cli' }, approvalContext,
             }));
-        const own = await invoke({ serverId: 'growth-home', runtimeAccountId: accountId });
+        const own = await invoke({ serverId: 'srv_growth-home', runtimeAccountId: accountId });
         expect(own).toEqual({ matched: true, result: { ok: true, result: { available: true, placement: null } } });
 
         const guest = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root', binding: {
-            serverIdentityId: 'growth-home', accountId: 'growth-guest', custodianAccountId: accountId,
+            serverIdentityId: 'srv_growth-home', accountId: 'growth-guest', custodianAccountId: accountId,
             authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'growth-machine', installationId: 'installation',
             actionId: 'action.invoke', requestId: 'guest-growth-read', requestEnvelopeDigest: 'A'.repeat(43),
             target: { kind: 'machine', machineId: 'growth-machine' },
         } });
-        const refused = await invoke({ serverId: 'growth-home', externalActionExecutionAuthorization: guest });
+        const refused = await invoke({ serverId: 'srv_growth-home', externalActionExecutionAuthorization: guest });
         expect(refused).toMatchObject({ matched: true, result: { ok: true, result: { available: false, placement: null } } });
 
         const fixture = runtime;
         const handlers = new Map<string, RpcHandler>();
         registerDaemonContributionRegistryProjectionHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
             resolveRuntimeRegistry: async () => fixture.registry,
-            resolvePluginProjectionExecutionOriginContext: () => ({ machineId, serverIdentityId: 'growth-home' }),
+            resolvePluginProjectionExecutionOriginContext: () => ({ machineId, serverIdentityId: 'srv_growth-home' }),
         });
         const readResource = handlers.get(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)!;
         const pluginId = plugin.manifest.id;
@@ -235,7 +246,26 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
         };
         expect(await mounted('growth-guest')).toEqual({ available: false, placement: null });
         expect(await mounted(accountId)).toEqual({ available: true, placement: null });
-        expect(requests).toEqual([`Bearer ${credentials.token}`, `Bearer ${credentials.token}`]);
+
+        // A mounted page press reaches the same Machine over its direct Action RPC.
+        const executeAction = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)!;
+        const sourceCustody = fixture.registry.readPluginSourceCustody?.(pluginId);
+        const materializationRef = fixture.registry.resolveCurrentPluginMaterializationRef?.(pluginId);
+        const press = (actorAccountId: string) => runWithServerHttpBaseUrl(origin, () => executeAction({
+            machineId, qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId, localId: 'read' }),
+            expectedContributorOccurrenceId: occurrence, executionSurface: 'ui', input: {},
+            invocation: { kind: 'mountedPluginSurface', mountedBinding: { pluginId, contributionLocalId: 'history-page',
+                occurrenceId: occurrence, sourceCustody, materializationRef } },
+        }, { signal: new AbortController().signal, callerAuthority: 'present_user',
+            machineAdmission: { actorAccountId, custodianAccountId: accountId, machineId,
+                installationId: 'installation', role: 'use', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+        }));
+        const guestPress = await press('growth-guest');
+        expect(guestPress, JSON.stringify(guestPress)).toMatchObject({ ok: true, result: { available: false, placement: null } });
+        const ownerPress = await press(accountId);
+        expect(ownerPress, JSON.stringify(ownerPress)).toMatchObject({ ok: true, result: { available: true, placement: null } });
+        expect(requests).toEqual(Array.from({ length: 3 }, () => `Bearer ${credentials.token}`));
     } finally {
         await runtime?.dispose();
         restore();

@@ -3578,6 +3578,8 @@ export function registerDaemonContributionRegistryProjectionHandler(
             const accountClientAction = invocation.kind === 'clientPluginAction'
                 && mountedCaller.status === 'available' && mountedCaller.approvalInputCustody === 'live_only';
             const relayedUiPress = accountClientAction && invocationSurface === 'ui';
+            const homeAdmittedMountedCaller = mountedCaller.status === 'available'
+                && (accountClientAction || invocation.kind === 'mountedPluginSurface') ? mountedCaller : undefined;
             // The Account connection carries the child of the admitted Client Action.
             // An Agent or MCP origin can only lower the transport's authority.
             const delegatedClientAction = invocation.kind === 'clientPluginAction' && mountedCaller.status === 'available'
@@ -3594,13 +3596,13 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...automationContext,
                 ...context?.localActionContext,
                 ...rpcApprovalContext,
-                // A regular Account child has a Home-admitted Machine receipt
-                // but no separate signed Action envelope. Its mounted caller
-                // already resolved the Home of this exact installed Machine.
-                ...(accountClientAction && rpcApprovalContext.machineAdmission
+                // A regular Account child or mounted surface press has a Home-admitted
+                // Machine receipt but no separate signed Action envelope. Its mounted
+                // caller already resolved the Home of this exact installed Machine.
+                ...(homeAdmittedMountedCaller && rpcApprovalContext.machineAdmission
                     && !rpcApprovalContext.callerInputAuthorization && !rpcApprovalContext.serverIdentityId
                     && !context?.localActionContext?.serverId
-                    ? { serverIdentityId: mountedCaller.executionServerIdentityId } : {}),
+                    ? { serverIdentityId: homeAdmittedMountedCaller.executionServerIdentityId } : {}),
                 ...(relayedUiPress && rpcApprovalContext.surface === 'rpc' ? { surface: 'ui' as const } : {}),
                 ...(delegatedClientAction ? { surface: invocationSurface, authority: 'account_automation' as const } : {}),
                 ...(context?.machineAdmission ? { runtimeAccountId: context.machineAdmission.actorAccountId } : {}),
