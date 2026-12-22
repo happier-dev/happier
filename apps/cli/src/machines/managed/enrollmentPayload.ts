@@ -10,11 +10,11 @@ import { writeManagedChannelFile } from './channelFileDelivery';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
 
 /** Node/filesystem strategy only; shared enrollment owns placement and identity. */
-export async function installManagedNativePayload(input: ManagedNativePayloadInstallation & Readonly<{
-  openChannel?: (argv: readonly string[], signal: AbortSignal) => Duplex;
-}>): Promise<Readonly<{ binaryPath: string }>> {
-  const { channel, signal, dedicatedIdentity, home, os, arch, remoteHomeDir, resource, exec, putFile, bootstrapExec, cleanupExec } = input;
-  const openChannel = input.openChannel;
+export async function installManagedNativePayload(input: ManagedNativePayloadInstallation & Readonly<
+  | { openChannel?: undefined }
+  | { signal: AbortSignal; openChannel: (argv: readonly string[], signal: AbortSignal) => Duplex }
+>): Promise<Readonly<{ binaryPath: string }>> {
+  const { channel, signal, dedicatedIdentity, home, os, arch, remoteHomeDir, resource, exec, putFile, bootstrapExec, cleanupExec, openChannel } = input;
   if (input.guestCli?.source === 'home-payload' && input.guestCli.payloads) {
     await prepareConfiguredManagedCertificateForUrl(input.homeUrl, 'home', { signal });
   }

@@ -68,7 +68,7 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
   });
   let upgraded: string | undefined;
   socketServer.engine.on('connection', socket => {
-    socket.once('upgrade', transport => { upgraded = transport.name; });
+    socket.once('upgrade', (transport: typeof socket.transport) => { upgraded = transport.name; });
   });
   http.listen(0, '127.0.0.1');
   await once(http, 'listening');

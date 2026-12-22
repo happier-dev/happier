@@ -82,7 +82,9 @@ it.skipIf(process.platform === 'win32').each([false, true])('delivers the protec
   await mkdir(guestHome);
   const nativeExec: ManagedNativePayloadInstallation['exec'] = async ({ command, signal }) => {
     expect(command).not.toContain(homeUrl);
-    const result = await execFileAsync('/bin/sh', ['-c', command], { env: { ...process.env, HOME: guestHome }, signal });
+    const result = await execFileAsync('/bin/sh', ['-c', command], {
+      env: { ...process.env, HOME: guestHome, PATH: '/usr/bin:/bin' }, signal,
+    });
     return { status: 0, ...result };
   };
   const { installManagedNativePayload: install } = await import('./enrollmentPayload');
