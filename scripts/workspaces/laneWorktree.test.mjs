@@ -7,7 +7,7 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
+import { COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
 import { readyDevTargetSyncResult } from '../../apps/stack/scripts/testkit/core/dev_target_sync.mjs';
 import { parseDevTargetsConfig } from '../../apps/stack/scripts/utils/dev_targets/config.mjs';
@@ -220,19 +220,27 @@ test('create checks free space without measuring other lanes and sweep reports t
   assert.equal(repo.git('rev-parse', 'HEAD'), before);
 });
 
-test('controller lane creator requires a reason for a full checkout', async (t) => {
+test('controller lane creator requires a reason and disk headroom for a full checkout', async (t) => {
   const repo = await fixture(t);
   const env = { ...repo.env };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
   const messages = [];
-  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write: message => messages.push(message) });
-  await assert.rejects(run('create', 'LANE-BARE'), /--allow-full-reason/u);
+  let availableBytes = CONTROLLER_DISK_FLOOR_BYTES - 1;
+  const run = (...args) => runLaneWorktreeCommand({
+    ...repo, env, args, observe: () => ({ availableBytes }), write: message => messages.push(message),
+  });
   await assert.rejects(run('create', 'LANE-INSTALLED', '--with-install'), /--allow-full-reason/u);
   await assert.rejects(run('create', 'LANE-EMPTY', '--allow-full-reason=   '), /--allow-full-reason/u);
+  const exception = ['create', 'LANE-EXCEPTION', '--allow-full-reason=need every workspace for fixture'];
+  await assert.rejects(run(...exception), {
+    code: COMMIT_GATE_DISK_LOW, availableBytes, floorBytes: CONTROLLER_DISK_FLOOR_BYTES,
+  });
   assert.deepEqual(await run('list'), []);
+  assert.equal(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gmu).length, 1);
   const sparse = await run('create', 'LANE-SPARSE', '--sparse=selected');
   await assert.rejects(readFile(join(sparse.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
-  const full = await run('create', 'LANE-EXCEPTION', '--allow-full-reason=need every workspace for fixture');
+  availableBytes = CONTROLLER_DISK_FLOOR_BYTES;
+  const full = await run(...exception);
   assert.equal(await readFile(join(full.path, 'omitted', 'source.txt'), 'utf8'), 'omitted\n');
   assert.ok(messages.some(message => message.includes('need every workspace for fixture')));
 });
@@ -242,7 +250,7 @@ test('controller sparse creation rejects whole application and package roots bef
   const env = { ...repo.env };
   delete env.HAPPIER_DEV_TARGET_EXECUTION;
   const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write() {} });
-  for (const root of ['apps/ui', 'apps/cli', 'apps/server', 'packages', './apps//ui/', 'packages/']) {
+  for (const root of ['apps/ui', 'apps/cli', 'apps/server', 'packages', './apps//ui/', 'packages/', './apps/']) {
     await assert.rejects(run('create', 'LANE-ROOT', '--sparse=selected', '--sparse=' + root), /leaf.*exact-tree/u);
   }
   assert.deepEqual(await run('list'), []);
@@ -260,7 +268,7 @@ test('lane creator refuses destination traversal', async (t) => {
   assert.equal(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gmu).length, 1);
 });
 
-test('broad lane checkouts skip historical artwork while explicit sparse lanes can request it', async (t) => {
+test('explicit broad worker lanes skip historical artwork while sparse lanes can request it', async (t) => {
   const repo = await fixture(t);
   const capture = '.happier/design-lab/lane12-final/live/capture.png';
   const retained = '.happier/design-lab/_shared/product-tokens.css';
@@ -270,9 +278,9 @@ test('broad lane checkouts skip historical artwork while explicit sparse lanes c
   }
   repo.git('add', '--', '.github', '.happier');
   repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'artwork');
-  const env = { ...repo.env };
-  delete env.HAPPIER_DEV_TARGET_EXECUTION;
-  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write() {} });
+  const run = (...args) => runLaneWorktreeCommand({
+    ...repo, args, observe: () => ({ availableBytes: CONTROLLER_DISK_FLOOR_BYTES - 1 }), write() {},
+  });
   const broad = await run('create', 'LANE-BROAD', '--allow-full-reason=package test needs all workspaces');
   for (const file of [capture, '.github/header-release.png']) {
     await assert.rejects(readFile(join(broad.path, file)), { code: 'ENOENT' });
@@ -357,7 +365,7 @@ test('a sparse server replica carries the source for its unscoped frozen workspa
   assert.equal(await readFile(join(packages.get('privacy-kit').root, 'src/index.ts'), 'utf8'), files['packages/privacy-kit/src/index.ts']);
 });
 
-test('a sparse exact-testing lane includes cross-app tools without expanding the selected app sources', async t => {
+test('default and explicit exact-testing lanes include cross-app tools without expanding other app sources', async t => {
   const repo = await fixture(t);
   const tooling = [
     'apps/server/scripts/prismaInstallLayout.mjs',
@@ -374,13 +382,26 @@ test('a sparse exact-testing lane includes cross-app tools without expanding the
   }
   repo.git('add', '--', ...files);
   repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'exact tools');
-  for (const [index, testing] of ['scripts/testing', 'scripts', './scripts/testing/'].entries()) {
-    const args = ['create', `LANE-EXACT-${index}`, '--sparse=selected', `--sparse=${testing}`, '--sparse=apps/stack'];
-    const lane = await runLaneWorktreeCommand({ ...repo, args, write() {} });
-    for (const file of tooling) {
-      assert.equal(await readFile(join(lane.path, file), 'utf8'), 'fixture\n', file);
-    }
-    await assert.rejects(readFile(join(lane.path, otherSource)), { code: 'ENOENT' });
+  for (const [label, worker, selection] of [
+    ['default-controller', false, []],
+    ['default-worker', true, []],
+    ...['scripts/testing', 'scripts', './scripts/testing/'].map((directory, index) => [
+      `explicit-${index}`, false, ['--sparse=selected', `--sparse=${directory}`, '--sparse=apps/stack'],
+    ]),
+  ]) {
+    await t.test(label, async () => {
+      const env = { ...repo.env };
+      if (!worker) delete env.HAPPIER_DEV_TARGET_EXECUTION;
+      const args = ['create', `LANE-${label}`, ...selection];
+      const lane = await runLaneWorktreeCommand({
+        ...repo, env, args, observe: () => ({ availableBytes: CONTROLLER_DISK_FLOOR_BYTES - 1 }), write() {},
+      });
+      for (const file of files.filter(file => file !== otherSource)) {
+        assert.equal(await readFile(join(lane.path, file), 'utf8'), 'fixture\n', file);
+      }
+      await assert.rejects(readFile(join(lane.path, otherSource)), { code: 'ENOENT' });
+      if (selection.length) assert.equal(await readFile(join(lane.path, 'selected/source.txt'), 'utf8'), 'selected\n');
+    });
   }
 });
 
@@ -390,6 +411,8 @@ test('routed UI and CLI checks can load their preparation tools from a sparse la
   const cliPreparation = 'apps/cli/scripts/build-owned/bundledPluginMembership.ts';
   const files = [
     uiPreparation,
+    'apps/ui/scripts/sourceUiAssetPaths.mjs',
+    'apps/ui/scripts/localeAssetPaths.cjs',
     cliPreparation,
     'scripts/workspaces/collectBundledArtifactViewers.mjs',
     'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
@@ -705,7 +728,7 @@ test('full checkout closeout accepts clean tracked fixtures and ignored build ou
   repo.git('add', '-f', '--', 'instrumentation.log', '.gitignore');
   repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'closeout fixture');
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
-  const item = await run('create', 'LANE-FULL');
+  const item = await run('create', 'LANE-FULL', '--allow-full-reason=exercise broad checkout closeout');
   for (const [file, contents] of [
     ['node_modules/example/index.js', 'dependency'],
     ['dist/index.js', 'compiled output'],

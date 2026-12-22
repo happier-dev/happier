@@ -15,7 +15,7 @@ import { parsePnpmWorkspacePackages, workspaceManifestCandidates } from '../../a
 import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
-import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
+import { assertControllerDiskFloor, CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from './workspaceBundleLock.mjs';
 
@@ -54,6 +54,7 @@ const sparseInstallDirectories = [
   // The replica must supply its real target at install and mount.
   'packages/privacy-kit',
 ];
+const defaultSparseDirectories = ['scripts/testing', 'apps/stack'];
 // The exact runner and its Git transport load tooling across these workspaces.
 const exactTestingDirectories = [
   'apps/cli/scripts',
@@ -481,29 +482,29 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     throw new Error('usage: laneWorktree.mjs list | create <lane> [--sparse=<repo-directory> | --allow-full-reason=<reason> [--with-install]] | release <path> | remove <path> | sweep');
   }
   const withInstall = options.includes('--with-install');
+  const onWorker = env.HAPPIER_DEV_TARGET_EXECUTION === '1';
   const reasonOption = '--allow-full-reason=';
   const reasons = options.filter(option => option.startsWith(reasonOption)).map(option => option.slice(reasonOption.length).trim());
   if (reasons.length > 1 || reasons.some(reason => !reason || /[\r\n]/u.test(reason))) {
     throw new Error('--allow-full-reason must specify one nonempty, single-line reason');
   }
-  const sparse = options.filter(option => option !== '--with-install' && !option.startsWith(reasonOption)).map(option => {
+  const requestedSparse = options.filter(option => option !== '--with-install' && !option.startsWith(reasonOption)).map(option => {
     if (!option.startsWith('--sparse=')) throw new Error(`unsupported lane worktree option ${option}`);
     const value = option.slice('--sparse='.length);
     if (!value || isAbsolute(value) || value.split(/[\\/]/u).includes('..')) {
       throw new Error('invalid sparse worktree directory');
     }
     const directory = normalize(value).replace(/[/\\]+$/u, '');
-    if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1'
-      && ['packages', join('apps', 'ui'), join('apps', 'cli'), join('apps', 'server')].includes(directory)) {
+    if (!onWorker && ['packages', 'apps', join('apps', 'ui'), join('apps', 'cli'), join('apps', 'server')].includes(directory)) {
       throw new Error(`Choose a leaf directory under ${value} on the controller and use the exact-tree runner for tests.`);
     }
     return value;
   });
-  if (withInstall && sparse.length) throw new Error('--with-install requires a full checkout');
-  if (operation === 'create' && !sparse.length && env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
-    if (!reasons.length) throw new Error('controller worktrees require --sparse=<repo-directory> or --allow-full-reason=<reason>');
-    write(`Lane ${lane} requested a full controller worktree: ${reasons[0]}`);
+  if (withInstall && requestedSparse.length) throw new Error('--with-install requires a full checkout');
+  if (withInstall && !onWorker && !reasons.length) {
+    throw new Error('--with-install on the controller requires --allow-full-reason=<reason>');
   }
+  const sparse = requestedSparse.length || withInstall || reasons.length ? requestedSparse : defaultSparseDirectories;
   const gitEnv = { ...env };
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete gitEnv[name];
   const gitBytes = async (argv, cwd = repo) => (await exec('git', argv, {
@@ -523,15 +524,18 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   if (operation === 'list') return existing;
   const inventoryRequested = operation === 'sweep' && includeInventory;
   const inventory = inventoryRequested ? await reportInventory({ existing, measure, write, now }) : [];
-  if (operation === 'create' || inventoryRequested) {
-    const { availableBytes } = observe(root);
+  const observeSpace = count => {
+    const space = observe(root);
+    const { availableBytes } = space;
     if (operation === 'create') {
-      write(`${existing.length} registered lane worktree(s), ${availableBytes} bytes free`);
+      write(`${count} registered lane worktree(s), ${availableBytes} bytes free`);
     }
     if (availableBytes < advisoryBytes) {
       write(`WARNING: ${availableBytes} bytes are free for new lane worktrees, below the ${advisoryBytes} bytes advisory threshold.`);
     }
-  }
+    return space;
+  };
+  if (inventoryRequested) observeSpace(existing.length);
   const finish = async result => {
     if (operation !== 'sweep' || !postUnregistered) return result;
     const paths = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
@@ -554,6 +558,13 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     const saved = await loadRegistry(registry, main);
     const linked = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
     const current = saved.filter(record => linked.has(record.path));
+    if (operation === 'create') {
+      const space = observeSpace(current.length);
+      if (!sparse.length && !onWorker) {
+        assertControllerDiskFloor(root, space);
+        write(`Lane ${lane} requested a full controller worktree: ${reasons[0]}`);
+      }
+    }
     if (current.length !== saved.length) {
       assertOwned();
       await publishRegistry(registry, current);

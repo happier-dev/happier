@@ -203,12 +203,15 @@ node scripts/workspaces/laneWorktree.mjs create <lane> \
   --sparse=apps/ui/sources/components/sessions/export --sparse=scripts/testing --sparse=apps/stack
 ```
 
-On the controller, choose the leaf directories you need. The command rejects
-whole `apps/ui`, `apps/cli`, `apps/server` and `packages` sparse selections.
+Without a directory selection the command creates a sparse tool-only lane with
+`scripts/testing`, `apps/stack` and the required preparation inputs. Add the
+directories you plan to edit. On the controller, choose leaf directories.
+The command rejects whole `apps`, `apps/ui`, `apps/cli`, `apps/server` and
+`packages` sparse selections.
 The lane includes the tracked inputs used by dependency and validation
 preparation, including the bundled plugin tooling used by UI and CLI checks.
-Use the exact-tree runner below when the suite itself needs source outside the
-selected directories.
+Keep the checkout scoped to the files you edit. See [choose a focused run or an
+exact tree](#choose-a-focused-run-or-an-exact-tree) for the execution route.
 
 The command reports the checkout path and its committed base. Keep your edits
 and patches there. Ask peers for prerequisite patches when needed. Packets
@@ -275,14 +278,12 @@ same arrival, ends its own stalled worker, and retries the frozen packet.
 If its ref update already succeeded, recovery verifies that commit and
 finishes reconciling its index.
 
-When a lane needs a full controller checkout, pass `--allow-full-reason=<reason>`.
-The command reports the reason before creating the tree. Broad lane checkouts
-include every workspace and omit archived lane12 screenshots and three legacy
-GitHub banner images. To work on archived captures, select their directory with
-`--sparse=.happier/design-lab/lane12-final/live`. If you need both the archives
-and every workspace, run `git sparse-checkout disable` inside your lane worktree.
-Add `--with-install`
-when that full checkout needs its own tools for exact-tree publication. It
+When the active controller disk policy permits a full lane checkout, create it
+through `laneWorktree.mjs` with `--allow-full-reason=<reason>`. Broad lane
+checkouts include every workspace and omit archived lane12 screenshots and
+three legacy GitHub banner images. To work on the archived captures, select
+their directory with `--sparse=.happier/design-lab/lane12-final/live`. Add
+`--with-install` when an approved broad checkout needs its own tools. It
 installs the frozen lockfile offline with hard links to the
 existing host pnpm store, including development dependencies. It skips lifecycle
 scripts and builds. If the store is missing a locked package, creation reports
