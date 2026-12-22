@@ -26,7 +26,7 @@ function hunkDiff(git, name, ...trees) {
   return git('diff', ...diffOptions, '--unified=0', '--no-indent-heuristic', '--inter-hunk-context=0', ...trees, '--', name);
 }
 
-async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
+async function reconcileCheckout(cwd, env, commit, { exactTree, rollingGeneratedOutputs } = {}) {
   // Load projection rules after the publication wait. A rolling compiler
   // that landed during the wait can depend on newly exported rules.
   const { isSdkActionDtoOutput, SDK_ROOT } = await import('../workspaces/actionDtoCommitInputs.mjs');
@@ -116,7 +116,12 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
   for (const paths of groups) {
     const [name] = paths;
     const sdkProjection = paths === sdk;
-    const scope = sdkProjection ? [`${SDK_ROOT}/src/actions`] : paths;
+    // A DTO-only render keeps the map's public bindings. Its unchanged
+    // consumer must not veto an update of the mutually dependent shards.
+    const actions = `${SDK_ROOT}/src/actions`;
+    const shards = `${actions}/dtos`;
+    const shardsOnly = sdkProjection && rollingGeneratedOutputs && paths.every(item => path.posix.dirname(item) === shards);
+    const scope = sdkProjection ? [shardsOnly ? shards : actions] : paths;
     const listPaths = output => output.split('\0').filter(item => item && (!sdkProjection || isSdkActionDtoOutput(item)));
     let before;
     let missingHunks = [];
@@ -131,7 +136,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
         unresolved.push({ name: affected, reason, count: hunks.length,
           missingLines: missingHunks.some(hunk => hunk.newCount > 0),
           genuineMissingAddition: genuineMissingAddition && additions.includes(affected), before });
-        console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, hunks: ranges, detail })}`);
+        console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, base: parent, hunks: ranges, detail })}`);
       }
     };
     try {
@@ -219,6 +224,10 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
         if (!stagedPath && !dirty) {
           if (/^new file mode /m.test(landed)) additions.push(name);
           applyProvenUpdate(patch(parent, commit, name), commit);
+          continue;
+        }
+        if (rollingGeneratedOutputs) {
+          warn('unproven-preimage', 'Generated output has draft or staged changes');
           continue;
         }
       }
@@ -364,12 +373,12 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
   }
 }
 
-export async function reconcileExactTreeCheckout({ repo, commit }) {
+export async function reconcileExactTreeCheckout({ repo, commit, rollingGeneratedOutputs = false }) {
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
   const removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   try {
-    await reconcilePublishedCheckout(repo, env, commit, { exactTree: true });
+    await reconcilePublishedCheckout(repo, env, commit, { exactTree: true, rollingGeneratedOutputs });
   } finally {
     removeScratch();
   }

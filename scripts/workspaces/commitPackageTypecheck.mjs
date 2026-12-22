@@ -4084,7 +4084,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           else checked = landed;
           generatedImportFindings.push(...(result.importFindings ?? []));
           try {
-            await reconcileExactTreeCheckout({ repo, commit: landed });
+            await reconcileExactTreeCheckout({ repo, commit: landed, rollingGeneratedOutputs: true });
           } catch (error) {
             log('WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ' + landed + ': ' + error.message);
           }

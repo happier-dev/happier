@@ -221,6 +221,57 @@ test('exact checkout respects attributes added after the batch snapshot', async 
   assert.ok(warnings.mock.calls.some(({ arguments: [line] }) => line.includes('"path":"converted","reason":"unproven-preimage"')));
 });
 
+test('a rolling refresh refuses to splice committed text into a different generated output', async t => {
+  const f = await fixture(t);
+  const api = 'packages/plugin-sdk/API.md';
+  await fs.mkdir(join(f.repo, 'packages/plugin-sdk'), { recursive: true });
+  const original = 'old\n1\n2\n3\n4\n5\n6\n7\nlast\n';
+  await f.write(api, original);
+  const base = f.commit();
+  await f.write(api, original.replace('old', 'published'));
+  const commit = f.commit();
+  const draft = original.replace('last', 'pending');
+  await f.write(api, draft);
+  const warnings = t.mock.method(console, 'error');
+  await reconcileExactTreeCheckout({ repo: f.repo, commit, rollingGeneratedOutputs: true });
+  assert.equal(await f.read(api), draft);
+  assert.ok(warnings.mock.calls.some(({ arguments: [line] }) => line.includes(api) && line.includes(base)));
+});
+
+test('a DTO refresh advances the coupled shards past an unrelated map draft and refuses a later conflicting shard', async t => {
+  const f = await fixture(t);
+  const projection = 'packages/plugin-sdk/src/actions';
+  await fs.mkdir(join(f.repo, projection, 'dtos'), { recursive: true });
+  const map = `${projection}/actionTypeMap.generated.ts`;
+  const consumer = `${projection}/dtos/example.generated.ts`;
+  const shapes = `${projection}/dtos/pluginActionDtoShapes.generated.ts`;
+  const render = async version => {
+    await f.write(shapes, `export type Shape${version} = string;\n`);
+    await f.write(consumer, `export type { Shape${version} as Example } from './pluginActionDtoShapes.generated.js';\n`);
+  };
+  const barrel = "export type { Example } from './dtos/example.generated.js';\n";
+  await f.write(map, barrel + 'export type Other = string;\n');
+  await render(1);
+  f.commit();
+  await render(2);
+  const commit = f.commit();
+  await render(1);
+  await f.write(map, barrel);
+  const warnings = t.mock.method(console, 'error');
+
+  await reconcileExactTreeCheckout({ repo: f.repo, commit, rollingGeneratedOutputs: true });
+  assert.equal(f.git('diff', '--name-only', 'HEAD'), map);
+  assert.equal(await f.read(map), barrel);
+
+  await render(1);
+  await f.write(shapes, 'export type Pending = number;\n');
+  await reconcileExactTreeCheckout({ repo: f.repo, commit, rollingGeneratedOutputs: true });
+  assert.equal(await f.read(shapes), 'export type Pending = number;\n');
+  assert.equal(await f.read(consumer), f.git('show', commit + '^:' + consumer) + '\n');
+  const base = f.git('rev-parse', commit + '^');
+  assert.ok(warnings.mock.calls.some(({ arguments: [line] }) => line.includes(shapes) && line.includes(base)));
+});
+
 test('exact checkout holds SDK shards together and preserves Git file types', async t => {
   const f = await fixture(t);
   const projection = 'packages/plugin-sdk/src/actions';
