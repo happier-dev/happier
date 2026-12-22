@@ -82,20 +82,19 @@ export async function resolveShareAccountSubjectsInTx(
       params.subjectAccountIds.filter((id) => !identityErrors.has(id)),
     ),
   ];
-  const accounts = (
-    await Promise.all(
-      portableQueryChunks({
-        values: candidateIds,
-        bindingsPerValue: 1,
-        fixedBindings: 1,
-      }).map((ids) =>
-        tx.account.findMany({
-          where: { id: { in: [...ids] } },
-          select: { id: true, status: true },
-        }),
-      ),
-    )
-  ).flat();
+  const accounts: Array<{ id: string; status: AccountStatus }> = [];
+  for (const ids of portableQueryChunks({
+    values: candidateIds,
+    bindingsPerValue: 1,
+    fixedBindings: 1,
+  })) {
+    accounts.push(
+      ...(await tx.account.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, status: true },
+      })),
+    );
+  }
   const accountsById = new Map(
     accounts.map((account) => [account.id, account]),
   );
@@ -167,53 +166,61 @@ export async function readShareEligibleAccountIdsInTx(
           fixedBindings: 2,
         });
 
-  const [incomingFriends, outgoingFriends, actorMemberships] = await Promise.all([
-    candidateChunks === undefined
-      ? tx.userRelationship.findMany({
-          where: { toUserId: actorAccountId, status: RelationshipStatus.friend },
+  const incomingFriends: Array<{ fromUserId: string }> = [];
+  if (candidateChunks === undefined) {
+    incomingFriends.push(
+      ...(await tx.userRelationship.findMany({
+        where: { toUserId: actorAccountId, status: RelationshipStatus.friend },
+        select: { fromUserId: true },
+      })),
+    );
+  } else {
+    for (const chunk of candidateChunks) {
+      incomingFriends.push(
+        ...(await tx.userRelationship.findMany({
+          where: {
+            fromUserId: { in: [...chunk] },
+            toUserId: actorAccountId,
+            status: RelationshipStatus.friend,
+          },
           select: { fromUserId: true },
-        })
-      : Promise.all(
-          candidateChunks.map((chunk) =>
-            tx.userRelationship.findMany({
-              where: {
-                fromUserId: { in: [...chunk] },
-                toUserId: actorAccountId,
-                status: RelationshipStatus.friend,
-              },
-              select: { fromUserId: true },
-            }),
-          ),
-        ).then((chunks) => chunks.flat()),
-    candidateChunks === undefined
-      ? tx.userRelationship.findMany({
+        })),
+      );
+    }
+  }
+  const outgoingFriends: Array<{ toUserId: string }> = [];
+  if (candidateChunks === undefined) {
+    outgoingFriends.push(
+      ...(await tx.userRelationship.findMany({
+        where: {
+          fromUserId: actorAccountId,
+          status: RelationshipStatus.friend,
+        },
+        select: { toUserId: true },
+      })),
+    );
+  } else {
+    for (const chunk of candidateChunks) {
+      outgoingFriends.push(
+        ...(await tx.userRelationship.findMany({
           where: {
             fromUserId: actorAccountId,
+            toUserId: { in: [...chunk] },
             status: RelationshipStatus.friend,
           },
           select: { toUserId: true },
-        })
-      : Promise.all(
-          candidateChunks.map((chunk) =>
-            tx.userRelationship.findMany({
-              where: {
-                fromUserId: actorAccountId,
-                toUserId: { in: [...chunk] },
-                status: RelationshipStatus.friend,
-              },
-              select: { toUserId: true },
-            }),
-          ),
-        ).then((chunks) => chunks.flat()),
-    tx.teamMembership.findMany({
-      where: {
-        accountId: actorAccountId,
-        status: TeamMembershipStatus.active,
-        team: { archivedAt: null },
-      },
-      select: { teamId: true },
-    }),
-  ]);
+        })),
+      );
+    }
+  }
+  const actorMemberships = await tx.teamMembership.findMany({
+    where: {
+      accountId: actorAccountId,
+      status: TeamMembershipStatus.active,
+      team: { archivedAt: null },
+    },
+    select: { teamId: true },
+  });
 
   const eligible = new Set<string>();
   for (const row of incomingFriends) {
@@ -355,22 +362,20 @@ export async function resolveShareSubjectWithDetailsInTx(
   const needsDiscovery =
     !params.removingExistingGrant && !params.hasExistingGrant;
   if (subject.kind === 'team') {
-    const [team, grantableTeamIds] = await Promise.all([
-      tx.team.findUnique({
-        where: { id: subject.teamId },
-        select: {
-          id: true,
-          archivedAt: true,
-          memberships: { select: { accountId: true } },
-        },
-      }),
-      needsDiscovery
-        ? resolveGrantableTeamsForActorInTx(tx, {
-            actorAccountId: params.actorAccountId,
-            teamIds: [subject.teamId],
-          })
-        : Promise.resolve(new Set<string>()),
-    ]);
+    const team = await tx.team.findUnique({
+      where: { id: subject.teamId },
+      select: {
+        id: true,
+        archivedAt: true,
+        memberships: { select: { accountId: true } },
+      },
+    });
+    const grantableTeamIds = needsDiscovery
+      ? await resolveGrantableTeamsForActorInTx(tx, {
+          actorAccountId: params.actorAccountId,
+          teamIds: [subject.teamId],
+        })
+      : new Set<string>();
     if (!team) return { ok: false, error: 'subject_not_found' };
     if (
       !params.removingExistingGrant &&
@@ -388,24 +393,22 @@ export async function resolveShareSubjectWithDetailsInTx(
       },
     };
   }
-  const [group, grantableTeamIds] = await Promise.all([
-    tx.teamGroup.findUnique({
-      where: { id: subject.groupId },
-      select: {
-        id: true,
-        teamId: true,
-        archivedAt: true,
-        team: { select: { archivedAt: true } },
-        memberships: { select: { teamMembership: { select: { accountId: true } } } },
-      },
-    }),
-    needsDiscovery
-      ? resolveGrantableTeamsForActorInTx(tx, {
-          actorAccountId: params.actorAccountId,
-          teamIds: [subject.teamId],
-        })
-      : Promise.resolve(new Set<string>()),
-  ]);
+  const group = await tx.teamGroup.findUnique({
+    where: { id: subject.groupId },
+    select: {
+      id: true,
+      teamId: true,
+      archivedAt: true,
+      team: { select: { archivedAt: true } },
+      memberships: { select: { teamMembership: { select: { accountId: true } } } },
+    },
+  });
+  const grantableTeamIds = needsDiscovery
+    ? await resolveGrantableTeamsForActorInTx(tx, {
+        actorAccountId: params.actorAccountId,
+        teamIds: [subject.teamId],
+      })
+    : new Set<string>();
   if (!group || group.teamId !== subject.teamId) {
     return { ok: false, error: 'subject_not_found' };
   }
@@ -493,21 +496,17 @@ export async function resolveShareSubjectsInTx(
     }
   }
   if (missingTeamIds.length > 0) {
-    const teams = (
-      await Promise.all(
-        portableQueryChunks({
-          values: missingTeamIds,
-          bindingsPerValue: 1,
-          fixedBindings: 1,
-        }).map((ids) =>
-          tx.team.findMany({
-            where: { id: { in: [...ids] } },
-            select: { id: true, archivedAt: true },
-          }),
-        ),
-      )
-    ).flat();
-    for (const team of teams) teamsById.set(team.id, team);
+    for (const ids of portableQueryChunks({
+      values: missingTeamIds,
+      bindingsPerValue: 1,
+      fixedBindings: 1,
+    })) {
+      const teams = await tx.team.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, archivedAt: true },
+      });
+      for (const team of teams) teamsById.set(team.id, team);
+    }
   }
   const groupIds = [
     ...new Set(
@@ -516,29 +515,33 @@ export async function resolveShareSubjectsInTx(
       ),
     ),
   ];
-  const groups =
-    groupIds.length > 0
-      ? (
-          await Promise.all(
-            portableQueryChunks({
-              values: groupIds,
-              bindingsPerValue: 1,
-              fixedBindings: 1,
-            }).map((ids) =>
-              tx.teamGroup.findMany({
-                where: { id: { in: [...ids] } },
-                select: {
-                  id: true,
-                  teamId: true,
-                  archivedAt: true,
-                  team: { select: { archivedAt: true } },
-                },
-              }),
-            ),
-          )
-        ).flat()
-      : [];
-  const groupsById = new Map(groups.map((group) => [group.id, group]));
+  const groupsById = new Map<
+    string,
+    {
+      id: string;
+      teamId: string;
+      archivedAt: Date | null;
+      team: { archivedAt: Date | null };
+    }
+  >();
+  if (groupIds.length > 0) {
+    for (const ids of portableQueryChunks({
+      values: groupIds,
+      bindingsPerValue: 1,
+      fixedBindings: 1,
+    })) {
+      const chunkGroups = await tx.teamGroup.findMany({
+        where: { id: { in: [...ids] } },
+        select: {
+          id: true,
+          teamId: true,
+          archivedAt: true,
+          team: { select: { archivedAt: true } },
+        },
+      });
+      for (const group of chunkGroups) groupsById.set(group.id, group);
+    }
+  }
   const needsDiscovery =
     !params.removingExistingGrant && !params.hasExistingGrant;
   const discoveryTeamIds = [

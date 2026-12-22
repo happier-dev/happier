@@ -397,10 +397,8 @@ export async function setSessionPinsInTx(tx: SessionOrganizationTx, params: Read
         else {
             // Count retained pin rows plus new pins already admitted in this request.
             if (!pinBudget) {
-                const [pinnedCount, limit] = await Promise.all([
-                    countAccountPinsInTx(tx, params.accountId),
-                    readSessionPinLimitInTx(tx, params.accountId),
-                ]);
+                const pinnedCount = await countAccountPinsInTx(tx, params.accountId);
+                const limit = await readSessionPinLimitInTx(tx, params.accountId);
                 pinBudget = { pinnedCount, limit };
             }
             const budget: Readonly<{ pinnedCount: number; limit: number }> = pinBudget;
@@ -1344,25 +1342,23 @@ export async function readSessionOrganizationPlacementInTx(tx: SessionOrganizati
     accountId: string;
     sessionId: string;
 }>): Promise<Readonly<{ folderId: string | null; tagIds: string[] }>> {
-    const [folder, tags] = await Promise.all([
-        tx.sessionFolderAssignment.findUnique({
-            where: {
-                accountId_sessionId: {
-                    accountId: params.accountId,
-                    sessionId: params.sessionId,
-                },
-            },
-            select: { folderId: true },
-        }),
-        tx.sessionTagAssignment.findMany({
-            where: {
+    const folder = await tx.sessionFolderAssignment.findUnique({
+        where: {
+            accountId_sessionId: {
                 accountId: params.accountId,
                 sessionId: params.sessionId,
             },
-            select: { tagId: true },
-            orderBy: { tagId: "asc" },
-        }),
-    ]);
+        },
+        select: { folderId: true },
+    });
+    const tags = await tx.sessionTagAssignment.findMany({
+        where: {
+            accountId: params.accountId,
+            sessionId: params.sessionId,
+        },
+        select: { tagId: true },
+        orderBy: { tagId: "asc" },
+    });
     return {
         folderId: folder?.folderId ?? null,
         tagIds: tags.map((tag) => tag.tagId),

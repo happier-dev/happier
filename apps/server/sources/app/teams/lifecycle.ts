@@ -499,17 +499,15 @@ async function projectQualifiedTeamContextsInTx(
     }>>();
     if (contexts.length === 0) return projections;
 
-    const [qualifications, counts, sources, homePolicy] = await Promise.all([
-        qualifyTeamProjectionReadAuthenticationsInTx(tx, {
-            ...authentication,
-            contexts: contexts.filter(context => context.teamCapabilities.viewTeam || !context.homeAuthority.manageAllTeams),
-        }),
-        readTeamSummaryCountsInTx(tx, contexts.map(context => context.team.id)),
-        // Source presence uses ordinary credential qualification. The Team
-        // policy-repair exception grants access only to the Team projection.
-        readScopedTeamProjectSourcePresenceInTx(tx, { actorAccountId, authentication, admittedTeamActors: contexts }),
-        readHomeGovernancePolicyInTx(tx),
-    ]);
+    const qualifications = await qualifyTeamProjectionReadAuthenticationsInTx(tx, {
+        ...authentication,
+        contexts: contexts.filter(context => context.teamCapabilities.viewTeam || !context.homeAuthority.manageAllTeams),
+    });
+    const counts = await readTeamSummaryCountsInTx(tx, contexts.map(context => context.team.id));
+    // Source presence uses ordinary credential qualification. The Team
+    // policy-repair exception grants access only to the Team projection.
+    const sources = await readScopedTeamProjectSourcePresenceInTx(tx, { actorAccountId, authentication, admittedTeamActors: contexts });
+    const homePolicy = await readHomeGovernancePolicyInTx(tx);
     const groupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
         accountId: actorAccountId,
         teamIds: contexts.filter(context => context.team.managedDefaults != null
