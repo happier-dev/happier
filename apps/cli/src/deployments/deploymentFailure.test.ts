@@ -32,14 +32,13 @@ describe('deployment failure diagnostics', () => {
         expect(readDeploymentFailureRecoveryV1(receipt.code, receipt).nextAction.destination).toBe('databaseRecovery');
     });
 
-    it('tells the App that the Compose file is not valid YAML after the refusal leaves the Machine', async () => {
-        const document = 'services:\n  web:\n    ports: ["80:80"\n';
+    it.each(['services:\n  web:\n    ports: ["80:80"\n', 'web 80:80', '- web\n- 80:80\n'])('tells the App to correct the Compose file after the refusal leaves the Machine: %j', async document => {
         const refusal = await parseDeploymentComposeSourceV1(document).catch(projectDeploymentException);
         // Only the serialized failure reaches the App; the in-process diagnostic stays on the Machine.
         const received = ActionExecuteFailureSchema.parse(JSON.parse(JSON.stringify(refusal)));
         expect(received).toMatchObject({ errorCode: 'invalid_request', failureCause: { phase: 'deployment.compose.parse' } });
         expect(readDeploymentRefusalRecoveryV1(received.errorCode, received.details, undefined, received.failureCause)?.remedy)
-            .toMatch(/Compose file is not valid YAML/);
+            .toMatch(/read this Compose file/);
         expect(JSON.stringify(received)).not.toContain('80:80');
     });
 

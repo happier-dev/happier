@@ -485,9 +485,9 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (code === 'deployment_conflict' && (details.step === 'native_execution'
         || failure?.step === 'native_execution'
         || failureCause?.phase === 'deployment.domain.native_execution')) return nativeConflictRecovery;
-    // The Compose source owner's parse refusal carries its phase: say the file is not valid YAML, not that the request is incomplete.
+    // The Compose source owner's parse refusal carries its phase: name the file, not an incomplete request. Duplicate, templates and import share it, so it promises nothing about typed text.
     if (code === 'invalid_request' && failureCause?.phase === 'deployment.compose.parse')
-        return recovery('The Compose file is not valid YAML. Correct it, then save again; what you typed is kept.', 'review', 'Correct Compose file');
+        return recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file');
     // A recorded build failure already passed review. Its generic request code cannot send the person back to admission.
     if (code === 'invalid_request' && (failure?.phase ?? details.phase) === 'build') return recoveries.native_build_failed;
     const sourceFile = code === 'deployment_source_unavailable' ? sourceFileRecovery(failure ?? details, failureCause?.phase) : null;

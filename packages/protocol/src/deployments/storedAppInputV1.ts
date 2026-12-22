@@ -24,18 +24,18 @@ import { DeploymentTextV1Schema } from './deploymentTextV1.js';
 export async function parseDeploymentComposeSourceV1(document: string): Promise<Record<string, unknown>> {
     const yaml = await import('yaml');
     const { parse, YAMLParseError } = { ...yaml.default, ...yaml };
-    let value: unknown;
-    try { value = parse(document, { merge: true }); }
-    catch (error) {
+    // The phase travels with the refusal: a Machine checks the file, and the person's App says what to correct.
+    const refuse = (error: unknown): never => {
         const phase = 'deployment.compose.parse';
         const failureCause = { ...projectActionFailureCauseV1(error, phase),
             ...(error instanceof YAMLParseError ? { nativeErrorCode: error.code } : {}) };
-        // The phase travels with the refusal: a Machine checks the file, and the person's App says what to correct.
         throw withActionFailureCauseDiagnostic(createActionExecuteFailureError({ ok: false,
             errorCode: 'invalid_request', error: 'Invalid Compose source', failureCause }), { failureCause }, phase);
-    }
-    if (!value || typeof value !== 'object' || Array.isArray(value))
-        throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_request', error: 'Invalid Compose source' });
+    };
+    let value: unknown;
+    try { value = parse(document, { merge: true }); }
+    catch (error) { return refuse(error); }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return refuse(new TypeError('Compose source is not a mapping'));
     return value as Record<string, unknown>;
 }
 
