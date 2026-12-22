@@ -168,7 +168,15 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             });
         };
         let progress: ReturnType<typeof openAccountDeletionProgress> | undefined;
-        let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval,
+        // A question stands alone: the progress card closes for it and returns once the person goes on.
+        const askPerson = async <T>(question: () => Promise<T | null>): Promise<T | null> => {
+            progress?.close();
+            progress = undefined;
+            const answer = await question();
+            if (answer !== null) progress = openAccountDeletionProgress();
+            return answer;
+        };
+        let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval, askPerson,
             readManagedResourcePreview: async () => {
                 const response = await account.request(`${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?${ACCOUNT_ERASURE_PREVIEW_REPAIR_CLEANUP_QUERY_V1}=true`,
                     { signal: context.signal });
@@ -193,12 +201,12 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 account.assertCurrent();
                 const names = resolveMachineDisplayNames(storage.getState().machineListByServerId[account.serverId] ?? []);
                 // The app dialog, like the managed-resource review: it closes with the admitted deletion's signal.
-                return await Modal.confirm(t('settingsAccount.deleteAccountRepairKeyRemainsTitle'), undefined, {
+                return await askPerson(async () => await Modal.confirm(t('settingsAccount.deleteAccountRepairKeyRemainsTitle'), undefined, {
                     messageParagraphs: [{ text: t('settingsAccount.deleteAccountRepairKeyRemains', {
                         machines: remaining.map(id => names.get(id) ?? id).join(', ') }) }],
                     confirmText: t('settingsAccount.deleteAccount'), cancelText: t('common.cancel'), destructive: true,
                     signal: context.signal,
-                });
+                }) || null) !== null;
             },
             revokeOauthConnectedAccounts: async () => {
                 const response = await account.request('/v1/account/profile', {
