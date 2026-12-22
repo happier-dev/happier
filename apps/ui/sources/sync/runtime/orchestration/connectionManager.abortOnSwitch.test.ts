@@ -1103,6 +1103,7 @@ describe('switchConnectionToActiveServer', () => {
         'fresh sign-in', 'replacement key', 'different author Home', 'different captured Home', 'caller abort', 'author unmount',
     ] as const)('settles an in-flight mounted Artifact Action across %s', async (transition) => {
         const { AuthProvider, getCurrentAuth, setCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -1173,11 +1174,20 @@ describe('switchConnectionToActiveServer', () => {
             });
             const operation = { signal: caller.signal };
             const originalReader = isExchange ? original.mounted.getSignal() : undefined;
+            // Home boot may already have admitted a witness. Withdraw it so the mounted Action
+            // has a real currentness read to hold before it reaches the Artifact endpoint.
+            invalidateAccountEncryptionModeCache({ serverId });
             pending = capturesBinding ? original.mounted.executeCaptured(original.binding, 'artifact.get', { artifactId }, operation)
                 : keepsInvocation ? original.mounted.executeForPresentation('artifact.get', { artifactId }, operation)
                     : original.mounted.execute('artifact.get', { artifactId }, operation);
-            void pending.catch(() => {});
-            await waitForHomeGovernance(() => expect(heldOriginalCurrentness).toBe(true));
+            let earlySettlement: { result: unknown } | { error: unknown } | undefined;
+            void pending.then(
+                result => { earlySettlement = { result }; },
+                error => { earlySettlement = { error }; },
+            );
+            await waitForHomeGovernance(() => expect(heldOriginalCurrentness || earlySettlement !== undefined).toBe(true));
+            expect(earlySettlement).toBeUndefined();
+            expect(heldOriginalCurrentness).toBe(true);
             expect(artifactReads()).toHaveLength(0);
 
             expect(original.binding.isCurrent()).toBe(true);
