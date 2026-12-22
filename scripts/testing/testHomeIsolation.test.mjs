@@ -23,6 +23,35 @@ const configs = [
   'apps/server/vitest.ui.integration.config.ts',
 ];
 
+test('test Home keeps only the routed checkout’s borrowed dependency root', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { realpathSync } from 'node:fs';
+    import { dirname, join } from 'node:path';
+    import { resolveRuntimeDependencyRoots } from './packages/cli-common/workspaceRuntimeDependencies.mjs';
+    import { installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+    const root = realpathSync(process.cwd());
+    const lender = join(dirname(root), 'worker-install');
+    for (const [borrowed, checkout] of [['1', root], ['0', root], ['1', dirname(root)]]) {
+      Object.assign(process.env, {
+        HAPPIER_ROUTED_VALIDATION_BORROWED: borrowed, HAPPIER_STACK_REPO_DIR: checkout,
+        HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: lender, HAPPIER_STACK_NAME: 'ambient',
+        HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: dirname(root),
+      });
+      const home = installTestHomeEnvironment();
+      try {
+        const admitted = borrowed === '1' && checkout === root;
+        assert.equal(resolveRuntimeDependencyRoots({ physicalApprovedRoot: root }).dependencyRootDir, admitted ? lender : undefined);
+        assert.deepEqual(resolveRuntimeDependencyRoots({ physicalApprovedRoot: dirname(root) }), {});
+        assert.equal(process.env.HAPPIER_STACK_NAME, undefined);
+        assert.equal(process.env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR, undefined);
+      } finally { home.cleanup(); }
+    }
+  `], { cwd: repoRoot, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('an isolated user Home can be the native process working directory', () => {
   const home = createTestHomeEnvironment();
   try {
