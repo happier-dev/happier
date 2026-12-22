@@ -8,15 +8,18 @@ import { pathToFileURL } from 'node:url';
 import { readLinuxHostAvailableMemoryKiB } from '../proc/admission_memory.mjs';
 import { observeWorkerFilesystem } from './worker_disk_budget.mjs';
 
-// Eight concurrent focused runs on the dedicated worker. A run claims a warm
+// Sixteen concurrent focused runs on the dedicated worker: eight left it three
+// quarters idle with a queue (2026-12-22). A run claims a warm
 // checkout or creates one, and returns it, so the pool never exceeds the slots.
-const FOCUSED_SLOT_COUNT = 8;
+const FOCUSED_SLOT_COUNT = 16;
+// A longer line than one run per slot starts sooner on the scheduled route.
+const WAITING_LIMIT = FOCUSED_SLOT_COUNT;
 const memoryFloorKiB = 20 * 1024 ** 2;
 const memoryRefusal = 'HSTACK_FOCUSED_SLOT_MEMORY';
 const diskRefusal = 'HSTACK_FOCUSED_SLOT_DISK';
+const fullRefusal = 'HSTACK_FOCUSED_SLOT_FULL';
 // Printed before the "granted" line: the caller can still use the ordinary route.
-const memoryExit = 76;
-const diskExit = 77;
+const refusalExits = { [memoryRefusal]: 76, [diskRefusal]: 77, [fullRefusal]: 78 };
 const custodyPermitFd = 10;
 const ticketPattern = /^wait-\d{24}-[0-9a-f-]{36}$/u;
 
@@ -54,6 +57,10 @@ async function enterQueue(root, signal) {
   const registration = openLock(join(root, 'arrivals.lock'));
   try {
     await lock(registration, signal);
+    const waiting = readdirSync(root).filter(entry => ticketPattern.test(entry)).length;
+    if (waiting >= WAITING_LIMIT) {
+      throw Object.assign(new Error(`${waiting} runs already wait for a slot`), { code: fullRefusal });
+    }
     // flock's wake order is not a FIFO contract. Assign a monotonic ticket in
     // this short critical section so later entrants cannot pass earlier ones.
     const name = `wait-${process.hrtime.bigint().toString().padStart(24, '0')}-${randomUUID()}`;
@@ -219,9 +226,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (separator !== '--' || !command) throw new Error('usage: focused_slot.mjs <execution> <disk-floor-bytes> -- <command> [arguments]');
     process.exitCode = await runAttached(execution, Number(diskFloor), command, args);
   } catch (error) {
-    if (error.code === memoryRefusal || error.code === diskRefusal) {
+    if (Object.hasOwn(refusalExits, error.code)) {
       console.error(`[focused-slot] refused=${error.code} ${error.message}`);
-      process.exitCode = error.code === memoryRefusal ? memoryExit : diskExit;
+      process.exitCode = refusalExits[error.code];
     } else if (error.name === 'AbortError') {
       process.exitCode = 130;
     } else {

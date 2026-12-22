@@ -59,7 +59,7 @@ test('direct slots admit at both floors and refuse before custody below either f
   assert.equal(await slot(root, 'after-refusals', { run }), 'custody finished');
 });
 
-test('eight active custodies bound capacity, and release grants queued requests in arrival order', linux, async t => {
+test('sixteen active custodies bound capacity, and release grants queued requests in arrival order', linux, async t => {
   const { root } = await createTempFixture(t, { prefix: 'direct-focused-slot-' });
   const entered = [];
   const pending = [];
@@ -80,7 +80,7 @@ test('eight active custodies bound capacity, and release grants queued requests 
     return { queued: queued.promise, started: started.promise, complete: complete.resolve, signal, settled };
   };
   try {
-    const active = Array.from({ length: 8 }, (_, index) => submit(`active-${index}`));
+    const active = Array.from({ length: 16 }, (_, index) => submit(`active-${index}`));
     await Promise.all(active.map(request => request.started));
     const first = submit('first');
     await first.queued;
@@ -88,10 +88,10 @@ test('eight active custodies bound capacity, and release grants queued requests 
     await cancelled.queued;
     const last = submit('last');
     await last.queued;
-    assert.equal(entered.length, 8);
+    assert.equal(entered.length, 16);
     cancelled.signal.abort();
     await assert.rejects(cancelled.settled, { name: 'AbortError' });
-    assert.equal(samples, 8, 'waiting requests sample neither floor before a slot frees');
+    assert.equal(samples, 16, 'waiting requests sample neither floor before a slot frees');
 
     const watcher = watch(join(root, `focused-direct-slots-${process.getuid()}`));
     const queuedTransport = watcher.next();
@@ -110,12 +110,18 @@ test('eight active custodies bound capacity, and release grants queued requests 
       disconnected.kill();
     }
 
+    const line = Array.from({ length: 14 }, (_, index) => submit(`line-${index}`));
+    await Promise.all(line.map(request => request.queued));
+    await assert.rejects(submit('overflow').settled, { code: 'HSTACK_FOCUSED_SLOT_FULL' });
+    for (const request of line) request.signal.abort();
+    await Promise.allSettled(line.map(request => request.settled));
+
     active[0].complete();
     await first.started;
     assert.equal(entered.at(-1), 'first');
     first.complete();
     await last.started;
-    assert.deepEqual(entered.slice(8), ['first', 'last']);
+    assert.deepEqual(entered.slice(16), ['first', 'last']);
     last.complete('later verdict');
     assert.equal(await last.settled, 'later verdict');
   } finally {
