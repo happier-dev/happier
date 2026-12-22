@@ -155,9 +155,9 @@ async function setup(pageOpenFailure?: Error, publishControlBeforeInstall = fals
     const uiRuntime = createBrowserRuntimeActionExecutor({ executeOnMachine: args => dispatchRuntimeAction({
         ...args, runtimeActionExecute: runtime,
     }) });
-    const execute = async (input: BrowserCommandV1 = command) => {
+    const execute = async (input: BrowserCommandV1 = command, signal?: AbortSignal) => {
         const result = await dispatchRuntimeAction({ runtimeActionExecute: uiRuntime, actionId: 'browser.view.open', input,
-            context: { surface: 'agent', authority: 'account_automation', bypassApprovals: true,
+            context: { surface: 'agent', authority: 'account_automation', bypassApprovals: true, signal,
                 externalActionTarget: { kind: 'machine', machineId: 'machine' } } });
         const accepted = BrowserOpenViewInProgressV1Schema.safeParse(result);
         if (accepted.success) pending.push(operations.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, accepted.data.operationId));
@@ -547,6 +547,25 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(await fixture.snapshot()).toMatchObject({ status: 'succeeded', fidelity: 'cdp',
                 resultSummary: { visibleText: 'Provisioned page' } });
         } finally { fixture.release.resolve(); }
+    });
+
+    it('returns the opened capture view after the first managed Browser install', async () => {
+        const fixture = await setup();
+        const lifetime = new AbortController();
+        const capture = { ...command, engineOverride: 'managed', focus: false, retireOnAbort: true } as const;
+        const opening = fixture.execute(capture, lifetime.signal);
+        try {
+            await fixture.downloading.promise;
+            expect(fixture.broker.listViews(capture.browserSessionId)).toEqual([]);
+            fixture.release.resolve();
+            const result = await opening;
+            expect(result).toMatchObject({ status: 'dispatched', commandId: capture.commandId });
+            expect(fixture.broker.listViews(capture.browserSessionId)).toMatchObject([{ viewId: capture.viewId }]);
+            expect(fixture.opened).toEqual([capture.target.url]);
+        } finally {
+            fixture.release.resolve();
+            lifetime.abort();
+        }
     });
 
     it('refreshes cold routes after sandbox acquisition installed Chromium outside the daemon', async () => {

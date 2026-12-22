@@ -220,7 +220,9 @@ async function executeBrowserControlAction(
       args.context.operationOwnerUpdate?.update({ state: 'running',
         progress: { phase: 'browser_runtime_provisioning' } });
       const acceptance = args.context.operationAcceptance;
-      if (acceptance?.actionId === args.actionId) {
+      // The capture caller uses the live view during this invocation. Early completion
+      // would end the scope that owns the view before the caller can capture it.
+      if (!open.retireOnAbort && acceptance?.actionId === args.actionId) {
         acceptance.accept(BrowserOpenViewInProgressV1Schema.parse({ v: 1, status: 'in_progress',
           phase: 'browser_runtime_provisioning', commandId: open.commandId,
           browserSessionId: open.browserSessionId, viewId: open.viewId, operationId: acceptance.operationId }));
