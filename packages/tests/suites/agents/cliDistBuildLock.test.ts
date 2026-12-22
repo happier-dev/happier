@@ -3,11 +3,17 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { describe, expect, it } from 'vitest';
+import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from '@happier-dev/cli-common/workspaceBundleLock';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { withCliDistBuildLock } from '../../src/testkit/process/cliDist';
 
 describe('providers: CLI dist build lock', () => {
+  beforeEach(() => {
+    vi.stubEnv('HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED', '0');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
   it('reclaims stale lock files from dead owners', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'happier-cli-dist-lock-'));
     const lockPath = join(workDir, 'cli-dist-build.lock');
@@ -41,7 +47,7 @@ describe('providers: CLI dist build lock', () => {
         },
         { lockPath, timeoutMs: 120, pollIntervalMs: 20, staleAfterMs: 0 },
       ),
-    ).rejects.toThrow(/ownerPid=/);
+    ).rejects.toMatchObject({ code: WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE });
 
     expect(enteredCriticalSection).toBe(false);
     expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toEqual(owner);
@@ -76,7 +82,7 @@ describe('providers: CLI dist build lock', () => {
         pollIntervalMs: 20,
         staleAfterMs: 120_000,
       }),
-    ).rejects.toThrow(/ownerPid=/);
+    ).rejects.toMatchObject({ code: WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE });
 
     expect(existsSync(lockPath)).toBe(true);
   });

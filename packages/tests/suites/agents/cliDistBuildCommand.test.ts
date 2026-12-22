@@ -1,6 +1,7 @@
 import { lstatSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
@@ -147,12 +148,12 @@ function touchPath(filePath: string, whenMs: number) {
 }
 
 describe('providers: CLI dist build invocation', () => {
-  it('uses the canonical yarn workspace build script', () => {
+  it('builds the CLI using already-prepared workspace dependencies', () => {
     const repoRoot = mkdtempSync(join(tmpdir(), 'happier-cli-dist-cmd-'));
     const invocation = resolveCliDistBuildInvocation({ repoRoot });
 
     expect(invocation.command).toBe(pnpmCommand());
-    expect(invocation.args).toEqual(['--filter', '@happier-dev/cli', 'run', '--silent', 'build']);
+    expect(invocation.args).toEqual(['--filter', '@happier-dev/cli', 'run', '--silent', 'build:prepared']);
     expect(invocation.cwd).toBe(repoRoot);
   });
 
@@ -161,8 +162,6 @@ describe('providers: CLI dist build invocation', () => {
     const sourceEntrypoint = resolve(repoRoot, 'apps', 'cli', 'src', 'index.ts');
     const tsconfigPath = resolve(repoRoot, 'apps', 'cli', 'tsconfig.json');
     const snapshotDir = resolve(repoRoot, '.project', 'tmp', 'cli-dist-snapshot');
-    const snapshotEntrypoint = resolve(snapshotDir, 'src', 'index.ts');
-    const snapshotTsconfigPath = resolve(snapshotDir, 'tsconfig.json');
 
     mkdirSync(dirname(sourceEntrypoint), { recursive: true });
     writeFileSync(sourceEntrypoint, 'export {};\n', 'utf8');
@@ -181,16 +180,10 @@ describe('providers: CLI dist build invocation', () => {
     );
 
     expect(launchSpec.command).toBe(process.execPath);
-    expect(launchSpec.args).toEqual([
-      '--preserve-symlinks',
-      '--preserve-symlinks-main',
-      '--import',
-      expect.stringContaining(`${process.platform === 'win32' ? 'tsx\\dist\\esm\\index.mjs' : 'tsx/dist/esm/index.mjs'}`),
-      snapshotEntrypoint,
-    ]);
-    expect(launchSpec.cwd).toBe(snapshotDir);
+    expect(launchSpec.args).toEqual([sourceEntrypoint]);
+    expect(launchSpec.cwd).toBe(resolve(repoRoot, 'apps', 'cli'));
     expect(launchSpec.env).toEqual({
-      TSX_TSCONFIG_PATH: snapshotTsconfigPath,
+      NODE_OPTIONS: expect.stringContaining(pathToFileURL(resolve(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href),
     });
   });
 
@@ -199,8 +192,6 @@ describe('providers: CLI dist build invocation', () => {
     const sourceEntrypoint = resolve(repoRoot, 'apps', 'cli', 'src', 'index.ts');
     const tsconfigPath = resolve(repoRoot, 'apps', 'cli', 'tsconfig.json');
     const snapshotDir = resolve(repoRoot, '.project', 'tmp', 'cli-dist-snapshot');
-    const snapshotEntrypoint = resolve(snapshotDir, 'src', 'index.ts');
-    const snapshotTsconfigPath = resolve(snapshotDir, 'tsconfig.json');
 
     mkdirSync(dirname(sourceEntrypoint), { recursive: true });
     writeFileSync(sourceEntrypoint, 'export {};\n', 'utf8');
@@ -220,16 +211,10 @@ describe('providers: CLI dist build invocation', () => {
     );
 
     expect(launchSpec.command).toBe(process.execPath);
-    expect(launchSpec.args).toEqual([
-      '--preserve-symlinks',
-      '--preserve-symlinks-main',
-      '--import',
-      expect.stringContaining(`${process.platform === 'win32' ? 'tsx\\dist\\esm\\index.mjs' : 'tsx/dist/esm/index.mjs'}`),
-      snapshotEntrypoint,
-    ]);
-    expect(launchSpec.cwd).toBe(snapshotDir);
+    expect(launchSpec.args).toEqual([sourceEntrypoint]);
+    expect(launchSpec.cwd).toBe(resolve(repoRoot, 'apps', 'cli'));
     expect(launchSpec.env).toEqual({
-      TSX_TSCONFIG_PATH: snapshotTsconfigPath,
+      NODE_OPTIONS: expect.stringContaining(pathToFileURL(resolve(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href),
     });
   });
 
@@ -238,8 +223,6 @@ describe('providers: CLI dist build invocation', () => {
     const sourceEntrypoint = resolve(repoRoot, 'apps', 'cli', 'src', 'index.ts');
     const tsconfigPath = resolve(repoRoot, 'apps', 'cli', 'tsconfig.json');
     const snapshotDir = resolve(repoRoot, '.project', 'tmp', 'cli-dist-snapshot');
-    const snapshotEntrypoint = resolve(snapshotDir, 'src', 'index.ts');
-    const snapshotTsconfigPath = resolve(snapshotDir, 'tsconfig.json');
 
     mkdirSync(dirname(sourceEntrypoint), { recursive: true });
     writeFileSync(sourceEntrypoint, 'export {};\n', 'utf8');
@@ -261,16 +244,10 @@ describe('providers: CLI dist build invocation', () => {
     );
 
     expect(launchSpec.command).toBe(process.execPath);
-    expect(launchSpec.args).toEqual([
-      '--preserve-symlinks',
-      '--preserve-symlinks-main',
-      '--import',
-      expect.stringContaining(`${process.platform === 'win32' ? 'tsx\\dist\\esm\\index.mjs' : 'tsx/dist/esm/index.mjs'}`),
-      snapshotEntrypoint,
-    ]);
-    expect(launchSpec.cwd).toBe(snapshotDir);
+    expect(launchSpec.args).toEqual([sourceEntrypoint]);
+    expect(launchSpec.cwd).toBe(resolve(repoRoot, 'apps', 'cli'));
     expect(launchSpec.env).toEqual({
-      TSX_TSCONFIG_PATH: snapshotTsconfigPath,
+      NODE_OPTIONS: expect.stringContaining(pathToFileURL(resolve(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href),
     });
   });
 
