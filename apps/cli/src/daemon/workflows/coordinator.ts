@@ -32,7 +32,8 @@ import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/
 import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
@@ -1356,6 +1357,7 @@ type ExecutionContext = Readonly<{
   signal?: AbortSignal;
   inCancelCleanup?: boolean;
   admissionGate: KeyedAdmissionGate;
+  reviewEngineAdmissionReads?: () => NonNullable<ActionExecutorContext['reviewEngineAdmissionReads']>;
   holds: WorkflowReviewHolds;
   turnObservation: { fromStart: boolean; unresolvedLeaves: number; ids: Set<string> };
   deps: WorkflowCoordinatorDependencies & Readonly<{
@@ -2312,7 +2314,11 @@ async function executeBlock(
       const failStopReason = `container_fail_stop:${containerRecord.recordId}`;
       const semaphore = new OptionalSemaphore(block.maxConcurrent);
       const failStop = new AbortController();
-      const branchContext = block.failurePolicy === 'fail_stop' ? withAbortSignal(context, failStop.signal) : context;
+      const parallelContext = block.failurePolicy === 'fail_stop' ? withAbortSignal(context, failStop.signal) : context;
+      // Work queued behind the limiter admits after an earlier branch has run.
+      const concurrent = block.branches.length > 1 && (block.maxConcurrent === undefined || block.maxConcurrent >= block.branches.length);
+      let reviewReads: ActionExecutorContext['reviewEngineAdmissionReads'];
+      const readReviewEvidence = () => reviewReads ??= createReviewEngineAdmissionReadsV1(parallelContext.signal);
       const branches = block.branches.map((branch, index) => {
         return {
           branch,
@@ -2331,6 +2337,11 @@ async function executeBlock(
           throw failStop.signal.reason;
         }
         const branchFrame = childFrame(frame);
+        const [leaf] = branch.blocks;
+        const branchContext = concurrent && branch.blocks.length === 1 && leaf?.kind === 'action'
+          && leaf.actionId === REVIEW_START_ACTION_ID_V1 && !leaf.retry
+          ? { ...parallelContext, reviewEngineAdmissionReads: readReviewEvidence }
+          : parallelContext;
         try {
           await executeBodyFrame({
             owner: block,
@@ -3309,6 +3320,8 @@ async function executeActionBlock(
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
+      ...(actionId === REVIEW_START_ACTION_ID_V1 && context.reviewEngineAdmissionReads
+        ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
       ...(target ? { workflowActionApprovalHold: {

@@ -637,16 +637,13 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const hasSecretOverlay = reviewInput.secretReferenceOverlay !== undefined
           || engineSelections.some(({ selection }) => selection.secretReferenceOverlay !== undefined);
         if (detached || hasSecretOverlay || runScopedAgentBindings) {
-          const capability = await checkDetachedExecutionRunProtocolV2(
-            deps,
-            sessionId,
-            executionRunOpts,
-            {
-              startAndWait: false,
-              runScopedAgentBindings,
-              secretReferenceOverlay: hasSecretOverlay,
-            },
-          );
+          const requirement = { startAndWait: false, runScopedAgentBindings, secretReferenceOverlay: hasSecretOverlay };
+          const reads = sessionId === null ? ctx.reviewEngineAdmissionReads : undefined;
+          const describe = deps.executionRunCheckProtocolV2;
+          const capability = await checkDetachedExecutionRunProtocolV2(reads && describe ? {
+            executionRunCheckProtocolV2: (sessionId, requirement, opts) => reads.checkProtocol(requirement, ctx,
+              { machineId: opts?.targetMachineId, serverId: opts?.serverId }, () => describe(sessionId, requirement, opts)),
+          } : deps, sessionId, executionRunOpts, requirement);
           if (!capability.ok) return classifyExecutionRunStartFailure(capability, 'noRunCreated');
           executionRunDispatchOpts = capability.opts;
         }

@@ -200,7 +200,7 @@ export function buildExecutionRunCallOptions(
 }
 
 export async function checkDetachedExecutionRunProtocolV2(
-  deps: ActionExecutorDeps,
+  deps: Pick<ActionExecutorDeps, 'executionRunCheckProtocolV2'>,
   sessionId: string | null,
   opts: ExecutionRunCallOptions | undefined,
   requirement: Readonly<{

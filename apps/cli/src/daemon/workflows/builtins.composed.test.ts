@@ -323,6 +323,7 @@ function harness(fixtures: Fixtures = {}) {
   });
   const removedTriggers: unknown[] = [];
   const reviewReads: string[] = [];
+  const reviewInventoryReads: Parameters<NonNullable<ActionExecutorDeps['reviewEnginesList']>>[0][] = [];
   const commentReads: { actionId: string; commentId?: string }[] = [];
   const sessionTargets: string[] = [];
   const scmRequests: unknown[] = [];
@@ -423,7 +424,8 @@ function harness(fixtures: Fixtures = {}) {
           ...(!run.failed ? { result: { kind: typeof run.value === 'string' ? 'text' : 'json', value: run.value } } : {}),
         } } } };
     },
-    reviewEnginesList: async () => {
+    reviewEnginesList: async request => {
+      reviewInventoryReads.push(request);
       if (fixtures.reviewCatalogRefusal) throw createActionExecuteFailureError({ ok: false,
         errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE',
         failureCause: { phase: 'acp_catalog.snapshot.source_stale', errorClass: 'Error', errorCode: 'ACP_CATALOG_UNAVAILABLE',
@@ -631,7 +633,7 @@ function harness(fixtures: Fixtures = {}) {
     },
   });
   let goalInitialized = false;
-  return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, aggregateReads, pendingVerification,
+  return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, aggregateReads, pendingVerification, reviewInventoryReads,
     readReviewMetadata: reviewRecords.readMetadata,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
@@ -1321,9 +1323,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.aggregateReads).toEqual([]);
     expect(h.commentReads).toEqual([]);
   });
-  it('returns no unrelated capabilities during native Review leaf preflight', async () => {
-    const unrelatedTotals: number[] = [];
-    for (const size of [1, 3]) {
+  it.each([[engine], [engine, otherEngine], [engine, otherEngine, engine]].map(engineIds => ({ engineIds })))(
+    'shares passive Machine reads across generated Review leaves ($engineIds)',
+    async ({ engineIds }) => {
       const receiver = new RpcHandlerManager({ scopePrefix: workspace.machineId, encryptionMode: 'plain', logger: () => {} });
       registerCapabilitiesHandlers(receiver);
       const full = await receiver.invokeLocal(RPC_METHODS.CAPABILITIES_DESCRIBE, {}) as CapabilitiesDescribeResponse;
@@ -1339,16 +1341,15 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         machineActionDirectTargetTransport: { machineId: workspace.machineId, invoke } });
       const h = harness({ reviewCounts: { total: 0, needsDecision: 0 }, readExecutionProtocol: caller.executionRunCheckProtocolV2 });
       const input = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review once',
-        reviewers: Array.from({ length: size }, () => ({ kind: 'engine', engineId: engine })) });
+        reviewers: engineReviewers(engineIds) });
       const binding = await h.admitReview(input);
       const composed = reviewComposition.buildReviewStepsWorkflowV1(input, binding);
       const result = await h.run(composed.definition, composed.inputs);
       const described = invoke.mock.calls.filter(([method]) => method === RPC_METHODS.CAPABILITIES_DESCRIBE);
       const unrelatedDescriptors = descriptions.flatMap(response => response.capabilities)
         .filter(({ id }) => id !== 'tool.executionRuns').length;
-      unrelatedTotals.push(unrelatedDescriptors);
       console.info('[review-machine-describe-projection-cost]', JSON.stringify({
-        reviewers: size, describes: descriptions.length, unrelatedDescriptors,
+        reviewers: engineIds.length, inventoryReads: h.reviewInventoryReads.length, describes: descriptions.length, unrelatedDescriptors,
         serializedResponseBytes: descriptions.reduce((bytes, response) => bytes + Buffer.byteLength(JSON.stringify(response)), 0),
       }));
       expect(result).toMatchObject({
@@ -1356,18 +1357,22 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       });
       expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes?.map(outcome => outcome.reviewerId).sort())
         .toEqual(reviewReviewerIdsForStartV1(input).slice().sort());
-      expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(size);
+      expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(engineIds.length);
       expect(described).toHaveLength(invoke.mock.calls.length);
-      expect(described).toHaveLength(size);
-      expect(descriptions.map(response => response.capabilities.find(({ id }) => id === 'tool.executionRuns')))
-        .toEqual(Array.from({ length: size }, () => full.capabilities.find(({ id }) => id === 'tool.executionRuns')));
-    }
-    expect(unrelatedTotals).toEqual([0, 0]);
-  });
+      expect(h.reviewInventoryReads).toHaveLength(new Set(engineIds).size);
+      expect({
+        queriedEngines: h.reviewInventoryReads.flatMap(read => read.engineIds ?? []).sort(),
+        describedCapabilities: descriptions.map(response => response.capabilities),
+      }).toEqual({
+        queriedEngines: [...new Set(engineIds)].sort(),
+        describedCapabilities: [full.capabilities.filter(({ id }) => id === 'tool.executionRuns')],
+      });
+    });
+
   it('retries only the selected reviewer in a new round of the same Review', async () => {
     const h = harness({ workDepthLimit: 1, reviewCounts: { total: 0, needsDecision: 0 } });
     const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review once.', reviewers: [
-      { kind: 'engine', engineId: engine, connectedServices: null }, { kind: 'engine', engineId: engine, connectedServices: null }] });
+      { kind: 'engine', engineId: engine, connectedServices: null }, { kind: 'engine', engineId: otherEngine, connectedServices: null }] });
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, await h.admitReview(reviewInput));
     const snapshot = await accepted(composed.definition, { ...composed.inputs, previousRoundContext: { runId: 'partial-run',
       state: 'succeeded', outcomes: [], costConsent: false, reviewerIds: ['step-1-reviewer-2'] } }, true, false, {
@@ -1379,6 +1384,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         }) },
     });
     await h.runAccepted(snapshot, true, 'retry-selected-reviewer');
+    expect(h.reviewInventoryReads.map(read => read.engineIds)).toEqual([[otherEngine]]);
     const leaves = h.store.list().filter(row => row.blockId.startsWith('step-1-reviewer-'));
     expect(leaves.map(row => [row.blockId, row.lifecycle === 'skipped'])).toEqual(expect.arrayContaining([
       ['step-1-reviewer-1', true], ['step-1-reviewer-2', false]]));

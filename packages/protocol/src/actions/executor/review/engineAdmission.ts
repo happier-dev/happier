@@ -1,6 +1,6 @@
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
-import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionPreparedMachineTargetV1 } from '../types.js';
+import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionPreparedMachineTargetV1, ExecutionRunProtocolV2ReadEvidence, ExecutionRunProtocolV2Requirement, ReviewEngineInventoryQuery } from '../types.js';
 import { resolveSessionIdFromInput } from '../sessionScope.js';
 import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
@@ -16,6 +16,56 @@ export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsent
   importTarget?: ActionPreparedMachineTargetV1;
   defaultCostConsent?: boolean;
   selectedItems: ReadonlyMap<string, ReturnType<typeof readReviewNarratorOptions>[number] | undefined> }>;
+
+export type ReviewEngineAdmissionReadsV1 = Readonly<{
+  readInventory(query: ReviewEngineInventoryQuery, context: ActionExecutorContext,
+    read: (query: ReviewEngineInventoryQuery) => Promise<unknown>): Promise<unknown>;
+  checkProtocol(requirement: ExecutionRunProtocolV2Requirement, context: ActionExecutorContext,
+    target: Readonly<{ machineId?: string | null; serverId?: string | null }>,
+    read: () => Promise<ExecutionRunProtocolV2ReadEvidence>): Promise<ExecutionRunProtocolV2ReadEvidence>;
+}>;
+
+function readSharedEvidence<T>(reads: Map<string, Promise<T>>, key: string, read: () => Promise<T>,
+  reusable: (value: T) => boolean): Promise<T> {
+  const pending = reads.get(key);
+  if (pending) return pending.then(value => reusable(value) ? value : read(), () => read());
+  const evidence = read();
+  reads.set(key, evidence);
+  void evidence.then(value => { if (!reusable(value)) reads.delete(key); }, () => { reads.delete(key); });
+  return evidence;
+}
+
+/** Share successful passive evidence within a parallel admission. Each leaf still owns its selection and launch. */
+export function createReviewEngineAdmissionReadsV1(signal: AbortSignal | undefined): ReviewEngineAdmissionReadsV1 {
+  const inventory = new Map<string, Promise<unknown>>();
+  const protocol = new Map<string, Promise<ExecutionRunProtocolV2ReadEvidence>>();
+
+  function readScope(context: ActionExecutorContext, machineId: string | null | undefined, serverId: string | null | undefined) {
+    // Signed operation roots can restrict individual operands and keep their own reads.
+    if (!machineId || signal?.aborted || context.signal !== signal || context.actionCaller?.kind !== 'workflowRun'
+      || context.externalActionCredential || context.externalActionExecutionAuthorization) return undefined;
+    const project = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project : undefined;
+    if (!project?.directory) return undefined;
+    const requester = context.admittedHostWorkflowRequester ?? context.machineAdmission;
+    return [context.actionCaller.runId, machineId, serverId, context.serverId, project.directory, project.workspaceRefId,
+      context.authority, context.expectedAccountId, context.runtimeAccountId, requester?.actorAccountId,
+      requester?.custodianAccountId, requester?.machineId, requester?.installationId, requester?.role];
+  }
+
+  return {
+    readInventory(query, context, read) {
+      const load = () => read(query);
+      const scope = readScope(context, query.machineId, context.admittedMachineTarget?.serverId ?? context.serverId);
+      if (!scope || query.sessionId !== null || query.includeNarrationCapabilities || query.profileSelections?.length) return load();
+      // Inventory can Detect and read connected routes for the named rows. Never grow the request from sibling declarations.
+      return readSharedEvidence(inventory, JSON.stringify([scope, query]), load, () => true);
+    },
+    checkProtocol(requirement, context, target, read) {
+      const scope = readScope(context, target.machineId, target.serverId);
+      return scope ? readSharedEvidence(protocol, JSON.stringify([scope, requirement]), read, result => result.ok) : read();
+    },
+  };
+}
 
 /** Selection is shared by paid admission, availability, narration and execution. */
 export function selectReviewEngineItemV1(engineId: string, profileId: string | undefined,
@@ -47,14 +97,18 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
   const engineIds = new Set(reviewers.flatMap(selection => selection.kind === 'engine' ? [selection.engineId] : []));
   if (includeNarrationCapabilities && input.narrator) engineIds.add(input.narrator.engineId);
   try {
-    const inventory = await deps.reviewEnginesList!({ sessionId: detached ? null : resolveSessionIdFromInput(input, context),
+    const query: ReviewEngineInventoryQuery = { sessionId: detached ? null : resolveSessionIdFromInput(input, context),
       // Selected rows retain the inventory owner's refusal instead of becoming unknown engines.
       ...(detached && targetMachineId ? { machineId: targetMachineId } : {}), includeDisabled: true,
       engineIds: [...engineIds],
       ...(profileSelections.length > 0 ? { profileSelections } : {}), scope: reviewScopeForInput(input),
       includeNarrationCapabilities,
       ...(usesPassiveRunReadiness ? { requireNativeStartReadiness: false } : {}),
-    }, context);
+    };
+    const read = (selection: ReviewEngineInventoryQuery) => deps.reviewEnginesList!(selection, context);
+    const inventory = context.reviewEngineAdmissionReads
+      ? await context.reviewEngineAdmissionReads.readInventory(query, context, read)
+      : await read(query);
     return { ok: true, inventory };
   } catch (error) {
     const refusal = readActionFailureEnvelope(error);

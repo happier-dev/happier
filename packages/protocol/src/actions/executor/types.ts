@@ -685,6 +685,8 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
+  /** Passive Review reads shared by sibling leaves within one live parallel admission. */
+  reviewEngineAdmissionReads?: import('./review/engineAdmission.js').ReviewEngineAdmissionReadsV1;
   /** Host-local declaration read for Workflow materialization. Grants no execution authority. */
   workflowActionContractRead?: true;
   /** Host-only handoff from an admitted Board source to the signed Workflow Usage writer. */
@@ -1608,6 +1610,22 @@ export type ExecutionRunProtocolV2Requirement = Readonly<{
   secretReferenceOverlay: boolean;
 }>;
 
+export type ExecutionRunProtocolV2ReadEvidence =
+  | Readonly<{ ok: true; exactMachineId?: string }>
+  | Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
+
+export type ReviewEngineInventoryQuery = Readonly<{
+  sessionId: string | null;
+  machineId?: string;
+  includeDisabled?: boolean;
+  engineIds?: readonly string[];
+  includeNarrationCapabilities?: boolean;
+  scope?: import('../../reviews/reviewEngines.js').ReviewEngineScope;
+  profileSelections?: readonly import('../../reviews/reviewEngines.js').ReviewEngineProfileSelection[];
+  includeExecutionRunProfiles?: boolean;
+  requireNativeStartReadiness?: boolean;
+}>;
+
 type WorkflowActionExecuteArgsV1 = {
   [TActionId in WorkflowActionIdV1]: Readonly<{
     actionId: TActionId;
@@ -2026,10 +2044,7 @@ export type ActionExecutorDeps = Readonly<{
     sessionId: string | null,
     requirement: ExecutionRunProtocolV2Requirement,
     opts?: ExecutionRunActionOptions,
-  ) => Promise<
-    | Readonly<{ ok: true; exactMachineId?: string }>
-    | Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>
-  >;
+  ) => Promise<ExecutionRunProtocolV2ReadEvidence>;
   executionRunStart?: (sessionId: string | null, request: any, opts?: ExecutionRunActionOptions) => Promise<unknown>;
   readSideQuestionLaunchPreferences?: (sessionId: string, context: ActionExecutorContext) => Promise<
     Readonly<{
@@ -2792,9 +2807,7 @@ export type ActionExecutorDeps = Readonly<{
   machinePageAction?: (request: Readonly<{ actionId: MachinePageActionId; input: MachinePageActionInput; context: ActionExecutorContext }>) => Promise<unknown>;
   machineTerminalAction?: (request: Readonly<{ actionId: MachineTerminalActionId; input: MachineTerminalActionInput; context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
   serversList?: (args: Readonly<{ limit?: number }>) => Promise<unknown>;
-  reviewEnginesList?: (args: Readonly<{ sessionId: string | null; machineId?: string; includeDisabled?: boolean; engineIds?: readonly string[]; includeNarrationCapabilities?: boolean; scope?: import('../../reviews/reviewEngines.js').ReviewEngineScope;
-    profileSelections?: readonly import('../../reviews/reviewEngines.js').ReviewEngineProfileSelection[]; includeExecutionRunProfiles?: boolean;
-    requireNativeStartReadiness?: boolean }>, context?: ActionExecutorContext) => Promise<unknown>;
+  reviewEnginesList?: (args: ReviewEngineInventoryQuery, context?: ActionExecutorContext) => Promise<unknown>;
   /** Caller-owned Account delivery; the host checks visibility of any deep link. */
   notificationsNotifyMe?: (
     input: NotificationsNotifyMeInputV1,
