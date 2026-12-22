@@ -90,7 +90,7 @@ import { RowFilters } from './RowFilters.js';
 import { NewRow } from './NewRow.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
-import { encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
+import { encodeWorkbenchPageSubPath, encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
 import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
 
 /**
@@ -3097,6 +3097,37 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
       width.mockRestore();
     }
+  });
+
+  it('offers a mounted table row with its database root as the native window Back location', async () => {
+    const destinations: Parameters<NonNullable<PluginUiPresentationHost['renderDestinationRow']>>[0][] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'mounted-table-window-back', mountNonce: 'mounted-table-window-back' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+          renderDestinationRow: input => { destinations.push(input); return input.children; },
+        }}
+      >
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      const root = encodeWorkbenchPageSubPath(descriptor);
+      expect(destinations).toContainEqual(expect.objectContaining({
+        destination: WORKBENCH_PAGE_VIEW_ID,
+        subPath: `${root}/data/public/invoices`,
+        backLocation: root,
+      }));
+    } finally { await fixture.dispose(); }
   });
 
   it('names the database in the phone navigation bar while only the rail is visible', async () => {

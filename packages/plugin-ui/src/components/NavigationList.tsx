@@ -155,6 +155,8 @@ export type NavigationListRowProps = Readonly<{
 export type NavigationListDestination = Readonly<{
   destination: Parameters<PluginUiHostApi['openSurface']>[0];
   subPath?: string;
+  /** The destination's immediate Back location when the host opens this row in a native window. */
+  backLocation?: string;
 }> | Readonly<{
   /** An existing host route; ordinary activation stays with the caller. */
   href: string;

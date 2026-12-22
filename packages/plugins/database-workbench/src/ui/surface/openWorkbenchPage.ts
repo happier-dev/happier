@@ -13,6 +13,18 @@ export function readEnvironmentWorkbenchAddress(view: string, subPath: string) {
     return target && 'environment' in target ? target.environment : null;
 }
 
+type WorkbenchPageRoute = Readonly<{ destination: string; subPath: string }>;
+
+function workbenchPageRoute(
+    descriptor: DatabaseDescriptorV1,
+    place?: WorkbenchPlace,
+    savedQuery?: WorkbenchSavedQueryIntent,
+): WorkbenchPageRoute {
+    return 'environment' in descriptor.target
+        ? { destination: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment') }
+        : { destination: WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'app', savedQuery) };
+}
+
 /**
  * The page a database's place opens on, as a host destination (a rail row's open-in and drag): an Environment's
  * database on its Environment page, any other on the App page, as the Open workbench Action decides.
@@ -21,10 +33,10 @@ export function workbenchPageDestination(
     descriptor: DatabaseDescriptorV1,
     place?: WorkbenchPlace,
     savedQuery?: WorkbenchSavedQueryIntent,
-): Readonly<{ destination: string; subPath: string }> {
-    return 'environment' in descriptor.target
-        ? { destination: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'deploymentEnvironment') }
-        : { destination: WORKBENCH_PAGE_VIEW_ID, subPath: encodeWorkbenchPageSubPath(descriptor, place, 'app', savedQuery) };
+): WorkbenchPageRoute & Readonly<{ backLocation?: string }> {
+    const page = workbenchPageRoute(descriptor, place, savedQuery);
+    const root = workbenchPageRoute(descriptor);
+    return { ...page, ...(root.subPath === page.subPath ? {} : { backLocation: root.subPath }) };
 }
 
 /** Open a database's place on the page `workbenchPageDestination` names: the Open workbench Action's one rule. */
@@ -37,9 +49,8 @@ export async function openWorkbenchDescriptorPage(
     if (signal?.aborted) return { status: 'unavailable' };
     const page = workbenchPageDestination(descriptor, place);
     // A place stands on its database's root, the rail a phone shows, so Back reaches the tables before leaving.
-    const root = workbenchPageDestination(descriptor).subPath;
     await ui.openSurface(page.destination, undefined, { subPath: page.subPath,
-      ...(root === page.subPath ? {} : { backLocation: root }), ...(signal ? { signal } : {}) });
+      ...(page.backLocation === undefined ? {} : { backLocation: page.backLocation }), ...(signal ? { signal } : {}) });
     return { status: 'opened', subPath: page.subPath };
 }
 

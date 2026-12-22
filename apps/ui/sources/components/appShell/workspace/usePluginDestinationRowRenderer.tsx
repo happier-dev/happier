@@ -5,11 +5,12 @@ import { WorkspaceDestinationRow } from './WorkspaceDestinationRow';
 
 type DestinationRowInput = import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost').PluginDestinationRowInput;
 
-function renderDestinationRowWithHref(href: string | null, input: DestinationRowInput): React.ReactNode {
+function renderDestinationRowWithHref(href: string | null, input: DestinationRowInput, backHref?: string): React.ReactNode {
     if (!href) return input.children;
-    if (!input.renderWithSecondaryActions) return <WorkspaceDestinationRow href={href}>{input.children}</WorkspaceDestinationRow>;
+    const openOptions = backHref === undefined ? undefined : { backHref };
+    if (!input.renderWithSecondaryActions) return <WorkspaceDestinationRow href={href} {...(openOptions ? { openOptions } : {})}>{input.children}</WorkspaceDestinationRow>;
     const renderWithSecondaryActions = input.renderWithSecondaryActions;
-    return <WorkspaceDestinationRow href={href} existingMenu>{actions => renderWithSecondaryActions({
+    return <WorkspaceDestinationRow href={href} {...(openOptions ? { openOptions } : {})} existingMenu>{actions => renderWithSecondaryActions({
         secondaryActions: actions.items.map(item => ({ id: item.id, label: item.title, disabled: item.disabled })),
         onSecondaryAction: id => { actions.select(id); },
     })}</WorkspaceDestinationRow>;
@@ -34,9 +35,13 @@ export function usePluginDestinationRowRenderer() {
             if (typeof input.destination === 'string') return input.children;
             const page = pages.get(JSON.stringify([input.destination.pluginId, input.destination.localId]));
             const subPath = normalizePluginUiSubPathV1(input.subPath ?? '');
-            href = page && subPath !== null ? hrefForDestinationRef(catalog, { kind: page.id, params: {
-                ...page.destination, ...(subPath ? { subPath } : {}),
+            const backLocation = input.backLocation === undefined ? undefined : normalizePluginUiSubPathV1(input.backLocation);
+            const hrefForPage = (pageSubPath: string) => page ? hrefForDestinationRef(catalog, { kind: page.id, params: {
+                ...page.destination, ...(pageSubPath ? { subPath: pageSubPath } : {}),
             } }) : null;
+            href = subPath === null ? null : hrefForPage(subPath);
+            const backHref = backLocation === null || backLocation === undefined ? undefined : hrefForPage(backLocation) ?? undefined;
+            return renderDestinationRowWithHref(href, input, backHref);
         }
         return renderDestinationRowWithHref(href, input);
     }, [catalog, pages]);

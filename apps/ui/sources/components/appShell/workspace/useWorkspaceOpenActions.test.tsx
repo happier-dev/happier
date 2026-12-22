@@ -5,11 +5,17 @@ import { createWorkspaceState } from './workspaceState';
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
 
+const frontDoorExecute = vi.hoisted(() => vi.fn(async () => ({ ok: true as const, result: {} })));
+
 // Native host acquisition is the real external boundary; role selection and the menu stay real.
 vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => ({
     activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
 }) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
+// The front-door executor crosses into the native Action effect; the row/menu and request construction stay real.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({
+    createFrontDoorActionExecute: () => frontDoorExecute,
+}));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -24,7 +30,7 @@ vi.mock('react-native-unistyles', async () => {
 import { readBrowserAppWindowRecord } from '@/desktop/window/appWindowBoot';
 import { resolveWorkspaceOpenModeFromPointer, useWorkspaceOpenActions } from './useWorkspaceOpenActions';
 
-afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); frontDoorExecute.mockClear(); });
 
 describe('workspace Session window menu', () => {
     it('offers the native Session presentation through the shared row builder and keeps phone tabs ordinary', async () => {
@@ -103,6 +109,42 @@ describe('workspace Session window menu', () => {
                 .toEqual(['workspace.open.window']);
         });
     });
+
+    it('keeps ordinary existing-tab moves while sending an addressed Back route through the native window Action', async () => {
+        vi.stubGlobal('isTauri', true);
+        const state = createWorkspaceState({ id: 'retained', target: { kind: 'settings', params: { pageId: 'usage' } }, pinned: false, preview: false });
+        const workspace = {
+            active: true, state, canGoBack: false, canGoForward: false,
+            desktopPresentation: { serverId: 'home', accountId: 'account', layoutId: 'main' },
+            catalog: resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } }),
+            openHref: () => false, findOpenHref: () => ({ tabId: 'retained', groupId: 'group:1' }),
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        } satisfies WorkspaceNavigationContextValue;
+        function Probe(props: { backHref?: string }) {
+            return React.createElement('menu-probe', { actions: useWorkspaceOpenActions('/settings/usage', undefined,
+                props.backHref === undefined ? undefined : { backHref: props.backHref }) });
+        }
+        const render = (backHref?: string) => <WorkspaceNavigationProvider value={workspace}><Probe {...(backHref === undefined ? {} : { backHref })} /></WorkspaceNavigationProvider>;
+        const screen = await renderScreen(render());
+        await vi.waitFor(() => expect(screen.root.findByType('menu-probe').props.actions.items.map((item: { id: string }) => item.id))
+            .toContain('workspace.open.window'));
+        expect(screen.root.findByType('menu-probe').props.actions.select('workspace.open.window')).toBe(true);
+        await vi.waitFor(() => expect(frontDoorExecute).toHaveBeenCalledOnce());
+        expect(frontDoorExecute).toHaveBeenLastCalledWith('desktop.windows.open', { target: {
+            kind: 'workspaceTab', serverId: 'home', accountId: 'account', layoutId: 'main', tabId: 'retained',
+        } }, expect.objectContaining({ surface: 'ui' }));
+        frontDoorExecute.mockClear();
+
+        await screen.update(render('/settings'));
+        expect(screen.root.findByType('menu-probe').props.actions.select('workspace.open.window')).toBe(true);
+        await vi.waitFor(() => expect(frontDoorExecute).toHaveBeenCalledOnce());
+        expect(frontDoorExecute).toHaveBeenLastCalledWith('desktop.windows.open', { target: {
+            kind: 'destination', serverId: 'home', accountId: 'account', layoutId: 'main', href: '/settings/usage', backHref: '/settings',
+        } }, expect.objectContaining({ surface: 'ui' }));
+    });
+
     it('opens a browser Details tab synchronously without changing the source workspace', async () => {
         const openPopup = vi.fn();
         vi.stubGlobal('window', { open: openPopup });

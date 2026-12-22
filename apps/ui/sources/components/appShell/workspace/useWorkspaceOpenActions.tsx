@@ -26,6 +26,8 @@ export const WORKSPACE_OPEN_IN_WINDOW_ID = 'workspace.open.window';
 export type WorkspaceOpenMode = 'newTab' | 'splitRight' | 'splitDown';
 export type WorkspaceOpenActionsOptions = Readonly<{
     sourceTabId?: string;
+    /** An addressed destination window starts its history at this qualified Back route. */
+    backHref?: string;
     /** A pane or a surface outside the workspace keeps its actual qualified address. */
     windowTarget?: DesktopWindowTarget;
     presentationAction?: Readonly<{
@@ -220,15 +222,18 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
                     }, { kind: 'destination', target: { kind: destination.kind, params: { ...destination.params } } });
                     return true;
                 }
-                const windowTarget = options?.windowTarget ?? (scope && tabId
+                const windowTarget = options?.windowTarget ?? (scope && href && options?.backHref !== undefined
+                    ? { kind: 'destination' as const, serverId: scope.serverId, accountId: scope.accountId,
+                        ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), href, backHref: options.backHref }
+                    : scope && tabId
                     ? { kind: 'workspaceTab' as const, serverId: scope.serverId, accountId: scope.accountId,
                         ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), tabId }
                     : scope && href ? { kind: 'destination' as const, serverId: scope.serverId, accountId: scope.accountId,
                         ...(scope.layoutId ? { layoutId: scope.layoutId } : {}), href } : null);
-                const sessionTarget = options?.windowTarget?.kind === 'session' ? options.windowTarget
+                const sessionTarget = options?.backHref === undefined && (options?.windowTarget?.kind === 'session' ? options.windowTarget
                     : !options?.windowTarget && target?.kind === 'session' ? {
                         sessionId: target.params.id, serverId: target.params.serverId,
-                    } : null;
+                    } : null);
                 const request = sessionTarget ? { actionId: 'session.open' as const, input: {
                     sessionId: sessionTarget.sessionId, ...(sessionTarget.serverId ? { serverId: sessionTarget.serverId } : {}),
                     ...('destination' in sessionTarget && sessionTarget.destination ? { destination: sessionTarget.destination } : {}),
@@ -247,6 +252,6 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
             }
             default: return false;
         }
-    }, [browserWindow, canOpenWindow, href, open, options?.sourceTabId, options?.windowTarget, paneSubscription, presentationAction, router, target]);
+    }, [browserWindow, canOpenWindow, href, open, options?.backHref, options?.sourceTabId, options?.windowTarget, paneSubscription, presentationAction, router, target]);
     return React.useMemo(() => ({ items: allItems, presentationItems, select, open }), [allItems, open, presentationItems, select]);
 }
