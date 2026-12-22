@@ -212,10 +212,12 @@ outputs against the new parent and retry.
 ### Routed development worktrees
 
 Keep one detached sparse worktree per writer and reuse it across fixes, retries
-and reviews. Hold a second one only when it lets independent work proceed. When
-you need newer source, release the old worktree once its work has landed or is
-parked, then create its replacement. Run this from the
-coordinating checkout and include any additional folders the packet needs.
+and reviews. Hold a second one only when it lets independent work proceed. To
+advance an existing lane, fetch `origin/v0.3`, then run
+`node scripts/workspaces/laneWorktree.mjs refresh <lane-or-path>` from the
+coordinating checkout. Refresh keeps unlanded edits, drops edits already on
+origin, and reports conflicts before advancing. For a new lane, include the
+additional folders your work needs.
 
 ```bash
 node scripts/workspaces/laneWorktree.mjs create <lane> \
