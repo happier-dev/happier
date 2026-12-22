@@ -1,3 +1,12 @@
+/**
+ * Replay Store setup-only presets with a disposable Home and the observed App SHA.
+ * The stale Save witness runs with --stale-save-check. Use --check-config to validate arguments locally.
+ *
+ * ./apps/stack/bin/hstack-exec -- node --conditions=happier-source \
+ *   --import ./packages/cli-common/registerSourceRuntime.mjs \
+ *   packages/tests/src/testkit/liveQa/storeSetupOnlyPreset.browserCli.ts --stale-save-check \
+ *   --bed-url=https://APP --home-url=https://HOME --home-id=srv_ID --app-sha=OBSERVED_FULL_SHA
+ */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -5,27 +14,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { chromium } from '@playwright/test';
-import {
-    ACCOUNT_ERASURE_CONFIRMATION_V1,
-    ACCOUNT_ERASURE_HTTP_PATH_V1,
-    AccountErasureResponseV1Schema,
-} from '@happier-dev/protocol/auth/accountErasure';
-import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { machinePresetActionEndpointPathV1, MachinePresetWireOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-
-import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
-import { startTestDaemon } from '../daemon/daemon';
-import { fetchMachineIdentities } from '../machineIdentity';
-import { runCliJson } from '../uiE2e/cliJson';
-import { readLoggedCommandProcessOutcome } from '../process/spawnProcess';
+import type { CDPSession, Page, Request } from '@playwright/test';
+import type { TestSigningAuth } from '../auth';
 
 const profilePath = '/v1/account/profile';
 
 function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
-        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'cas-check': { type: 'boolean' }, 'archived-check': { type: 'boolean' },
+        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'cas-check': { type: 'boolean' },
+        'archived-check': { type: 'boolean' }, 'stale-save-check': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -37,19 +35,77 @@ function configuration() {
     const appSha = values['app-sha'] ?? '';
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
+    const staleSaveCheck = values['stale-save-check'] === true;
+    assert(!staleSaveCheck || (!values['cas-check'] && !values['archived-check']));
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        checkOnly: values['check-config'] === true, casCheck: values['cas-check'] === true, archivedCheck: values['archived-check'] === true };
+        checkOnly: values['check-config'] === true, casCheck: values['cas-check'] === true,
+        archivedCheck: values['archived-check'] === true, staleSaveCheck };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
+    const [{ chromium }, { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1, AccountErasureResponseV1Schema },
+        { formatRecoveryKey }, { machinePresetActionEndpointPathV1, MachinePresetWireOutputSchemasV1 },
+        { createTestAccountRecoveryAuth, createTestAuth }, { startTestDaemon }, { fetchMachineIdentities },
+        { runCliJson }, { readLoggedCommandProcessOutcome }] = await Promise.all([
+        import('@playwright/test'),
+        import('@happier-dev/protocol/auth/accountErasure'),
+        import('@happier-dev/protocol/auth/recoveryKey'),
+        import('@happier-dev/protocol/machines/managed/machinePresetActionsV1'),
+        import('../auth'),
+        import('../daemon/daemon'),
+        import('../machineIdentity'),
+        import('../uiE2e/cliJson'),
+        import('../process/spawnProcess'),
+    ]);
+    function errorCode(error: unknown) {
+        return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+            ? error.code : undefined;
+    }
+
+    // Stack's JavaScript recorder owns redaction and request attribution.
+    const census: { createJourneyCensus: (options: {
+        cdp: CDPSession;
+        serverOrigin: string;
+        publicOrigins: Record<string, string>;
+        routeTemplates: readonly string[];
+    }) => Promise<{
+        start(flow: string): Promise<void>;
+        setPhase(phase: string): void;
+        stop(): Promise<unknown>;
+    }> } | undefined = config.staleSaveCheck
+        ? await import(new URL('../../../../../apps/stack/scripts/perf/journey-census.mjs', import.meta.url).href)
+        : undefined;
+    const requestProfiles: { door: string; finish: () => Promise<unknown> }[] = [];
+    async function attachCensus(page: Page, door: string) {
+        if (!census) return;
+        const cdp = await page.context().newCDPSession(page);
+        const trace = await census.createJourneyCensus({
+            cdp, serverOrigin: config.home, publicOrigins: config.app === config.home ? {} : { app: config.app },
+            routeTemplates: [profilePath, ...(['machines.presets.create', 'machines.presets.get',
+                'machines.presets.list', 'machines.presets.update'] as const).map(machinePresetActionEndpointPathV1)],
+        });
+        await trace.start(door);
+        requestProfiles.push({ door, finish: async () => {
+            try { return await trace.stop(); }
+            finally { await cdp.detach(); }
+        } });
+        return trace;
+    }
+
     process.umask(0o077);
-    const testDir = await mkdtemp(join(tmpdir(), 'happier-store-setup-only-'));
+    const testDir = await mkdtemp(join(tmpdir(), config.staleSaveCheck ? 'happier-store-stale-save-' : 'happier-store-setup-only-'));
     const cliHome = join(testDir, 'cli');
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
     let auth: TestSigningAuth | undefined;
     let step = 'create a disposable Account';
+    const cliOperations: { action: string; elapsedMs: number }[] = [];
     try {
+        if (config.staleSaveCheck) {
+            const features = await fetch(new URL('/v1/features', config.home), { redirect: 'error' });
+            assert.equal(features.status, 200);
+            assert.equal((await features.json()).homeConnectionDescriptor?.homeServerIdentityId, config.homeId);
+        }
         const provisioned = await createTestAuth(config.home, { allowPlain: true });
         auth = provisioned;
         const recovery = formatRecoveryKey(provisioned.accountSigningSeed);
@@ -57,14 +113,16 @@ async function replay(config: ReturnType<typeof configuration>) {
         const recovered = await createTestAccountRecoveryAuth(config.home, provisioned);
         auth = recovered;
         step = 'sign in the source CLI through Account recovery';
+        const signInStart = performance.now();
         const login = await runCliJson({
             testDir, cliHomeDir: cliHome, serverUrl: config.home, webappUrl: config.app, env: process.env,
-            label: 'setup-only-auth', args: ['auth', 'login', '--secrets-json-stdin', '--json'],
+            label: 'setup-only-auth', args: ['auth', ...(config.staleSaveCheck ? ['recovery-key'] : []), 'login', '--secrets-json-stdin', '--json'],
             stdin: JSON.stringify({ v: 1, secrets: { recoveryKey: recovery } }),
             timeoutMs: null, launchOptions: { preferSourceEntrypoint: true },
         });
+        cliOperations.push({ action: 'auth login', elapsedMs: Math.round(performance.now() - signInStart) });
         if (!login.ok) {
-            console.error(JSON.stringify({ step, code: login.error?.code }));
+            console.error(JSON.stringify({ step, code: errorCode(login.error) }));
             assert(login.ok);
         }
         step = 'read the disposable Account Profile';
@@ -78,6 +136,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         async function readPresets(action: 'machines.presets.list', id?: never): Promise<ReturnType<typeof MachinePresetWireOutputSchemasV1['machines.presets.list']['parse']>>;
         async function readPresets(action: 'machines.presets.get', id: string): Promise<ReturnType<typeof MachinePresetWireOutputSchemasV1['machines.presets.get']['parse']>>;
         async function readPresets(action: 'machines.presets.list' | 'machines.presets.get', id?: string) {
+            const started = performance.now();
             const result = await runCliJson({
                 testDir, cliHomeDir: cliHome, serverUrl: config.home, webappUrl: config.app, env: process.env,
                 label: `${action}-${randomUUID()}`, acceptedExitCodes: [1], args: ['actions', 'invoke', action, '--input-json',
@@ -89,10 +148,11 @@ async function replay(config: ReturnType<typeof configuration>) {
                 console.error(JSON.stringify({ transition: 'signed-preset-read-failed', action,
                     exitCode: outcome?.exitCode, signal: outcome?.signal, missingOwner }));
                 throw error;
-            });
+            }).finally(() => cliOperations.push({ action, elapsedMs: Math.round(performance.now() - started) }));
+            const code = errorCode(result.error);
             console.log(JSON.stringify({ transition: 'signed-preset-read', action, ok: result.ok,
-                code: result.error?.code, id }));
-            assert(result.ok, `Signed ${action} refused: ${result.error?.code ?? 'unknown'}`);
+                code, id }));
+            assert(result.ok, `Signed ${action} refused: ${code ?? 'unknown'}`);
             const data = result.data as { execution?: { result: unknown } } | undefined;
             return MachinePresetWireOutputSchemasV1[action].parse(data?.execution?.result ?? data);
         }
@@ -106,17 +166,22 @@ async function replay(config: ReturnType<typeof configuration>) {
         daemon = await startTestDaemon({ testDir, happyHomeDir: cliHome, requireMachineControlReady: true, env: daemonEnv });
         const machines = await fetchMachineIdentities({ baseUrl: config.home, token: recovered.token });
         assert.equal(machines.length, 1);
+        if (config.staleSaveCheck) assert(machines[0].active);
 
         step = 'mount the recovery door in the shared App';
         browser = await chromium.launch();
         const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
         const page = await context.newPage();
+        const draftTrace = await attachCensus(page, 'original-draft');
+        draftTrace?.setPhase('recover-account');
         page.setDefaultTimeout(65_000);
         const visible = (id: string) => page.getByTestId(id).filter({ visible: true }).first();
         const open = (path: string) => {
             const url = new URL(path, config.app);
             url.searchParams.set('happier_hmr', '0');
-            return page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+            return page.goto(url.href, config.staleSaveCheck
+                ? { waitUntil: 'commit', timeout: 180_000 }
+                : { waitUntil: 'domcontentloaded', timeout: 90_000 });
         };
         await open(`/?${new URLSearchParams({ server: config.home })}`);
         await visible('welcome-scan-existing-home').click({ timeout: 120_000 });
@@ -139,6 +204,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         await open('/settings/account');
         await visible('settings-account-id').getByText(accountId, { exact: true }).waitFor();
 
+        draftTrace?.setPhase('native-chrome-setup');
         step = 'open Google Chrome from the actual Discover Software shelf';
         await open('/plugins?view=discover');
         await visible('store.discover.directory.chrome.add.add').click();
@@ -224,10 +290,12 @@ async function replay(config: ReturnType<typeof configuration>) {
             selection: { ref: { pluginId: 'happier.machine.recipes', recipeId: 'google-chrome', revision: '1' }, inputs: {} },
         }]);
 
+        const appListing = (itemId: 'uptime-kuma' | 'dozzle') => '/plugins/listing?' + new URLSearchParams({
+            selection: JSON.stringify({ type: 'registryItem', kind: 'app', sourceId: 'builtin:compose-catalog', itemId,
+                version: 'c8fcfc5cb405fae365adeaa89f5955916aa64118' }),
+        });
         if (config.archivedCheck) {
-            const app = { type: 'registryItem', kind: 'app', sourceId: 'builtin:compose-catalog', itemId: 'uptime-kuma',
-                version: 'c8fcfc5cb405fae365adeaa89f5955916aa64118' };
-            const listing = '/plugins/listing?' + new URLSearchParams({ selection: JSON.stringify(app) });
+            const listing = appListing('uptime-kuma');
             const native = `/settings/machines/presets/${encodeURIComponent(row.id)}?${new URLSearchParams({ serverId: config.homeId })}`;
             const picker = visible('store.app.listing.addToPreset');
             const exactPreset = visible(`store.app.listing.addToPreset.preset.${row.id}`);
@@ -298,27 +366,158 @@ async function replay(config: ReturnType<typeof configuration>) {
             return;
         }
 
+        const updatedPath = machinePresetActionEndpointPathV1('machines.presets.update');
+        const matchesPresetAction = (request: Request, path: string) => {
+            const url = new URL(request.url());
+            return url.origin === config.home && url.pathname === path && request.method() === 'POST';
+        };
+        const isUpdate = (request: Request) => matchesPresetAction(request, updatedPath);
+        const parseUpdate = (raw: unknown) => {
+            const parsed = MachinePresetWireOutputSchemasV1['machines.presets.update'].safeParse(raw);
+            if (parsed.success) return parsed.data;
+            const wrapped = raw as { result?: unknown; data?: unknown };
+            return MachinePresetWireOutputSchemasV1['machines.presets.update'].parse(wrapped.result ?? wrapped.data);
+        };
+        if (config.staleSaveCheck) {
+            step = 'prepare a different Store item in the second native editor';
+            const peer = await context.newPage();
+            const peerTrace = await attachCensus(peer, 'peer-draft');
+            peerTrace?.setPhase('prepare-peer-draft');
+            peer.setDefaultTimeout(65_000);
+            const peerVisible = (id: string) => peer.getByTestId(id).filter({ visible: true }).first();
+            const peerUrl = new URL(appListing('dozzle'), config.app);
+            peerUrl.searchParams.set('happier_hmr', '0');
+            await peer.goto(peerUrl.href, { waitUntil: 'commit', timeout: 180_000 });
+            await peerVisible('store.app.listing.header').getByText('Dozzle', { exact: true }).waitFor();
+            await peerVisible('store.app.listing.addToPreset').click();
+            await peerVisible(`store.app.listing.addToPreset.preset.${row.id}`).click();
+            await peerVisible('managed-config.setup.item.1').getByText('Dozzle', { exact: true }).waitFor();
+            await peerVisible('managed-config.receipt:rename').click();
+            const peerName = 'QA preset saved by second tab';
+            await peerVisible('web-prompt-input').fill(peerName);
+            await peerVisible('web-prompt-confirm').click();
+
+            step = 'choose the original revision in Store and hold its selected read';
+            draftTrace?.setPhase('hold-selected-preset-read');
+            await open(appListing('uptime-kuma'));
+            const listingHeader = visible('store.app.listing.header').getByText('Uptime Kuma', { exact: true });
+            const addToPreset = visible('store.app.listing.addToPreset');
+            await listingHeader.waitFor();
+            await addToPreset.click();
+            const option = visible(`store.app.listing.addToPreset.preset.${row.id}`);
+            await option.getByText(name, { exact: true }).waitFor();
+
+            const getPath = machinePresetActionEndpointPathV1('machines.presets.get');
+            const matchesGet = (request: Request) => matchesPresetAction(request, getPath)
+                && (request.postDataJSON() as { id?: string } | null)?.id === row.id;
+            let releaseGet = () => {};
+            const getAllowed = new Promise<void>(resolve => { releaseGet = resolve; });
+            await page.route(url => url.origin === config.home && url.pathname === getPath, async route => {
+                if (matchesGet(route.request())) await getAllowed;
+                await route.continue().catch(() => undefined);
+            });
+            try {
+                const opened = page.waitForRequest(matchesGet);
+                void opened.catch(() => {});
+                await option.click();
+                await opened;
+
+                peerTrace?.setPhase('save-peer');
+                step = 'save the native peer before the Store editor receives its selected read';
+                const [peerWrite] = await Promise.all([
+                    peer.waitForResponse(response => isUpdate(response.request())),
+                    peerVisible('managed-config.create').click(),
+                ]);
+                const advanced = parseUpdate(await peerWrite.json());
+                assert(advanced.kind === 'saved');
+                assert.equal(advanced.preset.id, row.id);
+                assert.equal(advanced.preset.revision, found.preset.revision + 1);
+                const latest = await readPresets('machines.presets.get', row.id);
+                assert(latest.kind === 'found');
+                assert.equal(latest.preset.revision, advanced.preset.revision);
+                const peerContent = latest.opened?.kind === 'opened' ? latest.opened.content
+                    : latest.preset.content.t === 'plain' ? latest.preset.content.v : undefined;
+                assert(peerContent);
+                assert.equal(peerContent.name, peerName);
+                assert.equal(peerContent.setup?.items?.length, 2);
+                assert.deepEqual(peerContent.setup.items[0], content.setup?.items?.[0]);
+                const peerApp = peerContent.setup.items[1];
+                assert(peerApp.kind === 'app' && peerApp.definition.definition.from === 'catalogApp');
+                assert.equal(peerApp.definition.definition.templateRef.itemId, 'dozzle');
+
+                draftTrace?.setPhase('peer-revision-arrives');
+                step = 'read the newer preset while retaining the original Chrome and Uptime Kuma draft';
+                const selectedRead = page.waitForResponse(response => matchesGet(response.request()));
+                void selectedRead.catch(() => {});
+                releaseGet();
+                const getSchema = MachinePresetWireOutputSchemasV1['machines.presets.get'];
+                const openedPreset = getSchema.parse(await (await selectedRead).json());
+                assert(openedPreset.kind === 'found');
+                assert.equal(openedPreset.preset.id, row.id);
+                assert.equal(openedPreset.preset.revision, advanced.preset.revision);
+                assert.deepEqual(openedPreset.preset.content, latest.preset.content);
+                const draftApp = visible('managed-config.setup.item.1').getByText('Uptime Kuma', { exact: true });
+                const draftChrome = visible('managed-config.setup.item.0').getByText('Google Chrome', { exact: true });
+                await draftApp.waitFor();
+                await draftChrome.waitFor();
+
+                draftTrace?.setPhase('refuse-stale-save');
+                step = 'refuse stale Save with Review and Cancel before a preset write';
+                const saveReads = page.waitForResponse(response => matchesGet(response.request()));
+                void saveReads.catch(() => {});
+                const staleWrites: string[] = [];
+                const createPath = machinePresetActionEndpointPathV1('machines.presets.create');
+                const recordWrite = (request: Request) => {
+                    if (matchesPresetAction(request, createPath) || isUpdate(request)) staleWrites.push(new URL(request.url()).pathname);
+                };
+                page.on('request', recordWrite);
+                const cancel = visible('managed-config.continuation-cancel');
+                try {
+                    await visible('managed-config.create').click();
+                    const admission = getSchema.parse(await (await saveReads).json());
+                    assert(admission.kind === 'found');
+                    assert.equal(admission.preset.revision, advanced.preset.revision);
+                    await visible('managed-config.error').getByText('Review', { exact: true }).waitFor();
+                    await draftApp.waitFor();
+                    await draftChrome.waitFor();
+                    await cancel.waitFor();
+                    assert.deepEqual(staleWrites, [], 'Save must reject the retained revision before a preset write');
+
+                    step = 'cancel to the exact Store listing and verify the peer through signed Get';
+                    draftTrace?.setPhase('cancel-and-signed-peer-readback');
+                    await cancel.click();
+                    await listingHeader.waitFor();
+                    await addToPreset.waitFor();
+                    const signed = await readPresets('machines.presets.get', row.id);
+                    assert(signed.kind === 'found');
+                    const savedContent = signed.opened?.kind === 'opened' ? signed.opened.content
+                        : signed.preset.content.t === 'plain' ? signed.preset.content.v : undefined;
+                    assert(savedContent);
+                    assert.equal(signed.preset.revision, advanced.preset.revision);
+                    assert.equal(savedContent.name, peerName);
+                    assert.deepEqual(savedContent.setup, peerContent.setup);
+                    assert.deepEqual(staleWrites, [], 'Cancel must leave the saved peer alone');
+                    console.log(JSON.stringify({ journey: 'store-preset-read-before-save', appSha: config.appSha,
+                        presetId: row.id, draftRevision: found.preset.revision, peerRevision: advanced.preset.revision,
+                        resultingRevision: signed.preset.revision, reviewVisible: true, draftRetained: true,
+                        returnedToListing: true, peerRetained: true, result: 'passed' }));
+                } finally {
+                    page.off('request', recordWrite);
+                    console.log(JSON.stringify({ transition: 'stale-preset-write-count', writes: staleWrites.length }));
+                }
+            } finally {
+                releaseGet();
+            }
+            return;
+        }
+
         if (config.casCheck) {
             const presetPath = `/settings/machines/presets/${encodeURIComponent(row.id)}?${new URLSearchParams({ serverId: config.homeId })}`;
             const peer = await context.newPage();
             peer.setDefaultTimeout(65_000);
             const peerVisible = (id: string) => peer.getByTestId(id).filter({ visible: true }).first();
-            const updatedPath = machinePresetActionEndpointPathV1('machines.presets.update');
-            const isUpdate = (request: { url(): string; method(): string }) => {
-                const url = new URL(request.url());
-                return url.origin === config.home && url.pathname === updatedPath && request.method() === 'POST';
-            };
-            const parseUpdate = (raw: unknown) => {
-                const parsed = MachinePresetWireOutputSchemasV1['machines.presets.update'].safeParse(raw);
-                if (parsed.success) return parsed.data;
-                const wrapped = raw as { result?: unknown; data?: unknown };
-                return MachinePresetWireOutputSchemasV1['machines.presets.update'].parse(wrapped.result ?? wrapped.data);
-            };
-
             step = 'draft the exact Uptime Kuma item on the saved Chrome preset';
-            const selectedApp = { type: 'registryItem', kind: 'app', sourceId: 'builtin:compose-catalog', itemId: 'uptime-kuma',
-                version: 'c8fcfc5cb405fae365adeaa89f5955916aa64118' };
-            await open('/plugins/listing?' + new URLSearchParams({ selection: JSON.stringify(selectedApp) }));
+            await open(appListing('uptime-kuma'));
             await visible('store.app.listing.header').getByText('Uptime Kuma', { exact: true }).waitFor();
             await visible('store.app.listing.addToPreset').click();
             await visible(`store.app.listing.addToPreset.preset.${row.id}`).click();
@@ -412,11 +611,24 @@ async function replay(config: ReturnType<typeof configuration>) {
     } catch (error) {
         const failure = error instanceof Error ? error.stack?.split('\n').find(line =>
             line.trimStart().startsWith('at ') && line.includes('storeSetupOnlyPreset.browserCli.ts:'))?.match(/storeSetupOnlyPreset\.browserCli\.ts:(\d+):(\d+)/) : undefined;
-        console.error(JSON.stringify({ journey: 'store-preset-cas', step, result: 'failed',
+        console.error(JSON.stringify({ journey: config.staleSaveCheck ? 'store-preset-read-before-save' : 'store-preset-cas',
+            appSha: config.appSha, step, result: 'failed',
             errorName: error instanceof Error ? error.name : undefined, line: failure?.[1], column: failure?.[2] }));
         process.exitCode = 1;
     } finally {
-        await browser?.close().catch(() => { console.error('Browser close failed.'); process.exitCode = 1; });
+        const browserCleanup = (async () => {
+            for (const trace of requestProfiles) {
+                try {
+                    console.log(JSON.stringify({ journey: 'store-preset-requests', appSha: config.appSha,
+                        door: trace.door, requests: await trace.finish(), ...(trace.door === 'original-draft' ? { cliOperations } : {}) }));
+                } catch {
+                    console.error(JSON.stringify({ cleanup: 'request census', door: trace.door, result: 'failed' }));
+                    process.exitCode = 1;
+                }
+            }
+            await browser?.close().catch(() => { console.error('Browser close failed.'); process.exitCode = 1; });
+        })();
+        if (!config.staleSaveCheck) await browserCleanup;
         await daemon?.stop().catch(() => { console.error('Disposable daemon stop failed.'); process.exitCode = 1; });
         try {
             if (auth) {
@@ -441,6 +653,8 @@ async function replay(config: ReturnType<typeof configuration>) {
         } catch {
             console.error(`Fixture cleanup failed. Private material retained at ${testDir}.`);
             process.exitCode = 1;
+        } finally {
+            await browserCleanup;
         }
     }
 }
@@ -449,7 +663,7 @@ let config: ReturnType<typeof configuration> | undefined;
 try {
     config = configuration();
 } catch {
-    console.error('Supply a QA bed URL, Home URL, Home ID and the observed full App SHA.');
+    console.error('Supply a QA bed URL, Home URL, Home ID and the observed full App SHA. Choose the stale Save check on its own.');
     process.exitCode = 2;
 }
 if (config?.checkOnly) console.log('Store setup-only preset configuration valid. No live operations ran.');
