@@ -35,10 +35,10 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
       const origin = request.executionOriginV1;
       // A contextual Machine is not custody of an Account Action's live inputs.
       // An admitted daemon invocation keeps its placement or signed origin.
-      const standaloneCli = origin?.surface === 'cli' && origin.caller.kind === 'host'
+      const standaloneHost = (origin?.surface === 'cli' || origin?.surface === 'mcp') && origin.caller.kind === 'host'
         && !origin.externalActionExecutionAuthorization;
       const daemonMachineId = request.replayPlacement?.machineId.trim()
-        ?? (standaloneCli ? undefined : origin?.machineId?.trim());
+        ?? (standaloneHost ? undefined : origin?.machineId?.trim());
       return { kind: 'live_invocation', ...(daemonMachineId ? { daemonMachineId } : {}) };
     }
     const machineId = request.replayPlacement?.machineId.trim();
