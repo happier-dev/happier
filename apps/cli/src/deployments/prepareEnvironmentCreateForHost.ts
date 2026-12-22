@@ -25,7 +25,7 @@ import type { EnvironmentCreateCopyResolution } from './resolveEnvironmentCreate
 import { deriveDeploymentEnvironmentCreateCommitmentV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { admitPreviewEnvironmentForHost } from './previewAdmissionForHost';
 import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
@@ -229,7 +229,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,
                     ...(preview.sourceEnrollment ? { previewSourceEnrollment: preview.sourceEnrollment } : {}),
                     ...(context.executionRunWorkflowRunId ? { previewCreationRunId: context.executionRunWorkflowRunId } : {}) }) });
-            const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+            const requester = readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization);
             const credentials = context.externalActionExecutionAuthorization ? requester?.credentials : host.credentials;
             const accountId = requester?.authorization.binding.accountId ?? (credentials && readAccountIdFromToken(credentials.token));
             if (!credentials || !accountId) return { ok: false, errorCode: 'client_required', error: 'client_required' };

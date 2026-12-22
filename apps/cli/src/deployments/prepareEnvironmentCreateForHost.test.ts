@@ -29,7 +29,8 @@ import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForH
     resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
-import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitRequesterAccountActionContext, projectRequesterAccountActionAuthorization,
+    readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { ExternalActionExecutionAuthorizationV1Schema,
     createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -58,6 +59,63 @@ async function currentnessForCredentials(mode: 'plain' | 'e2ee', credentials: St
     return mode === 'plain' || !credentials.encryption ? createAccountEncryptionCurrentnessFixture({ mode })
         : createAccountSealCurrentnessFixture(credentials, homeId);
 }
+
+it.each(['plain', 'e2ee'] as const)('prepares %s Environment content for a Session requester on another Account’s Machine', async mode => {
+    const accountId = 'session-requester';
+    const custodianAccountId = 'installed-account';
+    const makeToken = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
+    const credentials: StoredCredentials = { token: makeToken(accountId), encryption: mode === 'plain' ? null
+        : { type: 'legacy', secret: new Uint8Array(32).fill(12) } };
+    const installed: StoredCredentials = { token: makeToken(custodianAccountId), encryption: null };
+    const currentness = await currentnessForCredentials(mode, credentials);
+    const baseUrl = 'https://review-session.test';
+    const machine = { kind: 'machine' as const, machineId: 'controller' };
+    const installationId = 'controller-installation';
+    const requestId = 'create-from-session';
+    const sessionId = 'requester-session';
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
+        accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: environmentHomeId, machineId: machine.machineId, installationId, accountEncryptionMode: mode,
+        actionId: 'deployments.environments.create', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: machine,
+        sessionActionSource: { machineId: machine.machineId, installationId },
+        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+    } });
+    const headers = { Authorization: `Bearer ${credentials.token}` };
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        expect(config?.headers?.Authorization).toBe(headers.Authorization);
+        const path = new URL(url).pathname;
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+        throw new Error(`Unexpected read ${path}`);
+    });
+    const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
+        expect(url).toBe(`${baseUrl}/v1/artifacts`);
+        expect(config?.headers?.Authorization).toBe(headers.Authorization);
+        if (!body || typeof body !== 'object' || !('id' in body)) throw new Error('Expected Artifact Create input');
+        return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    const authorization = await projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId: environmentHomeId,
+        bootstrap: { credentials, serverHttpBaseUrl: baseUrl, isCurrent: async () => true, getBoundSessionId: () => sessionId,
+            attribution: { accountId, serverId: 'home', machineId: machine.machineId, installationId } } });
+    if (!authorization) throw new Error('Expected admitted Session requester');
+    const artifacts = readRequesterDeploymentArtifactStore(authorization);
+    if (!artifacts) throw new Error('Expected admitted requester Artifact store');
+    const prepare = createPrepareEnvironmentCreateForHost({ credentials: installed, accountArtifacts: artifacts,
+        serverHttpBaseUrl: baseUrl, async assertCurrent() {}, resolveRequestHeaders: () => headers });
+    const request = { input: DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId: 'home', projectSourceId: 'source',
+        name: 'Session draft', requestKey: requestId, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        controllerMachineId: machine.machineId, retainPreviousDeployments: 1,
+        definition: { from: 'compose', document: 'services:\n  web:\n    image: nginx:alpine\n', services: ['web'], profiles: [] },
+    }), projectOwner: { kind: 'account' as const, accountId } };
+    await expect(prepare({ ...request, context: { externalActionExecutionAuthorization: root } }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'client_required' });
+    expect(writes).not.toHaveBeenCalled();
+    const prepared = await prepare({ ...request, context: { externalActionExecutionAuthorization: authorization } });
+    expect(DeploymentEnvironmentCreateInputV1Schema.safeParse(prepared).success, JSON.stringify(prepared)).toBe(true);
+    expect(prepared).toMatchObject({ definitionCommitment: expect.any(String), contentHeaderVersion: 1, contentBodyVersion: 1 });
+    expect(writes).toHaveBeenCalledTimes(1);
+});
 
 it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selected template before writing child content', async mode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
