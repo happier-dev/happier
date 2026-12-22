@@ -451,15 +451,9 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     }
     if (!input.currentSession) unavailableSelection();
     input.signal.throwIfAborted();
-    const candidates: Array<Readonly<{
-      label: string;
-      description: string;
-      target: QualifiedConnectedAccountPurposeBindingTargetV1;
-    }>> = [];
-    for (const serviceRef of input.serviceRefs) {
+    const serviceCandidateLists = await Promise.all(input.serviceRefs.map(async (serviceRef) => {
       const service = await resolveService(serviceRef, input.signal);
-      if (!service) continue;
-      if (!params.qualifiedApi) continue;
+      if (!service || !params.qualifiedApi) return [];
       const [profiles, groups]: readonly [
         readonly DaemonConnectedAccountSelectionProfile[],
         readonly DaemonConnectedAccountSelectionGroup[],
@@ -493,13 +487,18 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         ] as const;
       });
       input.signal.throwIfAborted();
+      const serviceCandidates: Array<Readonly<{
+        label: string;
+        description: string;
+        target: QualifiedConnectedAccountPurposeBindingTargetV1;
+      }>> = [];
       const availableProfiles = new Map(profiles.flatMap((profile) => (
         profile.active
           ? [[profile.profileId, profile] as const]
           : []
       )));
       for (const profile of availableProfiles.values()) {
-        candidates.push(Object.freeze({
+        serviceCandidates.push(Object.freeze({
           label: readConnectedAccountPurposeProfileLabel(profile) ?? profile.profileId,
           description: service.service.localId,
           target: Object.freeze({
@@ -513,7 +512,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       }
       for (const group of groups) {
         if (!group.resolvable) continue;
-        candidates.push(Object.freeze({
+        serviceCandidates.push(Object.freeze({
           label: group.displayName ?? group.groupId,
           description: `${service.service.localId} group`,
           target: Object.freeze({
@@ -523,7 +522,9 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
           }),
         }));
       }
-    }
+      return serviceCandidates;
+    }));
+    const candidates = serviceCandidateLists.flat();
     input.signal.throwIfAborted();
     if (candidates.length === 0) {
       throw new PluginError({
