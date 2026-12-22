@@ -32,7 +32,8 @@ import {
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
-import { useReportSessionCockpitPetRect } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useReportSessionCockpitPageFloatingCover, useReportSessionCockpitPetRect } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
 const APP_SHELL_PET_MARGIN = 24;
 const APP_SHELL_DEFAULT_METRICS = resolvePetCompanionOverlayMetrics(1);
@@ -142,6 +143,13 @@ function PetAppShellCompanionRuntime({
             width: measuredWidth, height: measuredHeight,
         } : null);
     }, [drag.settledOffset, measuredHeight, measuredWidth, reportPetRect, viewport.height, viewport.width]);
+    // On a phone-width page the pet resting in its corner covers the end of the page beneath it, so the page keeps room
+    // up to the pet's top, as it does for the docked New session card; a pet the person moved reserves nothing.
+    const restingInCorner = drag.settledOffset.x === 0 && drag.settledOffset.y === 0;
+    const reportPageCover = useReportSessionCockpitPageFloatingCover(isMobileLayoutWidth(viewport.width));
+    React.useEffect(() => {
+        reportPageCover(restingInCorner ? APP_SHELL_PET_MARGIN + drag.metrics.spriteHeight : 0);
+    }, [drag.metrics.spriteHeight, reportPageCover, restingInCorner]);
     const handleOpenTrayItem = React.useCallback(async (item: PetCompanionTrayItem) => {
         await actionExecutor.execute(
             'session.open',

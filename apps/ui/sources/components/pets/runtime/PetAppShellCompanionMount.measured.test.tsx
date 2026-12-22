@@ -16,6 +16,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import {
     SessionCockpitChromeRegistryProvider,
+    useSessionCockpitPageFloatingCover,
     useSessionCockpitPetRect,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
@@ -62,6 +63,10 @@ function PetRectProbe() {
         <View testID="measured-pet-selection" accessibilityValue={{ text: JSON.stringify(selected) }} />
         <View testID="measured-pet-rect" accessibilityValue={{ text: JSON.stringify(rect) }} />
     </>;
+}
+
+function PageCoverProbe() {
+    return <View testID="measured-page-cover" accessibilityValue={{ now: useSessionCockpitPageFloatingCover() }} />;
 }
 
 function readRect(screen: Awaited<ReturnType<typeof renderScreen>>): FrameRect | null {
@@ -228,5 +233,25 @@ describe('PetAppShellCompanionMount', () => {
             await screen.update(scene(false));
             expect(readRect(screen)).toBeNull();
         } finally { await screen.unmount(); }
+    });
+
+    it('keeps a phone-width page clear of the resting pet, and reserves nothing on a wide layout', async () => {
+        host.os = 'web';
+        const cover = async (width: number, height: number) => {
+            host.width = width;
+            host.height = height;
+            vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: width, innerHeight: height }));
+            const screen = await renderScreen(<SessionCockpitChromeRegistryProvider>
+                <WebPetMount /><PetRectProbe /><PageCoverProbe />
+            </SessionCockpitChromeRegistryProvider>);
+            try {
+                expectEnabledBuiltIn(screen);
+                return { cover: screen.findByTestId('measured-page-cover')!.props.accessibilityValue.now as number, rect: readRect(screen)! };
+            } finally { await screen.unmount(); }
+        };
+        const phone = await cover(390, 844);
+        // The page keeps room from its bottom edge up to the pet's top.
+        expect(phone.cover).toBe(Math.round(844 - phone.rect.y));
+        expect((await cover(1440, 900)).cover).toBe(0);
     });
 });
