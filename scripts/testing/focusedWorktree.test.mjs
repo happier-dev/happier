@@ -295,7 +295,7 @@ function fixtureGitWorker({ primary, git, write, env }) {
   return { workerState, remote, workerGit, fixtureEnvironment, stage };
 }
 
-test('exact Git transfer reports readiness and push time from their native process boundaries', {
+test('exact Git transfer separates lock wait from publication including repository repair', {
   skip: process.platform !== 'linux',
 }, async t => {
   const scenario = fixture(t);
@@ -307,10 +307,9 @@ test('exact Git transfer reports readiness and push time from their native proce
     '--', process.execPath, '-e', 'process.exitCode = 0']);
   const output = stage(lane, request);
   assert.equal(workerGit('config', 'receive.denyNonFastForwards'), 'false');
-  const timing = /\[exact-tree\] worker=linux1 transfer=([0-9.]+)s request=focused-fixture phase=GREEN repoReady=([0-9.]+)s gitPush=([0-9.]+)s/u.exec(output);
+  const timing = /\[exact-tree\] worker=linux1 transfer=([0-9.]+)s request=focused-fixture phase=GREEN transferLockWait=([0-9.]+)s$/mu.exec(output);
   assert.ok(timing, output);
-  const [total, ready, push] = timing.slice(1).map(Number);
-  assert.ok(ready > 0 && push > 0 && ready + push <= total + 0.001, output);
+  assert.ok(Number(timing[1]) > 0 && Number(timing[2]) >= 0, output);
   t.diagnostic(timing[0]);
 });
 

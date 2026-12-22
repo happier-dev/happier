@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -20,7 +20,8 @@ test('retiring independent exact turns leaves only shared tooling advertised for
       await rm(repo, { recursive: true, force: true });
     });
     // Replace SSH only. The real sender and bare receiver negotiate each pack.
-    await writeFile(join(repo, 'ssh'), '#!/bin/bash\ncd -- "$HOME"\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 });
+    await writeFile(join(repo, 'ssh'), '#!/bin/bash\ncd -- "$HOME"\necho ssh >> connections\nexec /bin/bash -c "${!#}"\n', { mode: 0o700 });
+    const connections = join(repo, 'connections');
     process.env.HOME = repo;
     process.env.TMPDIR = repo;
     process.env.PATH = `${repo}:${PATH}`;
@@ -55,10 +56,15 @@ test('retiring independent exact turns leaves only shared tooling advertised for
     const first = await tree('candidate one');
     const second = await tree('candidate two');
     const a = await stage(first);
+    assert.equal(await readFile(connections, 'utf8'), 'ssh\nssh\n', 'cold publication only connects for ref discovery and push');
     assert.deepEqual(advertised(), new Set([first, toolingTree]));
     await a.cleanup({ status: 1 });
     assert.deepEqual(advertised(), new Set([toolingTree]));
+    git('--git-dir', remote, 'config', 'receive.denyNonFastForwards', 'true');
+    await writeFile(connections, '');
     const b = await stage(second);
+    assert.equal(await readFile(connections, 'utf8'), 'ssh\nssh\n', 'config repair shares the push connection');
+    assert.equal(git('--git-dir', remote, 'config', '--get', 'receive.denyNonFastForwards'), 'false');
     assert.deepEqual(advertised(), new Set([second, toolingTree]));
     await b.cleanup({ status: 1 });
     assert.deepEqual(advertised(), new Set([toolingTree]));

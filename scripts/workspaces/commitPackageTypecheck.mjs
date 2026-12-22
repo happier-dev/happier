@@ -2465,26 +2465,26 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     // A worker whose system git sets core.sharedRepository makes init write receive.denyNonFastForwards=true, which
     // rejected every push after the first (nl3, 2026-11-17 14:18Z onward: ~60 s lost per tree before falling back to nl1).
     push: async (ssh, commit, target, signal, toolingRefspec) => {
-      const initialize = [
+      // Git appends the quoted repository as $1. Keep stdout for the Git protocol
+      // and release the init lock in the subshell before receiving the pack.
+      const receive = [
         'set -eu',
-        `repository='${remoteRepo}'`,
+        'repository=$1',
         'ready() { [ -f "$repository/HEAD" ] && [ "$(git --git-dir "$repository" config --get receive.denyNonFastForwards)" = false ]; }',
-        'if ready; then exit 0; fi',
-        'mkdir -p "${repository%/*}"',
-        'exec 9>"$repository.init.lock"',
-        'flock -x 9',
-        'if ready; then exit 0; fi',
-        'if [ ! -f "$repository/HEAD" ]; then git init --quiet --bare -b rolling "$repository"; fi',
-        'git --git-dir "$repository" config receive.denyNonFastForwards false',
+        'if ! ready; then (',
+        '  mkdir -p "${repository%/*}"',
+        '  exec 9>"$repository.init.lock"',
+        '  flock -x 9',
+        '  if ready; then exit 0; fi',
+        '  if [ ! -f "$repository/HEAD" ]; then git init --quiet --bare -b rolling "$repository"; fi',
+        '  git --git-dir "$repository" config receive.denyNonFastForwards false',
+        '); fi',
+        'exec git receive-pack "$repository"',
       ].join('\n');
-      const started = performance.now();
-      const init = await control(ssh, initialize, signal);
-      const readyAt = performance.now();
-      const repoReady = readyAt - started;
-      if (!init.ok) return { status: init.exitCode, stderr: init.err, repoReady, gitPush: 0 };
-      const pushed = await gitWire(ssh, ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`,
+      const pushed = await gitWire(ssh, ['push', '--quiet', '--force', `--receive-pack=sh -c ${workerSsh.posixQuote(receive)} sh`,
+        `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`,
         ...(toolingRefspec ? [toolingRefspec] : [])], signal);
-      return { status: pushed.exitCode, stderr: pushed.err, repoReady, gitPush: performance.now() - readyAt };
+      return { status: pushed.exitCode, stderr: pushed.err };
     },
     dispatch: (worker, args, ssh, controllerTree, signal, options) => runGitTypecheckWorker({
       ssh, remoteRepo, controllerTree, entry, args, cwd: repo, env, worker, log, signal, toolPaths, ...options,
@@ -2607,9 +2607,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           if (connection || (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? ''))) {
             signal?.throwIfAborted();
             log(`[rolling-head-typecheck] worker ${worker}: retrying a Git ${connection ? 'connection failure' : 'lock collision'} for ${label}`);
-            const retry = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
-            if (retry.repoReady === undefined || push.repoReady === undefined) return retry;
-            return { ...retry, repoReady: push.repoReady + retry.repoReady, gitPush: push.gitPush + retry.gitPush };
+            return io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
           }
           return push;
         };
@@ -2617,6 +2615,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         // Serialize controller-side Git packing by worker across lanes and repositories.
         // Release the transfer lock before the remote command can wait for admission.
         const transferLock = join(homedir(), '.happier-stack', 'cache', 'commit-typecheck', 'source-transfers', `${worker}.lock`);
+        const transferRequested = performance.now();
         let transferStarted;
         let push;
         try {
@@ -2640,9 +2639,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         }
         if (exactTests) {
           const identity = granted ? ` request=${granted.requestId} phase=${granted.phase}` : '';
-          const timing = push.repoReady === undefined ? ''
-            : ` repoReady=${(push.repoReady / 1000).toFixed(3)}s gitPush=${(push.gitPush / 1000).toFixed(3)}s`;
-          log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s${identity}${timing}`);
+          const lockWait = ((transferStarted - transferRequested) / 1000).toFixed(3);
+          log(`[exact-tree] worker=${worker} transfer=${((performance.now() - transferStarted) / 1000).toFixed(3)}s${identity} transferLockWait=${lockWait}s`);
         }
         if (!isolated) {
           if (hasLocalCommitTree(commit)) {
