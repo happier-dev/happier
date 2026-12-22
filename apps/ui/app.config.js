@@ -497,6 +497,7 @@ const baseExpoConfig = {
             expoBuildPropertiesPlugin,
             ["./plugins/withAndroidNetworkSecurityConfig.js", expoBuildPropertiesPlugin[1].android],
             require("./plugins/withIosPodDeploymentTargetFloor.js"),
+            "./plugins/withIosHomeCertificateSocketRocket.js",
             ["./plugins/withNativeModuleAutolinking.js", { excludedModules: excludedOptionalNativeModules }],
             ["./plugins/withIosRustFrameworks.js", { excludedModules: excludedOptionalNativeModules }],
             require("./plugins/withEinkCompatibility.js"),
