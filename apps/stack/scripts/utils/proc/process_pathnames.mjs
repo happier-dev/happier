@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { basename, join, sep } from 'node:path';
 
 export function visitLinuxProcessPathnames(processRoot, visit, { allowMissingCwd } = {}) {
   const cwd = join(processRoot, 'cwd');
@@ -74,15 +74,21 @@ function refuseIncompleteTask(processRoot, pid, error) {
     + ' pathname census unavailable (' + (error.code ?? error.message) + ')');
 }
 
-function checkoutTaskHoldsPath(processRoot, pid, matchesPath, individualThread) {
-  try {
-    return visitLinuxProcessPathnames(processRoot, matchesPath, {
-      allowMissingCwd: path => exitingTaskReleasedFilesystem(path, individualThread),
-    });
-  } catch (error) {
-    refuseIncompleteTask(processRoot, pid, error);
-    return false;
-  }
+export function linuxProcessPathnameTasks(processRoot, pid, status) {
+  if (/^Kthread:\s+1/m.test(status)) return [];
+  if (!/^State:\s+Z/m.test(status)) return [processRoot];
+  if (/^Threads:\s+1$/m.test(status)) return [];
+  // The dead leader's procfs resources say nothing about surviving threads.
+  const taskRoot = join(processRoot, 'task');
+  const tasks = readdirSync(taskRoot).filter(name => /^\d+$/.test(name));
+  if (!tasks.includes(pid) || tasks.length < 2) throw new Error('incomplete thread list');
+  return tasks.filter(taskId => taskId !== pid).map(taskId => join(taskRoot, taskId));
+}
+
+export function visitLinuxProcessPathnameTask(taskRoot, visit, individualThread) {
+  return visitLinuxProcessPathnames(taskRoot, visit, {
+    allowMissingCwd: path => exitingTaskReleasedFilesystem(path, individualThread),
+  });
 }
 
 export function assertCheckoutPathnamesUnused(checkout, procRoot = '/proc') {
@@ -93,26 +99,24 @@ export function assertCheckoutPathnamesUnused(checkout, procRoot = '/proc') {
   };
   for (const pid of readdirSync(procRoot).filter(name => /^\d+$/.test(name))) {
     const processRoot = join(procRoot, pid);
-    let taskIds;
+    let tasks;
     try {
       const status = readFileSync(join(processRoot, 'status'), 'utf8');
-      if (/^Kthread:\s+1/m.test(status)) continue;
-      if (/^State:\s+Z/m.test(status)) {
-        if (/^Threads:\s+1$/m.test(status)) continue;
-        // The dead leader's procfs resources say nothing about surviving threads.
-        taskIds = readdirSync(join(processRoot, 'task')).filter(name => /^\d+$/.test(name));
-        if (!taskIds.includes(pid) || taskIds.length < 2) throw new Error('incomplete thread list');
-      }
+      tasks = linuxProcessPathnameTasks(processRoot, pid, status);
     } catch (error) {
       refuseIncompleteTask(processRoot, pid, error);
       continue;
     }
-    for (const taskId of taskIds ?? [pid]) {
-      if (taskIds && taskId === pid) continue;
-      const taskRoot = taskIds ? join(processRoot, 'task', taskId) : processRoot;
-      if (checkoutTaskHoldsPath(taskRoot, taskId, matchesPath, taskIds !== undefined)) {
-        throw new Error('Checkout is in use by PID ' + taskId + ' unit ' + processUnit(taskRoot));
+    for (const taskRoot of tasks) {
+      const taskId = basename(taskRoot);
+      let held;
+      try {
+        held = visitLinuxProcessPathnameTask(taskRoot, matchesPath, taskRoot !== processRoot);
+      } catch (error) {
+        refuseIncompleteTask(taskRoot, taskId, error);
+        continue;
       }
+      if (held) throw new Error('Checkout is in use by PID ' + taskId + ' unit ' + processUnit(taskRoot));
     }
   }
 }

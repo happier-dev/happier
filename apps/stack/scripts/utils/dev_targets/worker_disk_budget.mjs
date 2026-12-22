@@ -1,9 +1,10 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statfsSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
+import { focusedIdleDirectory } from './focused_worktree_pool.mjs';
 import { measureColdDependencyBytes } from './dependency_materialization.mjs';
 import { resolveAdmissionDiskClass, workerDiskAdditionalBytes } from './command_resources.mjs';
 import { getHappierTempRootForUid, prepareHappierTempDirOwnerCleanup, readHappierTempDirOwnerForDirectory,
@@ -270,7 +271,20 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
   // the controller-owned Mutagen session is inactive. This worker therefore
   // has no authority to reclaim command replicas, including in maintenance.
   if ((maintenance || (!initial.admitted && !initial.capacityExceeded)) && process.platform === 'linux') {
-    const steps = [
+    const steps = [];
+    if (!initial.admitted && diskScratch) {
+      const parent = dirname(diskScratch);
+      const ready = focusedIdleDirectory(parent);
+      if (directory(ready)) {
+        const { device } = (observeFilesystem ?? observeWorkerFilesystem)(diskScratch);
+        if (initial.filesystems.some(filesystem => filesystem.device === device && !filesystem.fitsWithoutReservations)) {
+          steps.push(['focused-checkout', () => reapHistoricalTempRoots(parent, procRoot, {
+            ownerUid, candidateNames: [basename(ready)], minimumAgeMs: null, singleDevice: true,
+          })]);
+        }
+      }
+    }
+    steps.push(
       ['runtime-build', () => reapRuntimeBuildStaging(cacheBaseDir, scratchRoot ?? tmpdir(), procRoot, ownerUid)],
       ['scratch', () => {
         const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null };
@@ -284,7 +298,7 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
         }
         return result;
       }],
-    ];
+    );
     for (const [kind, run] of steps) {
       reclamation.push({ kind, ...await run() });
       // Reobserve the same write filesystems after custody-safe reclamation.

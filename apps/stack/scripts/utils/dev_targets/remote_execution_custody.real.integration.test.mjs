@@ -1,10 +1,15 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, open, readFile, readlink, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { prepareExactGateWorktree } from '../../../../../scripts/workspaces/commitPackageTypecheck.mjs';
+import { focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, publishFocusedWorktree } from './focused_worktree_pool.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { processCensusEnv } from '../../testkit/core/native_admission_fixture.mjs';
+import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
 import { requestAdmissionSample } from '../proc/admission_client.mjs';
 const custody = new URL('./remote_execution_custody.sh', import.meta.url).pathname;
@@ -173,4 +178,170 @@ for (const status of [0, 1]) test(`ordinary exit ${status} retires its owned sco
     assert.equal(event.target_id, scope);
     assert.equal(event.syscall_result, retired.status);
   }
+});
+
+
+test('terminal scope custody retains an ordinary focused checkout only after its descendants exit', {
+  skip: process.platform !== 'linux' || process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'focused-scope-retirement-' });
+  const env = await processCensusEnv(root, [process.pid]);
+  const scratch = join(root, 'hstack-focused');
+  const idle = join(root, `happier-focused-checkout-${process.getuid()}`);
+  const repo = join(root, 'git-store-source');
+  const install = join(root, 'compatible-install');
+  await mkdir(repo);
+  await mkdir(install);
+  await writeFile(join(install, 'published'), 'shared dependency payload');
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (message) => git(repo, '-c', 'user.name=Focused Fixture', '-c', 'user.email=focused@example.invalid', 'commit', '-qm', message);
+  git(repo, 'init', '-q');
+  await writeFile(join(repo, 'value'), 'authored source');
+  await writeFile(join(repo, 'unchanged'), 'authored baseline');
+  await writeFile(join(repo, '.gitignore'), 'node_modules\nignored\n');
+  await writeFile(join(repo, '.gitattributes'), 'value text eol=lf\n');
+  await mkdir(join(repo, 'nested'));
+  await writeFile(join(repo, 'nested', 'value'), 'authored nested bytes\n');
+  git(repo, 'add', '.');
+  commit('first judged revision');
+  const first = git(repo, 'rev-parse', 'HEAD');
+  await writeFile(join(repo, 'value'), 'new tracked payload\n');
+  await symlink('value', join(repo, 'authored-link'));
+  await writeFile(join(repo, 'new-untracked-input'), 'captured in the second exact tree');
+  git(repo, 'add', '.');
+  commit('second judged revision');
+  const second = git(repo, 'rev-parse', 'HEAD');
+  await writeFile(join(repo, '.gitattributes'), 'value text eol=crlf\n');
+  git(repo, 'add', '.gitattributes');
+  commit('same blob with different checkout attributes');
+  const third = git(repo, 'rev-parse', 'HEAD');
+  writeFakeBin({ root, name: 'mktemp', content: `#!/bin/bash
+if [[ "$*" == '-d /var/tmp/hstack-XXXXXX' ]]; then
+  mkdir -m 700 -- ${JSON.stringify(scratch)} || exit
+  printf '%s\n' ${JSON.stringify(scratch)}
+else
+  exec /usr/bin/mktemp "$@"
+fi
+` });
+  const child = spawn('systemd-run', ['--user', '--scope', '--quiet', '--slice=happier-critical.slice', 'env',
+    'HAPPIER_REMOTE_EXEC_LIFELINE=1', 'HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1', '/bin/bash', custody, 'run',
+    join(root, 'remote-exec/reuse.pid'), 'scope-reuse', process.execPath, '-e', `
+      const { copyFileSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, unlinkSync } = require('node:fs');
+      const { execFileSync, spawn } = require('node:child_process');
+      const { join } = require('node:path');
+      const root = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+      const source = join(root, 'focused-source');
+      const scope = readFileSync('/proc/self/cgroup', 'utf8').trim().split('/').at(-1);
+      const repo = ${JSON.stringify(repo)};
+      execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', repo, source]);
+      execFileSync('git', ['checkout', '-q', '--detach', ${JSON.stringify(first)}], { cwd: source });
+      copyFileSync(join(source, '.git/index'), join(root, 'focused-source.index'));
+      execFileSync('git', ['config', 'core.symlinks', 'false'], { cwd: source });
+      writeFileSync(join(source, '.git/info/attributes'), 'value text eol=crlf\\n');
+      writeFileSync(join(source, 'value'), 'staged payload from earlier test');
+      execFileSync('git', ['add', '--', 'value'], { cwd: source });
+      unlinkSync(join(source, 'value'));
+      mkdirSync(join(source, 'value'));
+      symlinkSync(${JSON.stringify(install)}, join(source, 'value', 'install'));
+      symlinkSync(${JSON.stringify(install)}, join(source, 'node_modules'));
+      writeFileSync(join(source, 'untracked-output'), 'from the earlier test');
+      writeFileSync(join(source, 'ignored'), 'from the earlier test');
+      writeFileSync(join(source, 'unchanged'), 'overwritten');
+      writeFileSync(join(root, 'focused-source.scope'), scope + '\\n');
+      const holder = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); process.send(process.pid); setInterval(() => {}, 1e4);'],
+        { detached: true, cwd: source, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      holder.once('message', pid => { console.log('HOLDER=' + pid); process.exitCode = 81; holder.disconnect(); holder.unref(); });
+    `], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const done = once(child, 'close');
+  t.after(() => child.stdin.end());
+  let output = '', error = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { error += chunk; });
+  assert.deepEqual(await done, [81, null], output + error);
+  const holder = /^HOLDER=(\d+)$/mu.exec(output);
+  assert.ok(holder, output + error);
+  assert.equal(Boolean(running(Number(holder[1]))), false, 'custody must retire the old detached cwd holder');
+  const retained = await lstat(idle).catch(failure => assert.fail(output + error + failure.message));
+  assert.ok(retained.isDirectory(), output + error);
+  await assert.rejects(access(scratch), { code: 'ENOENT' });
+
+  await mkdir(scratch, { mode: 0o700 });
+  const source = focusedSourceDirectory(scratch);
+  const target = git(repo, 'rev-parse', `${second}^{tree}`);
+  const prepare = async (label, state, focusedScratch, ref = second) => {
+    const written = async () => Number(/^write_bytes: (\d+)$/mu.exec(await readFile('/proc/self/io', 'utf8'))[1]);
+    const before = await written();
+    const tree = git(repo, 'rev-parse', `${ref}^{tree}`);
+    const result = await prepareExactGateWorktree({ repo: join(repo, '.git'), state, ref, tree, focusedScratch });
+    t.diagnostic(JSON.stringify({ label, ...result, physicalWriteBytes: await written() - before }));
+    return result;
+  };
+  const prepared = await prepare('warm', source, scratch);
+  assert.equal(prepared.reused, true);
+  assert.equal((await lstat(source)).ino, retained.ino);
+  assert.equal(git(source, 'rev-parse', 'HEAD^{tree}'), target);
+  assert.equal(git(source, 'status', '--porcelain', '--untracked-files=all', '--ignored'), '');
+  assert.equal(await readFile(join(source, 'value'), 'utf8'), 'new tracked payload\n');
+  assert.equal(await readlink(join(source, 'authored-link')), 'value');
+  assert.equal(await readFile(join(source, 'unchanged'), 'utf8'), 'authored baseline');
+  assert.equal(await readFile(join(source, 'new-untracked-input'), 'utf8'), 'captured in the second exact tree');
+  assert.equal(await readFile(join(install, 'published'), 'utf8'), 'shared dependency payload');
+
+  const completedScope = 'happier-jobs-1-2.scope';
+  const saveIndex = () => copyFile(join(source, '.git/index'), focusedSourceIndexFile(scratch));
+  const complete = async () => {
+    await writeFile(focusedSourceScopeFile(scratch), `${completedScope}\n`);
+    assert.equal(publishFocusedWorktree(scratch, completedScope), true);
+  };
+  // A previous command may have materialized the requested tree with its
+  // own attributes. Git's stat cache would mark the converted bytes clean.
+  await saveIndex();
+  const unchanged = await open(join(source, 'unchanged'));
+  t.after(() => unchanged.close());
+  await writeFile(join(source, '.git/info/attributes'), 'value text eol=crlf\n');
+  await unlink(join(source, 'value'));
+  git(source, 'checkout', '--', 'value');
+  assert.equal(await readFile(join(source, 'value'), 'utf8'), 'new tracked payload\r\n');
+  git(source, 'update-index', '--refresh');
+  await complete();
+  assert.equal((await prepare('same tree after attribute drift', source, scratch)).reused, true);
+  assert.equal(await readFile(join(source, 'value'), 'utf8'), 'new tracked payload\n');
+  assert.equal((await lstat(join(source, 'unchanged'))).ino, (await unchanged.stat()).ino);
+
+  // Model another completed command whose test changed Git's sparse flags.
+  // Git checkout --force alone would preserve the overwritten skipped file.
+  await saveIndex();
+  git(source, 'update-index', '--skip-worktree', 'unchanged');
+  await writeFile(join(source, 'unchanged'), 'incorrect carried-forward bytes');
+  await complete();
+  const repaired = await prepare('same tree after index mutation', source, scratch);
+  assert.equal(repaired.reused, true);
+  assert.equal(await readFile(join(source, 'unchanged'), 'utf8'), 'authored baseline');
+
+  // Checkout can fall back to worktree attributes missing from its index.
+  await saveIndex();
+  await writeFile(join(source, 'nested', '.gitattributes'), 'value text eol=crlf\n');
+  await writeFile(join(source, 'nested', 'value'), 'previous test output');
+  await complete();
+  assert.equal((await prepare('same tree after untracked attributes', source, scratch)).reused, true);
+  assert.equal(await readFile(join(source, 'nested', 'value'), 'utf8'), 'authored nested bytes\n');
+
+  const coldSource = join(scratch, 'cold-comparison');
+  assert.equal((await prepare('cold', coldSource)).reused, false);
+  assert.equal(await readFile(join(coldSource, 'value'), 'utf8'), 'new tracked payload\n');
+
+  // The target may change only the conversion rules for an unchanged blob.
+  // Match the exact bytes that the cold materialization would expose.
+  await saveIndex();
+  await complete();
+  const conversion = await prepare('authored conversion change', source, scratch, third);
+  const coldNext = join(scratch, 'cold-conversion-comparison');
+  await prepare('cold authored conversion change', coldNext, undefined, third);
+  assert.equal(await readFile(join(coldNext, 'value'), 'utf8'), 'new tracked payload\r\n');
+  assert.equal(await readFile(join(source, 'value'), 'utf8'), await readFile(join(coldNext, 'value'), 'utf8'));
+  assert.equal(conversion.reused, false);
 });

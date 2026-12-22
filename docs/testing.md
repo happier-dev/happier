@@ -2819,11 +2819,15 @@ selects and pins dependencies from the materialized tree. A cache miss at
 that point needs disk admission unless the phase already holds that space.
 The install reservation ends when preparation finishes.
 
-Each exact phase materializes a private checkout from the existing worker Git
-store and removes it when the phase ends. A process holding a previous phase's
-directory cannot carry it into the next phase or another request. A paired run
-can still use the same compatible dependency installation across phases. Disk
-admission covers a full checkout.
+Each exact phase gets a private checkout from the existing worker Git store.
+An ordinary sparse UI or CLI check can reuse a worker checkout after its
+previous scope has exited and command custody confirms the checkout is idle.
+The new command takes exclusive custody, restores the requested exact tree,
+clears leftover test output, and pins its compatible installation before
+running tests. Changes to tracked checkout attributes require fresh
+materialization so Git reapplies those conversions. Paired checks isolate the
+source for each phase and can use the same compatible dependency installation
+across phases. Disk admission covers a full checkout.
 
 On a rotational worker, an exact phase holds the write turn through checkout
 and dependency preparation. It yields the turn before running the test or

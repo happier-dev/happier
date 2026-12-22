@@ -407,6 +407,44 @@ test('admission and maintenance reclaim expired target scratch siblings while re
   }
 });
 
+test('worker admission reclaims a ready checkout only for a physical shortfall on its device', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'focused-disk-budget-' });
+  const repoDir = join(root, 'repo');
+  const cacheBaseDir = join(root, 'cli/cache');
+  const diskScratch = join(root, 'command/hstack-check');
+  const procRoot = join(root, 'proc');
+  const idle = join(root, 'command', `happier-focused-checkout-${process.getuid()}`);
+  await Promise.all([repoDir, cacheBaseDir, diskScratch, procRoot, idle]
+    .map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+  await writeFile(join(idle, 'source'), Buffer.alloc(8192));
+  let checkoutTooLarge = false;
+  const floor = 10e9;
+  const options = { repoDir, cacheBaseDir, diskScratch, scratchRoot: join(root, 'command'), procRoot,
+    commandClass: 'validation', resourceClass: 'focused-validation-cli', minimumFreeBytes: floor,
+    observeFilesystem: (path) => {
+      const device = path === diskScratch || path === idle ? 'scratch' : 'repository';
+      return { device, totalBytes: floor * 2,
+        availableBytes: checkoutTooLarge && device === 'repository' && fs.existsSync(idle)
+          ? floor - 1 : floor + measuredValidationScratchBytes };
+    },
+  };
+  const { admitWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
+  assert.equal((await admitWorkerDiskBudget(options)).admitted, true);
+  await access(idle);
+  checkoutTooLarge = true;
+  assert.equal((await admitWorkerDiskBudget(options)).admitted, false);
+  await access(idle);
+  // A checkout can relieve space only on the short device.
+  options.observeFilesystem = () => ({ device: 'scratch', totalBytes: floor * 2,
+    availableBytes: fs.existsSync(idle) ? floor - 1 : floor + measuredValidationScratchBytes });
+  const recovered = await admitWorkerDiskBudget(options);
+  assert.equal(recovered.admitted, true);
+  assert.ok(recovered.reclaimedBytes >= 8192);
+  await assert.rejects(access(idle), { code: 'ENOENT' });
+});
+
 test('disk maintenance sweeps nominated system scratch once and preserves fresh or unrelated data', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-system-scratch-' });
   const repoDir = join(root, 'repo'), cacheBaseDir = join(root, 'cli/cache');

@@ -706,6 +706,38 @@ test('process census stats each mapped path once and never stats kernel-object d
   assert.deepEqual(kernelObjectStats, []);
 });
 
+test('the final scratch census protects a cwd held by a live task whose leader is a zombie', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'focused-alien-task-' });
+  const held = fixture.path('hstack-alien-holder');
+  const proc = fixture.path('proc');
+  const leader = join(proc, '431');
+  const thread = join(leader, 'task/432');
+  await mkdir(join(leader, 'task/431'), { recursive: true });
+  await mkdir(join(thread, 'fd'), { recursive: true });
+  await mkdir(join(held, 'source'), { recursive: true });
+  const uids = Array(4).fill(process.getuid()).join('\t');
+  await writeFile(join(leader, 'status'), `State:\tZ\nUid:\t${uids}\nThreads:\t2\n`);
+  for (const name of ['environ', 'cmdline', 'maps']) await writeFile(join(thread, name), '');
+  await symlink(join(held, 'source'), join(thread, 'cwd'));
+  // An alien may appear after the first snapshot. The final process list
+  // must be fresh, and the dead leader's live task must still be inspected.
+  const realRead = fs.readdirSync;
+  let inventories = 0;
+  t.mock.method(fs, 'readdirSync', (path, ...args) =>
+    path === proc && ++inventories === 1 ? [] : realRead(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const result = reapHistoricalTempRoots(fixture.root, proc, {
+    candidateNames: ['hstack-alien-holder'], minimumAgeMs: null,
+  });
+  assert.equal(result.observationUnavailable, null);
+  assert.equal(inventories, 2);
+  assert.equal(result.reclaimedRoots, 0);
+  await access(join(held, 'source'));
+});
+
 test('a completed macOS command root is retired from the lsof census while a cwd holder keeps its root', { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-darwin-command-temp-' });
   const free = fixture.path('hstack-free01');

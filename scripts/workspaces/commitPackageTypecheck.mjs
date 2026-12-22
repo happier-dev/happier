@@ -32,7 +32,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { constants as osConstants, homedir, setPriority, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve } from 'node:path';
@@ -42,6 +42,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass, coherenceAdmissionProjects } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { claimFocusedWorktree } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
+import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolveReleasedSpawn } from '../../apps/stack/scripts/utils/proc/released_spawn.mjs';
 import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
@@ -3232,23 +3234,77 @@ function exactGateWorktreeSlots(state) {
   });
 }
 
-export async function prepareExactGateWorktree({ repo, state, ref, tree, signal }) {
+export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch }) {
   // The existing worker store supplies the objects. The command scratch
   // owner can remove the entire checkout without a linked registration.
-  const gitStep = async (cwd, args) => {
-    const started = performance.now();
+  const gitCommand = async (cwd, args) => {
     const result = await runCaptureResult('git', args, { cwd, env: gitEnv(), signal, ownedProcessGroup: true });
     signal?.throwIfAborted();
     if (!result.ok) throw new Error(`Could not materialize exact tree ${tree}: ${result.err.trim()}`);
+    return result.out;
+  };
+  const gitStep = async (cwd, args) => {
+    const started = performance.now();
+    await gitCommand(cwd, args);
     return performance.now() - started;
   };
-  // Test processes can outlive their phase. Keep each exposed checkout in
-  // the command's own scratch and share only the Git objects.
-  const clone = await gitStep(repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, state]);
-  const materialize = await gitStep(state, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ref, '--']);
+  const cloneMetadata = destination => gitStep(repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, destination]);
+  const checkout = (gitOptions = [], checkoutOptions = []) => gitStep(state,
+    [...gitOptions, '-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ...checkoutOptions, ref, '--']);
+  let reused = false;
+  let clone = 0;
+  let materialize = 0;
+  if (focusedScratch) {
+    const started = performance.now();
+    try {
+      if (claimFocusedWorktree(focusedScratch, repo)) {
+        // The terminal custody owner restores the index saved before the
+        // payload ran. Recreate other metadata from the worker store so prior
+        // checkout configuration or local attributes cannot change the bytes.
+        const gitDir = join(state, '.git');
+        const indexPath = join(gitDir, 'index');
+        if (!lstatSync(indexPath).isFile()) throw new Error('Invalid warm checkout index');
+        const metadata = mkdtempSync(join(focusedScratch, 'focused-git-'));
+        try {
+          clone = await cloneMetadata(metadata);
+          const trusted = join(metadata, '.git');
+          copyFileSync(indexPath, join(trusted, 'index'));
+          writeFileSync(join(trusted, 'HEAD'), `${ref}\n`);
+          renameSync(gitDir, join(metadata, 'previous-git'));
+          renameSync(trusted, gitDir);
+        } finally {
+          removeOwnedDirectorySync(metadata);
+        }
+        const sourceGit = ['--git-dir=.git', '--work-tree=.', '-c', 'core.hooksPath=/dev/null',
+          '-c', 'core.fsmonitor=false', '-c', 'core.sparseCheckout=false', '-c', 'core.trustctime=true'];
+        // A changed conversion rule can alter the materialized bytes of an
+        // unchanged blob. A fresh checkout re-evaluates all conversion rules.
+        const attributes = await gitCommand(state, [...sourceGit, 'diff', '--cached', '--name-only', '-z', ref,
+          '--', ':(glob)**/.gitattributes']);
+        if (attributes) throw new Error('Tracked checkout attributes changed');
+        // Git consults untracked worktree attributes when the index has none.
+        await gitStep(state, [...sourceGit, 'clean', '-qffdx']);
+        await checkout(sourceGit, ['--force']);
+        const actual = await gitCommand(state, [...sourceGit, 'rev-parse', 'HEAD^{tree}']);
+        if (actual.trim() !== tree) throw new Error('Warm checkout did not materialize the judged tree');
+        reused = true;
+        materialize = performance.now() - started - clone;
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      console.error(`[exact-tree] warm checkout preparation failed (${error.code ?? error.name})`);
+      removeOwnedDirectorySync(state);
+    }
+  }
+  if (!reused) {
+    // All exposed checkouts stay under command custody. Only the outer
+    // completed-scope finalizer may return an ordinary focused checkout.
+    clone = await cloneMetadata(state);
+    materialize = await checkout();
+  }
   const started = performance.now();
   prepareExactTreeFeaturePolicies(state, process.env, null);
-  return { clone, materialize, policies: performance.now() - started };
+  return { clone, materialize, reused, policies: performance.now() - started };
 }
 
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit',

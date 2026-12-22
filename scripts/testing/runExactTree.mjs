@@ -1,13 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, existsSync, rmSync, watch, writeFileSync } from 'node:fs';
-import { mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { readJsonIfExists } from '../../apps/stack/scripts/utils/fs/json.mjs';
+import { focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
+import { readOwnJobScopeMemoryMax } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { exactPayloadWrites, isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig, resolveExactTreeRunnerPlacement } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { handOffPreparedVitestWriter, setCommitAdmissionDiskIdle } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
@@ -315,21 +317,36 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   const admittedPreparationScope = cliTestPreparations?.[tree]?.scope;
   const repository = process.env.HAPPIER_GIT_WORKER_REPOSITORY;
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
-  const source = join(scratch, name);
+  const focusedScope = scoped && request.focusedWorktree && name === 'GREEN' && request.literalTests?.length
+    && (component === 'apps/ui' || component === 'apps/cli') ? readOwnJobScopeMemoryMax()?.unit : undefined;
+  const source = focusedScope ? focusedSourceDirectory(scratch) : join(scratch, name);
   const cwd = join(source, component);
   const { prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
   if (requestedAt !== undefined) console.log(`[exact-tree] ${name} wait=${seconds(Date.now() - Number(requestedAt))}s`);
   await assertWorkerDisk(scratch);
   const started = performance.now();
   const workerStartedTick = reportTestStart && exactMonotonicMs();
+  let completedTest = false;
+  let canRetainSource = false;
   try {
-    const { clone, materialize, policies } = await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
+    const { clone, materialize, policies, reused } = await prepareExactGateWorktree({
+      repo: repository, state: source, ref: revision, tree, signal,
+      focusedScratch: focusedScope ? scratch : undefined,
+    });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
-      + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=false`);
+      + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=${reused}`);
+    if (focusedScope) {
+      try {
+        // Keep Git's pre-payload stat cache outside the checkout. The command
+        // can stage changes or update its index with locally converted bytes.
+        await copyFile(join(source, '.git', 'index'), focusedSourceIndexFile(scratch), constants.COPYFILE_EXCL);
+        canRetainSource = true;
+      } catch (error) { console.error(`[exact-tree] could not save focused checkout index (${error.code ?? error.name})`); }
+    }
     const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native', request.literalTests);
     const unitFiles = flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration
       ? tests : undefined;
-    return await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
+    const failures = await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
       serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, reuseWorkerClients: scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
@@ -416,10 +433,20 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         throw error;
       }
     });
+    completedTest = true;
+    return failures;
+  } catch (error) {
+    completedTest = error.code === 'exact-tree-test-assertion-failure';
+    throw error;
   } finally {
     const cleanupStarted = performance.now();
-    try { removeOwnedDirectorySync(source); }
-    catch (error) { console.error(`[exact-tree] source cleanup failed (${error.code ?? error.name})`); }
+    try {
+      if (canRetainSource && completedTest && !signal.aborted) {
+        await writeFile(focusedSourceScopeFile(scratch), `${focusedScope}\n`, { flag: 'wx', mode: 0o600 });
+      } else {
+        removeOwnedDirectorySync(source);
+      }
+    } catch (error) { console.error(`[exact-tree] source cleanup failed (${error.code ?? error.name})`); }
     console.log(`[exact-tree] ${name} cleanup=${seconds(performance.now() - cleanupStarted)}s`);
   }
 }

@@ -4,8 +4,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
-import { visitLinuxProcessPathnames } from '../proc/process_pathnames.mjs';
+import { linuxProcessPathnameTasks, visitLinuxProcessPathnameTask } from '../proc/process_pathnames.mjs';
 import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_paths.mjs';
+import { publishFocusedWorktree, retireHistoricalFocusedWorktree } from './focused_worktree_pool.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
 // A full day is the explicit margin, not an admission or execution deadline.
@@ -88,7 +89,6 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
       const uids = processUids(status);
       matchingOwnerUid = uids?.includes(ownerUid) === true;
       if (uids && !matchingOwnerUid) continue;
-      if (/^State:\s+Z/m.test(status) || /^Kthread:\s+1/m.test(status)) continue;
       const addPath = path => {
         // Consumers need membership only. Keep the raw stat and descriptor
         // observations separate: a deleted file can share its former name.
@@ -108,25 +108,31 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
         catch (error) { if (error.code === 'ENOENT') return; throw error; }
         if (canonical !== path) addPath(canonical);
       };
-      // Detached children can retain scratch or served cache/asset graphs
-      // without keeping descriptors open. Observe explicit non-secret paths,
-      // never emit their environment or inventory contents.
-      for (const binding of pathnamesOnly ? [] : readFileSync(join(processRoot, 'environ'), 'utf8').split('\0')) {
-        for (const name of ['TMPDIR', 'HAPPIER_REMOTE_EXEC_COMMAND_TEMP', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE', '__UNSAFE_EXPO_HOME_DIRECTORY']) {
-          if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
-        }
-        if (binding.startsWith('HAPPIER_TEST_TEMP_ROOTS=')) {
-          for (const path of binding.slice('HAPPIER_TEST_TEMP_ROOTS='.length).split('\n')) {
-            if (path.startsWith('/')) addBinding(path);
+      for (const taskRoot of linuxProcessPathnameTasks(processRoot, pid, status)) {
+        try {
+          // Detached children can retain scratch or served cache/asset graphs
+          // without keeping descriptors open. Observe explicit non-secret paths,
+          // never emit their environment or inventory contents.
+          for (const binding of pathnamesOnly ? [] : readFileSync(join(taskRoot, 'environ'), 'utf8').split('\0')) {
+            for (const name of ['TMPDIR', 'HAPPIER_REMOTE_EXEC_COMMAND_TEMP', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE', '__UNSAFE_EXPO_HOME_DIRECTORY']) {
+              if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
+            }
+            if (binding.startsWith('HAPPIER_TEST_TEMP_ROOTS=')) {
+              for (const path of binding.slice('HAPPIER_TEST_TEMP_ROOTS='.length).split('\n')) {
+                if (path.startsWith('/')) addBinding(path);
+              }
+            }
           }
+          if (bindingsOnly) continue;
+          for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(taskRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
+          visitLinuxProcessPathnameTask(taskRoot, (target, link) => {
+            addPath(target);
+            if (link && !pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
+          }, taskRoot !== processRoot);
+        } catch (error) {
+          if (error.code !== 'ESRCH' && existsSync(taskRoot)) throw error;
         }
       }
-      if (bindingsOnly) continue;
-      for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
-      visitLinuxProcessPathnames(processRoot, (target, link) => {
-        addPath(target);
-        if (link && !pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
-      });
     } catch (error) {
       // Exiting tasks can retain /proc entries after losing their address
       // space/descriptors. ESRCH is an exited observation, not unreadable use.
@@ -261,9 +267,13 @@ export function isHistoricalTempPathReferenced(path, references) {
     || references.identities.has(identity(statSync(path)));
 }
 
+function removeHistoricalCandidate(directory, expected) {
+  if (!retireHistoricalFocusedWorktree(directory, expected)) removeOwnedDirectorySync(directory, { force: false });
+}
+
 export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds, singleDevice = false,
-  registeredDirectories, bindingFree = false, removeCandidate = directory => removeOwnedDirectorySync(directory, { force: false }),
+  registeredDirectories, bindingFree = false, removeCandidate = removeHistoricalCandidate,
 } = {}) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null,
     reclaimableBytes: 0, reclaimableRoots: 0, reclaimedNames: [], reclaimedDirectories: [] };
@@ -381,12 +391,17 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
       result.reclaimableRoots++;
       result.reclaimableBytes += current.bytes;
       if (dryRun) continue;
-      removeCandidate(directory);
+      const retainedCheckout = removeCandidate(directory, info) === true;
       result.reclaimedRoots++;
       result.reclaimedDirectories.push(directory);
       result.reclaimedNames.push(basename(directory));
-      result.reclaimedBytes += current.bytes;
-      console.error(`[preferred-execution] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
+      if (retainedCheckout) {
+        result.reclaimableBytes -= current.bytes;
+        console.error(`[preferred-execution] retired command temporary root ${directory}; retained focused checkout`);
+      } else {
+        result.reclaimedBytes += current.bytes;
+        console.error(`[preferred-execution] reclaimed historical temporary root ${directory} (${current.bytes} allocated bytes)`);
+      }
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       result.retainedRoots++;
@@ -407,12 +422,25 @@ function readProcessCensus() {
   return processIds;
 }
 
-export function reapCompletedCommandTempRoot(directory) {
+export function reapCompletedCommandTempRoot(directory, { completedScope } = {}) {
   // Custody supplies the lifetime boundary. Build artifacts can preserve
   // future timestamps, so only historical discovery applies an age cutoff.
   if (!knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
   return reapHistoricalTempRoots(dirname(directory), '/proc', {
-    candidateNames: [basename(directory)], minimumAgeMs: null, processIds: readProcessCensus(),
+    candidateNames: [basename(directory)], minimumAgeMs: null,
+    // Focused source can be returned to a later command. Re-enumerate actual
+    // tasks on both passes so a new alien holder can retain that checkout.
+    processIds: completedScope && process.platform === 'linux' ? undefined : readProcessCensus(),
+    removeCandidate(candidate) {
+      let retainedCheckout;
+      try {
+        retainedCheckout = publishFocusedWorktree(candidate, completedScope);
+      } catch (error) {
+        console.error(`[preferred-execution] focused checkout publication unavailable (${error.code ?? error.name})`);
+      }
+      removeOwnedDirectorySync(candidate, { force: false });
+      return retainedCheckout;
+    },
     // macOS exposes no process environments. Custody has already proved the
     // command's process group gone; the lsof census still retains any cwd,
     // descriptor or mapping holder. A detached descendant holding only an

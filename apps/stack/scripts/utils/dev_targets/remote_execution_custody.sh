@@ -464,6 +464,7 @@ lifetime_token=
 termination_reason=completed
 control_pipe=
 payload_script=
+completed_scope=
 cleanup() {
   [ -z "$payload_script" ] || rm -f -- "$payload_script"
   [ -z "$control_pipe" ] || { exec 4>&-; rm -f -- "$control_pipe"; }
@@ -488,7 +489,8 @@ cleanup() {
     snapshot=$(ps -eo pid=,pgid=,stat=,uid=) || return
     printf '%s\n' "$snapshot" | awk -v group="$command_temp_group" '$2 == group && $3 !~ /^Z/ {found=1} END {exit !found}' && return
     [ -d "$command_temp" ] && [ ! -L "$command_temp" ] && [ -O "$command_temp" ] || return
-    TMPDIR= HAPPIER_TEST_TEMP_ROOTS= node "${BASH_SOURCE[0]%/*}/registered_scratch.mjs" --retire-command-temp-root "$command_temp" <<< "$snapshot"
+    TMPDIR= HAPPIER_TEST_TEMP_ROOTS= HAPPIER_REMOTE_EXEC_COMMAND_TEMP= \
+      node "${BASH_SOURCE[0]%/*}/registered_scratch.mjs" --retire-command-temp-root "$command_temp" ${completed_scope:+"$completed_scope"} <<< "$snapshot"
   fi
 }
 terminate_command() {
@@ -663,7 +665,14 @@ if [ "$command_status" = 143 ] || [ "$command_status" = 137 ] || [ "$command_sta
     printf '[preferred-execution] HSTACK_SCOPE_OOM: %s\n' "$unit" >&2
   fi
 fi
-terminate_command
+if terminate_command && [ "${HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE-0}" = 1 ] &&
+    [ -f "${command_temp}/focused-source.scope" ]; then
+  unit=$(jobs_scope_unit "$$" "$wrapper_token")
+  # Only the actual owned scope's terminal state authorizes a source return.
+  case "$(systemctl --user show "$unit" --property=ActiveState --value 2>/dev/null)" in
+    inactive|failed) completed_scope=$unit ;;
+  esac
+fi
 remote_child_pid=
 exit "$command_status"
 }
