@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,7 @@ import {
   createRegistryHostV1,
   listRegistrySourcesV1,
   REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
+  RegistryFetchErrorV1,
 } from '@happier-dev/protocol';
 
 import { generateMarketplaceCatalog } from './generate-marketplace-catalog.mjs';
@@ -214,6 +216,56 @@ test('emits a deterministic strict curated snapshot bound to the canonical sourc
   } finally {
     await rm(publicDir, { recursive: true, force: true });
   }
+});
+
+test('publishes ordinary user releases without giving them curated review authority', async () => {
+  const websiteRoot = await mkdtemp(join(tmpdir(), 'happier-marketplace-user-release-'));
+  const publicDir = join(websiteRoot, 'public');
+  const sourceUrl = 'https://plugins.example.test/catalog.json';
+  try {
+    const entry = { ...VALID_ENTRY, review: { status: 'unreviewed', reviewedAt: null } };
+    await writeSource(websiteRoot, [entry]);
+    const output = await generateMarketplaceCatalog({ publicDir, websiteRoot, sourceUrl });
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const sources = listRegistrySourcesV1({ record: { v: 2, sources: [{ id: sourceId,
+      title: 'User catalog', format: 'happier-catalog', kinds: ['plugin'], url: sourceUrl, enabled: true, addedAt: 1 }],
+      disabledSourceIds: [] }, pluginSources: [] });
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => sources, http: {
+      async getJson(url) {
+        assert.equal(url, sourceUrl);
+        return { ok: true, value: JSON.parse(await readFile(output, 'utf8')), fetchedAt: 1 };
+      },
+      async getText() { throw new Error('Exact Plugin metadata must not read text'); },
+      async getBytes() { throw new Error('Exact Plugin metadata must not download a tarball'); },
+    } });
+    const pin = { kind: 'plugin', sourceId, itemId: entry.pluginId, version: entry.distribution.version };
+    const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+      await host.execute('registries.items.read', pin));
+    assert.equal(item.summary.version, pin.version);
+    assert.equal(item.payload.kind, 'plugin');
+    assert.equal(item.payload.source.kind, 'user');
+    assert.deepEqual(item.payload.listing, entry);
+
+    await writeSource(websiteRoot, []);
+    await generateMarketplaceCatalog({ publicDir, websiteRoot, sourceUrl });
+    await assert.rejects(() => host.execute('registries.items.read', pin),
+      error => error instanceof RegistryFetchErrorV1 && error.status.state === 'invalid_source');
+
+    await writeSource(websiteRoot, [VALID_ENTRY]);
+    await assert.rejects(() => generateMarketplaceCatalog({ publicDir, websiteRoot, sourceUrl }));
+  } finally { await rm(websiteRoot, { recursive: true, force: true }); }
+});
+
+test('publishes the withdrawn review for the exact curated release', async () => {
+  const websiteRoot = await mkdtemp(join(tmpdir(), 'happier-marketplace-withdrawn-release-'));
+  try {
+    const entry = { ...VALID_ENTRY, review: { ...VALID_ENTRY.review, status: 'withdrawn' } };
+    await writeSource(websiteRoot, [entry]);
+    const output = await generateMarketplaceCatalog({ publicDir: join(websiteRoot, 'public'), websiteRoot });
+    const published = MarketplaceIndexSourceSnapshotV1Schema.parse(JSON.parse(await readFile(output, 'utf8')));
+    assert.equal(published.source.kind, 'curated');
+    assert.deepEqual(published.entries, [entry]);
+  } finally { await rm(websiteRoot, { recursive: true, force: true }); }
 });
 
 test('rejects unreviewed curated entries', async () => {

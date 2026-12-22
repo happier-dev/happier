@@ -549,8 +549,11 @@ ordinary admitted HTTPS user Registry Source, without changing the built-in URL.
 For that dev path, call the same `generateMarketplaceCatalog` with an explicit
 `sourceUrl` for the already-authorized HTTPS catalog location and a scratch
 `publicDir`. The canonical marketplace URL/id helpers and Registry source
-projection bind the output to that location as a user source. The default build
-still emits the canonical curated production binding. Admit the matching native
+projection bind the output to that location as a user source. Exact releases in
+that source carry `unreviewed`; withdraw a release by removing its version from
+the source and publishing the regenerated catalog. After refresh, exact Registry
+reads refuse that version. The default build preserves the canonical curated
+production binding and a release's `withdrawn` status. Admit the matching native
 marketplace source id through the ordinary Registry Source owner; serving the
 production-bound bytes at another URL is correctly rejected, not a dev bypass.
 
