@@ -58,11 +58,14 @@ it('pins all selected Profile secret revisions with one exact requester Home rea
     if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: transferControl };
     if (url.pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: rows };
     if (url.pathname === '/v1/account/saved-secrets/resources/materials') {
-      const selected: unknown = config?.params?.resourceIds;
-      if (!Array.isArray(selected)) throw new Error('Expected only the selected Saved Secret IDs');
+      const params: unknown = config?.params;
+      const selected = params && typeof params === 'object' && 'resourceIds' in params ? params.resourceIds : null;
+      if (!Array.isArray(selected) || !selected.every((id: unknown): id is string => typeof id === 'string')) {
+        throw new Error('Expected only the selected Saved Secret IDs');
+      }
       materialRequests.push([...selected].sort());
-      return { status: 200, data: { resources: materials.resources.filter(row => selected.includes(row.resourceId)
-        && row.resourceId !== removedResourceId) } };
+      return { status: 200, data: { resources: materials.resources.filter(row => 'resourceId' in row
+        && selected.includes(row.resourceId) && row.resourceId !== removedResourceId) } };
     }
     throw new Error(`Unexpected requester Home read: ${url.pathname}`);
   });
