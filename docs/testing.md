@@ -1244,9 +1244,8 @@ workers release their admission and exact checkout lease between stages, and
 the first execution arrival survives dependency preparation.
 
 The rolling verifier checks the newest committed HEAD for package and app
-type errors. Its structural report checks producer closure, stale generated
-outputs, and bundled plugin failures. The separate runtime entry-load lane
-checks the affected entry graphs. A new HEAD is picked up on the next pass. For a
+type errors, entry-load failures, producer closure, stale generated outputs,
+and bundled plugin failures. A new HEAD is picked up on the next pass. For a
 regression, the verifier uses prior green evidence to locate the introducing
 commit and routes a fix-forward request to its `Lane:` owner. An unavailable
 check remains incomplete. The package and app compiler verdict pins one landed
@@ -2647,9 +2646,8 @@ HEAD typecheck checks the complete program. Tooling-only comparisons use
 If systemd confirms that a full comparison exhausted its job scope, the executor
 retries the same trees once through full-memory measurement admission. A signal
 alone does not qualify. Explicit measurements never retry.
-The automatic post-commit comparison checks bundled plugin importers when
-SDK or Protocol compiler inputs change. It stops if a landing changes its
-compiler inputs so the report can move to the new HEAD. A direct
+Only the publication gate's comparison follows HEAD: when a landing changes
+its compiler inputs, it stops so the packet can move to the new parent. A direct
 `checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree>` run judges the named
 pair to its verdict even when its base is HEAD's tree, so a landing never ends
 it with exit 75. For a long agent-owned comparison, use the

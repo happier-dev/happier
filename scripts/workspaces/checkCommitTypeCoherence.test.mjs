@@ -4,11 +4,11 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import childProcess from 'node:child_process';
 import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { checkCommitTypeCoherence } from './checkCommitTypeCoherence.mjs';
@@ -20,7 +20,7 @@ import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils
 import { createAdmissionBroker, readAdmissionMemorySample } from '../../apps/stack/scripts/utils/proc/admission_broker.mjs';
 import { runAdmittedTask } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
-import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionControllerFixture, installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { holdNativeAdmissionFixtureMemory, installNativeAdmissionControllerFixture, installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFixture, writeServerSchemas } from '../../apps/stack/scripts/testkit/core/server_generator_fixture.mjs';
 
 // A shared dirty checkout: the worktree holds both halves of a change, a commit takes only one.
@@ -115,55 +115,6 @@ test('post-commit bundled plugin compilation covers SDK and Protocol changes', a
   await write(sdk, healthySdk);
   git('add', '--', sdk);
   assert.deepEqual(await run(broken, git('write-tree').trim()), []);
-});
-
-test('ordinary broad replay leaves compiler errors to the rolling compiler', { skip: process.platform === 'win32' }, async t => {
-  const { repo, write, commitOnly, git } = await checkout(t);
-  const { finalizeFrozenCommit } = await import('./commitGate.mjs');
-  const { rollingHeadTypecheckPass } = await import('./commitPackageTypecheck.mjs');
-  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  const root = 'packages/fixture';
-  const source = `${root}/src/index.ts`;
-  const runner = 'scripts/workspaces/runTypeScriptCli.mjs';
-  await mkdir(join(repo, root, 'src'), { recursive: true });
-  await mkdir(join(repo, dirname(runner)), { recursive: true });
-  await write(`${root}/package.json`, '{"name":"@fixture/ordinary"}');
-  await write(`${root}/tsconfig.json`, '{"extends":"../../tsconfig.json","include":["src"]}');
-  await write(source, 'export const value: number = 1;\n');
-  await write(runner, `await import(${JSON.stringify(new URL('./runTypeScriptCli.mjs', import.meta.url).href)});\n`);
-  const base = commitOnly(root, runner);
-
-  const state = join(repo, 'rolling-state');
-  const modules = join(state, 'worktree', 'node_modules');
-  const compiler = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
-  const env = { ...buildNativeAdmissionFixtureEnv(), CI: 'true', HAPPIER_TYPECHECK_DISPATCHED: '1',
-    HAPPIER_TYPESCRIPT_COMPILER: 'microsoft', HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  delete env.HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED;
-  const posts = [];
-  const rolling = { repo, env, remote: null, post: entry => posts.push(entry), bootstrap: () => {
-    mkdirSync(modules, { recursive: true });
-    if (!existsSync(join(modules, 'typescript'))) symlinkSync(compiler, join(modules, 'typescript'), 'junction');
-  } };
-  const baseline = await rollingHeadTypecheckPass(rolling);
-  assert.deepEqual(baseline.failures, []);
-  assert.equal(baseline.diagnostics, 0);
-
-  await write(source, 'export const value: number = "compiler regression";\n');
-  git('add', '--', source);
-  const candidate = git('commit-tree', git('write-tree').trim(), '-p', base, '-m', 'fix: ordinary fixture', '-m', 'Lane: TYPE-FIXTURE').trim();
-  const { commit: head, gate } = await finalizeFrozenCommit({ repo, candidate });
-  assert.equal(head, candidate, JSON.stringify(gate));
-
-  const script = fileURLToPath(new URL('./runCommitPostChecks.sh', import.meta.url));
-  const result = spawnSync('bash', [script, base, head], { cwd: repo, env: native.env, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-
-  const rollingResult = await rollingHeadTypecheckPass(rolling);
-  assert.deepEqual(rollingResult.failures, []);
-  assert.deepEqual(rollingResult.attributions.map(({ commit, rows }) => [commit, rows.map(({ file, code }) => [file, code])]),
-    [[head, [[source, 2322]]]]);
-  assert.equal(posts.length, 1);
-  assert.match(posts[0], /TYPE-FIXTURE/);
 });
 
 async function checkout(t) {
@@ -363,7 +314,6 @@ test('a Design packet checks only its affected roots across all four consumer pr
   await write(source, 'export const content = "changed";');
   const tree = commitOnly(source);
   await t.test('reports actual diagnostics from the changed Design export', async compiler => {
-    await installUiTypecheckFixtureDependencies(compiler, join(repo, 'apps/ui'));
     let request;
     const result = await checkFixtureImporters(compiler, { repo, base, tree, beforeCompiler: (projects, scope) => {
       request = { projects, scope };
