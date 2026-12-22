@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
@@ -10,8 +11,10 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snapshot';
 
+import { createPluginReloadController } from './controller';
 import {
     acquireAuthoritativePluginRuntimeRegistryLease,
+    acquireExecutableAuthoritativePluginRuntimeRegistryLease,
     createEphemeralPluginRuntimeRegistryLease,
     tryAcquireAuthoritativePluginRuntimeRegistryLease,
 } from './runtimeLease';
@@ -127,6 +130,37 @@ describe('acquireAuthoritativePluginRuntimeRegistryLease', () => {
         });
 
         expect(acquireRuntimeRegistry).not.toHaveBeenCalled();
+    });
+
+    it.each(['restoration', 'recovery'] as const)('settles executable acquisition when the daemon stops during %s', async (phase) => {
+        const controller = createPluginReloadController({ resolveRuntimeRegistry: () => createRuntimeRegistry() });
+        const pending = Promise.withResolvers<void>();
+        const recovering = Promise.withResolvers<void>();
+        try {
+            const advisory = await controller.acquireRuntimeRegistry();
+            await advisory.release();
+            if (phase === 'restoration') {
+                controller.setRuntimeInitialization(pending.promise);
+            } else {
+                controller.setRuntimeInitialization(Promise.resolve(), () => {
+                    recovering.resolve();
+                    return pending.promise;
+                });
+            }
+            const result = acquireExecutableAuthoritativePluginRuntimeRegistryLease({ controller })
+                .then((lease) => lease, (error: unknown) => error);
+            if (phase === 'recovery') await recovering.promise;
+
+            await controller.shutdown();
+
+            const stillWaiting = Symbol('still waiting after shutdown');
+            await expect(Promise.race([result, setImmediate(stillWaiting)])).resolves.toMatchObject({
+                code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE',
+            });
+        } finally {
+            pending.resolve();
+            await controller.shutdown();
+        }
     });
 
     it('gives direct ephemeral hook registries the same one-shot release contract', async () => {

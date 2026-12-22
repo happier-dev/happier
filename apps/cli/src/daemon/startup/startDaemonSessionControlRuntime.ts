@@ -267,7 +267,10 @@ import {
 import { readQuotaRecoveryProviderBindings, readQuotaRecoveryTrigger } from '../connectedServices/usageLimitRecovery/readQuotaRecoveryTrigger';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
-import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import {
+  acquireAuthoritativePluginRuntimeRegistryLease,
+  acquireExecutableAuthoritativePluginRuntimeRegistryLease,
+} from '@/plugins/runtime/reload/runtimeLease';
 import { authorizeDaemonSessionModelTransitionProviderTarget, authorizeSessionModelTransitionProviderTargetWithLease } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 
 
@@ -15224,9 +15227,17 @@ export async function startDaemonSessionControlRuntime(
                 },
               };
             }
-            const lease = runSnapshot ? { ...runSnapshot.snapshot.runtimeRegistryLease, release: async () => {} }
-              : await acquireDaemonPluginRuntimeRegistryLease();
+            let releaseLease: (() => Promise<void>) | undefined;
             try {
+              // An advisory registry can precede development-root restoration.
+              // Ordinary composition uses the executable lease before attesting the retained Agent.
+              const lease = runSnapshot ? { ...runSnapshot.snapshot.runtimeRegistryLease, release: async () => {} }
+                : request.operation.kind === 'turn_contributions.resolve' && request.operation.request.kind === 'composition'
+                  ? await acquireExecutableAuthoritativePluginRuntimeRegistryLease({
+                      happyHomeDir: configuration.happyHomeDir, controller: pluginRuntimeController, signal: context.signal,
+                    })
+                  : await acquireDaemonPluginRuntimeRegistryLease();
+              releaseLease = lease.release;
               if (request.operation.kind === 'model_transition.authorize') {
                 const tracked = findTrackedSessionByHappySessionId(
                   params.trackedSessionsByKey.values(),
@@ -15804,9 +15815,11 @@ export async function startDaemonSessionControlRuntime(
                 },
               };
             } catch (error) {
-              return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') };
+              return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(
+                error, releaseLease ? 'dispatch' : 'registry_acquisition',
+              ) };
             } finally {
-              await lease.release();
+              await releaseLease?.();
             }
           }
           const authority = {
