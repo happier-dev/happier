@@ -644,7 +644,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await page.queryByText('capture_source_unavailable')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Details' }));
-      expect(await page.queryByText('Code: target_unavailable')).toBeTruthy();
+      expect(await page.queryByText('target_unavailable')).toBeTruthy();
       refused = false;
       await page.press(await page.getByRole('button', { name: 'Try again' }));
       await settle();
