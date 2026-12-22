@@ -12,6 +12,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
+import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -87,6 +88,15 @@ export async function provisionEmailPasswordAccount(
     });
     const request: ServerFetch = async (path, init, options) => {
         assertCurrent();
+        // As in `loginEmailPassword`: another machine may have this address by now.
+        if (!input.target.homeCarrier) {
+            await assertSameHomeAnswers({
+                serverUrl: input.target.canonicalServerUrl,
+                runtimeOrigin: input.target.runtimeOrigin || input.target.endpointUrl,
+                ...(input.signal ? { signal: input.signal } : {}),
+            });
+            assertCurrent();
+        }
         const response = await endpointRequest(path, init, options);
         assertCurrent();
         return response;

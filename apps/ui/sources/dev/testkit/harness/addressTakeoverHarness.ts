@@ -24,7 +24,7 @@ export type Machine = Readonly<{ port: number; received: string[]; signedPaths: 
     forgetRequests: () => void; close: () => Promise<void> }>;
 
 /** One machine on the network. It keeps everything it is sent, socket handshakes included. */
-export async function startMachine(identity: string, port = 0): Promise<Machine> {
+export async function startMachine(identity: string, port = 0, answers: Readonly<Record<string, unknown>> = {}): Promise<Machine> {
     const received: string[] = [];
     const paths: string[] = [];
     const record = (request: { url?: string; rawHeaders: string[] }, body: string) => {
@@ -37,9 +37,10 @@ export async function startMachine(identity: string, port = 0): Promise<Machine>
         request.on('end', () => {
             record(request, Buffer.concat(chunks).toString('utf8'));
             const path = new URL(request.url ?? '/', 'http://machine').pathname;
-            const body = path.startsWith('/v1/features')
+            const body = answers[path] ?? (path.startsWith('/v1/features')
                 ? createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: identity } } })
-                : path.startsWith('/v1/account/encryption') ? createPlainAccountEncryptionCurrentnessFixture() : { ok: true };
+                : path.startsWith('/v1/account/encryption') ? createPlainAccountEncryptionCurrentnessFixture()
+                    : path === '/v1/auth/email/prelogin' ? { v: 1, kind: 'plain_password' } : { ok: true });
             response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
         });
     });
@@ -82,6 +83,16 @@ export async function createAddressTakeoverHarness() {
         machine.forgetRequests();
     };
 
+    /** Another machine gets this address. Settles once the App's own HTTP client reaches it there. */
+    const takeOver = async (home: Machine): Promise<Machine> => {
+        await home.close();
+        const stranger = await startMachine(STRANGER, home.port);
+        machines.push(stranger);
+        // The client may first find its kept connection to the old machine closed.
+        await assertReached(stranger).catch(() => assertReached(stranger));
+        return stranger;
+    };
+
     return {
         prepare: () => {
             // The desktop secure store keeps the sign-in; without this, that host also sends HTTP over its
@@ -98,8 +109,8 @@ export async function createAddressTakeoverHarness() {
             vi.unstubAllGlobals();
         },
         /** Alice saved her Home and signed in; `answers` is the machine that has its address today. */
-        async saveHome(answers: Answers, options: Readonly<{ focused?: true; sharedAddress?: true }> = {}) {
-            const home = await startMachine(HOME);
+        async saveHome(answers: Answers, options: Readonly<{ focused?: true; sharedAddress?: true; homeAnswers?: Readonly<Record<string, unknown>> }> = {}) {
+            const home = await startMachine(HOME, 0, options.homeAnswers);
             machines.push(home);
             await assertReached(home);
             const address = `http://127.0.0.1:${home.port}`;
@@ -116,11 +127,8 @@ export async function createAddressTakeoverHarness() {
             if (options.focused) await serverRuntime.setActiveServer({ serverId: HOME });
             else await serverRuntime.upsertAndActivateServer({ serverUrl: 'https://focused-home.example.test' });
             if (answers === 'the Home') return { address, machine: home };
-            await home.close();
-            const stranger = await startMachine(STRANGER, home.port);
-            machines.push(stranger);
-            await assertReached(stranger);
-            return { address, machine: stranger };
+            return { address, machine: await takeOver(home) };
         },
+        takeOver,
     };
 }

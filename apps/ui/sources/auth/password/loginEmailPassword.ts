@@ -7,6 +7,7 @@ import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import { authenticatePlainPassword, preloginEmailPassword, unlockEmailPassword } from '@/sync/api/auth/emailPassword';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { bufferResponse } from '@/sync/http/bufferResponse';
+import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { HappyError } from '@/utils/errors/errors';
 import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
@@ -50,6 +51,16 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
     const endpointRequest = createServerFetchAtEndpoint({ ...input.target, credentials: null, signal: input.signal });
     const request: ServerFetch = async (path, init, options) => {
         assertCurrent();
+        // Before each step: the page can stay open for hours and deriving the key takes a while, so another
+        // machine may have this address by now.
+        if (!input.target.homeCarrier) {
+            await assertSameHomeAnswers({
+                serverUrl: input.target.canonicalServerUrl,
+                runtimeOrigin: input.target.runtimeOrigin || input.target.endpointUrl,
+                ...(input.signal ? { signal: input.signal } : {}),
+            });
+            assertCurrent();
+        }
         const response = input.target.certificateEndpoint
             ? await endpointRequest(path, init, options, bufferResponse)
             : await endpointRequest(path, init, options);

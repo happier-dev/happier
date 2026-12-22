@@ -390,6 +390,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                 <EmailPasswordAuthPanel
                     target={resolved}
                     recoveryTarget={props.homeTarget ?? ''}
+                    homeLabel={landingTarget.homeLabel}
                     action="provision"
                     mode={provision.mode}
                     {...(provision.recommendedProvisionMode ? { recommendedProvisionMode: provision.recommendedProvisionMode } : {})}

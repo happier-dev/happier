@@ -107,6 +107,8 @@ export function validateEmailPasswordDraft(input: Readonly<{
 
 function readErrorCode(error: unknown): string | null {
     if (error instanceof HappyError && typeof error.code === 'string') return error.code;
+    // The comparison of who answers refuses with its typed code on a plain Error.
+    if (error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE) return HOME_IDENTITY_MISMATCH_AUTH_CODE;
     return null;
 }
 
