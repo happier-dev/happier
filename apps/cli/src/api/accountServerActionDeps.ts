@@ -31,6 +31,7 @@ import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
 import { observeProjectServicePlacementActualV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
@@ -1149,8 +1150,10 @@ export function createAccountServerActionDeps(input: Readonly<{
                 ...(quota.freshness ? { freshness: quota.freshness } : {}) } };
             } catch (error) {
               context.signal?.throwIfAborted();
-              const refusal = parseActionExecuteFailure(error) ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined);
-              return { kind: 'error', errorCode: refusal?.errorCode ?? 'usage_quota_read_failed' };
+              const cause = error instanceof Error ? error.cause : undefined;
+              const refusal = parseActionExecuteFailure(error) ?? parseActionExecuteFailure(cause);
+              return { kind: 'error',
+                errorCode: refusal?.errorCode ?? readRpcErrorCode(error) ?? readRpcErrorCode(cause) ?? 'usage_quota_read_failed' };
             }
           }));
           const snapshots = await snapshotsRead;

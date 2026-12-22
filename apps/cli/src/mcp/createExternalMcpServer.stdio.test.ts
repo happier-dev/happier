@@ -7,6 +7,10 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -28,6 +32,63 @@ describe('standalone MCP stdio startup', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     reloadConfiguration();
+  });
+
+  it('preserves the revoked requester Machine refusal in selected-Session quota', async () => {
+    const home = fastify();
+    onTestFinished(() => home.close());
+    const accountId = 'quota-borrower';
+    const machineId = 'quota-borrower-machine';
+    const sessionId = 'borrower-shared-session';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const features = registerAccountHomeHttp(home, { accountId, serverId: 'srv_stdio_quota' });
+    const observed: string[] = [];
+    home.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, async (request, reply) => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      expect(request.body).toEqual({ queries: [{ teamQuotaForSession: { sessionId } }] });
+      observed.push('qualified');
+      return reply.type('application/x-ndjson').send(`${JSON.stringify({
+        index: 0, kind: 'team_quota_for_session',
+        selection: { resourceId: 'lender-shared-muse', service: { pluginId: 'example.accounts', localId: 'muse' } },
+        value: { ok: false, reasonCode: 'machine_required' },
+      })}\n`);
+    });
+    home.get(`/v1/machines/${machineId}`, async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      observed.push('revoked');
+      return { machine: { id: machineId, revokedAt: 123, replacedByMachineId: null } };
+    });
+    const origin = await home.listen({ port: 0, host: '127.0.0.1' });
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+    reloadConfiguration();
+
+    const { mcp } = createExternalMcpServer({
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      machineId, defaultSessionId: sessionId, daemonControlTarget: null,
+      serverFeaturesSnapshot: { status: 'ready', provenance: 'authenticated', features },
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'selected-quota-stdio', version: '1' });
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const query = normalizeUsageQuery({ session: [sessionId], includeQuota: true,
+        includeAccounting: false, includeComparison: false, includeQuotaHistory: false,
+        includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false });
+      const result = await client.callTool({ name: 'action_execute', arguments: {
+        actionId: USAGE_QUERY_ACTION_ID_V1, input: { queries: [query] },
+      } });
+      if (!Array.isArray(result.content) || result.content[0]?.type !== 'text') throw new Error('Missing MCP Usage result');
+      const { results: [scope] } = UsageQueryBatchResultSchema.parse(JSON.parse(result.content[0].text));
+      expect(observed).toEqual(['qualified', 'revoked']);
+      expect(result.isError ?? false).toBe(false);
+      expect(scope?.sharedQuota).toBeUndefined();
+      expect(scope?.sources).toContainEqual({ source: 'quota', status: 'error', errorCode: 'machine_target_not_current' });
+    } finally {
+      await client.close();
+      await mcp.close();
+    }
   });
 
   it('initializes and discovers Local Service tools after their shared input has been parsed', async () => {
