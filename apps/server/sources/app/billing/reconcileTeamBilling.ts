@@ -15,7 +15,7 @@ import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriber
 import { PolarRequestError, teamCustomerId, type PolarClient, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { findTeamPolarCheckoutOrder, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription } from "./polarProductFacts";
-import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx } from "./reconcileEpoch";
+import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { schedulePlayReferralCredits, schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
@@ -113,6 +113,11 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
                 requestId: request.id, teamId: input.teamId,
                 accountId: request.accountId, requestedRole: request.requestedRole, env: input.env,
             });
+            if (finalized.outcome === "already_confirmed") return finalized;
+            // Membership finalization admits its Account effects first. Use the same
+            // Team lock as reconciliation before publishing the confirmed quantity.
+            await acquireTeamMutationLockInTx(tx, input.teamId);
+            await supersedeBillingReconcileEpochInTx(tx, teamCustomerId(input.teamId));
             await writeTeamPlanStateInTx(tx, input.teamId, {
                 paidSeats: confirmedUnits, planEndsAt, planVoiceBillingBlocked: false,
             });

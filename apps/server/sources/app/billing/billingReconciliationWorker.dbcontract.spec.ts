@@ -11,7 +11,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 
 import { createPolarClient } from "./polarClient";
 import { reconcileBillingForRef } from "./reconcileBilling";
-import { reconcileTeamBilling } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
 
 const DAY_MS = 86_400_000;
 const teamProductId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
@@ -94,16 +94,18 @@ function deferredSignal() {
     return { promise, resolve };
 }
 
-it("keeps the newer Team billing state when an older Polar response finishes last", async ({ onTestFinished }) => {
+it.for(["reconcile", "seat confirmation"] as const)(
+    "keeps newer Team billing facts from %s when an older Polar response finishes last", async (publisher, { onTestFinished }) => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-    const team = await db.team.create({ data: { name: "Team with reordered billing reads", paidSeats: 1 } });
+    const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const newEnd = new Date(Date.now() + 30 * DAY_MS);
+    const team = await db.team.create({ data: { name: "Team with reordered billing reads", paidSeats: 1, planEndsAt: newEnd } });
     onTestFinished(async () => {
         await db.team.delete({ where: { id: team.id } });
-        await db.account.delete({ where: { id: owner.id } });
+        await db.account.deleteMany({ where: { id: { in: [owner.id, guest.id] } } });
     });
     await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
     const oldEnd = new Date(Date.now() - 86_400_000);
-    const newEnd = new Date(Date.now() + 30 * 86_400_000);
     const subscription = (status: string, periodEnd: Date) => ({
         id: "reordered-team-subscription", status, product_id: teamProductId, recurring_interval: "month",
         current_period_end: periodEnd.toISOString(), units: 1, metadata: { team_id: team.id },
@@ -112,8 +114,11 @@ it("keeps the newer Team billing state when an older Polar response finishes las
     const entered = deferredSignal();
     const release = deferredSignal();
     let reads = 0;
-    const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async url => {
+    const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, async (url, init) => {
         const path = new URL(String(url)).pathname;
+        if (path === "/v1/subscriptions/reordered-team-subscription" && init?.method === "PATCH") {
+            return Response.json({ units: JSON.parse(String(init.body)).units });
+        }
         if (path !== "/v1/subscriptions/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
         const older = ++reads === 1;
         if (older) {
@@ -128,13 +133,24 @@ it("keeps the newer Team billing state when an older Polar response finishes las
     const older = reconcile();
     try {
         await Promise.race([entered.promise, older.then(() => { throw new Error("Older reconciliation skipped Polar"); })]);
-        await reconcile();
-        expect(await read()).toMatchObject({ planEndsAt: newEnd, planVoiceBillingBlocked: false });
+        if (publisher === "reconcile") {
+            await reconcile();
+        } else {
+            const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: "guest" } });
+            const request = await db.teamSeatRequest.create({ data: { teamId: team.id, accountId: guest.id,
+                requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation" } });
+            expect(await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar }))
+                .toEqual({ ok: true, outcome: "confirmed" });
+            expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } })).toMatchObject({ role: "member" });
+        }
+        expect(await read()).toMatchObject({ paidSeats: publisher === "reconcile" ? 1 : 2,
+            planEndsAt: newEnd, planVoiceBillingBlocked: false });
     } finally {
         release.resolve();
         await older;
     }
-    expect(await read()).toMatchObject({ planEndsAt: newEnd, planVoiceBillingBlocked: false });
+    expect(await read()).toMatchObject({ paidSeats: publisher === "reconcile" ? 1 : 2,
+        planEndsAt: newEnd, planVoiceBillingBlocked: false });
 });
 
 it("recovers missed returns and plan switches without rereading an unchanged Polar subscriber", async () => {
