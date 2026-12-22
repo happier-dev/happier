@@ -1,10 +1,11 @@
 // @happier-test-preparation source
 import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
+import { exactPlacementVersion } from './controller_coalescing.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
-import { appendFileSync, existsSync, watch } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, watch } from 'node:fs';
 import { mkdir, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -126,7 +127,7 @@ test('a withdrawn worker cannot acquire a queued exact phase and remaining peers
   const path = join(repo, 'targets');
   await writeFile(path, 'nl1 nl2');
   const selection = { repo, workers: [{ name: 'nl1' }, { name: 'nl2' }],
-    placement: { path, version: (await stat(path, { bigint: true })).ctimeNs.toString() } };
+    placement: { path, version: exactPlacementVersion(path) } };
   const submission = { selection, request: { queueFirst: true, resourceClass: 'focused-validation' },
     id: 'moving', arrivedAt: 1700000000000, phaseRequests: { GREEN: {} } };
   const result = runExactSubmission(submission, { signal: t.signal });
@@ -136,7 +137,7 @@ test('a withdrawn worker cannot acquire a queued exact phase and remaining peers
   first.publish({ state: 'offer', attemptId: 'old', worker: 'nl1' });
   const second = await Promise.race([nextPeer(), accepted, result]);
   assert.deepEqual(second.request, { ...first.request,
-    placement: { ...first.request.placement, version: (await stat(path, { bigint: true })).ctimeNs.toString() },
+    placement: { ...first.request.placement, version: exactPlacementVersion(path) },
     workers: [{ name: 'nl2', connection: {
     alias: 'worker', config: '/config', cliHomeDir: '/home', remotePath: ['/bin'], executorRepoDir: '/repo',
   } }] });
@@ -145,7 +146,20 @@ test('a withdrawn worker cannot acquire a queued exact phase and remaining peers
   second.publish({ state: 'retired', attemptId: 'peer' });
   await writeFile(path, 'nl3');
   second.publish({ state: 'offer', attemptId: 'removed', worker: 'nl2' });
-  assert.deepEqual(await result, { code: 'no-compatible-worker' });
+  const parked = await Promise.race([nextPeer(), result]);
+  assert.deepEqual(parked.request?.workers, [], JSON.stringify(parked.request ?? parked));
+  // Only an original pin can resume the request, even if it left before the last one.
+  await writeFile(path, 'nl1 nl3');
+  parked.publish({ state: 'placement-changed' });
+  const resumed = await nextPeer();
+  assert.deepEqual(resumed.request.workers.map(w => w.name), ['nl1']);
+  assert.equal(resumed.request.arrivedAt, first.request.arrivedAt);
+  assert.equal(resumed.request.id, first.request.id);
+  resumed.publish({ state: 'offer', attemptId: 'joined', worker: 'nl1' });
+  assert.deepEqual(await resumed.next(), { state: 'accept', attemptId: 'joined' });
+  resumed.publish({ state: 'granted', attemptId: 'joined', facts: { slotId: 'slot', admittedAt: Date.now() } });
+  resumed.publish({ state: 'settled', attemptId: 'joined', result: { status: 0 } });
+  assert.deepEqual(await result, { status: 0 });
 });
 
 test('pre-grant placement refresh preserves one retry only for stale tooling', {
@@ -180,7 +194,7 @@ test('pre-grant placement refresh preserves one retry only for stale tooling', {
     const request = { resourceClass: 'focused-validation', green: 'green',
       queueFirst: mode === 'queue-first',
       ...(mode === 'after-grant' && { red: 'red' }) };
-    const version = (await stat(path, { bigint: true })).ctimeNs.toString();
+    const version = exactPlacementVersion(path);
     await writeFile(frame, JSON.stringify({
       repo, id, submittedAt, arrivedAt, request, phaseRequests: { RED: {}, GREEN: {} },
       selection: { repo, workers: [{ name: 'worker' }], placement: { path, version } },
@@ -236,7 +250,7 @@ test('pre-grant placement refresh preserves one retry only for stale tooling', {
 test('parked Linux workers reoffer the original arrival after atomic placement replacement', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {
-  const { runScheduledExactPhase, exactPlacementVersion } = await import('./controller_coalescing.mjs');
+  const { runScheduledExactPhase } = await import('./controller_coalescing.mjs');
   const fixture = await createTempFixture(t, { prefix: 'exact-placement-' });
   const path = fixture.path('targets');
   await writeFile(path, 'old');
@@ -261,6 +275,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'], hostDiskFloorBytes: floor } }];
   const original = workers(20);
   const attached = Promise.withResolvers();
+  const withdrawn = Promise.withResolvers();
   let current = original;
   const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
     onPending: attached.resolve,
@@ -269,7 +284,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       const version = exactPlacementVersion(path);
       if (placement.version === version) return current;
       placement.version = version;
-      current = workers(8);
+      if (readFileSync(path, 'utf8') === 'withdrawn') {
+        withdrawn.resolve();
+        current = [];
+      } else current = workers(8);
       return current;
     },
   });
@@ -280,6 +298,9 @@ createInterface({ input: process.stdin }).on('line', line => {
     request: { id: 'witness', phase: 'GREEN', arrivedAt: Date.now(), workers: workers(8), admission: {} },
   });
   assert.equal((await witness).status, 1);
+  await writeFile(path + '.next', 'withdrawn');
+  await rename(path + '.next', path);
+  await withdrawn.promise;
   await writeFile(path + '.next', 'new');
   await rename(path + '.next', path);
   assert.equal((await result).status, 0);
@@ -308,7 +329,7 @@ for (const pin of [undefined, 'nl2']) test(`requalified Linux workers respect ${
   const second = await nextPeer();
   assert.deepEqual(second.request.workers.map(w => w.name), pin ? ['nl2'] : ['nl2', 'windows1-linux']);
   assert.deepEqual(second.request, { ...first.request, workers: second.request.workers,
-    placement: { ...first.request.placement, version: (await stat(path, { bigint: true })).ctimeNs.toString() } });
+    placement: { ...first.request.placement, version: exactPlacementVersion(path) } });
   second.publish({ state: 'offer', attemptId: 'fresh', worker: pin ?? 'windows1-linux' });
   assert.deepEqual(await second.next(), { state: 'accept', attemptId: 'fresh' });
   second.publish({ state: 'settled', attemptId: 'fresh', result: { status: 0 } });
@@ -2739,7 +2760,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v8-/u);
+  assert.match(exactStatus.socketPath, /\/v9-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

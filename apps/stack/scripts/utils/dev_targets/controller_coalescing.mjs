@@ -15,10 +15,9 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
 // Native EOF now owns cancellation, including fallback. Previously loaded
 // producers drain their jobs; new requests reach only this lifetime owner.
-// Existing exact clients drain on their resident. New calls must not inherit
-// a terminal watch from a draining carrier.
+// Older exact residents settle an empty placement instead of waiting for rejoin.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v8' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v9' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -93,6 +92,10 @@ function createExactPendingQueue(onIdle) {
           const version = exactPlacementVersion(path);
           for (const queued of calls.values()) {
             if (queued.placement?.path !== path || queued.placement.version === version || queued.attempt) continue;
+            if (!queued.workers.size) {
+              finish(queued, { state: 'placement-changed' });
+              continue;
+            }
             dropParkedOffers(queued);
             for (const worker of queued.workers.keys()) wake(worker);
           }
@@ -498,6 +501,15 @@ function createExactPendingQueue(onIdle) {
         socket, workers: new Map(), declines: new Map() };
       calls.set(call.id, call);
       send(socket, { state: 'pending' });
+      if (!request.workers.length && call.placement?.path) {
+        // No worker can offer a refresh. Share the resident's directory watch
+        // and cover a rejoin between the client's read and this attachment.
+        watchPlacement(call);
+        if (!call.closed && exactPlacementVersion(call.placement.path) !== call.placement.version) {
+          finish(call, { state: 'placement-changed' });
+        }
+        return call;
+      }
       for (const { name, connection } of request.workers) {
         const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostDiskFloorBytes } = connection;
         // Transport and its selection lock belong to the worker. The disk floor belongs to the offer.
@@ -724,7 +736,9 @@ async function connectController(address) {
 }
 
 export function exactPlacementVersion(path) {
-  return lstatSync(path, { bigint: true, throwIfNoEntry: false })?.ctimeNs.toString();
+  // Two atomic replacements can have the same ctime on the controller.
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return file && `${file.ino}:${file.ctimeNs}`;
 }
 
 export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload, onPending, onGrant, onOutput, onCleanupError }) {
@@ -760,11 +774,15 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
         }
         signal?.throwIfAborted();
         if (event.state === 'pending') continue;
+        if (event.state === 'placement-changed' && !attempt && !request.workers.length && refreshWorkers) {
+          request = { ...request, workers: await refreshWorkers() };
+          break;
+        }
         if (event.state === 'offer') {
           if (attempt || !event.attemptId) throw new Error('Invalid exact attempt offer');
           if (refreshWorkers) {
             const workers = await refreshWorkers();
-            if (!workers.length) return { code: 'no-compatible-worker' };
+            if (!workers.length && !request.placement?.path) return { code: 'no-compatible-worker' };
             if (workers !== request.workers) {
               // Reattach before acceptance so no broker acquires the old offer.
               request = { ...request, workers };

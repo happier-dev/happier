@@ -2709,7 +2709,10 @@ compiler, while its checkout space, memory and CPU reservations remain active
 until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
-New scoped exact requests use the v8 controller on the coordinating checkout.
+New scoped exact requests use the v9 controller on the coordinating checkout.
+If routing withdraws the last eligible worker from a queued phase, the controller
+keeps its arrival and waits for a compatible worker to return. Explicit pins
+still apply. A new submission with no eligible worker still fails immediately.
 Established capacity watches reconnect through broker restarts. A terminal
 watch drains its granted work while later calls open a fresh watch.
 The v3 controller groups ordinary commands. Older exact controllers finish
@@ -2718,7 +2721,7 @@ same worker admission brokers grant work from both. Linked worktrees using the
 same primary share these residents.
 
 Run `node apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs --status <repo> --exact`
-to inspect the v8 exact queue. Omit `--exact` to see the v3 resident, including any
+to inspect the v9 exact queue. Omit `--exact` to see the v3 resident, including any
 older exact work still attached. An active controller reports its PID and
 dispatch counts. Scoped-capable residents also report `pendingExact`,
 `exactWorkers`, and `exactAttempts`.

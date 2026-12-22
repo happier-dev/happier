@@ -54,6 +54,9 @@ export function observePhaseResult(phase, onResult) {
 
 export async function runExactSubmission(submission, { signal, counts }) {
   const { request, id, submittedAt, arrivedAt, selection } = submission;
+  // Retain original pins across withdrawals, including between RED and GREEN.
+  const pinned = selection.placement && !selection.placement.automatic
+    ? selection.workers.map(worker => worker.name) : undefined;
   let redFailures;
   let baselineFailures;
   let hasGrant = false;
@@ -66,8 +69,6 @@ export async function runExactSubmission(submission, { signal, counts }) {
         const version = exactPlacementVersion(placement.path);
         if (version !== placement.version) {
           const { exactConnections } = await loadPlacementTooling(submission, signal, !hasGrant);
-          // Only automatic submissions can gain workers. Older frames lack pin provenance.
-          const pinned = placement.automatic ? undefined : selection.workers.map(worker => worker.name);
           const { workers } = await exactConnections(selection.repo, process.env, request.resourceClass, pinned);
           selection.workers = workers;
           placement.version = version;
