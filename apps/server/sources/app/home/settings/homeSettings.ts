@@ -422,8 +422,8 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         routedKeys?: ReadonlySet<string>;
         /** Settings revision from which a domain owner derived the proposed write. */
         basisRevision?: number;
-        /** Additional recipients and strength required by the domain work in this Settings write. */
-        admission?: Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }>;
+        /** Resolve additional admission after locking the settings row and before locking Accounts. */
+        resolveAdmission?: () => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
     }>,
 ): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
@@ -432,9 +432,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     // audience this write publishes to are then locked together and authority is decided once:
     // a withdrawal committed earlier is refused here; one arriving later waits for this commit.
     await lockHomeSettingsRowInTx(tx);
+    const admission = input.resolveAdmission ? await input.resolveAdmission() : undefined;
     await acquireHomeGovernanceAdmissionInTx(tx, {
-        accountIds: [...new Set([input.actorAccountId, ...(input.admission?.accountIds ?? [])])].sort(),
-        intent: input.admission?.intent === "exclusive" ? "exclusive" : "serializing",
+        accountIds: [...new Set([input.actorAccountId, ...(admission?.accountIds ?? [])])].sort(),
+        intent: admission?.intent === "exclusive" ? "exclusive" : "serializing",
     });
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
         actorAccountId: input.actorAccountId,
@@ -521,7 +522,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
         const impact = await planMtlsMappingChangeInTx(tx, {
             currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
-            ...(input.admission === undefined ? {} : { accountIds: input.admission.accountIds }),
+            ...(admission === undefined ? {} : { accountIds: admission.accountIds }),
             ...(write.mtlsMappingConfirmation === undefined ? {} : { confirmation: write.mtlsMappingConfirmation }),
             ...(write.mtlsMappingCursor === undefined ? {} : { cursor: write.mtlsMappingCursor }),
         });
@@ -603,20 +604,27 @@ export async function setHomeSettings(
     const mayDiscardMapping = startup !== null;
     const attempt = () => inTx(async tx => {
         let changesMapping = writesMapping;
-        if (startup) {
-            // Derive the affected restart setting through the same projection used by discard.
-            const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
-            const mappingRegistry = Object.fromEntries(Object.entries(registry)
-                .filter(([key, entry]) => isMtlsMappingSetting(key) && entry.apply === "restart"));
-            const current = await readHomeSettingsInTx(tx);
-            const pending = discardPendingRestartWrite(mappingRegistry, await projectRecordInTx(tx, current, mappingRegistry));
-            changesMapping ||= Object.keys(pending.values).length > 0;
-        }
-        const admission = changesMapping
-            ? { accountIds: await readProviderLinkedAccountIdsInTx(tx, "mtls"), intent: "exclusive" as const }
-            : undefined;
+        const resolveAdmission = async () => {
+            if (startup) {
+                // Derive the affected restart setting through the same projection used by discard.
+                const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
+                const mappingRegistry = Object.fromEntries(Object.entries(registry)
+                    .filter(([key, entry]) => isMtlsMappingSetting(key) && entry.apply === "restart"));
+                const current = await readHomeSettingsInTx(tx);
+                const pending = discardPendingRestartWrite(mappingRegistry, await projectRecordInTx(tx, current, mappingRegistry));
+                changesMapping ||= Object.keys(pending.values).length > 0;
+            }
+            // MySQL's Serializable cohort read takes range locks. Enrollment reads Home Settings
+            // before inserting a binding, so both flows must acquire those resources in that order.
+            if (changesMapping) {
+                return { accountIds: await readProviderLinkedAccountIdsInTx(tx, "mtls"), intent: "exclusive" as const };
+            }
+        };
         try {
-            return await setHomeSettingsInTx(tx, { ...input, ...(admission === undefined ? {} : { admission }) });
+            return await setHomeSettingsInTx(tx, {
+                ...input,
+                ...(writesMapping || mayDiscardMapping ? { resolveAdmission } : {}),
+            });
         } catch (error) {
             // The mapping preview is tied to the captured cohort. An expanded or withdrawn audience
             // requires a fresh operator review, so do not feed it into the transaction replay loop.
