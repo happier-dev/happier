@@ -88,7 +88,7 @@ The interactive CLI uses an identity granted to the signed-in user. A locked sel
 
 The development CLI connected through a strict gateway on Linux with a SoftHSM2 identity and standard platform verification using a test root. On macOS and Windows, gateway tests used a non-exportable Keychain identity or a virtual TPM identity with trust configured for the test. The standard platform trust route still needs a successful replay on those two systems. Physical hardware qualification is pending.
 
-The Tauri development app has managed certificate transport for Home requests and sockets. A mounted app still needs end-to-end verification with a provisioned managed identity and its gateway and proxy. Tauri also offers certificate account sign-in through the system browser.
+The Tauri development app can use an approved managed identity for certificate sign-in, Home requests, and sockets. Focused tests cover these routes. A mounted app still needs end-to-end verification with a provisioned managed identity and its gateway and proxy. Unconfigured Homes can use the system browser for certificate sign-in.
 
 ### Managed phones
 

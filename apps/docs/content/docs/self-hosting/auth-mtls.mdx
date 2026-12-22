@@ -191,7 +191,7 @@ Notes:
 
 - For `http://` / `https://` entries, Happier validates `returnTo` by **origin** (scheme + host + port), with an optional path-prefix constraint if you include a path in the allowlist entry. This prevents “prefix” open-redirect bypasses like `https://app.example.com.evil.com/...`.
 - For deep links, use a scheme prefix like `happier://` (or a more specific prefix like `happier:///mtls`).
-- In the 0.3 Tauri desktop app, choosing certificate sign-in for a Home opens the system browser. The app shows a wait step and completes sign-in when the browser returns through the registered app scheme.
+- The 0.3 Tauri development app can start certificate sign-in on the approved HTTPS route when the Home has an available managed identity. An unconfigured Home can use the system browser. The app shows a wait step for browser sign-in and completes it when the browser returns through the registered app scheme.
 
 The 0.3 app shows when it is checking the certificate and distinguishes an unavailable Home from one that refused sign-in. For an unavailable Home, have the person retry once they can reach it. For a refusal, check that the client presented a valid certificate for the selected Home and that the deployment admits the identity it carries. See [Sign in with a company certificate](/getting-started/sign-in#sign-in-with-a-company-certificate).
 
