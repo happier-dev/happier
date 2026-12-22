@@ -89,6 +89,21 @@ describe('managed provider effect host', () => {
         expect(fetch).toHaveBeenCalledOnce();
     });
 
+    it('invokes a provisioner whose Account activation also declares model and usage parsers', async () => {
+        const plugin: Parameters<typeof hostedEffects.openManagedMachineProviderEffectHost>[0]['plugin'] = {
+            manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
+                actions: { acquire: 'acquire' } }] } },
+            activateAccount(api) {
+                api.providers.registerCatalogParser('models', 'catalog-v1', () => ({ models: [{ id: 'example/model' }] }));
+                api.providers.registerUsageParser('models', 'usage-v1', () => ({ meters: [] }));
+                api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'mixed-plugin' }) }));
+            },
+        };
+        const host = hostedEffects.openManagedMachineProviderEffectHost({ ...policy, plugin,
+            bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>() });
+        await expect(host.invoke('acquire', {})).resolves.toEqual({ kind: 'bound', resource: nativeRef({ sandboxId: 'mixed-plugin' }) });
+    });
+
     it('reconciles an unreported submitted create without acquiring again', async () => {
         const key = new Uint8Array(32).fill(13);
         const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));

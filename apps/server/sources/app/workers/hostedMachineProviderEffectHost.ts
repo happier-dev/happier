@@ -88,7 +88,9 @@ export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     input.plugin.activateAccount({
         actions: { register(id, handler) { handlers.set(id, handler as (value: never, context: PluginInvocationContext) => unknown); } },
         connectedAccounts: { register() {} }, resources: { registerDynamicResource() {} },
-    } as PluginAccountApi, { artifactId: 'account-runtime', exportName: 'activateAccount' });
+        // This host only invokes provisioner Actions. Provider parsers belong to the Account runtime.
+        providers: { registerCatalogParser() {}, registerUsageParser() {} },
+    }, { artifactId: 'account-runtime', exportName: 'activateAccount' });
     const invoke = async (action: string, value: unknown) => {
         if (input.signal.aborted) throw new ManagedMachineControllerError('cancelled');
         const handler = handlers.get(action);
