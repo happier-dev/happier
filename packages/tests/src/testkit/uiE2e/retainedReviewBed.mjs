@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { runRetainedReviewBrowserPhase } from './retainedReviewBrowserPhase.mjs';
 
 // hstack-exec runs from the installed checkout. A spec may live in a sparse lane.
 const repo = pathToFileURL(`${resolve('.')}/`);
@@ -123,7 +123,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
   const stamp = Date.now().toString(36);
   const testDir = await mkdtemp(join(tmpdir(), `reviews-${journey.toLowerCase()}-`));
   let step = 'initialize';
-  let browserStep = 0;
+  let browserPhaseNumber = 0;
   let cliStep = 0;
   const accounts = [];
   let failure;
@@ -190,87 +190,83 @@ export async function replayReviewJourney(journey, run, options = {}) {
     return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
   }
 
-  async function managedBrowser(label, fn, auth) {
-    step = label;
-    console.log(JSON.stringify({ journey, step, homeId }));
+  function browserStep(label, fn, auth) {
+    return { label, storageState: auth?.storageState, async run(page) {
+      await page.setViewportSize({ width: 414, height: 900 });
+      page.setDefaultTimeout(browserTimeout);
+      page.on('pageerror', error => console.error(JSON.stringify({ journey, step, browserError: error.name })));
+      page.on('requestfailed', request => {
+        const url = new URL(request.url());
+        if (url.origin !== app && url.origin !== home) return;
+        console.error(JSON.stringify({ journey, step, host: url.host,
+          kind: request.resourceType(), failure: request.failure()?.errorText }));
+      });
+      let signedProfile;
+      page.on('response', response => {
+        const url = new URL(response.url());
+        if (auth && isSignedHomeProfile(response)) signedProfile ??= response;
+        if (url.origin === home && (/^\/v1\/(?:auth(?:\/(?:entry|challenge))?|account\/profile)$/).test(url.pathname)) {
+          console.log(JSON.stringify({ journey, step, homeEndpoint: url.pathname,
+            method: response.request().method(), status: response.status() }));
+        }
+        if (response.status() >= 400 && (url.origin === app || url.origin === home)) {
+          console.error(JSON.stringify({ journey, step, host: url.host, status: response.status(),
+            kind: response.request().resourceType() }));
+        }
+        if (url.origin !== app || !url.pathname.endsWith('.bundle') || !response.ok()) return;
+        const headers = response.headers();
+        console.log(JSON.stringify({ journey, step, appBundle: url.pathname,
+          revision: headers['x-metro-delta-id'] ?? headers.etag ?? null }));
+      });
+      try {
+        const result = await fn(page);
+        if (auth) {
+          // The mounted step owns readiness. Verify its first signed Profile
+          // even when a cold App bundle takes longer than one UI assertion.
+          assert.ok(signedProfile, 'Cold browser must request the signed Home Profile');
+          const authorization = await signedProfile.request().headerValue('authorization');
+          assert.equal((await readSignedProfile(authorization)).id, auth.accountId,
+            'Cold browser must open the paired Account');
+        }
+        return result;
+      }
+      catch (error) {
+        const controls = await page.locator('[data-testid]').evaluateAll(nodes => [...new Set(nodes
+          .filter(node => node.getClientRects().length)
+          .map(node => node.getAttribute('data-testid'))
+          .filter(id => /^(welcome-|onboarding-|setup\.|release-notes-|brand-|home-hub$|tabbar-|session-getting-started|app-crash|web-modal|terminal-connect|review-detail:(?:header|more|selection|round$|tab:|metadata-failure|failed|loading)|reviews(?::(?:list|empty)|-space-title)|review-new-round:|triage-task-draft-|triage-shell-|workflow-run-screen|workflows-gate-|workflows-column:(?:view|runs)|workflow-runs:(?:header|scope-line|search|collection$)|workspace-route-hydrating)/.test(id)))]).catch(() => []);
+        console.log(JSON.stringify({ journey, step, path: new URL(page.url()).pathname, controls }));
+        throw error;
+      }
+    } };
+  }
+
+  async function browserPhase(...steps) {
+    const announceStep = index => {
+      step = steps[index].label;
+      console.log(JSON.stringify({ journey, step, homeId }));
+    };
+    announceStep(0);
     const { target, authority } = await resolveControlledQaBrowserTarget({ stackName,
       targetName: values['browser-target'], env: browserEnv });
-    const lifecycle = new EventEmitter();
-    const abort = signal => lifecycle.emit(signal);
-    const onInterrupt = () => abort('SIGINT');
-    const onTerminate = () => abort('SIGTERM');
-    process.on('SIGINT', onInterrupt);
-    process.on('SIGTERM', onTerminate);
-    let body;
-    let browserError;
-    try {
-      await runQaBrowserSession({ target, stackName, stackBaseDir: authority.producerStackBaseDir,
-        sessionName: `reviews-${journey.toLowerCase()}-${stamp}-${++browserStep}`,
-        url: uiUrl(), extraUrls: [home], env: browserEnv, onReady: seat => {
-          body = (async () => {
-            const client = await chromium.connectOverCDP(seat.cdpUrl);
-            try {
-              const context = auth ? await client.newContext({ storageState: auth.storageState }) : client.contexts()[0];
-              const page = await context.newPage();
-              await page.setViewportSize({ width: 414, height: 900 });
-              page.setDefaultTimeout(browserTimeout);
-              page.on('pageerror', error => console.error(JSON.stringify({ journey, step, browserError: error.name })));
-              page.on('requestfailed', request => {
-                const url = new URL(request.url());
-                if (url.origin !== app && url.origin !== home) return;
-                console.error(JSON.stringify({ journey, step, host: url.host,
-                  kind: request.resourceType(), failure: request.failure()?.errorText }));
-              });
-              let signedProfile;
-              page.on('response', response => {
-                const url = new URL(response.url());
-                if (auth && isSignedHomeProfile(response)) signedProfile ??= response;
-                if (url.origin === home && (/^\/v1\/(?:auth(?:\/(?:entry|challenge))?|account\/profile)$/).test(url.pathname)) {
-                  console.log(JSON.stringify({ journey, step, homeEndpoint: url.pathname,
-                    method: response.request().method(), status: response.status() }));
-                }
-                if (response.status() >= 400 && (url.origin === app || url.origin === home)) {
-                  console.error(JSON.stringify({ journey, step, host: url.host, status: response.status(),
-                    kind: response.request().resourceType() }));
-                }
-                if (url.origin !== app || !url.pathname.endsWith('.bundle') || !response.ok()) return;
-                const headers = response.headers();
-                console.log(JSON.stringify({ journey, step, appBundle: url.pathname,
-                  revision: headers['x-metro-delta-id'] ?? headers.etag ?? null }));
-              });
-              try {
-                const result = await fn(page);
-                if (auth) {
-                  // The mounted step owns readiness. Verify its first signed Profile
-                  // even when a cold App bundle takes longer than one UI assertion.
-                  assert.ok(signedProfile, 'Cold browser must request the signed Home Profile');
-                  const authorization = await signedProfile.request().headerValue('authorization');
-                  assert.equal((await readSignedProfile(authorization)).id, auth.accountId,
-                    'Cold browser must open the paired Account');
-                }
-                return result;
-              }
-              catch (error) {
-                const controls = await page.locator('[data-testid]').evaluateAll(nodes => [...new Set(nodes
-                  .filter(node => node.getClientRects().length)
-                  .map(node => node.getAttribute('data-testid'))
-                  .filter(id => /^(welcome-|onboarding-|setup\.|release-notes-|brand-|home-hub$|tabbar-|session-getting-started|app-crash|web-modal|terminal-connect|review-detail:(?:header|more|selection|round$|tab:|metadata-failure|failed|loading)|reviews(?::(?:list|empty)|-space-title)|review-new-round:|triage-task-draft-|triage-shell-|workflow-run-screen|workflows-gate-|workflows-column:(?:view|runs)|workflow-runs:(?:header|scope-line|search|collection$)|workspace-route-hydrating)/.test(id)))]).catch(() => []);
-                console.log(JSON.stringify({ journey, step, path: new URL(page.url()).pathname, controls }));
-                throw error;
-              }
-            } finally {
-              await client.close();
-            }
-          })().catch(error => { browserError = error; }).finally(onInterrupt);
-        } }, { signalSource: lifecycle });
-      await body;
-      if (browserError) throw browserError;
-      assert.ok(body, 'Managed browser exited before running the browser step');
-    } finally {
-      process.off('SIGINT', onInterrupt);
-      process.off('SIGTERM', onTerminate);
-    }
-    return body;
+    return await runRetainedReviewBrowserPhase(steps, {
+      runSession: ({ onReady, signalSource }) => runQaBrowserSession({
+        target, stackName, stackBaseDir: authority.producerStackBaseDir,
+        sessionName: `reviews-${journey.toLowerCase()}-${stamp}-${++browserPhaseNumber}`,
+        url: uiUrl(), extraUrls: [home], env: browserEnv, onReady,
+      }, { signalSource }),
+      connect: cdpUrl => chromium.connectOverCDP(cdpUrl),
+      onStep: index => { if (index > 0) announceStep(index); },
+      reportCleanupError(error) {
+        cleanup.push(error);
+        console.error(JSON.stringify({ journey, step, browserCleanup: error.code ?? error.name }));
+      },
+    });
+  }
+
+  async function managedBrowser(label, fn, auth) {
+    const [result] = await browserPhase(browserStep(label, fn, auth));
+    return result;
   }
 
   const open = async (page, path, scope) => page.goto(uiUrl(path, scope), { waitUntil: 'commit' });
@@ -423,6 +419,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
     assert.equal(machines.length, 1, 'Expected one active Machine on the new Account');
     record.machineId = machines[0].id;
     return { action, command, browser: (stepLabel, fn) => managedBrowser(stepLabel, fn, record.auth),
+      browserStep: (stepLabel, fn) => browserStep(stepLabel, fn, record.auth),
       accountId: record.accountId, machineId: record.machineId, daemonState: record.daemon.state };
   }
 
@@ -436,7 +433,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
     ) : undefined;
     if (values['team-issuer-target']) issuerAction = await connectManagedTeamIssuer({ stackName, homeId,
       targetName: values['team-issuer-target'], identity: values['team-issuer-identity'], accountId: values['team-issuer-account'] });
-    await run({ ...owner, createAccount, open, cwd, testDir, app, home, homeId,
+    await run({ ...owner, createAccount, browserPhase, open, cwd, testDir, app, home, homeId,
       issuerAction, dispose: fn => disposers.push(fn) });
   } catch (error) {
     failure = error;
