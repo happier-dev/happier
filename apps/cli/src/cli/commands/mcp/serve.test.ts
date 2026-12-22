@@ -603,7 +603,7 @@ describe('happier mcp serve (env hardening)', () => {
           connectMcpStdio: async () => { connected = true; },
         }));
         expect(connected).toBe(true);
-        expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, token });
+        expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, projection: 'public' });
         await expect(readFile(join(homeDir, 'settings.json'))).rejects.toMatchObject({ code: 'ENOENT' });
       } finally {
         disableMcpStdioConsolePatch();

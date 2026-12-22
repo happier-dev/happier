@@ -189,7 +189,7 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
     const serverUrl = 'http://127.0.0.1:53289';
     const fetchServerFeaturesSnapshot = vi.fn(async (): Promise<CliServerFeaturesSnapshot> => ({
       status: 'ready',
-      provenance: 'authenticated',
+      provenance: 'public',
       features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
     }));
     const bootstrapAccountSettingsContext = vi.fn(async () => ({}) as never);
@@ -214,7 +214,7 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
     expect(ensureMachineIdForCredentials).toHaveBeenCalledTimes(0);
     expect(readDaemonPluginCatalog).toHaveBeenCalledTimes(0);
     expect(fetchServerFeaturesSnapshot).toHaveBeenCalledTimes(1);
-    expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, token: patToken });
+    expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, projection: 'public' });
     expect(connectMcpStdio).toHaveBeenCalledTimes(1);
   });
 
@@ -410,13 +410,13 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       await mcp.connect(serverTransport);
       await client.connect(clientTransport);
 
-      // 1. session.list without bound current session is refused before HTTP
+      // 1. A Session list that needs a keyed client is refused before HTTP.
       const sessionListRefused = CallToolResultSchema.parse(await client.callTool({
         name: 'action_execute',
         arguments: { actionId: 'session.list', input: {}, machineId: 'mach-1' },
       }));
       expect(sessionListRefused.isError).toBe(true);
-      expect(JSON.stringify(sessionListRefused.content)).toContain('unsupported_action');
+      expect(JSON.stringify(sessionListRefused.content)).toContain('client_required');
       expect(httpCalls).toHaveLength(0);
 
       // 2. Non-public action (human-only API token creation) is refused before HTTP

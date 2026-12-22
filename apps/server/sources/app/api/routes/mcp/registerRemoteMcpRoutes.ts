@@ -139,13 +139,14 @@ function inputAcceptsRemoteMcpMachineSelector(schema: z.core.$ZodType): boolean 
 }
 
 /**
- * Account-placed Actions that Home can't serve for an encrypted Account run on a Machine.
- * Their named tools take action_execute's optional machineId, so both reach one admission.
+ * Named tools accept the same optional machineId as action_execute when the Action
+ * supports Machine execution. Account reads can also support explicit Machine requests.
  * Every input branch must be an object without a machineId of its own.
  */
 function acceptsRemoteMcpMachineSelector(spec: ReturnType<typeof getActionSpec>): boolean {
+    const accountRead = resolveHomeAccountRead(spec.id);
     if (spec.executionPlacement !== "account"
-        || resolveHomeAccountRead(spec.id)?.content === "catalog"
+        || (accountRead?.content === "clear" && !accountRead.allowsExplicitMachine)
         || (spec.serverTransport !== undefined && isHomeDomainActionIdV1(spec.id))) return false;
     return inputAcceptsRemoteMcpMachineSelector(readRemoteMcpToolInputSchema(spec));
 }
@@ -441,7 +442,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // online Machines answers; a token limited to exactly one Machine runs there. Never guess.
     let ownMachineId: string | undefined;
     let accountState: HeadlessActionAccountState | null | undefined;
-    if (accountPlaced && !homeDomain && !workflowRunCancel && !inputTarget && accountRead?.content !== "catalog"
+    if (accountPlaced && !homeDomain && !workflowRunCancel && !inputTarget && accountRead?.content !== "clear"
         && (consented || (machineSelectable && grantedMachineIds?.length === 1))) {
         accountState = await readHeadlessActionAccountState(principal.accountId);
         const mode = accountState ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountState) : null;

@@ -7422,6 +7422,12 @@ Private Session/provenance selectors are not accepted by this read. Open a selec
 Run with `workflow.run.get` for its authorized private content; retained membership
 already carries available immutable admitted trigger causes.
 
+In 0.3 development source, an untargeted external `workflow.run.summaries` call
+uses the Home’s existing Workflow storage projection for the authenticated
+Account. The ordinary Action and Account scope decide admission. The summary
+projection reads retained Run metadata directly, including on an encrypted
+Account with no available Machine.
+
 The Runs collection resolves inline Workflow names through the existing Automation
 summary list, selecting IDs from the displayed Run window. Runs views on the same
 Home share held names. Run detail opens with `workflow.run.get` and `includeUsage: false`.

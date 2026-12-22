@@ -46,6 +46,12 @@ In **unreleased 0.3 development**, a Happier Home server also mounts a remote HT
 
 The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. Without it, a call that would open encrypted content returns `e2ee_machine_required` for an assistant or `client_required` for an API token, and Actions that need no encrypted content still work. The external connector's request and result use its ordinary HTTPS connection to Home, just as API-token HTTP Actions do. Plugin Actions are unavailable to remote assistants on encrypted Accounts.
 
+To read Run summaries for saved Workflows on an unreleased 0.3 Home, call
+`action_execute` with `actionId: "workflow.run.summaries"` and
+`input: { sourceArtifactIds, recent: 3 }`. Omit `machineId`. Both stdio and
+remote MCP can read these summaries with an Account-scoped token that grants
+the Action, even on an end-to-end encrypted Account.
+
 To start a saved Workflow in a Project through remote HTTPS MCP, use the named
 Workflow start tool or `action_execute` with `actionId: "workflow.run.start"`.
 Pass `projectTarget: { machineId, directory, workspaceRefId? }` beside the named

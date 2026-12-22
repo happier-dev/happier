@@ -960,6 +960,13 @@ target is also valid when Happier can establish one exact current machine for
 that Session. A server Action that needs a machine returns `target_required`
 when you omit its target.
 
+On matching unreleased 0.3 SDK and Home builds, call
+`happier.actions.workflow.run.summaries({ sourceArtifactIds, recent: 3 })`
+without a target to read the saved Workflows’ Run summaries. This also works
+on end-to-end encrypted Accounts when the token grants the summary Action and
+has Account scope. Raw HTTP callers can send the same input without a
+`target` in the v1 envelope.
+
 In unreleased 0.3, Home serves Deployment Environment, receipt and domain reads
 and the data-service page directly for Plain Accounts. Call
 `happier.actions.execute('deployments.environments.list', { serverId })` without a

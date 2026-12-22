@@ -500,6 +500,7 @@ export const WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 = 'workflow.activity.list';
 
 export const WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 = 'workflow.subjects.list';
 export const WORKFLOW_VALIDATE_ACTION_ID_V1 = 'workflow.validate' as const;
+export const WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 = 'workflow.run.summaries';
 export const WORKFLOW_RUN_CANCEL_ACTION_ID_V1 = 'workflow.run.cancel' as const;
 export const WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 = 'workflow.definition.list' as const;
 export const WORKFLOW_DEFINITION_GET_ACTION_ID_V1 = 'workflow.definition.get' as const;
@@ -511,7 +512,7 @@ export const WORKFLOW_STORE_ACTION_IDS_V1 = { adopt: 'workflow.store.adopt', ver
 export const WORKFLOW_ACTION_IDS_V1 = [
   ...Object.values(WORKFLOW_STORE_ACTION_IDS_V1),
   WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1,
-  WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', 'workflow.run.summaries', WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
+  WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.read_state.set',
   'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
   'workflow.run.invocations.get', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, 'workflow.run.delete',
@@ -532,7 +533,7 @@ export const WORKFLOW_DANGER_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new S
 ]);
 export const WORKFLOW_READ_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
   WORKFLOW_STORE_ACTION_IDS_V1.version, WORKFLOW_STORE_ACTION_IDS_V1.check,
-  'workflow.validate', WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', 'workflow.run.summaries', WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
+  'workflow.validate', WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.invocations.list', 'workflow.run.invocations.get',
   WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, 'workflow.definition.import', 'workflow.definition.export', 'workflow.definition.capture',
   WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1, 'workflow.trigger.list',
@@ -546,9 +547,9 @@ export function isWorkflowProjectTrustReadActionIdV1(actionId: string): boolean 
 export function isWorkflowRunActionIdV1(actionId: string): boolean {
   return actionId.startsWith('workflow.run.');
 }
-/** This read does not compose or control a Run and is safe in an ordinary Action leaf. */
-export function isWorkflowRunSummaryActionIdV1(actionId: string): actionId is 'workflow.run.summaries' {
-  return actionId === 'workflow.run.summaries';
+/** The Home can perform this Account read without Machine placement or opening private Run content. */
+export function isWorkflowRunSummaryActionIdV1(actionId: string): actionId is typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 {
+  return actionId === WORKFLOW_RUN_SUMMARY_ACTION_ID_V1;
 }
 export const WorkflowActionIdV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_ACTION_IDS_V1));
 

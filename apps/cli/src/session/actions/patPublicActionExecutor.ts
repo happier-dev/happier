@@ -1,5 +1,6 @@
 import {
   ACTION_INVOKE_ACTION_ID_V1,
+  isWorkflowRunSummaryActionIdV1,
   isWorkspaceSyncRelationshipWriteActionId,
   PROJECT_SERVICE_RELOCATE_ACTION_ID_V1,
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
@@ -635,6 +636,11 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
 
   if (executionPlacement === 'session') {
     return { kind: 'settled', result: actionFailure('target_required') };
+  }
+
+  if (isWorkflowRunSummaryActionIdV1(publicActionId.data) && params.machineId === undefined
+    && params.context?.externalActionTarget === undefined && !inputSessionId) {
+    return { kind: 'ready', input: params.input };
   }
 
   // Deploy from CI (plan 40 §6.8): Home names the Environment's current controller

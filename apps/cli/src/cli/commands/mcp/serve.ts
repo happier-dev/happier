@@ -68,16 +68,15 @@ export async function runMcpServeCommand(
     });
   }
   if (credentials.credentialProvenance === 'api_token') {
-    // A PAT has no Account E2EE material and does not advertise daemon plugin
-    // tools. Skip blocking E2EE settings bootstrap, local machine registration,
-    // daemon plugin catalog reads, and duplicate /v1/features observations.
+    // Standalone PAT tools use public Home feature bits. The authenticated
+    // projection can refuse an Action-scoped PAT before its permitted tool runs.
     const [serverFeaturesSnapshot, createExternalMcpServer] = await Promise.all([
       observedPublicFeaturesSnapshot
         ? Promise.resolve(observedPublicFeaturesSnapshot)
         : deps.fetchServerFeaturesSnapshot
           ? deps.fetchServerFeaturesSnapshot({
               serverUrl: resolveServerHttpBaseUrl(),
-              token: credentials.token,
+              projection: 'public',
             })
           : Promise.resolve(undefined),
       deps.createExternalMcpServer
