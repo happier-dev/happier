@@ -249,9 +249,14 @@ export function DeploymentDomainsPanel(
   });
   const checkHealth = editing?.actions.checkDomainHealth;
   const checkAgain = useEventCallback((item: DomainItem) => {
-    if (checkHealth) void press(() => checkHealth({ environmentId: props.environmentId,
-      domainId: item.domain.id, targetLinkId: item.domain.targetLinkId,
-      preferCertificate: item.health?.needsYou?.cause === 'certificate' }));
+    if (!checkHealth || !editing) return;
+    void press(async () => {
+      const checked = await checkHealth({ environmentId: props.environmentId,
+        domainId: item.domain.id, targetLinkId: item.domain.targetLinkId,
+        preferCertificate: item.health?.needsYou?.cause === 'certificate' });
+      // No saved check covers this Domain (a Named Tunnel route is never enrolled): its own check answers.
+      return checked.ok ? checked : editing.actions.verifyDomain(domainOperands(props.environmentId, editing, item));
+    });
   });
   const remove = useEventCallback((item: DomainItem) => {
     if (editing) void press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing, item)));

@@ -6,6 +6,7 @@ import {
   type DeploymentDomainReadItemV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
 import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentDomainContentV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -528,6 +529,30 @@ it('runs the saved HTTP check for this Domain on its observer when Check again i
       input: { sourceInstanceId, checkId: 'saved-domain-http' },
     }));
   } finally { await screen.unmount(); controller.retire(); execute.mockRestore(); unpublish(); }
+});
+
+it('checks a Domain no saved check covers with its own verify when Check again is pressed', async () => {
+  const detail = createDeploymentEnvironmentDetailV1();
+  const targetLinkId = detail.environment.runtimeTargetLinkId;
+  if (!targetLinkId) throw new Error('Expected the current runtime target');
+  // A Named Tunnel route is never enrolled for a saved check, so the Environment has no health source.
+  const tunnel = domain('tunnel-domain', 'tunnel.example.test');
+  const item = { ...tunnel, domain: { ...tunnel.domain, targetLinkId } };
+  const { AutomationDefinitionDetailsResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  homes.answer(scope.serverId, 'POST /v3/automations/query', {
+    select: () => ({ body: AutomationDefinitionDetailsResponseSchema.parse({ automations: [], nextCursor: null }) }) });
+  const verify = vi.fn(async () => ({ ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, domain: item.domain }));
+  const { screen, controller, settle } = await renderDomains(detail, [item], { ...domainActions(detail), previewDomainDns: verify });
+  try {
+    expect(await settle('project-deployments.environment.domains.tunnel-domain')).not.toBeNull();
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.popoverAccessibilityLabel === item.content.hostname);
+    expect(menu).toBeDefined();
+    await act(async () => { menu!.props.onSelect('verify'); });
+    expect(verify).toHaveBeenCalledTimes(1);
+    // The Domain's own check answered: the press never settles as the refusal the missing saved check used to cause.
+    expect(screen.findAllByType(DeployOutcomeBanner).filter(node => node.props.controller.outcome?.kind === 'refused')).toHaveLength(0);
+  } finally { await screen.unmount(); controller.retire(); }
 });
 
 it('keeps a failed retained Domain recovery available', async () => {
