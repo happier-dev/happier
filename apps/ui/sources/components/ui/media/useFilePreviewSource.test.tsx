@@ -325,7 +325,9 @@ describe('useFilePreviewSource', () => {
             source: { kind: 'workspace', scope: fixture.scope, filePath: 'failed.png' }, cacheKey: 'failed-revision',
         }), { initialProps: { enabled: true } });
         try {
-            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'error', errorCode: code ?? null }));
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+            // The Action boundary supplies its generic code for an untyped filesystem receipt.
+            expect(hook.getCurrent()).toMatchObject({ errorCode: code ?? 'action_failed' });
             expect(buildImageCompareModel({ changeKind: 'added', before: { status: 'disabled' },
                 after: projectImageComparePreview(hook.getCurrent()) }).after).toEqual({ kind: 'unavailable', reason });
             const state = hook.getCurrent();
