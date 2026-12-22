@@ -168,12 +168,19 @@ it.each([[1440, 900], [390, 844]])('searches Category and applies the choice at 
     expect(option(sessionCategory)).not.toBeNull();
     const input = byId('action-picker.filter:category.list')?.querySelector('input');
     expect(input).toBeTruthy();
+    // The phone sheet declares its height, so narrowing the list never moves the field under the person's finger.
+    const sheetHeight = () => Number.parseFloat(getComputedStyle(byId('popover-phone-sheet')!).height);
+    const heightBefore = width === 390 ? sheetHeight() : 0;
     const label = t(ACTION_SETTINGS_FAMILY_TITLE_KEYS.artifacts);
     await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, label);
         input!.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(option(sessionCategory)).toBeNull();
+    if (width === 390) {
+        expect(heightBefore).toBeGreaterThan(height / 2);
+        expect(sheetHeight()).toBe(heightBefore);
+    }
     const choice = option(category)!;
     expect(choice.closest('[role="dialog"]') !== null).toBe(width === 390);
     await act(async () => choice.click());

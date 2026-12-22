@@ -20,6 +20,9 @@ import type { SelectionListFilter, SelectionListOption, SelectionListStep } from
 import { SelectionList } from './SelectionList';
 import { SelectionListCommandHost, type SelectionListCommandInvoke } from './SelectionListCommandHost';
 
+/** The share of a phone screen a sheet with a search field keeps while its results narrow. */
+const SEARCHED_SHEET_HEIGHT_FRACTION = 0.74;
+
 /**
  * The filter chip: what a filter is set to, as one compact bordered chip that opens a small popover
  * to change it. The one control for what a page or toolbar shows: a project, machine or catalog scope, a filter, a
@@ -211,7 +214,9 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                 containerStyle={{ paddingHorizontal: 0 }}
                 onRequestClose={closeFromUi}
                 // Custom content and multi-select already use the phone sheet. Other lists can opt into it.
-                {...(phoneSheet ? { phonePresentation: 'sheet' as const, accessibilityLabel: filter.label } : {})}
+                {...(phoneSheet ? { phonePresentation: 'sheet' as const, accessibilityLabel: filter.label,
+                    // A searched list holds its height, so narrowing it never moves the field on the phone.
+                    ...(filter.searchPlaceholder ? { sheetHeightFraction: SEARCHED_SHEET_HEIGHT_FRACTION } : {}) } : {})}
             >
                 {({ maxHeight }) => (
                     <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme" scrollEnabled={false}>
