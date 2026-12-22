@@ -58,6 +58,11 @@ function artifactKindBillsSql(dialect: ReturnType<typeof storageSql>, column: Sq
     return sql.sql`(${kind} NOT IN (${sql.join(approvalStoredKinds)}) AND NOT (${sql.join(indexed, ' OR ')}))`;
 }
 
+function artifactBillingSqlPredicate(dialect: ReturnType<typeof storageSql>) {
+    const { sql, identifier, mysql } = dialect;
+    return sql.sql`${sql.raw(artifactOrdinarySqlPredicate(mysql))} AND ${artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`)}`;
+}
+
 /** Each persisted blob contributes once, independently of how many versions reference it. */
 function artifactByteRows(scope: Sql, splitHistory = false) {
     const { sql, identifier: name, bytes } = storageSql();
@@ -101,12 +106,11 @@ function communityListingByteRows(scope: Sql) {
 export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readonly string[]): Promise<Map<string, number>> {
     if (accountIds?.length === 0) return new Map();
     const dialect = storageSql();
-    const { sql, identifier, mysql } = dialect;
-    const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
-    const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
+    const { sql, identifier } = dialect;
+    const billed = artifactBillingSqlPredicate(dialect);
     const queryScope = async (chunk?: readonly string[]) => {
         const accounts = chunk ? sql.sql`a.${identifier("accountId")} IN (${sql.join(chunk)}) AND ` : sql.empty;
-        const scope = sql.sql`${accounts}${ordinary} AND ${billed}`;
+        const scope = sql.sql`${accounts}${billed}`;
         return tx.$queryRaw<Array<{ accountId: string; usedBytes: ByteCount }>>(sql.sql`
             SELECT ${identifier("accountId")}, COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
             FROM (
@@ -175,9 +179,8 @@ export async function readArtifactStorageUsageInTx(
 
 async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, teamPool, limitBytes }: ArtifactBudget): Promise<ArtifactStorageUsageV1> {
     const dialect = storageSql();
-    const { sql, identifier, mysql } = dialect;
-    const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
-    const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
+    const { sql, identifier } = dialect;
+    const billed = artifactBillingSqlPredicate(dialect);
     const publisherScope = (column: Sql) => teamPool
         ? sql.sql`${column} IN (SELECT ${identifier("accountId")} FROM billed_accounts)`
         : sql.sql`${column} = ${accountId}`;
@@ -187,7 +190,7 @@ async function countArtifactStorageInTx(tx: Tx, accountId: string, { config, tea
         SELECT COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
         FROM (
             SELECT ${identifier("accountId")}, ${identifier("contentBytes")}
-                FROM (${artifactByteRows(sql.sql`${scope} AND ${ordinary} AND ${billed}`)}) artifact
+                FROM (${artifactByteRows(sql.sql`${scope} AND ${billed}`)}) artifact
             UNION ALL
             ${communityListingByteRows(publisherScope(sql.sql`a.${identifier("publisherAccountId")}`))}
         ) content`);
@@ -220,7 +223,7 @@ type InventoryItemRow = InventorySizeRow & { itemId: string; parentKey: string; 
 type InventoryQueryRow = (InventoryItemRow & { rowType: 'item' }) | {
     rowType: 'summary'; kind: StorageInventoryKindV1; measuredBytes: ByteCount; unknown: ByteCount;
     itemCount: ByteCount;
-};
+} | { rowType: 'quota'; measuredBytes: ByteCount };
 
 function projectInventoryItem(row: InventoryItemRow, viewerAccountId: string): StorageInventoryItemV1 {
     let location: StorageInventoryItemV1['location'];
@@ -416,13 +419,28 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
     }
 
     const budget = discussionId ? null : await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }));
-    const quota = budget && budget.limitBytes !== null ? await countArtifactStorageInTx(tx, accountId, budget) : null;
+    const quotaLimit = budget?.limitBytes ?? null;
+    const teamQuota = quotaLimit !== null && budget?.teamPool
+        ? await countArtifactStorageInTx(tx, accountId, budget)
+        : null;
+    const personalQuotaTotals = quotaLimit !== null && !teamQuota ? sql.sql`
+        UNION ALL
+        SELECT 'quota', NULL, COALESCE(SUM(${name("contentBytes")}), 0), 0, 0
+        FROM (
+            SELECT t.total AS ${name("contentBytes")}
+            FROM artifactUsage t JOIN ${name("Artifact")} a ON a.${name("id")} = t.${name("artifactId")}
+            WHERE ${artifactBillingSqlPredicate(dialect)}
+            UNION ALL
+            SELECT ${name("contentBytes")}
+            FROM (${communityListingByteRows(sql.sql`a.${name("publisherAccountId")} = ${accountId}`)}) listings
+        ) quota_content` : sql.empty;
     const totals = sql.sql`
         SELECT 'summary' AS ${name('rowType')}, kind,
             COALESCE(SUM(${name("storedSizeBytes")}), 0) AS ${name("measuredBytes")},
             COUNT(*) - COUNT(${name("storedSizeBytes")}) AS ${name('unknown')},
             COUNT(*) AS ${name("itemCount")}
-        FROM inventory GROUP BY kind`;
+        FROM inventory GROUP BY kind
+        ${personalQuotaTotals}`;
     const inventory = inventoryRows(undefined, wantsItems);
     const rows = await tx.$queryRaw<InventoryQueryRow[]>(wantsItems ? sql.sql`
         ${inventory}
@@ -451,8 +469,10 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             if (unknown) unmeasuredKinds.push(kind);
         } else byKind[kind] += bytes;
     }
-    const summary = { totalBytes: storageSize(totalBytes), byKind, artifactLimitBytes: quota?.limitBytes ?? null, unmeasuredKinds,
-        ...(quota ? { artifactBilledBytes: quota.usedBytes } : {}) };
+    const personalQuota = rows.find(row => row.rowType === 'quota');
+    const summary = { totalBytes: storageSize(totalBytes), byKind, artifactLimitBytes: quotaLimit, unmeasuredKinds,
+        ...(teamQuota ? { artifactBilledBytes: teamQuota.usedBytes }
+            : personalQuota ? { artifactBilledBytes: storageSize(personalQuota.measuredBytes) } : {}) };
     return selection ? { ...summary, kinds, page: await projectPage(rows.filter(row => row.rowType === 'item')) } : summary;
 }
 

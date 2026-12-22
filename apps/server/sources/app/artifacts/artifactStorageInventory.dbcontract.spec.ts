@@ -175,6 +175,19 @@ describe('Account storage and admitted Artifact page', () => {
             const quota = await app.inject({ url: '/v1/artifacts/storage/usage', headers });
             expect(quota.statusCode, quota.body).toBe(200);
             expect(quota.json()).toMatchObject({ usedBytes: artifacts, limitBytes: 1000 });
+            let artifactRevisionReads = 0;
+            const stopQuotaInventory = observePrismaRequests(db, { before: ({ action, rawSql }) => {
+                if (action === 'queryRaw') {
+                    // Count the byte aggregation, excluding the correlated blob-history lookup.
+                    artifactRevisionReads += [...(rawSql ?? '').matchAll(/\bFROM ["`]ArtifactRevision["`] r INNER JOIN/gi)].length;
+                }
+            } });
+            const quotaInventory = await app.inject({ url: `${inventoryPath}&paged=true&kinds=`, headers }).finally(stopQuotaInventory);
+            expect(quotaInventory.statusCode, quotaInventory.body).toBe(200);
+            expect(StorageInventoryV1Schema.parse(quotaInventory.json())).toMatchObject({
+                totalBytes, byKind: breakdown, artifactLimitBytes: 1000, artifactBilledBytes: artifacts, page: { items: [] },
+            });
+            expect(artifactRevisionReads).toBe(1);
             await db.uploadedFile.create({ data: { accountId: owner.id, path: 'own-profile',
                 reuseKey: publicProfilePictureAppliedReuseKey } });
             const logo = { path: 'public/teams/test/logo.png', width: 10, height: 10, thumbhash: 'test' };
@@ -228,7 +241,7 @@ describe('Account storage and admitted Artifact page', () => {
             const stopPages = observePrismaRequests(db, { after: ({ action }, result) => {
                 if (action !== 'queryRaw' || !Array.isArray(result)) return;
                 const pageRows = result.filter(row => row?.itemId != null);
-                const summaryRows = result.filter(row => row?.measuredBytes != null);
+                const summaryRows = result.filter(row => row?.rowType === 'summary');
                 if (pageRows.length) databasePages.push(pageRows.length);
                 if (summaryRows.length) databaseSummaries.push(summaryRows.length);
             } });
