@@ -905,11 +905,17 @@ function packageVitestFacts(args, component) {
   return facts;
 }
 
+// Replica writes never return to the checkout that supplied the test.
+function writesTestSources(facts) {
+  return facts.vitestArguments.some(arg => arg === '-u' || arg === '--update' || arg.startsWith('--update='))
+    || Object.keys(facts.commandEnvironment ?? {}).some(name => name.startsWith('UPDATE_'));
+}
+
 // Keep option values (notably -t and --config) out of file selection. The
 // caller may need the original positions to omit new files on a baseline.
-export function directVitestSelection(args, component) {
+export function directVitestSelection(args, component, { readOnly = false } = {}) {
   const facts = packageVitestFacts(args, component);
-  if (!facts) return;
+  if (!facts || (readOnly && writesTestSources(facts))) return;
   const tokens = facts.vitestArguments;
   const offset = args.length - tokens.length;
   const indices = [];
@@ -1066,10 +1072,7 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
         ? demand.requiresDependencyBootstrap || demand.hasProcessBoundary ? 'validation' : 'native-source-test'
         : policy.heavyClass });
   }
-  // A test run that regenerates tracked files (`vitest -u`, an `env UPDATE_*=1`
-  // fixture regeneration) writes the checkout itself: a replica's writes never return.
-  if (policy.testRunner === '1' && (facts.vitestArguments.some(arg => arg === '-u' || arg === '--update' || arg.startsWith('--update='))
-    || Object.keys(facts.commandEnvironment ?? {}).some(name => name.startsWith('UPDATE_')))) policy.sourceUpdate = '1';
+  if (policy.testRunner === '1' && writesTestSources(facts)) policy.sourceUpdate = '1';
   if (facts.entryRepositoryPath === 'apps/cli/scripts/buildPublication.mjs' && policy.selfPublisher === '1') {
     // The publication owner defines its ordered strict producers. Metadata
     // consumes those actual steps rather than maintaining a second sequence.

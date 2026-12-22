@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
-import { exactPayloadWrites, isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { exactPayloadWrites, isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig, resolveExactTreeRunnerPlacement } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { handOffPreparedVitestWriter, setCommitAdmissionDiskIdle } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
@@ -19,6 +19,7 @@ import {
   readExactTreeCommand, takeStaleArrival,
 } from './lib/exactTreeInput.mjs';
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
+import { exactRouteFields, reportExactPreflight, reportFocusedWorktreeCapture } from './lib/exactTreeTelemetry.mjs';
 import { exactTestFailureKey, executedCount, judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict, writeExactPhaseResult } from './lib/exactTreeVerdict.mjs';
 import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
@@ -318,7 +319,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
           const { prepareUiBrowserBundles } = await import(pathToFileURL(browserBundles).href);
           await prepareUiBrowserBundles({ uiPackageDir: join(source, 'apps/ui') });
         }
-      } else if (tests.length || cli || requestedPreparationScope || preparationComponent === 'apps/ui') {
+      } else if (tests.length || request.literalTests?.length || cli || requestedPreparationScope || preparationComponent === 'apps/ui') {
         const { prepareRemoteValidationWorkspace, sourceTestNativeScope } = await import(pathToFileURL(
           join(source, 'apps/stack/scripts/utils/dev_targets/remote_validation_workspace.mjs'),
         ).href);
@@ -520,7 +521,23 @@ async function executeWorker(request, { ref, phase, repository, scratch }, signa
   }
 }
 
-async function main(argv, signal) {
+async function runFocusedWorktree(argv, signal) {
+  const separator = argv.indexOf('--');
+  if (separator < 2) throw new Error('A focused worktree run requires a repository, component and test command');
+  const [repo, component, ...options] = argv.slice(0, separator);
+  const command = argv.slice(separator + 1);
+  const { captureFocusedWorktree } = await import('./lib/focusedWorktreeInput.mjs');
+  const { resourceClass } = resolveExactTreeRunnerPlacement(readExactTreeCommand(command).argv, {
+    repoRoot: repo, cwd: component, readTestSources: () => [],
+  });
+  const { context, captured: { base, tree } } = await reportFocusedWorktreeCapture(resourceClass,
+    () => captureFocusedWorktree(repo, { signal }), signal);
+  console.error(`HSTACK_FOCUSED_WORKTREE base=${base} tree=${tree}`);
+  return await main([`--repo=${repo}`, `--base=${tree}`, `--component=${component}`, ...options, '--', ...command], signal, context);
+}
+
+async function main(argv, signal, focused) {
+  if (argv[0] === '--focused-worktree') return await runFocusedWorktree(argv.slice(1), signal);
   if (argv[0] === '--admitted') return await runAdmittedPhase(argv.slice(1), signal);
   if (argv[0] === '--worker') {
     const request = await readWorkerRequest();
@@ -528,15 +545,17 @@ async function main(argv, signal) {
       phase: argv.find(arg => arg.startsWith('--phase='))?.slice('--phase='.length),
       repository: process.env.HAPPIER_GIT_WORKER_REPOSITORY, scratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP }, signal);
   }
-  const submittedAt = Date.now();
+  const submittedAt = focused?.submittedAt ?? Date.now();
   const replaceExactClient = process.platform === 'linux' && typeof process.execve === 'function';
-  let arrivedAt = submittedAt;
-  if (replaceExactClient) {
+  let arrivedAt = focused?.arrivedAt ?? submittedAt;
+  if (replaceExactClient && !focused) {
     const { admissionArrival } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
     arrivedAt = admissionArrival(process.env);
   }
   const retry = argv[0]?.startsWith('--retry-stale=') ? argv.shift().slice('--retry-stale='.length) : undefined;
-  const { repo, ...request } = await prepareExactTreeRequest(process.cwd(), argv);
+  const { repo, ...request } = focused
+    ? await reportExactPreflight(focused, () => prepareExactTreeRequest(process.cwd(), argv), signal)
+    : await prepareExactTreeRequest(process.cwd(), argv);
   if (retry !== undefined) {
     arrivedAt = takeStaleArrival(retry, repo, request);
   }
@@ -550,21 +569,22 @@ async function main(argv, signal) {
     return;
   }
   const { prepareExactTreeSubmission, runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
-  if (replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass)) {
+  if (focused || replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass)) {
     const { reportExactResult } = await import('./lib/exactTreeSubmit.mjs');
-    const id = randomUUID();
-    const input = { repo, request, signal, id, submittedAt };
-    console.log(`[exact-tree] base=${request.base}${request.red ? ` RED=${request.red}` : ''} GREEN=${request.green} request=${id} class=${request.resourceClass} submittedAt=${submittedAt}`);
+    const id = focused?.id ?? randomUUID();
+    const input = { repo, request, signal, id, submittedAt, ...focused };
+    console.log(`[exact-tree] base=${request.base}${request.red ? ` RED=${request.red}` : ''} GREEN=${request.green} request=${id} class=${request.resourceClass} submittedAt=${submittedAt}${exactRouteFields(input)}`);
     return await reportExactResult(input, async () => {
       const prepared = { ...input, arrivedAt };
       const runnerTree = () => git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
       const toolingTree = request.red ? runnerTree() : undefined;
-      const submission = await prepareExactTreeSubmission({ ...prepared, toolingTree });
+      const submission = replaceExactClient && await prepareExactTreeSubmission({ ...prepared, toolingTree });
       if (!submission) return await runExactTreeValidation({ ...prepared, toolingTree: toolingTree ?? runnerTree(), replaceExactClient,
         env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } });
       if (submission.code) return submission;
       const frame = join(tmpdir(), `exact-tree-${id}.json`);
-      writeFileSync(frame, JSON.stringify(submission), { flag: 'wx', mode: 0o600 });
+      const frameData = focused ? { ...submission, route: focused.route } : submission;
+      writeFileSync(frame, JSON.stringify(frameData), { flag: 'wx', mode: 0o600 });
       try {
         signal.throwIfAborted();
         const submitter = fileURLToPath(new URL('./lib/exactTreeSubmit.mjs', import.meta.url));

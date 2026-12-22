@@ -294,6 +294,39 @@ try_run_self_dispatching_package_command() {
   exec "$@"
 }
 
+try_run_sparse_focused_test() {
+  [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ] && [ -z "${CI-}" ] \
+    && [ "${command_mode-}" = auto ] && [ "${target_count-0}" -gt 0 ] \
+    && [ -z "$explicit_target" ] && [ "$control_stdin" = 0 ] && [ "$(uname -s 2>/dev/null || true)" = Linux ] || return 1
+  focused_component=${invoked_cwd#"$command_repo_root/"}
+  case "$focused_component" in apps/*|packages/*) ;; *) return 1 ;; esac
+
+  if run_dependency_free_node "$executor_repo_root/scripts/testing/lib/focusedWorktreeInput.mjs" \
+    --probe "$command_repo_root" "$focused_component" "$@"; then :
+  else
+    focused_probe_status=$?
+    [ "$focused_probe_status" = 1 ] && return 1
+    exit "$focused_probe_status"
+  fi
+
+  # Carry the ordinary dispatcher's named environment to the same worker
+  # command. A caller's explicit `env` assignments retain precedence.
+  focused_environment=0
+  if [ "${1##*/}" = env ]; then shift; focused_environment=1; fi
+  for focused_name in $command_preparation_environment_names $command_payload_environment_names $command_vitest_environment_names; do
+    eval "focused_present=\${$focused_name+x}"
+    [ "$focused_present" = x ] || continue
+    eval "focused_value=\${$focused_name}"
+    set -- "$focused_name=$focused_value" "$@"
+    focused_environment=1
+  done
+  [ "$focused_environment" = 0 ] || set -- env "$@"
+  HAPPIER_EXEC_CONFIG_PATH="$config_path" \
+    exec node "$executor_repo_root/scripts/testing/runExactTree.mjs" --foreground \
+    --focused-worktree "$command_repo_root" "$focused_component" \
+    ${queue_first_option:+--queue-first} -- "$@"
+}
+
 is_heavyweight_dispatch_class() {
   case "$1" in
     validation|targeted-validation|full-validation|dependency-install) return 0 ;;
@@ -1395,6 +1428,7 @@ fi
 if [ -n "$command_repo_root" ]; then
   # Re-entry must precede replica preparation, so it does not bootstrap twice.
   ensure_launcher_control_scope "$@"
+  try_run_sparse_focused_test "$@"
   command_executor_config_path=$config_path
   yarn_predecessor=$(node --input-type=module -e '
     import { writeSync } from "node:fs";

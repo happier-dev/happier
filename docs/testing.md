@@ -226,11 +226,21 @@ If no installation matches, the launcher exits 75 with `HSTACK_WORKER_REQUIRED`.
 Use the exact-tree runner below with your patch. The launcher leaves the
 controller's installations unchanged.
 
-Run the packet's [exact RED and GREEN checks](#run-tests-against-an-exact-tree)
-from the lane directory. For other routed checks use
-`./apps/stack/bin/hstack-exec --repo="$lane_path" -- <command>` from the
-coordinating checkout. For live previews use the next shared cut or an approved
-test bed with your declared lane overlay.
+Run ordinary focused checks from the coordinating checkout with explicit test
+paths relative to the package root.
+
+```bash
+./apps/stack/bin/hstack-exec --repo="$lane_path" --cwd=apps/ui -- \
+  pnpm exec vitest run sources/path/to/spec.test.tsx
+```
+
+On a Linux controller with automatic worker routing, a direct, read-only
+Vitest run from a sparse lane takes the lane's committed base and its current
+tracked and unignored edits. The worker has the full source tree and can reuse
+a compatible prepared installation. A missing named test fails before worker
+placement.
+For live previews use the next shared cut or an approved test bed with your
+declared lane overlay.
 
 On Linux rotational workers, a directly routed finite Vitest run using the
 prepared installation yields its writer turn after workspace preparation and

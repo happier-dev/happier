@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exactPlacementVersion, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
 import { outputDiagnostic, recordExactOutput } from './exactTreeOutput.mjs';
+import { exactRouteFields, writeExactSettlement } from './exactTreeTelemetry.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -72,6 +73,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
     let paired = false;
     let phaseError;
     const phaseRequestedAt = Date.now();
+    const phaseRequestedTick = performance.now();
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
     const result = await runScheduledExactPhase({ repo: selection.repo, signal,
       refreshWorkers: selection.placement && (async () => {
@@ -104,7 +106,8 @@ export async function runExactSubmission(submission, { signal, counts }) {
         });
         const preference = (ioPreferredOver ? ` ioPreferredOver=${ioPreferredOver}` : '')
           + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
-        console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}${paired ? ' paired=true' : ''}`);
+        const phaseWaitMs = Math.round(performance.now() - phaseRequestedTick);
+        console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}${paired ? ' paired=true' : ''} phaseWaitMs=${phaseWaitMs}${exactRouteFields(submission)}`);
       },
       onOutput: observePhaseResult(canPair ? 'PAIR' : phase, counts && (({ count, failures }, name) => {
         if (name !== phase && !paired) return;
@@ -148,7 +151,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
   return code ? { ...green, status: 1, code } : green;
 }
 
-export async function reportExactResult({ id, submittedAt, request }, run, signal) {
+export async function reportExactResult(submission, run, signal) {
   let outcome = 'failed';
   try {
     const result = await run();
@@ -163,8 +166,7 @@ export async function reportExactResult({ id, submittedAt, request }, run, signa
     if (error?.code === 'stale-launcher') outcome = error.code;
     throw error;
   } finally {
-    const settledAt = Date.now();
-    console.log(`[exact-tree] request=${id} class=${request.resourceClass} result=${signal.aborted ? 'cancelled' : outcome} settledAt=${settledAt} durationMs=${settledAt - submittedAt}${outputDiagnostic()}`);
+    writeExactSettlement(submission, signal.aborted ? 'cancelled' : outcome, { diagnostic: outputDiagnostic() });
   }
 }
 

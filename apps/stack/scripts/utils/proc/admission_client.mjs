@@ -7,7 +7,7 @@ import { constants, tmpdir, userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
@@ -998,6 +998,16 @@ function isFiniteDirectVitestPayload([executable, ...args], forDiskHandoff = fal
     vitestArgs = args.slice(1);
   }
   return finiteVitestArgs(vitestArgs, forDiskHandoff);
+}
+
+export function isReadOnlyFiniteVitestCommand(command, component) {
+  const payload = admissionPayloadArgv(command, {});
+  const [runner, entry] = payload;
+  if (runner === 'vitest') return isFiniteDirectVitestPayload(payload, true);
+  // Only the prepared workspace's Vitest entry travels to the worker.
+  return ['node', 'nodejs'].includes(runner) && entry && !posix.isAbsolute(entry)
+    && posix.normalize(posix.join(component, entry)) === 'node_modules/vitest/vitest.mjs'
+    && isFiniteDirectVitestPayload(payload, true);
 }
 
 function finiteVitestArgs(vitestArgs, forDiskHandoff) {
