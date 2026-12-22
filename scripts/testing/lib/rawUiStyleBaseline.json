@@ -10,7 +10,6 @@
     "marginBottom": 2
   },
   "apps/ui/sources/app/(app)/changelog.tsx": {
-    "borderRadius": 1,
     "fontSize": 3,
     "lineHeight": 3,
     "paddingBottom": 1
@@ -299,7 +298,6 @@
     "paddingLeft": 1
   },
   "apps/ui/sources/components/approvals/ApprovalSessionContextCard.tsx": {
-    "borderRadius": 1,
     "fontSize": 3,
     "lineHeight": 1
   },
@@ -690,7 +688,7 @@
     "gap": 2
   },
   "apps/ui/sources/components/hub/composer/HubComposerSection.tsx": {
-    "gap": 2
+    "gap": 1
   },
   "apps/ui/sources/components/hub/composer/suggestions/HubComposerSuggestions.tsx": {
     "borderRadius": 1
@@ -724,11 +722,7 @@
     "paddingRight": 1
   },
   "apps/ui/sources/components/machines/agents/AgentSetupFormView.tsx": {
-    "borderRadius": 1,
     "gap": 2
-  },
-  "apps/ui/sources/components/machines/agents/AgentSignInTerminalSheet.tsx": {
-    "borderRadius": 1
   },
   "apps/ui/sources/components/machines/agents/AgentSignInTerminalView.tsx": {
     "borderRadius": 2,
@@ -738,21 +732,10 @@
     "gap": 1
   },
   "apps/ui/sources/components/machines/agents/MachineAgentCard.tsx": {
-    "fontSize": 1,
-    "lineHeight": 1,
     "paddingRight": 1
   },
   "apps/ui/sources/components/machines/agents/ThisComputerAgentsPane.tsx": {
     "gap": 1
-  },
-  "apps/ui/sources/components/machines/daemon/MachineDaemonSection.tsx": {
-    "fontSize": 1
-  },
-  "apps/ui/sources/components/machines/details/MachineDetailsSection.tsx": {
-    "fontSize": 1
-  },
-  "apps/ui/sources/components/machines/guard/GuardInsetRows.tsx": {
-    "borderRadius": 1
   },
   "apps/ui/sources/components/machines/guard/GuardLadder.tsx": {
     "borderRadius": 1,
@@ -761,10 +744,6 @@
   },
   "apps/ui/sources/components/machines/guard/activity/MachineActivityPage.tsx": {
     "gap": 1
-  },
-  "apps/ui/sources/components/machines/guard/guardRows.tsx": {
-    "fontSize": 1,
-    "lineHeight": 1
   },
   "apps/ui/sources/components/machines/managed/managedComposerBadges.tsx": {
     "padding": 1
@@ -778,25 +757,14 @@
   "apps/ui/sources/components/machines/processes/ProcessDetail.tsx": {
     "gap": 1
   },
-  "apps/ui/sources/components/machines/processes/ProcessesOwnerPage.tsx": {
-    "gap": 1
-  },
-  "apps/ui/sources/components/machines/resources/ask/MachineResourcesAskBlock.tsx": {
-    "gap": 1
-  },
   "apps/ui/sources/components/machines/security/grade/MachineSecurityGradeSummary.tsx": {
     "borderRadius": 1
   },
   "apps/ui/sources/components/machines/storage/MachineStorageTab.tsx": {
     "paddingVertical": 1
   },
-  "apps/ui/sources/components/machines/storage/PileBar.tsx": {
-    "borderRadius": 1
-  },
   "apps/ui/sources/components/machines/storage/StorageBreakdown.tsx": {
-    "borderRadius": 1,
-    "fontSize": 1,
-    "lineHeight": 1
+    "borderRadius": 1
   },
   "apps/ui/sources/components/machines/storage/StorageCategoryPage.tsx": {
     "gap": 2,
@@ -804,18 +772,12 @@
     "paddingVertical": 2
   },
   "apps/ui/sources/components/machines/storage/StorageWholeDiskView.tsx": {
-    "borderRadius": 2,
+    "borderRadius": 1,
     "gap": 1,
     "paddingVertical": 1
   },
   "apps/ui/sources/components/machines/summary/MachinePressureIndicator.tsx": {
-    "borderRadius": 2
-  },
-  "apps/ui/sources/components/machines/summary/MachineSummaryCustomizePanel.tsx": {
     "borderRadius": 1
-  },
-  "apps/ui/sources/components/machines/vitals/MachineMoreFrom.tsx": {
-    "paddingVertical": 1
   },
   "apps/ui/sources/components/machines/vitals/MachineVitalsOverview.tsx": {
     "paddingTop": 1
@@ -838,17 +800,11 @@
   "apps/ui/sources/components/machines/widgets/MachineSuggestionWidget.tsx": {
     "gap": 1
   },
-  "apps/ui/sources/components/machines/widgets/MachineTopConsumersWidget.tsx": {
-    "borderRadius": 1
-  },
   "apps/ui/sources/components/machines/widgets/MachineVitalsWidget.tsx": {
     "gap": 2
   },
   "apps/ui/sources/components/machines/widgets/MachineWorktreesWidget.tsx": {
     "gap": 1
-  },
-  "apps/ui/sources/components/machines/widgets/machineWidgetKit.tsx": {
-    "columnGap": 1
   },
   "apps/ui/sources/components/markdown/MarkdownBlockView.tsx": {
     "borderRadius": 2,
@@ -873,21 +829,16 @@
     "paddingVertical": 1
   },
   "apps/ui/sources/components/markdown/MermaidRenderer.native.tsx": {
-    "borderRadius": 2,
-    "fontSize": 1,
-    "marginVertical": 1,
-    "paddingHorizontal": 1,
-    "paddingVertical": 1
+    "borderRadius": 1,
+    "marginVertical": 1
   },
   "apps/ui/sources/components/markdown/MermaidRenderer.web.tsx": {
-    "borderRadius": 5,
-    "fontSize": 3,
+    "borderRadius": 4,
+    "fontSize": 2,
     "gap": 1,
     "lineHeight": 1,
     "marginVertical": 1,
-    "padding": 3,
-    "paddingHorizontal": 1,
-    "paddingVertical": 1
+    "padding": 3
   },
   "apps/ui/sources/components/markdown/enriched/useEnrichedMarkdownStyle.ts": {
     "borderRadius": 2,
@@ -909,10 +860,7 @@
   },
   "apps/ui/sources/components/markdown/table/MarkdownTableBlock.tsx": {
     "borderRadius": 1,
-    "gap": 1,
-    "marginVertical": 1,
-    "paddingHorizontal": 1,
-    "paddingVertical": 1
+    "marginVertical": 1
   },
   "apps/ui/sources/components/markdown/table/MarkdownTableRows.tsx": {
     "lineHeight": 2,
@@ -968,9 +916,9 @@
     "padding": 1
   },
   "apps/ui/sources/components/onboarding/personalize/PersonalizeConfigSlot.tsx": {
-    "fontSize": 2,
+    "fontSize": 1,
     "gap": 2,
-    "lineHeight": 3
+    "lineHeight": 1
   },
   "apps/ui/sources/components/onboarding/personalize/PersonalizeSplitFrame.tsx": {
     "gap": 1,
@@ -1032,9 +980,6 @@
     "paddingHorizontal": 1,
     "paddingTop": 1
   },
-  "apps/ui/sources/components/onboarding/ui/WizardStepDots.tsx": {
-    "borderRadius": 1
-  },
   "apps/ui/sources/components/onboarding/unauthShell/StepMark.tsx": {
     "borderRadius": 1
   },
@@ -1067,43 +1012,13 @@
     "paddingHorizontal": 1
   },
   "apps/ui/sources/components/plans/offer/OfferSheet.tsx": {
-    "borderRadius": 1,
-    "gap": 9,
-    "marginTop": 1,
-    "paddingBottom": 1,
-    "paddingHorizontal": 3,
-    "paddingRight": 1,
-    "paddingTop": 2,
-    "paddingVertical": 3
-  },
-  "apps/ui/sources/components/plans/offer/PlanLadder.tsx": {
-    "borderRadius": 1,
-    "gap": 3,
-    "marginTop": 1,
-    "padding": 1,
-    "paddingHorizontal": 3,
-    "paddingVertical": 5
+    "borderRadius": 1
   },
   "apps/ui/sources/components/plans/offer/SupporterOfferBlock.tsx": {
-    "gap": 8,
-    "marginTop": 4,
+    "gap": 6,
+    "marginTop": 2,
     "padding": 2,
-    "paddingRight": 1,
     "rowGap": 1
-  },
-  "apps/ui/sources/components/plans/offer/SupporterThanks.tsx": {
-    "borderRadius": 5,
-    "fontSize": 2,
-    "gap": 5,
-    "letterSpacing": 1,
-    "lineHeight": 3,
-    "marginLeft": 2,
-    "marginTop": 3,
-    "paddingBottom": 1,
-    "paddingHorizontal": 1,
-    "paddingLeft": 1,
-    "paddingRight": 1,
-    "paddingTop": 1
   },
   "apps/ui/sources/components/plans/pass/SupporterPass.tsx": {
     "gap": 1,
@@ -1429,7 +1344,7 @@
   },
   "apps/ui/sources/components/sessions/agentInput/components/AgentInputChipPickerOptionSelector.tsx": {
     "fontSize": 2,
-    "lineHeight": 2
+    "lineHeight": 1
   },
   "apps/ui/sources/components/sessions/agentInput/components/AgentInputChipPickerPanel.tsx": {
     "paddingVertical": 1
@@ -1575,14 +1490,8 @@
   "apps/ui/sources/components/sessions/capabilities/SessionSkillsPane.tsx": {
     "gap": 1
   },
-  "apps/ui/sources/components/sessions/collaboration/SessionCollaborationAccessCard.tsx": {
-    "borderRadius": 1
-  },
   "apps/ui/sources/components/sessions/collaboration/SessionPublicLinkSection.tsx": {
     "marginHorizontal": 1
-  },
-  "apps/ui/sources/components/sessions/collaboration/SessionShareMorph.tsx": {
-    "borderRadius": 1
   },
   "apps/ui/sources/components/sessions/collaboration/SessionViewerFacepile.tsx": {
     "borderRadius": 1
@@ -1632,11 +1541,6 @@
   },
   "apps/ui/sources/components/sessions/external/progress/ExternalSessionImportProgressBar.tsx": {
     "borderRadius": 3
-  },
-  "apps/ui/sources/components/sessions/external/takeover/showExternalSessionTakeoverDialog.tsx": {
-    "borderRadius": 3,
-    "paddingHorizontal": 3,
-    "paddingVertical": 1
   },
   "apps/ui/sources/components/sessions/files/ChangedFilesViewModeMenu.tsx": {
     "borderRadius": 1,
@@ -1775,24 +1679,19 @@
     "gap": 2,
     "marginBottom": 1,
     "paddingBottom": 1,
-    "paddingHorizontal": 1,
     "paddingLeft": 1,
     "paddingTop": 1
   },
   "apps/ui/sources/components/sessions/keepOrLetGo/KeepStack.tsx": {
-    "borderRadius": 4,
-    "gap": 11,
-    "marginTop": 1,
+    "borderRadius": 3,
+    "gap": 10,
     "padding": 1,
-    "paddingBottom": 1,
     "paddingHorizontal": 3,
-    "paddingTop": 1,
     "paddingVertical": 1
   },
   "apps/ui/sources/components/sessions/keepOrLetGo/LeavingFoot.tsx": {
     "borderRadius": 1,
     "gap": 2,
-    "marginBottom": 1,
     "marginHorizontal": 1,
     "marginTop": 1,
     "paddingLeft": 1,
@@ -2036,9 +1935,6 @@
     "borderRadius": 3,
     "fontSize": 1
   },
-  "apps/ui/sources/components/sessions/runs/launcher/ExecutionRunLauncherOptions.tsx": {
-    "borderRadius": 1
-  },
   "apps/ui/sources/components/sessions/runs/launcher/ExecutionRunProfilePicker.tsx": {
     "borderRadius": 1
   },
@@ -2056,9 +1952,6 @@
     "paddingHorizontal": 1,
     "paddingTop": 1
   },
-  "apps/ui/sources/components/sessions/shell/HiddenInactiveSessionsEmptyState.tsx": {
-    "paddingTop": 1
-  },
   "apps/ui/sources/components/sessions/shell/SessionAllTabsOverview.tsx": {
     "borderRadius": 1
   },
@@ -2069,7 +1962,7 @@
     "marginVertical": 1
   },
   "apps/ui/sources/components/sessions/shell/SessionItem.tsx": {
-    "borderRadius": 7,
+    "borderRadius": 6,
     "fontSize": 3,
     "lineHeight": 3,
     "marginTop": 1
@@ -2184,9 +2077,6 @@
   "apps/ui/sources/components/sessions/transcript/ChatFooter.tsx": {
     "paddingBottom": 1,
     "paddingTop": 1
-  },
-  "apps/ui/sources/components/sessions/transcript/CheckpointCodeRollbackDialog.tsx": {
-    "borderRadius": 3
   },
   "apps/ui/sources/components/sessions/transcript/CommandView.tsx": {
     "fontSize": 6,
@@ -2417,9 +2307,6 @@
   "apps/ui/sources/components/settings/appearance/AvatarStylePreview.tsx": {
     "gap": 1
   },
-  "apps/ui/sources/components/settings/appearance/BotFaceStylePreview.tsx": {
-    "gap": 1
-  },
   "apps/ui/sources/components/settings/appearance/GlassAppearanceControls.tsx": {
     "borderRadius": 1
   },
@@ -2469,8 +2356,8 @@
     "lineHeight": 1
   },
   "apps/ui/sources/components/settings/connectedServices/ConnectedServicesDefaultAuthRow.tsx": {
-    "borderRadius": 3,
-    "fontSize": 3,
+    "borderRadius": 1,
+    "fontSize": 1,
     "lineHeight": 1
   },
   "apps/ui/sources/components/settings/connectedServices/ConnectedServicesSettingsView.tsx": {
@@ -2493,9 +2380,6 @@
   },
   "apps/ui/sources/components/settings/connectedServices/home/useConnectServicesSetupItem.tsx": {
     "gap": 1
-  },
-  "apps/ui/sources/components/settings/connectedServices/index/ConnectedAccountIndexRow.tsx": {
-    "borderRadius": 1
   },
   "apps/ui/sources/components/settings/connectedServices/index/ConnectedServicePoolIndexItem.tsx": {
     "borderRadius": 3,
@@ -2524,15 +2408,8 @@
   "apps/ui/sources/components/settings/connectedServices/setup/ConnectedAccountSettled.tsx": {
     "paddingRight": 1
   },
-  "apps/ui/sources/components/settings/connectedServices/setup/ConnectedServiceSetupFlowBody.tsx": {
-    "gap": 1
-  },
   "apps/ui/sources/components/settings/connectedServices/setup/ConnectedServiceSetupPanel.tsx": {
-    "borderRadius": 2,
-    "paddingBottom": 2,
-    "paddingHorizontal": 2,
-    "paddingLeft": 1,
-    "paddingRight": 1
+    "borderRadius": 1
   },
   "apps/ui/sources/components/settings/connectedServices/setup/ConnectedServicesConnectMore.tsx": {
     "gap": 1
@@ -2604,17 +2481,14 @@
     "paddingTop": 1
   },
   "apps/ui/sources/components/settings/plans/PlanSupporterScreen.tsx": {
-    "borderRadius": 3,
-    "columnGap": 2,
-    "gap": 15,
-    "marginHorizontal": 1,
-    "marginTop": 4,
-    "padding": 5,
-    "paddingBottom": 2,
-    "paddingHorizontal": 5,
-    "paddingTop": 2,
-    "paddingVertical": 2,
-    "rowGap": 2
+    "borderRadius": 1,
+    "columnGap": 1,
+    "gap": 7,
+    "marginTop": 1,
+    "padding": 3,
+    "paddingHorizontal": 1,
+    "paddingVertical": 1,
+    "rowGap": 1
   },
   "apps/ui/sources/components/settings/plugins/PluginMarketplaceSections.tsx": {
     "fontSize": 1,
@@ -2715,12 +2589,6 @@
   "apps/ui/sources/components/settings/teams/collection/TeamsCollectionRail.tsx": {
     "paddingBottom": 1
   },
-  "apps/ui/sources/components/settings/teams/seats/TeamSeatsSection.tsx": {
-    "columnGap": 1,
-    "gap": 3,
-    "padding": 1,
-    "rowGap": 1
-  },
   "apps/ui/sources/components/settings/usage/UsageFilterBar.tsx": {
     "borderRadius": 1
   },
@@ -2736,7 +2604,7 @@
     "gap": 1
   },
   "apps/ui/sources/components/settings/usage/widgets/UsageChartStyleBodies.tsx": {
-    "gap": 16
+    "gap": 15
   },
   "apps/ui/sources/components/settings/usage/widgets/UsageCoachWidget.tsx": {
     "marginHorizontal": 1,
@@ -2747,24 +2615,14 @@
     "gap": 1,
     "rowGap": 1
   },
-  "apps/ui/sources/components/settings/usage/widgets/UsageEfficiencyWidget.tsx": {
-    "borderRadius": 1,
-    "columnGap": 1,
-    "gap": 1,
-    "rowGap": 1
-  },
   "apps/ui/sources/components/settings/usage/widgets/UsageModelPrices.tsx": {
     "paddingBottom": 1
-  },
-  "apps/ui/sources/components/settings/usage/widgets/UsageNightShiftWidget.tsx": {
-    "gap": 1
   },
   "apps/ui/sources/components/settings/usage/widgets/UsageOutcomesWidget.tsx": {
     "gap": 1
   },
   "apps/ui/sources/components/settings/usage/widgets/UsageParallelWidget.tsx": {
     "columnGap": 1,
-    "gap": 1,
     "rowGap": 1
   },
   "apps/ui/sources/components/settings/usage/widgets/UsagePlanFitWidget.tsx": {
@@ -2801,11 +2659,10 @@
   },
   "apps/ui/sources/components/settings/usage/widgets/recap/RecapStorySurface.tsx": {
     "borderRadius": 1,
-    "fontSize": 2,
+    "fontSize": 1,
     "gap": 1,
     "letterSpacing": 1,
     "lineHeight": 2,
-    "paddingHorizontal": 1,
     "paddingVertical": 1
   },
   "apps/ui/sources/components/settings/usage/widgets/recap/UsageRecapComposer.tsx": {
@@ -2828,13 +2685,6 @@
   },
   "apps/ui/sources/components/settings/usage/widgets/recap/usageStatCardStyles.ts": {
     "gap": 11
-  },
-  "apps/ui/sources/components/settings/usage/widgets/usageBodyKit.tsx": {
-    "columnGap": 5,
-    "gap": 12,
-    "paddingTop": 1,
-    "paddingVertical": 3,
-    "rowGap": 2
   },
   "apps/ui/sources/components/systemTasks/planChecklist/PlanChecklistCard.tsx": {
     "borderRadius": 2,
@@ -2903,10 +2753,6 @@
   "apps/ui/sources/components/terminal/xterm/webview/XtermWebViewSurface.native.tsx": {
     "borderRadius": 1,
     "lineHeight": 2
-  },
-  "apps/ui/sources/components/terminalConnect/TerminalConnectSurface.tsx": {
-    "fontSize": 1,
-    "lineHeight": 1
   },
   "apps/ui/sources/components/todos/TodoChecklist.tsx": {
     "borderRadius": 1,
@@ -3002,7 +2848,7 @@
     "fontSize": 3
   },
   "apps/ui/sources/components/tools/renderers/workflow/AskUserQuestionView.tsx": {
-    "borderRadius": 6,
+    "borderRadius": 3,
     "fontSize": 3
   },
   "apps/ui/sources/components/tools/renderers/workflow/ChangeTitleView.tsx": {
@@ -3087,10 +2933,6 @@
   },
   "apps/ui/sources/components/ui/avatar/AvatarSkia.web.tsx": {
     "borderRadius": 1
-  },
-  "apps/ui/sources/components/ui/buttons/ConnectButton.tsx": {
-    "borderRadius": 2,
-    "fontSize": 3
   },
   "apps/ui/sources/components/ui/buttons/IconButton.tsx": {
     "borderRadius": 1
@@ -3275,8 +3117,7 @@
     "borderRadius": 3
   },
   "apps/ui/sources/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement.tsx": {
-    "marginLeft": 1,
-    "marginRight": 1
+    "marginLeft": 1
   },
   "apps/ui/sources/components/ui/forms/multiTextInputTypography.ts": {
     "gap": 1,
@@ -3364,7 +3205,7 @@
     "gap": 1
   },
   "apps/ui/sources/components/ui/lists/collection/CollectionSpaceForm.tsx": {
-    "borderRadius": 2
+    "borderRadius": 1
   },
   "apps/ui/sources/components/ui/markdown/editor/MarkdownCodeEditorField.tsx": {
     "gap": 1,
@@ -3471,16 +3312,9 @@
   "apps/ui/sources/components/ui/selectionList/SelectionListFilterChips.tsx": {
     "borderRadius": 1
   },
-  "apps/ui/sources/components/ui/selectionList/SelectionListFooter.tsx": {
-    "fontSize": 2,
-    "lineHeight": 2
-  },
   "apps/ui/sources/components/ui/selectionList/SelectionListInputMirror.tsx": {
     "fontSize": 6,
     "lineHeight": 6
-  },
-  "apps/ui/sources/components/ui/selectionList/SelectionListOptionRow.tsx": {
-    "gap": 1
   },
   "apps/ui/sources/components/ui/selectionList/SelectionListSearchHeader.tsx": {
     "fontSize": 2,
@@ -3579,9 +3413,6 @@
   "apps/ui/sources/components/updates/UpdatesContent.tsx": {
     "paddingVertical": 1
   },
-  "apps/ui/sources/components/updates/UpdatesPopoverButton.tsx": {
-    "borderRadius": 2
-  },
   "apps/ui/sources/components/voice/presence/VoiceGlance.tsx": {
     "fontSize": 2,
     "gap": 1,
@@ -3658,12 +3489,6 @@
   },
   "apps/ui/sources/components/work/status/WorkStatusGlyph.tsx": {
     "borderRadius": 1
-  },
-  "apps/ui/sources/components/work/status/WorkStatusRowMark.tsx": {
-    "borderRadius": 1
-  },
-  "apps/ui/sources/components/workflows/column/WorkflowsColumn.tsx": {
-    "gap": 1
   },
   "apps/ui/sources/components/workflows/editor/WorkflowStepDataEditor.tsx": {
     "paddingTop": 1
@@ -3903,10 +3728,6 @@
   "packages/plugin-ui/src/components/Button.tsx": {
     "paddingLeft": 1
   },
-  "packages/plugin-ui/src/components/Checkbox.tsx": {
-    "gap": 1,
-    "paddingHorizontal": 1
-  },
   "packages/plugin-ui/src/components/Collection.tsx": {
     "gap": 14,
     "paddingBottom": 1,
@@ -3993,7 +3814,6 @@
     "paddingTop": 1
   },
   "packages/plugin-ui/src/presentation/artifacts/PublicLinkCard.tsx": {
-    "borderRadius": 1,
     "gap": 1,
     "marginBottom": 1,
     "marginHorizontal": 1,
@@ -4011,7 +3831,7 @@
     "padding": 2
   },
   "packages/plugin-ui/src/presentation/collection/CollectionList.tsx": {
-    "gap": 4,
+    "gap": 3,
     "marginLeft": 1,
     "marginRight": 2,
     "paddingRight": 1,
@@ -4088,8 +3908,7 @@
   "packages/plugin-ui/src/presentation/data/Heatmap.tsx": {
     "borderRadius": 4,
     "fontSize": 2,
-    "gap": 7,
-    "lineHeight": 3,
+    "lineHeight": 2,
     "marginLeft": 1
   },
   "packages/plugin-ui/src/presentation/data/IntervalTimeline.tsx": {
@@ -4110,8 +3929,7 @@
     "paddingRight": 1
   },
   "packages/plugin-ui/src/presentation/data/StackedSeriesChart.tsx": {
-    "borderRadius": 1,
-    "marginBottom": 1
+    "borderRadius": 1
   },
   "packages/plugin-ui/src/presentation/data/UsageMeterRow.tsx": {
     "borderRadius": 1
@@ -4187,9 +4005,6 @@
   "packages/plugin-ui/src/presentation/form/switchMetrics.ts": {
     "padding": 2
   },
-  "packages/plugin-ui/src/presentation/interaction/DecisionBar.tsx": {
-    "gap": 2
-  },
   "packages/plugin-ui/src/presentation/interaction/DropTargetOutline.tsx": {
     "borderRadius": 1
   },
@@ -4225,7 +4040,6 @@
     "gap": 1
   },
   "packages/plugin-ui/src/presentation/layout/PageHeader.tsx": {
-    "columnGap": 1,
     "gap": 4,
     "marginStart": 1,
     "marginTop": 6,
@@ -4261,7 +4075,7 @@
     "paddingBottom": 1
   },
   "packages/plugin-ui/src/presentation/sharing/ShareGrantRow.tsx": {
-    "gap": 5,
+    "gap": 4,
     "paddingHorizontal": 1,
     "paddingLeft": 1,
     "paddingRight": 1
@@ -4273,7 +4087,7 @@
     "marginTop": 2,
     "padding": 2,
     "paddingBottom": 3,
-    "paddingHorizontal": 3,
+    "paddingHorizontal": 1,
     "paddingTop": 2
   },
   "packages/plugin-ui/src/presentation/state/SurfaceState.tsx": {
@@ -4310,7 +4124,7 @@
   },
   "packages/plugin-ui/src/presentation/usage/charts/UsageAgentsCharts.tsx": {
     "borderRadius": 4,
-    "gap": 2,
+    "gap": 1,
     "paddingVertical": 1
   },
   "packages/plugin-ui/src/presentation/usage/charts/UsageCalendarForms.tsx": {
@@ -4335,7 +4149,7 @@
   },
   "packages/plugin-ui/src/presentation/usage/charts/UsageWorkCharts.tsx": {
     "borderRadius": 2,
-    "gap": 9,
+    "gap": 8,
     "marginBottom": 1,
     "paddingVertical": 3
   },

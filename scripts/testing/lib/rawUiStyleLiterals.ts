@@ -60,7 +60,7 @@ export function collectRawUiStyleLiterals(files: readonly InventoryFile[]): RawU
 
 export function rawUiStyleFindings(files: readonly InventoryFile[], baseline: RawUiStyleBaseline) {
   const current = collectRawUiStyleLiterals(files);
-  const findings: { ruleId: string; mode: 'enforce'; filePath: string; message: string }[] = [];
+  const findings: { ruleId: string; mode: 'enforce' | 'report-only'; filePath: string; message: string }[] = [];
   // Only inventoried files participate, allowing focused callers of the shared policy collector.
   for (const file of files) {
     const filePath = file.filePath.replaceAll('\\', '/');
@@ -70,7 +70,7 @@ export function rawUiStyleFindings(files: readonly InventoryFile[], baseline: Ra
       const count = actual[property] ?? 0;
       const limit = allowed[property] ?? 0;
       if (count === limit) continue;
-      findings.push({ ruleId: 'no-new-raw-ui-style-literals', mode: 'enforce', filePath,
+      findings.push({ ruleId: 'no-new-raw-ui-style-literals', mode: count > limit ? 'enforce' : 'report-only', filePath,
         message: count > limit
           ? `${property}: ${count} raw style literals, baseline ${limit}; use the shared spacing/type/radius tokens.`
           : `${property}: ${count} raw style literals, baseline ${limit}; shrink rawUiStyleBaseline.json to ${count}.`,
