@@ -8,6 +8,7 @@ import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Sc
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { createSessionHostHomeFeatures, projectSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { logger } from '@/ui/logger';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -293,7 +294,7 @@ describe('ApiSessionClient exact request settlement recovery', () => {
     vi.unstubAllGlobals();
   });
 
-  it('refuses an asking turn without a cancellation control before publishing its wait question', async () => {
+  it('publishes a wait question after the hosted Session receives Home V4 and has a cancellation control', async () => {
     const session = createOwnerSession({ id: 'question-before-runtime-controls', agentState: {} });
     const row = createOwnerRow(session);
     serveSession(row);
@@ -302,26 +303,37 @@ describe('ApiSessionClient exact request settlement recovery', () => {
       accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 4,
         declarationTransport: 'http-header-and-socket-auth-v1' },
     } });
-    const client = createClient(session, [createSocket()], {
-      getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
-    });
+    const host = createSessionHostHomeFeatures();
+    const attachment = new AbortController();
+    const publish = host.hold('socket-readiness-home', attachment.signal);
+    publish(projectSessionHostHomeFeatures({ status: 'ready', features }));
+    const client = host.run('socket-readiness-home', serverUrl, () => createClient(session, [createSocket()]));
     const permissions = new ProviderEnforcedPermissionHandler(client, { logPrefix: '[Wait Before Controls]' });
     const requestId = 'wait-before-controls';
     const turnId = 'source-turn';
     client.observeHostTurnFacts({ turnId, facts: { initiator: 'user', workDepth: 0 } });
-    const ask = (mode: 'wait' | 'continue') => client.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE, {
+    const ask = (mode: 'wait' | 'continue', id = requestId) => client.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE, {
       mode, type: 'decision', questions: [{ id: 'revision', type: 'text', prompt: 'Which revision should I use?' }],
       ...(mode === 'continue' ? { assumption: 'Use the current revision' } : {}),
     }, { rpcContext: { sessionActionOrigin: {
       v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
-      sourceTurnId: turnId, callerPermissionMode: 'default', requestId,
+      sourceTurnId: turnId, callerPermissionMode: 'default', requestId: id,
     } } });
     try {
+      await expect.poll(() => client.getServerFeaturesSnapshot()).toMatchObject({ status: 'ready' });
       await expect(ask('wait')).resolves.toMatchObject({ ok: false, errorCode: 'question_turn_yield_unavailable' });
       expect(JSON.parse(row.agentState ?? '{}').requests?.[requestId]).toBeUndefined();
       await expect(ask('continue')).resolves.toMatchObject({ ok: true, mode: 'continue', requestId });
       expect(JSON.parse(row.agentState ?? '{}').requests?.[requestId]).toMatchObject({ turnId, questionV1: { mode: 'continue' } });
+
+      const cancelActiveTurn = vi.fn(async () => {});
+      client.setSessionRuntimeControls({ cancelActiveTurn });
+      const waitRequestId = 'wait-after-controls';
+      await expect(ask('wait', waitRequestId)).resolves.toMatchObject({ ok: true, mode: 'wait', requestId: waitRequestId });
+      expect(JSON.parse(row.agentState ?? '{}').requests?.[waitRequestId]).toMatchObject({ turnId, questionV1: { mode: 'wait' } });
+      expect(cancelActiveTurn).toHaveBeenCalledOnce();
     } finally {
+      attachment.abort();
       await permissions.abortPendingRequestsAndFlush('test cleanup');
     }
   });
