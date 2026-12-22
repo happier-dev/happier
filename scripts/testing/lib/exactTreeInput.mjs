@@ -24,8 +24,9 @@ function staleFrame(id) {
   return resolve(tmpdir(), `exact-tree-${id}.stale.json`);
 }
 
-// Install keys are recomputed by the current launcher from the same trees.
-function staleInput({ revisionInstalls, focusedTestTrees, ...input }) {
+// Compare caller inputs on both sides. The launcher regenerates install,
+// selection and baseline metadata from the same trees and command on retry.
+function staleInput({ revisionInstalls, focusedTestTrees, literalTests, cliTestPreparations, baseline, ...input }) {
   return input;
 }
 
@@ -51,7 +52,7 @@ export function staleLauncherError({ id, repo, request, submittedAt }, { cause, 
 export function takeStaleArrival(id, repo, request) {
   const file = staleFrame(id);
   const original = JSON.parse(readFileSync(file, 'utf8'));
-  if (repo !== original.repo || !isDeepStrictEqual(original.request, JSON.parse(JSON.stringify(staleInput(request))))) {
+  if (repo !== original.repo || !isDeepStrictEqual(staleInput(original.request), JSON.parse(JSON.stringify(staleInput(request))))) {
     throw new Error('A stale launcher replacement requires an identical exact request');
   }
   // Only the caller that removes the frame can carry its arrival.

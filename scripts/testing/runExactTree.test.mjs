@@ -210,6 +210,38 @@ function cliSelectionFixture(t) {
   return { repo, git, component, candidate, integration, placed, classifier, sourceIntegrationConfig, selection };
 }
 
+test('a stale direct Vitest request keeps its arrival across selection upgrades only for the same command', async t => {
+  const { takeStaleArrival } = await import('./lib/exactTreeInput.mjs');
+  const { repo, git, component, candidate, selection } = cliSelectionFixture(t);
+  const patch = phase => {
+    const file = join(repo, phase + '.patch');
+    writeFileSync(join(repo, component, candidate), `// ${phase}\n`);
+    writeFileSync(file, git('diff', '--binary', 'HEAD', '--', join(component, candidate)) + '\n');
+    return file;
+  };
+  const args = [...selection, '--red-patch', patch('red'), '--patch', patch('green'),
+    '--', 'pnpm', 'exec', 'vitest', 'run', candidate];
+  const prepare = argv => {
+    const { repo: root, ...request } = prepareExactTreeInput(repo, argv);
+    assert.equal(root, repo);
+    return request;
+  };
+  const current = prepare(args);
+  const { focusedTestTrees, literalTests, cliTestPreparations, baseline, ...previous } = current;
+  previous.baseline = { tree: current.base, tests: [], command: current.command };
+  assert.deepEqual(baseline.literalTests, [candidate]);
+  assert.deepEqual(literalTests, [candidate]);
+  const id = randomUUID();
+  const frame = join(tmpdir(), `exact-tree-${id}.stale.json`);
+  const submittedAt = Date.now() - 1000;
+  writeFileSync(frame, JSON.stringify({ repo, request: previous, submittedAt }), { flag: 'wx' });
+  t.after(() => rmSync(frame, { force: true }));
+  const changed = prepare([...args, '--maxWorkers=2']);
+  assert.throws(() => takeStaleArrival(id, repo, changed), /identical/);
+  assert.equal(takeStaleArrival(id, repo, current), submittedAt);
+  assert.throws(() => takeStaleArrival(id, repo, current), { code: 'ENOENT' });
+});
+
 test('direct CLI unit files receive the named offer without promoting integration configs', async t => {
   const { repo, candidate, selection } = cliSelectionFixture(t);
   const admission = request => projectExactAdmission({ repoDir: repo, request, phase: 'GREEN' });
@@ -266,6 +298,11 @@ test('named CLI exact phases separate proven host preparation from legacy Vitest
   const gib = 1024 * 1024;
   const floorKiB = resolveHeavyweightMemoryFloorKiB(green.className);
   const key = JSON.stringify([opaque.className, opaque.component, opaque.entry, opaque.projects]);
+  // Give the legacy peak a successful completion. An unattributed peak is
+  // fallback data and expires on the first successful run of the class.
+  writeFileSync(join(root, 'completed-slot-memory.jsonl'), JSON.stringify({
+    resourceClass: opaque.className, exitCode: 0, peakWorkingSetKiB: 15 * gib,
+  }) + '\n');
   writeFileSync(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [15 * gib] }));
   const broker = createAdmissionBroker({
     root, readCpuCapacity: () => 12, readCpuPressure: () => 0,
@@ -1232,12 +1269,15 @@ workerTest('exact custody exposes declared Cargo from the worker Cargo home', as
   mkdirSync(dirname(cargo), { recursive: true });
   writeFileSync(cargo, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   const login = join(directory, 'worker-login');
+  // The worker needs its package manager for the frozen check, but no
+  // developer Cargo directory may leak into the simulated login PATH.
+  symlinkSync(execFileSync('/bin/sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim(), join(directory, 'pnpm'));
   writeFileSync(login, 'if [ -z "${EXACT_FIXTURE_LOGIN_READY-}" ]; then export EXACT_FIXTURE_LOGIN_READY=1 PATH="$EXACT_FIXTURE_LOGIN_PATH"; fi\n');
   const payload = ['/bin/bash', '-c', 'resolved=$(command -v cargo) || exit 98; printf "cargo=%s\\n" "$resolved"; ! grep -qx red value'];
   const { start } = await workerFixture(t, {
     inputCommand: ['--required-tools=cargo', '--', ...payload],
     workerEnv: { CARGO_HOME: cargoHome, BASH_ENV: login,
-      EXACT_FIXTURE_LOGIN_PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':') },
+      EXACT_FIXTURE_LOGIN_PATH: [directory, dirname(process.execPath), '/usr/bin', '/bin'].join(':') },
   });
   let output = '';
   const result = await start(payload, t.signal, data => { output += data; });
