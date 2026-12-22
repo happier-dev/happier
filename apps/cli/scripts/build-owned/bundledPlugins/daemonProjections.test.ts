@@ -13,7 +13,7 @@ import { captureBuildInputFiles } from '../../../../../scripts/workspaces/buildI
 import { readWorkspaceBuildInputs } from '../../../../../apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs';
 import { createPackageLayoutSandbox, writeBundledPluginSourceInputs, writeCliBundledHostPackage } from '../../__tests__/testkit/packageLayoutSandbox';
 import { resolveGeneratorHostProjectionOutPaths } from './projectionPaths.mjs';
-import { renderCliBundledPluginManifestAssets, renderCliBundledPluginManifestEntriesTs } from './registry';
+import { renderCliBundledActionCliHelpAssets, renderCliBundledPluginManifestAssets, renderCliBundledPluginManifestEntriesTs } from './registry';
 import { readBundledPluginPackageNames } from '../bundledPluginMembership';
 
 it('evaluates one authored graph per bundled plugin at the current inventory scale', async () => {
