@@ -159,6 +159,7 @@ pub fn leave(app: &AppHandle) {
     if !state.active.swap(false, Ordering::SeqCst) {
         return;
     }
+    crate::pet_overlay::resume_from_menu_bar(app);
     if let Ok(mut inner) = state.inner.lock() {
         inner.status_read.leave();
     };

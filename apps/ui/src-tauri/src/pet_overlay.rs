@@ -137,6 +137,7 @@ struct DesktopPetOverlayRuntimeState {
     drag_offset_loaded: bool,
     active_pointer_id: Option<String>,
     momentum_generation: u64,
+    suspended: bool,
     #[cfg(target_os = "macos")]
     last_native_mouse_payload: Option<DesktopPetOverlayNativeMousePayload>,
 }
@@ -163,15 +164,64 @@ pub fn register<R: Runtime + 'static>(app: &mut App<R>) -> tauri::Result<()> {
 }
 
 /// Menu-bar mode releases the overlay window together with the web UI (R16 a): its hover polling
-/// must stop with it, or it would keep waking a tray-only process for a window that is gone. The
-/// rebuilt web UI re-enables it through its next overlay sync.
+/// must stop with it, or it would keep waking a tray-only process for a window that is gone. Marking
+/// the overlay suspended also prevents queued or in-flight async commands from recreating the window
+/// or restarting polling after tray-only teardown.
 pub(crate) fn stop_native_mouse_polling(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
     if let Some(state) = app.try_state::<DesktopPetOverlayState>() {
-        state.2.set_enabled(false);
+        suspend_overlay_state(state.inner());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
+}
+
+pub(crate) fn resume_from_menu_bar(app: &AppHandle) {
+    if let Some(state) = app.try_state::<DesktopPetOverlayState>() {
+        resume_overlay_state(state.inner());
+    }
+}
+
+fn suspend_overlay_state(state: &DesktopPetOverlayState) {
+    if let Ok(mut guard) = state.0.lock() {
+        guard.suspended = true;
+        guard.last_sync_payload = None;
+        guard.window_state = None;
+        guard.element_metrics = None;
+        guard.active_pointer_id = None;
+        guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
+    }
+    #[cfg(target_os = "macos")]
+    state.2.set_enabled(false);
+}
+
+fn resume_overlay_state(state: &DesktopPetOverlayState) {
+    if let Ok(mut guard) = state.0.lock() {
+        guard.suspended = false;
+    }
+}
+
+fn commit_applied_overlay_or_cleanup<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &DesktopPetOverlayState,
+    applied: AppliedDesktopPetOverlayPayload,
+) -> Result<Option<DesktopPetOverlayWindowStatePayload>, String> {
+    let window_state = {
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        if guard.suspended {
+            None
+        } else {
+            Some(apply_runtime_overlay_payload_result(app, &mut guard, applied))
+        }
+    };
+    if window_state.is_none() {
+        #[cfg(target_os = "macos")]
+        state.2.set_enabled(false);
+        if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
+            let _ = window.destroy();
+        }
+    }
+    Ok(window_state)
 }
 
 #[cfg(target_os = "macos")]
@@ -508,6 +558,9 @@ pub async fn sync_desktop_pet_overlay_state<R: Runtime>(
             .0
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        if guard.suspended {
+            return Ok(());
+        }
         ensure_drag_offset_loaded(&app, &mut guard);
         guard.last_sync_payload = Some(payload.clone());
         (guard.drag_offset.clone(), guard.element_metrics.clone())
@@ -516,12 +569,9 @@ pub async fn sync_desktop_pet_overlay_state<R: Runtime>(
     let applied =
         apply_desktop_pet_overlay_payload(&app, &payload, drag_offset, element_metrics.as_ref())?;
 
-    let window_state = {
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        apply_runtime_overlay_payload_result(&app, &mut guard, applied)
+    let Some(window_state) = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?
+    else {
+        return Ok(());
     };
     configure_pet_overlay_native_mouse_polling(
         app.clone(),
@@ -568,6 +618,9 @@ pub async fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
             .0
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        if guard.suspended {
+            return Ok(());
+        }
         ensure_drag_offset_loaded(&app, &mut guard);
         guard.element_metrics = Some(payload);
         (
@@ -587,12 +640,9 @@ pub async fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
         drag_offset,
         element_metrics.as_ref(),
     )?;
-    let window_state = {
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        apply_runtime_overlay_payload_result(&app, &mut guard, applied)
+    let Some(window_state) = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?
+    else {
+        return Ok(());
     };
     configure_pet_overlay_native_mouse_polling(
         app.clone(),
@@ -621,6 +671,9 @@ pub async fn desktop_pet_overlay_set_input_locked<R: Runtime>(
             .0
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        if guard.suspended {
+            return Ok(());
+        }
         require_visible_enabled_overlay_state(&guard)?;
         if let Some(window_state) = guard.window_state.as_mut() {
             window_state.input_locked = input.locked;
@@ -638,7 +691,16 @@ pub async fn desktop_pet_overlay_set_input_locked<R: Runtime>(
         let _ =
             window.set_ignore_cursor_events(resolve_pet_overlay_ignore_cursor_events(input.locked));
     }
-    configure_pet_overlay_native_mouse_polling(app, state.inner(), native_mouse_polling_enabled);
+    let suspended = state
+        .0
+        .lock()
+        .map(|guard| guard.suspended)
+        .unwrap_or(true);
+    configure_pet_overlay_native_mouse_polling(
+        app,
+        state.inner(),
+        !suspended && native_mouse_polling_enabled,
+    );
     Ok(())
 }
 
@@ -690,6 +752,9 @@ pub async fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
             .0
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        if guard.suspended {
+            return Ok(());
+        }
         ensure_drag_offset_loaded(&app, &mut guard);
         require_enabled_overlay_interaction(&guard)?;
         require_active_pointer(&guard, &payload.pointer_id)?;
@@ -739,11 +804,7 @@ pub async fn desktop_pet_overlay_apply_drag_delta<R: Runtime>(
             drag_offset,
             element_metrics.as_ref(),
         )?;
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        let _ = apply_runtime_overlay_payload_result(&app, &mut guard, applied);
+        let _ = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?;
     }
     Ok(())
 }
@@ -842,6 +903,9 @@ pub async fn desktop_pet_overlay_reset_position<R: Runtime>(
             .0
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        if guard.suspended {
+            return Ok(());
+        }
         guard.drag_offset = PersistedPetOverlayDragOffset::default();
         guard.drag_offset_loaded = true;
         if let Ok(path) = resolve_pet_overlay_drag_offset_path(&app) {
@@ -860,11 +924,7 @@ pub async fn desktop_pet_overlay_reset_position<R: Runtime>(
             PersistedPetOverlayDragOffset::default(),
             element_metrics.as_ref(),
         )?;
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        let _ = apply_runtime_overlay_payload_result(&app, &mut guard, applied);
+        let _ = commit_applied_overlay_or_cleanup(&app, state.inner(), applied)?;
     }
     Ok(())
 }
@@ -1358,6 +1418,9 @@ async fn apply_pet_overlay_momentum_delta<R: Runtime>(
             .0
             .lock()
             .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
+        if guard.suspended {
+            return Ok(false);
+        }
         if guard.momentum_generation != generation {
             return Ok(false);
         }
@@ -1408,12 +1471,9 @@ async fn apply_pet_overlay_momentum_delta<R: Runtime>(
     };
     let applied =
         apply_desktop_pet_overlay_payload(app, &payload, drag_offset, element_metrics.as_ref())?;
-    let window_state = {
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "DesktopPetOverlayState poisoned".to_string())?;
-        apply_runtime_overlay_payload_result(app, &mut guard, applied)
+    let Some(window_state) = commit_applied_overlay_or_cleanup(app, state.inner(), applied)?
+    else {
+        return Ok(false);
     };
     let _ = app.emit(PET_OVERLAY_STATE_EVENT, window_state);
     Ok(true)
@@ -2062,64 +2122,157 @@ mod tests {
 
         tauri::async_runtime::block_on(async {
             let state = handle.state::<DesktopPetOverlayState>();
-            let sync = |width| {
+            let sync = |width, visible, enabled| {
                 let mut payload = sync_payload_with_input_lock(false);
-                payload.visible = false;
-                payload.policy.enabled = false;
+                payload.visible = visible;
+                payload.policy.enabled = enabled;
                 payload.window.width = width;
                 sync_desktop_pet_overlay_state(handle.clone(), state.clone(), payload, main.clone())
             };
-            let read_width = || {
-                desktop_pet_overlay_read_window_state(state.clone(), main.clone())
-                    .unwrap()
-                    .unwrap()
-                    .logical_size
-                    .width
+            let read_window_state = || {
+                desktop_pet_overlay_read_window_state(state.clone(), main.clone()).unwrap()
             };
-
-            assert_send_cmd(sync(192.0)).await.unwrap();
-
-            let held_guard = state.1.lock().await;
-            let mut pending = std::pin::pin!(assert_send_cmd(sync(240.0)));
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(std::future::Future::poll(pending.as_mut(), &mut cx).is_pending());
-            assert_eq!(read_width(), 192.0);
 
-            drop(held_guard);
-            pending.await.unwrap();
-            assert_eq!(read_width(), 240.0);
+            async fn assert_waits_for_apply_lock<F>(
+                state: &DesktopPetOverlayState,
+                cx: &mut std::task::Context<'_>,
+                future: F,
+            ) -> Result<(), String>
+            where
+                F: std::future::Future<Output = Result<(), String>> + Send,
+            {
+                let held_guard = state.1.lock().await;
+                let mut pending = std::pin::pin!(assert_send_cmd(future));
+                assert!(std::future::Future::poll(pending.as_mut(), cx).is_pending());
+                drop(held_guard);
+                pending.await
+            }
 
+            // Seed visible enabled overlay state so all interaction commands exercise real paths.
+            assert_send_cmd(sync(192.0, true, true)).await.unwrap();
+            assert_eq!(read_window_state().unwrap().logical_size.width, 192.0);
+
+            // 1. sync_desktop_pet_overlay_state waits for state.1 while sync reads stay unblocked.
+            {
+                let held_guard = state.1.lock().await;
+                let mut pending = std::pin::pin!(assert_send_cmd(sync(240.0, true, true)));
+                assert!(std::future::Future::poll(pending.as_mut(), &mut cx).is_pending());
+                assert_eq!(read_window_state().unwrap().logical_size.width, 192.0);
+                drop(held_guard);
+                pending.await.unwrap();
+                assert_eq!(read_window_state().unwrap().logical_size.width, 240.0);
+            }
+
+            // 2. desktop_pet_overlay_sync_element_metrics waits for state.1 and succeeds.
             let metrics = serde_json::from_value(json!({
                 "isTrayVisible": false,
                 "mascot": { "x": 0.0, "y": 0.0, "width": 64.0, "height": 64.0 }
             }))
             .unwrap();
-            let lock = DesktopPetOverlayInputLockedPayload {
-                locked: true,
-                reason: DesktopPetOverlayInputLockReason::Disabled,
-            };
-            let drag = DesktopPetOverlayDragDeltaPayload {
-                pointer_id: "ptr-1".to_string(),
-                dx: 10.0,
-                dy: 5.0,
-                coordinate_space: DesktopPetOverlayCoordinateSpace::Screen,
-            };
-            let momentum = DesktopPetOverlayMomentumDeltaPayload { generation: 0, dx: 4.0, dy: 2.0 };
+            assert_waits_for_apply_lock(
+                state.inner(),
+                &mut cx,
+                desktop_pet_overlay_sync_element_metrics(
+                    handle.clone(),
+                    state.clone(),
+                    metrics,
+                    overlay.clone(),
+                ),
+            )
+            .await
+            .unwrap();
 
-            let _ = assert_send_cmd(desktop_pet_overlay_sync_element_metrics(
-                handle.clone(), state.clone(), metrics, overlay.clone(),
-            )).await;
-            let _ = assert_send_cmd(desktop_pet_overlay_set_input_locked(
-                handle.clone(), state.clone(), lock, main.clone(),
-            )).await;
-            let _ = assert_send_cmd(desktop_pet_overlay_apply_drag_delta(
-                handle.clone(), state.clone(), drag, overlay.clone(),
-            )).await;
-            let _ = assert_send_cmd(desktop_pet_overlay_apply_momentum_delta(
-                handle.clone(), momentum, overlay,
-            )).await;
-            let _ = assert_send_cmd(desktop_pet_overlay_reset_position(handle.clone(), state, main))
-                .await;
+            // 3. desktop_pet_overlay_apply_drag_delta waits for state.1 and succeeds.
+            desktop_pet_overlay_start_drag_session(
+                state.clone(),
+                DesktopPetOverlayDragStartPayload {
+                    pointer_id: "ptr-1".to_string(),
+                    screen_x: 100.0,
+                    screen_y: 100.0,
+                    started_at_ms: 1.0,
+                },
+                overlay.clone(),
+            )
+            .unwrap();
+            assert_waits_for_apply_lock(
+                state.inner(),
+                &mut cx,
+                desktop_pet_overlay_apply_drag_delta(
+                    handle.clone(),
+                    state.clone(),
+                    DesktopPetOverlayDragDeltaPayload {
+                        pointer_id: "ptr-1".to_string(),
+                        dx: 10.0,
+                        dy: 5.0,
+                        coordinate_space: DesktopPetOverlayCoordinateSpace::Screen,
+                    },
+                    overlay.clone(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            // 4. desktop_pet_overlay_apply_momentum_delta waits for state.1 and succeeds.
+            let generation = state.0.lock().unwrap().momentum_generation;
+            assert_waits_for_apply_lock(
+                state.inner(),
+                &mut cx,
+                desktop_pet_overlay_apply_momentum_delta(
+                    handle.clone(),
+                    DesktopPetOverlayMomentumDeltaPayload {
+                        generation,
+                        dx: 4.0,
+                        dy: 2.0,
+                    },
+                    overlay.clone(),
+                ),
+            )
+            .await
+            .unwrap();
+
+            // 5. desktop_pet_overlay_set_input_locked waits for state.1 and updates input_locked.
+            assert_waits_for_apply_lock(
+                state.inner(),
+                &mut cx,
+                desktop_pet_overlay_set_input_locked(
+                    handle.clone(),
+                    state.clone(),
+                    DesktopPetOverlayInputLockedPayload {
+                        locked: true,
+                        reason: DesktopPetOverlayInputLockReason::Disabled,
+                    },
+                    main.clone(),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(read_window_state().unwrap().input_locked);
+
+            // 6. desktop_pet_overlay_reset_position waits for state.1 and succeeds.
+            assert_waits_for_apply_lock(
+                state.inner(),
+                &mut cx,
+                desktop_pet_overlay_reset_position(handle.clone(), state.clone(), main.clone()),
+            )
+            .await
+            .unwrap();
+
+            // 7. Queued sync woken after menu-bar teardown must not recreate or update overlay.
+            {
+                let held_guard = state.1.lock().await;
+                let mut pending = std::pin::pin!(assert_send_cmd(sync(280.0, true, true)));
+                assert!(std::future::Future::poll(pending.as_mut(), &mut cx).is_pending());
+                suspend_overlay_state(state.inner());
+                drop(held_guard);
+                pending.await.unwrap();
+                assert!(read_window_state().is_none());
+            }
+
+            // Resuming from menu-bar mode allows subsequent overlay syncs again.
+            resume_overlay_state(state.inner());
+            assert_send_cmd(sync(220.0, true, true)).await.unwrap();
+            assert_eq!(read_window_state().unwrap().logical_size.width, 220.0);
         });
     }
 }
