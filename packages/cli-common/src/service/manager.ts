@@ -357,19 +357,29 @@ export function planServiceAction(params: Readonly<{
     const preferBootstrap = backend === 'launchd-user' && uid != null && uid > 0;
     const bootstrapDomain = backend === 'launchd-system' ? 'system' : preferBootstrap ? `gui/${uid}` : null;
     const serviceDomain = bootstrapDomain ? `${bootstrapDomain}/${label}` : null;
+    // Kickstart uses the loaded job. A replacement plist needs to be bootstrapped.
+    const reloadForRestart = action === 'restart' && writes.length > 0;
+    const bootoutAndWait = (domain: string): PlannedCommand => ({
+      cmd: 'launchctl',
+      args: ['bootout', domain],
+      expectedFailure: 'service-absent',
+      waitForLaunchdExit: true,
+    });
     const bootstrapCommands = bootstrapDomain && serviceDomain
       ? [
-          { cmd: 'launchctl', args: ['bootout', serviceDomain], allowFail: true },
+          reloadForRestart
+            ? bootoutAndWait(serviceDomain)
+            : { cmd: 'launchctl', args: ['bootout', serviceDomain], allowFail: true },
           { cmd: 'launchctl', args: ['bootstrap', bootstrapDomain, definitionPath] },
           { cmd: 'launchctl', args: ['enable', serviceDomain] },
           { cmd: 'launchctl', args: ['kickstart', '-k', serviceDomain] },
         ] satisfies PlannedCommand[]
       : null;
-    if (action === 'install' || action === 'start' || action === 'activate') {
+    if (action === 'install' || action === 'start' || action === 'activate' || reloadForRestart) {
       if (bootstrapCommands) {
         commands.push(...bootstrapCommands);
       } else {
-        if (action === 'install') {
+        if (action === 'install' || reloadForRestart) {
           commands.push({ cmd: 'launchctl', args: persistent ? ['unload', '-w', definitionPath] : ['unload', definitionPath], allowFail: true });
         }
         commands.push({ cmd: 'launchctl', args: persistent ? ['load', '-w', definitionPath] : ['load', definitionPath] });
@@ -379,14 +389,14 @@ export function planServiceAction(params: Readonly<{
     if (action === 'uninstall' || action === 'stop' || action === 'quarantine') {
       if (bootstrapDomain && serviceDomain) {
         if (action === 'uninstall') {
-          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], expectedFailure: 'service-absent', waitForLaunchdExit: true });
+          commands.push(bootoutAndWait(serviceDomain));
           commands.push({ cmd: 'launchctl', args: ['disable', serviceDomain], expectedFailure: 'service-absent' });
         } else if (action === 'quarantine') {
           commands.push({ cmd: 'launchctl', args: ['disable', serviceDomain], allowFail: true });
           commands.push({ cmd: 'launchctl', args: ['bootout', bootstrapDomain, definitionPath], allowFail: true });
           commands.push({ cmd: 'launchctl', args: ['remove', label], allowFail: true });
         } else {
-          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], expectedFailure: 'service-absent', waitForLaunchdExit: true });
+          commands.push(bootoutAndWait(serviceDomain));
         }
       } else {
         commands.push({
