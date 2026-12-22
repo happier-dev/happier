@@ -32,4 +32,16 @@ describe('parseConnectArgs', () => {
     const res = parseConnectArgs(['github', '--token']);
     expect(res.options.token).toBe(true);
   });
+
+  it('parses --disconnect with an explicit profile and optional pool cleanup', () => {
+    expect(parseConnectArgs(['claude', '--disconnect', '--profile', 'Claude2']).options).toMatchObject({ disconnect: true, removeFromPools: false, profileId: 'Claude2' });
+    expect(parseConnectArgs(['claude', '--disconnect', '--remove-from-pools', '--profile', 'Claude2']).options).toMatchObject({ disconnect: true, removeFromPools: true });
+  });
+
+  it('requires a profile for --disconnect and rejects incompatible flags', () => {
+    expect(() => parseConnectArgs(['claude', '--disconnect'])).toThrow('--disconnect requires --profile');
+    expect(() => parseConnectArgs(['claude', '--disconnect', '--profile', 'x', '--paste'])).toThrow('cannot be combined');
+    expect(() => parseConnectArgs(['claude', '--disconnect', '--profile', 'x', '--import'])).toThrow('cannot be combined');
+    expect(() => parseConnectArgs(['claude', '--remove-from-pools', '--profile', 'x'])).toThrow('requires --disconnect');
+  });
 });
