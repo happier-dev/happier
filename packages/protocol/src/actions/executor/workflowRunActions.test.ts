@@ -341,7 +341,7 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
   };
 }
 
-it.each(['unavailable', 'unresolved', 'foreign-ref', 'available'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
+it.each(['unavailable', 'unresolved', 'foreign-ref', 'placement-unavailable', 'available'] as const)('admits a manual Run subject only for an exact Triage result (%s)', async (result) => {
   const entryRef = { source: { pluginId: 'happier.scm.github', localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:42', entryId: '17' };
   const sourceInstanceId = 'c0bf104e-a7f3-490e-ab44-e92f352e9531';
   const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition }, subject: { entryRef, sourceInstanceId } });
@@ -363,6 +363,10 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'available'] as const)('adm
   // the Run owner, strict DTO and accepted snapshot encryption remain real.
   const observe: NonNullable<ActionExecutorContext['executeOrdinaryChildAction']> = async (_actionId, request) => {
     expect(request).toMatchObject({ input: { v: 1, entryRef, sourceInstanceId } });
+    if (result === 'placement-unavailable') {
+      return { ok: false, errorCode: 'plugin_action_execution_placement_unavailable',
+        error: 'plugin_action_execution_placement_unavailable', effectAttempted: false };
+    }
     const failure = { class: 'authentication', code: 'source-disconnected' };
     return { ok: true, result: result === 'unavailable'
       ? { kind: 'unavailable', failure } : {
@@ -373,7 +377,22 @@ it.each(['unavailable', 'unresolved', 'foreign-ref', 'available'] as const)('adm
   const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
     serverIdentityId: 'home', executeOrdinaryChildAction: observe,
     externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
-  const execute = () => owner.execute({ actionId: 'workflow.run.start', input: start, context });
+  const args = { actionId: 'workflow.run.start' as const, input: start, context };
+  const execute = () => owner.execute(args);
+  if (result === 'placement-unavailable') {
+    const unexpected = (): never => { throw new Error('unexpected_definition_operation'); };
+    const definitions = createWorkflowDefinitionActions({
+      artifactStore: { read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected },
+      encodeListCursor: unexpected,
+    });
+    const dispatch = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: owner });
+    await expect(dispatch(args)).resolves.toMatchObject({
+      ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+      details: { code: 'target_unavailable', reason: 'action_unavailable', errorCode: 'plugin_action_execution_placement_unavailable' },
+    });
+    expect(admitted).toBeUndefined();
+    return;
+  }
   if (result !== 'available') {
     await expect(execute()).rejects.toMatchObject({ code: 'source_unavailable', ...(result === 'unavailable' || result === 'unresolved'
       ? { failureCause: { nativeErrorCode: 'source-disconnected', nativeErrorReason: 'authentication' } } : {}) });

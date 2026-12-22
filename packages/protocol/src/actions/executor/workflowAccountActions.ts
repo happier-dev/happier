@@ -75,8 +75,9 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const sourceTurnReason = registrationRefusal?.success
     && (registrationRefusal.data === 'sourceSessionUnavailable' || registrationRefusal.data.startsWith('sourceTurn'))
     ? registrationRefusal.data : undefined;
+  const pluginPlacementUnavailable = rawCode === 'plugin_action_execution_placement_unavailable';
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
-    : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' ? 'target_unavailable'
+    : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
     : rawCode === 'invalid_parameters' ? 'invalid_input'
     : rawCode === 'automation_disabled' ? 'ineligible_state'
     : rawCode === 'automation_not_found' || rawCode === 'artifact_not_found' || rawCode === 'not_found'
@@ -98,6 +99,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     ? actionInputIssues?.success ? { issues: workflowInputIssues(actionInputIssues.data.issues) } : undefined
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE'
     ? { code: 'target_unavailable', reason: 'requester_runtime_unavailable', errorCode: rawCode }
+    : pluginPlacementUnavailable ? { code: 'target_unavailable', reason: 'action_unavailable', errorCode: rawCode }
     : sessionSnapshotUnavailable ? { code: 'target_unavailable', reason: 'session_unavailable' }
     : rawCode === 'account_role_overrides_unavailable' ? { reason: rawCode }
     : rawCode === 'event_contribution_not_current' ? { reason: rawCode }
