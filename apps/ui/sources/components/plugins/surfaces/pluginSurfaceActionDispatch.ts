@@ -2967,6 +2967,7 @@ async function executeContributedAction(
     const selectedTarget = input.hostAction?.context?.externalActionTarget;
     if (!input.admissionOnly && declaredAction?.execution.target === 'daemon'
         && selectedTarget?.kind === 'machine'
+        && input.admittedDaemonChild?.source !== 'pinnedCommand'
         && !input.resourceCaller && !input.requiredReadOnly && !input.readObservation && !input.actionFile) {
         const selected = settleSelectedTargetedOperation(input, identity, caller);
         if (!selected.ok) return selected;
@@ -3217,6 +3218,11 @@ async function executeContributedAction(
     if (input.admittedDaemonChild) {
         const { source, execute } = input.admittedDaemonChild;
         if (!execute || (source === 'selectedPreparation' && !settlement.direct)) return clientActionFailure('admission_unavailable');
+        // The exact occurrence belongs to the Machine that published the mounted command.
+        // An explicitly selected endpoint must use that binding through the original Session.
+        if (source === 'pinnedCommand' && selectedTarget?.kind === 'machine' && selectedTarget.machineId !== binding.machineId) {
+            return clientActionFailure('plugin_action_generation_retired', { actionHandlerInvocation: 'notStarted' });
+        }
         const currentFailure = preflightFailure(input);
         if (currentFailure) return currentFailure;
         input.onInvocationAdmitted?.();

@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
-import { sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
-import { ActionIdSchema} from '@happier-dev/protocol/actions/actionIds';
+import { sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, UiActionChildExecuteRequestV1Schema, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -29,7 +29,7 @@ import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindi
 import { createLocalConversationVoiceAdapter } from '@/voice/adapters/localConversation/localConversationAdapter';
 import { getVoiceAdapterRegistry, registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -50,6 +50,7 @@ import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspa
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../../../../../../packages/plugins/social/src/actionIds';
 import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), segments: [] as string[], sessionId: '' }));
@@ -144,6 +145,189 @@ afterEach(async () => {
 });
 
 describe('admitted app Actions and daemon-to-app continuations', () => {
+  it('returns the mounted Social edit to its Session when the Machine is explicitly selected', async () => {
+    const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { captureSideChatCurrentUiRoute } = await import('@/components/appShell/currentUiContext/sideChatCurrentUiRoute');
+    const { deriveSessionInputActionRequestAttributionV1 } = await import('@happier-dev/protocol/actions/actionRequestAttributionV1');
+    const { useCurrentUiContextMountPublisher } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createBoundPluginSurfaceController } = await import('@/components/plugins/surfaces/boundPluginSurfaceController');
+    const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+    const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
+    const { PluginUiExecuteActionRequestV1Schema } = await import('@happier-dev/protocol/plugins/ui');
+    const { renderSurface: renderSocialPosts } = await import('../../../../../../packages/plugins/social/src/ui/SocialPostsSurface');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } = await import('@/sync/domains/plugins/ui/projectionOrigins');
+    const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { executeAdmittedClientActionChild } = await import('../../../../../cli/src/session/actions/admittedClientActionChildren');
+    const accountId = 'relay-account';
+    const sessionId = 'social-edit-session';
+    const source = createMachineFixture({ id: 'session-machine', activeAt: Date.now(),
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    const targetMachineId = 'social-machine';
+    const occurrenceId = 'social-edit-occurrence';
+    const scope = { serverId, accountId };
+    publishMachineActivityForTest([source]);
+    storage.setState({ machines: { [source.id]: source }, machineListByServerId: {} });
+    homes.answer(serverId, `/v1/machines/${source.id}`, { body: { machine: createPlainMachineRowFixture({ id: source.id, accountId }) } });
+    const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+    if (!socket) throw new Error('Account transport did not install its reverse receiver');
+    socket.id = 'social-post-window';
+
+    const otherHomeId = await homes.addHome({ serverUrl: 'https://other-social-home.test', name: 'Other Home', accountId, active: false });
+    const action = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.scheduledUpdate };
+    const record = { kind: `${SOCIAL_PLUGIN_ID}/scheduled-post`, id: 'selected-post' };
+    const account = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'x' }, accountId: 'posting-account' };
+    const authoredInput = { scheduledPostId: record.id, expectedRevision: 3, account };
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Social fixture requires its restored Account');
+    const surface = createSurfaceContextFixture({ locale: 'en-US', accountScope: scope, accountEncryptionMode: 'plain' });
+    const guestLifetime = new AbortController();
+    let mountedRecordPin: Parameters<typeof captureSideChatCurrentUiRoute>[0];
+    function MountedSocialPosts() {
+      const publisher = useCurrentUiContextMountPublisher();
+      const [guest, setGuest] = React.useState<React.ReactElement | null>(null);
+      React.useLayoutEffect(() => {
+        if (!publisher) return;
+        const mount = publisher.createMount();
+        const controller = createBoundPluginSurfaceController({
+          facts: { pluginId: SOCIAL_PLUGIN_ID, contributionId: 'posts', surfaceId: 'social-posts',
+            placement: 'browserSurface', platform: 'web', serverId, accountLifetime: lifetime,
+            interactionEnabled: true, daemonInteractionEnabled: false },
+          binding: { createMountedHostApiHandlers: () => ({
+            handlers: {},
+            currentUiContext: { ...mount, restore: () => true,
+              publish: enrichment => {
+                mountedRecordPin = enrichment?.recordRef;
+                mount.publish(enrichment && { ...enrichment, recordScope: scope });
+              } },
+          }) },
+        });
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+          surface, requestSurface: controller.surfaceContext,
+          installedMethods: Array.from(new Set([...controller.installedMethods, 'executeAction' as const])),
+          isCurrent: controller.isCurrent,
+          handleRequest: (request, options) => {
+            // Supply only reads from the external provider and scheduled-post store.
+            if (request.method === 'executeAction') {
+              const { action: read } = PluginUiExecuteActionRequestV1Schema.parse(request.payload);
+              if (read === 'connectedServices.accounts.list') {
+                return { accounts: [{ account: { ref: account, displayName: 'Posting Account', status: 'connected' } }] };
+              }
+              if (typeof read !== 'string' && read.pluginId === SOCIAL_PLUGIN_ID && read.localId === SOCIAL_ACTIONS.scheduledList) {
+                return { items: [{ id: record.id, account, revision: 3,
+                  scheduledAt: Date.now() + 60_000, parts: [{ text: 'Original copy' }],
+                  automation: { enabled: true }, outcome: null }], nextCursor: null };
+              }
+            }
+            return controller.hostApi.handleRequest(request, options);
+          },
+        });
+        setGuest(renderSocialPosts({ plugin: { id: SOCIAL_PLUGIN_ID, version: '0.0.0' },
+          surface, hostApi: adapter.api, signal: guestLifetime.signal, activity: { active: true } }));
+        return () => { guestLifetime.abort(); adapter.dispose(); controller.dispose(); };
+      }, [publisher]);
+      return guest;
+    }
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, actionsById: {
+      [`${action.pluginId}/${action.localId}`]: {
+        ...PluginProjectedActionV2Schema.parse({ pluginId: action.pluginId, id: action.localId, title: 'Update a scheduled post',
+          occurrenceId, execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['agent', 'plugin'],
+          dangerLevel: 'writesRemote', available: true, confirmation: { title: 'Update this scheduled post?' } }),
+        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: { machineId: targetMachineId, serverId, phase: 'current' as const,
+          interactionEnabled: true, executionOrigin: { serverIdentityId: 'srv_reverse', materializationRef: {
+            pluginId: action.pluginId, machineId: targetMachineId, materializationId: 'social-installation',
+          } } },
+      },
+    } };
+    releases.push(publishCommittedAppShellPluginUiProjection(read =>
+      read?.scope.serverId === serverId && read.scope.accountId === accountId ? projection : null));
+    const runtime = await renderMountedCurrentUiContext(React.createElement(MountedSocialPosts));
+    try {
+      await vi.waitFor(() => expect(runtime.findHostByTestId(`social.post.${record.id}`)).toBeTruthy());
+      await pressTestInstanceAsync(runtime.findHostByTestId(`social.post.${record.id}`), 'the mounted scheduled Social post');
+      const sideChatUiRouteV1 = await vi.waitFor(() => {
+        const route = captureSideChatCurrentUiRoute(mountedRecordPin);
+        expect(route).toEqual({ rendererId: socket.id, recordPin: record });
+        return route;
+      });
+      const pending = { kind: 'approval_request_created', artifactId: 'social-edit-approval', actionId: ACTION_INVOKE_ACTION_ID_V1 };
+      const requestId = 'pinned-social-edit';
+      const parts = [{ text: 'Updated scheduled copy' }];
+      const childInput = { action, input: { ...authoredInput, parts }, expectedContributorOccurrenceId: occurrenceId };
+      const children: Array<ReturnType<typeof UiActionChildExecuteRequestV1Schema.parse>> = [];
+      answerDaemonRpc = (method, payload, serverUrl) => {
+        expect(method).toBe(`${source.id}:${RPC_METHODS.UI_ACTION_CHILD_EXECUTE}`);
+        expect(serverUrl).toBe('https://relay.test');
+        const child = UiActionChildExecuteRequestV1Schema.parse(payload);
+        children.push(child);
+        return executeAdmittedClientActionChild(child, { machineAdmission: { actorAccountId: accountId,
+          custodianAccountId: 'installed-account', machineId: source.id, installationId: 'installation',
+          role: 'manage', encryptionMode: 'plain' } });
+      };
+      let receiverScope = scope;
+      const reverse = createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: method => method === SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD,
+        callConnectedClientRpc: async (method, payload, options) => {
+          expect(method).toBe(SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD);
+          expect(options.answeringClient?.clientId).toBe(socket.id);
+          options.onIssued();
+          const receive = createUiClientActionReverseHandler({ ...receiverScope, machineId: source.id, isCurrent: () => true });
+          if (!options.signal) throw new Error('The caller did not forward its signal');
+          return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)), { signal: options.signal }) };
+        },
+      }));
+      const caller = createActionExecutor({ clientActionExecute: reverse });
+      const persona = { serverId, sessionId };
+      const messageId = 'committed-social-edit-input';
+      // The Home is the transport boundary here. Derive the requester exactly as an admitted Agent input does.
+      const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+        requestRef: messageId, messageRole: 'user', persona,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: 'owner' },
+        origin: { kind: 'session', session: persona, messageId },
+      });
+      expect(actionRequestAttributionV1?.requester).toEqual({ serverId, accountId });
+      const context = { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: accountId,
+        signal: new AbortController().signal, actionRequestId: requestId, defaultSessionId: sessionId, actionRequestAttributionV1,
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        sideChatUiRouteV1,
+        executeOrdinaryChildAction: async (actionId: string, input: unknown, options?: { externalActionTarget?: unknown }) => {
+          expect(actionId).toBe(ACTION_INVOKE_ACTION_ID_V1);
+          expect(input).toEqual(childInput);
+          expect(options?.externalActionTarget).toEqual({ kind: 'machine', machineId: targetMachineId });
+          return { ok: true as const, result: pending };
+        },
+      } as const;
+      const read = await vi.waitFor(async () => {
+        const result = await caller.execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, {}, context);
+        expect(result, result.ok ? 'mounted Social record command' : `pinned Social read: ${result.errorCode}`).toMatchObject({
+          ok: true, result: { commands: [{ title: 'Edit post…' }] },
+        });
+        return result;
+      });
+      if (!read.ok || !read.result || typeof read.result !== 'object') throw new Error('Pinned Social context was unavailable');
+      const commandId = Reflect.get(read.result, 'commands')?.[0]?.id;
+      if (typeof commandId !== 'string') throw new Error('Mounted Social edit command was unavailable');
+      const invoke = (machineId = targetMachineId) => caller.execute(
+        CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, { commandId, input: { parts } },
+        { ...context, externalActionTarget: { kind: 'machine', machineId } });
+      receiverScope = { serverId, accountId: 'another-account' };
+      await expect(invoke()).resolves.toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+      receiverScope = { serverId: otherHomeId, accountId };
+      await expect(invoke()).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      expect(children).toHaveLength(0);
+      receiverScope = scope;
+      await expect(invoke()).resolves.toEqual({ ok: true, result: pending });
+      expect(children).toEqual([{ v: 1, parentRequestId: requestId, sessionId, actionId: ACTION_INVOKE_ACTION_ID_V1,
+        targetMachineId, input: childInput }]);
+      await expect(invoke('different-machine')).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_generation_retired' });
+      expect(children).toHaveLength(1);
+    } finally {
+      await runtime.unmount();
+    }
+  });
+
   it.each([
     ['machines.cli.update', 'success'],
     ['updates.batch.start', 'success'],
