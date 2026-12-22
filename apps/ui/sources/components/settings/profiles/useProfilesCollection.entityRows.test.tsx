@@ -114,14 +114,15 @@ describe('Profile collection entity projection', () => {
         await hook.rerender();
         await saveAs.rerender();
         const draft = hook.getCurrent().draft;
-        expect(draft).toMatchObject({ status: 'ready', profile: { v: 2, enabled: source.enabled, promptStack: source.promptStack,
+        expect(draft).toMatchObject({ status: 'ready', profile: { v: SESSION_PRESET_BODY_VERSION, enabled: source.enabled,
             extraEnvironmentVariables: [], preferredModelSelection: { ref: { providerConnectionId: 'pc-azure', modelId: 'deployment-a' } } },
             secretBindings: { MASKED: null } });
         if (draft.status !== 'ready') throw new Error('Expected converted duplicate draft');
         expect(draft.profile.id).not.toBe(legacy.id);
         expect(draft.profile).not.toHaveProperty('artifactId');
         expect(draft.profile).not.toHaveProperty('profileRecordRevision');
-        expect(saveAs.getCurrent().draft).toMatchObject({ status: 'ready', profile: { v: 2,
+        expect(draft.profile).not.toHaveProperty('promptStack');
+        expect(saveAs.getCurrent().draft).toMatchObject({ status: 'ready', profile: { v: SESSION_PRESET_BODY_VERSION,
             preferredModelSelection: { ref: { providerConnectionId: 'pc-azure', modelId: 'deployment-a' } } } });
         await hook.unmount();
         await saveAs.unmount();
