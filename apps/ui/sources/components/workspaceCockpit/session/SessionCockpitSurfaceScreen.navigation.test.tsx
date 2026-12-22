@@ -147,7 +147,8 @@ vi.mock('@react-navigation/native', async () => {
 
 // The cockpit's navigator is the library's tab navigator plus its hosted Chat scene; this harness drives the
 // library fake below for both.
-vi.mock('./sessionCockpitTabs', async () => ({
+vi.mock('./sessionCockpitTabs', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./sessionCockpitTabs')>()),
     createSessionCockpitTabNavigator: (await import('@react-navigation/bottom-tabs')).createBottomTabNavigator,
 }));
 
@@ -258,6 +259,9 @@ vi.mock('@/components/sessions/board/SessionBoardPane', async () => {
     const { useSessionBoardContinuity } = await import(
         '@/components/sessions/board/SessionBoardContinuity'
     );
+    const { usePluginSurfaceDestinationNavigationBinding } = await import(
+        '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation'
+    );
     return {
         SessionBoardPane: (props: Record<string, unknown>) => {
             const serverId = typeof props.serverId === 'string' ? props.serverId : null;
@@ -268,7 +272,9 @@ vi.mock('@/components/sessions/board/SessionBoardPane', async () => {
             const continuity = useSessionBoardContinuity(
                 serverId && sessionId ? { serverId, sessionId } : null,
             );
-            return React.createElement('SessionBoardPane', { ...props, companionRevealPort, continuity });
+            // The binding a Board card's hosted widget reaches through context.
+            const navigation = usePluginSurfaceDestinationNavigationBinding();
+            return React.createElement('SessionBoardPane', { ...props, companionRevealPort, continuity, navigation });
         },
     };
 });
@@ -334,6 +340,8 @@ vi.mock('@/components/sessions/localServices/useServicesOpenInBrowser', () => ({
 }));
 vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
     useSessionMachineDisplayIdentity: () => ({ machineId: 'machine-1', basePath: '/repo' }),
+    // The Tab navigator reads the Session Resources target; no case here exercises Resources.
+    useSessionMachineControlTargetState: () => ({ status: 'unavailable' as const }),
     useSessionMachineTarget: (target: unknown) => {
         sessionMachineTargetCalls.push(target);
         return { machineId: 'machine-1', basePath: '/repo' };
@@ -563,7 +571,7 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{
  * feature owner. Board and Companion are one Lane 08 destination family, so the
  * same bit decides both; nothing here mocks the decision hook.
  */
-async function primeSessionBoardFeature(enabled: boolean): Promise<void> {
+async function primeSessionBoardFeature(enabled: boolean, serverId = 'server-1'): Promise<void> {
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
     const { tryWriteServerEnabledBitInPlace} = await import('@happier-dev/protocol/features/serverEnabledBit');
@@ -571,7 +579,7 @@ async function primeSessionBoardFeature(enabled: boolean): Promise<void> {
     if (!tryWriteServerEnabledBitInPlace(features, 'sessions.board', enabled)) {
         throw new Error('The sessions.board bit could not be written by its own writer');
     }
-    primeServerFeaturesSnapshot({ serverId: 'server-1', snapshot: { status: 'ready', features } });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
 }
 
 describe('SessionCockpitSurfaceScreen navigation surface', () => {
@@ -1390,6 +1398,43 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(pane.scopeState?.details.activeTabKey).toBe(selection);
         await act(async () => currentHeader().props.onBackPress());
         expect(cockpitNavigatorState.activeSurface).toBe('chat');
+        await screen.unmount();
+        await connection.dispose();
+    });
+
+    it('opens a Session Details destination from a phone Board card through the Session resolver, not the App one', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://cockpit-board.example.test', serverIdentityId: 'srv_cockpit' });
+        await primeSessionBoardFeature(true, 'srv_cockpit');
+        const source = createCockpitPluginProjection();
+        const rail = Object.values(source.surfacePlacementsById)[0]!;
+        rail.hostOrigin.serverId = 'srv_cockpit';
+        rail.hostOrigin.executionOrigin.serverIdentityId = 'srv_cockpit';
+        const binding = normalizePluginUiDestinationBindingV1({ pluginId: REVIEW_PLUGIN_ID, destinationId: 'review-details',
+            rendererId: 'review-details', container: 'detailsTab', target: { kind: 'session', sessionIdPath: '/session/id' } });
+        if (!binding) throw new Error('Details fixture must be admitted');
+        const details = { ...rail, id: `surfacePlacement:${REVIEW_PLUGIN_ID}:review-details`, descriptorId: 'review-details', binding, target: binding.target };
+        cockpitPluginProjectionState.value = { pluginUiProjection: { ...source, surfacePlacementsById: {
+            ...source.surfacePlacementsById, [details.id]: details,
+        } }, machineId: 'machine-1', serverId: 'srv_cockpit', interactionEnabled: true, platform: 'web', phase: 'current' };
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
+        const { SessionCockpitShell } = await import('./SessionCockpitShell');
+        const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+        // The App shell's binding encloses the phone Session, as it does live; it has no Session destinations.
+        const app = createPluginSurfaceDestinationNavigationBinding({ placements: [], targetKind: 'app' });
+        const screen = await renderScreen(<AppPaneProvider><PluginSurfaceDestinationNavigationBindingProvider binding={app}>
+            <SessionCockpitChromeRegistryProvider>
+                <SessionCockpitShell surface={'board' as SessionMobileSurface} routeServerId="srv_cockpit"
+                    scopeId="session:session-1" sessionId="session-1" terminalTabAvailable={false} />
+            </SessionCockpitChromeRegistryProvider>
+        </PluginSurfaceDestinationNavigationBindingProvider></AppPaneProvider>);
+        const board = screen.tree.findByType('SessionBoardPane' as never);
+        await act(async () => {
+            await expect(board.props.navigation.openSurface({ destination: binding.destination, input: { statementId: '42' } }))
+                .resolves.toEqual({ ok: true });
+        });
+        expect(screen.tree.findAllByType('SessionDetailsPanel' as never)).toHaveLength(1);
         await screen.unmount();
         await connection.dispose();
     });
