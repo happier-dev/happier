@@ -92,6 +92,12 @@
 | `.` | `DeploymentTargetDomainResultV1` | type | any |
 | `.` | `DeploymentTargetDomainResultV1ProtocolSchema` | value | any |
 | `.` | `DeploymentTargetDraftInspectResultV1ProtocolSchema` | value | any |
+| `.` | `DeploymentTargetFindPreviewInputV1` | type | any |
+| `.` | `DeploymentTargetFindPreviewInputV1ProtocolSchema` | value | any |
+| `.` | `DeploymentTargetFindPreviewMatchV1` | type | any |
+| `.` | `DeploymentTargetFindPreviewPullRequestRefV1` | type | any |
+| `.` | `DeploymentTargetFindPreviewResultV1` | type | any |
+| `.` | `DeploymentTargetFindPreviewResultV1ProtocolSchema` | value | any |
 | `.` | `DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema` | value | any |
 | `.` | `DeploymentTargetInspectInputV1` | type | any |
 | `.` | `DeploymentTargetLifecycleInputV1` | type | any |
