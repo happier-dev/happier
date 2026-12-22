@@ -21,7 +21,7 @@ import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
 import {
-    PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginPageContentFrameStyle,
+    PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginCanvasPageFrameStyle, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPagePickerState, type PluginOriginPagePicker } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -606,8 +606,8 @@ export function PluginPageContent(props: Readonly<{
                         <LazyPhoneMainTabLine />
                     </React.Suspense>
                 ) : null}
-                <FloatingChromeClearedFrame testID="plugin-app-page-host" style={pluginPageContentFrameStyle}>
-                    <PluginPageColumnEdges>
+                <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
+                    <PluginPageColumnEdges canvas={canvasPage}>
                     <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
