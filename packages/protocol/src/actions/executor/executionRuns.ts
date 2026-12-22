@@ -48,9 +48,10 @@ export async function prepareExecutionRunPresetV1(
   const routingFor = (key: string) => {
     const canonical = BackendTargetKeyV2Schema.safeParse(key);
     if (!canonical.success) return undefined;
-    return deps.readSessionStartAgentRouting
-      ? deps.readSessionStartAgentRouting(canonical.data)
-      : { key: canonical.data, target: parseBackendTargetKeyV2(canonical.data) };
+    if (deps.readSessionStartAgentRouting) return deps.readSessionStartAgentRouting(canonical.data);
+    const target = parseBackendTargetKeyV2(canonical.data);
+    // A Preset configures an Agent; another backend cannot take its fields.
+    return target.kind === 'agent' ? { key: canonical.data, target } : undefined;
   };
   const target = authored.backendTarget && routingFor(buildBackendTargetKeyV2(authored.backendTarget));
   if (authored.backendTarget && !target) {

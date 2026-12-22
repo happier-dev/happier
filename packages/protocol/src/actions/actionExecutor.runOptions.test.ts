@@ -154,6 +154,7 @@ it.each([
   { name: 'Preset missing backend target', target: false, permission: false, explicitPermission: 'read_only', issue: 'backendTarget' },
   { name: 'without a Preset', target: true, permission: true, omitPreset: true, issue: 'permissionMode' },
   { name: 'a Session Role', target: true, permission: true, roleId: 'session-role' },
+  { name: 'a backend that is not an Agent', target: true, permission: true, otherBackend: true },
 ] as const)('admits a Present User Run start with $name', async testCase => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   const explicitTargetKey = 'agent:happier.agent.claude/claude';
@@ -174,11 +175,19 @@ it.each([
     ...('roleId' in testCase ? { roleId: testCase.roleId } : {}),
     ...('explicitPermission' in testCase ? { permissionMode: testCase.explicitPermission } : {}),
     ...(explicit ? { backendTarget: parseBackendTargetKeyV2(explicitTargetKey), permissionMode: 'default', modelId: 'explicit-model' } : {}),
+    ...('otherBackend' in testCase ? { backendTarget: parseBackendTargetKeyV2('backend:review-bot') } : {}),
   }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
   if ('roleId' in testCase) {
     expect(result).toMatchObject({ ok: false, errorCode: 'role_runs_as_mismatch', details: {
       agentStartRefusal: { code: 'role_runs_as_mismatch', roleId: testCase.roleId },
       executionRunStart: { runCreation: 'noRunCreated' },
+    } });
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+    return;
+  }
+  if ('otherBackend' in testCase) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: {
+      agentStartRefusal: { reason: 'selection_unavailable' }, executionRunStart: { runCreation: 'noRunCreated' },
     } });
     expect(deps.executionRunStart).not.toHaveBeenCalled();
     return;
