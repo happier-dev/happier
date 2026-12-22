@@ -934,6 +934,28 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
 });
 
+it('renders a published Workflow description as text and its tags from the exact version read', async () => {
+    const { serve, sourceId, serverUrl } = await setup('workflow-listing-details', 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const version = '2';
+    const itemId = 'daily-summary';
+    const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } });
+    const details = { markdownDescription: '**Review** the daily release', tags: ['release-ops', 'human-check'] };
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== `/v1/community-index/listings/${itemId}/versions/${version}`) return null;
+        return Response.json({ fetchedAt: 1, payload,
+            summary: { sourceId, itemId, version, kind: 'workflow', title: 'Summarize', description: 'Short summary' },
+            ...(url.searchParams.get('listingDetails') === '1' ? { listingDetails: details } : {}) });
+    });
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId, version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(details.markdownDescription);
+    for (const tag of details.tags) expect(screen.getTextContent()).toContain(tag);
+});
+
 const pinnedDesignCommit = 'f263c872e7ca1d41581cfee762df0017ce9018cc';
 it.each([
     { name: 'omits the Git commit a Design System is pinned to', version: pinnedDesignCommit, stated: false,

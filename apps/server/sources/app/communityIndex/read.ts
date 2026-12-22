@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import {
+    CommunityIndexListingDetailsV1Schema,
     readRegistryAssetMemberBytesV1,
     STORE_WORKFLOW_PUBLICATION_FORMAT_V1,
     projectStoredRegistryWorkflowPublicationV1,
@@ -30,6 +31,7 @@ const liveListing = { status: 'live' } as const;
 type Unavailable = typeof notFound | { status: 'restricted'; reason: string };
 type Conditional<T> = Unavailable | { status: 'not_modified'; etag: string } | { status: 'ready'; etag: string; value: T };
 type IfNoneMatch = string | string[] | undefined;
+type ListingProjection = Readonly<{ includeCreatorProfile?: boolean; includeListingDetails?: boolean }>;
 
 function availability(listing: { status: string; restrictionReason: string | null } | null, allowRetained = false): Unavailable | null {
     if (listing?.status === 'restricted') return { status: 'restricted', reason: listing.restrictionReason ?? '' };
@@ -96,12 +98,15 @@ export async function readCommunityIndexEngagement(accountId: string, slug: stri
     });
 }
 
-export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNoneMatch, includeCreatorProfile = false) {
+export async function readCommunityIndexListing(
+    slug: string, ifNoneMatch: IfNoneMatch, { includeCreatorProfile, includeListingDetails }: ListingProjection = {},
+) {
     return inReadSnapshot(async tx => {
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: {
                 ...listingFields, markdownDescription: true, ...listingGallerySelectionFields,
+                ...(includeListingDetails ? { tags: true } : {}),
                 status: true, restrictionReason: true,
                 versions: { where: publishedVersionWhere, select: versionFields, orderBy: versionOrder },
             },
@@ -116,6 +121,7 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
             status: 'live' as const,
             summary: summaryForVersion(listing, latest),
             markdownDescription: listing.markdownDescription,
+            ...(includeListingDetails ? { tags: CommunityIndexListingDetailsV1Schema.shape.tags.parse(listing.tags) } : {}),
             ...readListingGallerySelection(listing),
             creatorAccountId: listing.publisherAccountId,
             ...(creatorProfile ? { creatorProfile } : {}),
@@ -157,13 +163,15 @@ function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
 }
 
 export async function readCommunityIndexVersion(
-    slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch, includeCreatorProfile = false,
+    slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch,
+    { includeCreatorProfile, includeListingDetails }: ListingProjection = {},
 ): Promise<Conditional<RegistryItemV1>> {
     return inReadSnapshot(async tx => {
         const eagerPayload = ifNoneMatch === undefined;
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: { ...listingFields, status: true, restrictionReason: true,
+                ...(includeListingDetails ? { markdownDescription: true, tags: true } : {}),
                 versions: {
                     where: { ...publishedVersionWhere, version },
                     select: eagerPayload ? { ...versionFields, payloadBytes: true } : versionFields,
@@ -183,6 +191,10 @@ export async function readCommunityIndexVersion(
             ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId)
             : undefined;
         if (creatorProfile) projection.push(JSON.stringify(creatorProfile));
+        const listingDetails = includeListingDetails ? CommunityIndexListingDetailsV1Schema.parse({
+            markdownDescription: listing.markdownDescription, tags: listing.tags,
+        }) : undefined;
+        if (listingDetails) projection.push(JSON.stringify(listingDetails));
         const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt, ...projection]));
         if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const payloadBytes = 'payloadBytes' in exact
@@ -191,6 +203,7 @@ export async function readCommunityIndexVersion(
         return { status: 'ready', etag, value: {
             summary, payload: decodeVersionPayload(payloadBytes), fetchedAt: exact.createdAt.getTime(),
             ...(creatorProfile ? { creatorProfile } : {}),
+            ...(listingDetails ? { listingDetails } : {}),
         } };
     });
 }

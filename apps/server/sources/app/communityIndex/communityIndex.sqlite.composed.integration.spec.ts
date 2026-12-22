@@ -288,6 +288,45 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
+    it('refreshes opted-in Workflow description and tags at the same exact pin', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'workflow-listing-details-creator' } });
+        const native = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const slug = 'workflow-listing-details';
+        const version = '1';
+        const initial = { markdownDescription: '**Review** the release', tags: ['release', 'review'] };
+        const revised = { markdownDescription: 'Confirm the signed release', tags: ['release', 'signed'] };
+        const payload = freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ kind: 'wait', id: 'release', document: { text: 'Review release', references: [], attachments: [] } }] },
+            members: [] });
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const listing = `/v1/community-index/listings/${slug}`;
+            const exact = `${listing}/versions/${version}`;
+            const published = await app.inject({ method: 'POST', url: '/v1/community-index/listings', headers: bearer(native),
+                payload: { slug, kind: 'workflow', version, payload, title: 'Release notes', summary: 'Short summary',
+                    galleryKeys: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author', ...initial } });
+            expect(published.statusCode, published.body).toBe(201);
+
+            const legacy = await app.inject(exact);
+            expect(legacy.statusCode).toBe(200);
+            expect(legacy.json()).not.toHaveProperty('listingDetails');
+            const selectedUrl = `${exact}?listingDetails=1`;
+            const selected = await app.inject(selectedUrl);
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(selected.json().listingDetails).toEqual(initial);
+            expect((await app.inject(`${listing}/versions?listingDetails=1`)).json().listingDetails).toEqual(initial);
+            expect((await app.inject(`${listing}?listingDetails=1`)).json()).toMatchObject(initial);
+            expect((await app.inject({ url: selectedUrl, headers: { 'if-none-match': legacy.headers.etag! } })).statusCode).toBe(200);
+            expect((await app.inject({ url: selectedUrl, headers: { 'if-none-match': selected.headers.etag! } })).statusCode).toBe(304);
+
+            const updated = await app.inject({ method: 'PATCH', url: listing, headers: bearer(native), payload: revised });
+            expect(updated.statusCode, updated.body).toBe(200);
+            const reopened = await app.inject({ url: selectedUrl, headers: { 'if-none-match': selected.headers.etag! } });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json()).toMatchObject({ summary: { version }, payload, listingDetails: revised });
+        }, { authentication: 'real' });
+    });
+
     it('allocates distinct Store versions for successive Workflow member edits at the same root revision', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const creator = await db.account.create({ data: { publicKey: 'workflow-member-version-creator' } });

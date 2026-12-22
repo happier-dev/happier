@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { CommunityIndexCreatorProfileV1Schema } from './communityIndexCreatorProfileV1.js';
+import { CommunityIndexIndexedTextV1Schema as indexedText, CommunityIndexListingDetailsV1Schema } from './communityIndexListingMetadataV1.js';
 import { RegistryAssetMediaTypeV1Schema } from './registryAssetPackV1.js';
 import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, RegistryKindV1Schema } from './registrySourcesV1.js';
@@ -10,8 +11,6 @@ export const COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1 = '/v1/account-di
 export const COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/publisher-preview`;
 export const COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/updates`;
 
-// String keys fit the shared MySQL indexed String representation. UUIDs are reserved for private Artifact packs.
-const indexedText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
 const nonemptyText = z.string().check(z.trim(), z.minLength(1));
 const count = z.number().check(z.int(), z.nonnegative());
 const publicReportKinds = ['abuse', 'malware', 'impersonation'] as const;
@@ -46,9 +45,8 @@ const galleryUpload = z.optional(z.array(CommunityIndexGalleryMediaV1Schema));
 const listingMetadata = {
   title: indexedText,
   summary: z.string(),
-  markdownDescription: z.string(),
+  ...CommunityIndexListingDetailsV1Schema.shape,
   galleryKeys: z.array(indexedText),
-  tags: z.array(indexedText),
   cover: z.nullable(indexedText),
   category: z.nullable(indexedText),
   license: indexedText,
@@ -98,12 +96,16 @@ export const CommunityIndexVersionSummaryV1Schema = z.strictObject({
   version: CommunityIndexVersionV1Schema, changelog: z.nullable(z.string()), createdAt: count,
 });
 const communityIndexListingV1Fields = () => ({
-  status: z.literal('live'), summary: RegistryItemSummaryV1Schema, markdownDescription: z.string(),
+  status: z.literal('live'), summary: RegistryItemSummaryV1Schema, markdownDescription: CommunityIndexListingDetailsV1Schema.shape.markdownDescription,
   galleryKeys: z.array(z.string()), cover: z.nullable(z.string()), creatorAccountId: z.nullable(z.string()),
   versions: z.array(CommunityIndexVersionSummaryV1Schema),
 });
 export { CommunityIndexCreatorProfileV1Schema, type CommunityIndexCreatorProfileV1 } from './communityIndexCreatorProfileV1.js';
-export const CommunityIndexListingReadQueryV1Schema = z.strictObject({ creatorProfile: z.optional(z.literal('1')) });
+export { CommunityIndexListingDetailsV1Schema } from './communityIndexListingMetadataV1.js';
+export const CommunityIndexListingReadQueryV1Schema = z.strictObject({
+  creatorProfile: z.optional(z.literal('1')),
+  listingDetails: z.optional(z.literal('1')),
+});
 /** Original V1 detail representation remains closed for existing catalog clients. */
 export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject(communityIndexListingV1Fields()));
 export const CommunityIndexListingWithCreatorProfileV1Schema = lazyZodSchema(() => z.strictObject({
@@ -114,6 +116,11 @@ export const CommunityIndexListingWithCreatorProfileV1Schema = lazyZodSchema(() 
 export const CommunityIndexListingReadV1Schema = z.union([
   CommunityIndexListingV1Schema,
   CommunityIndexListingWithCreatorProfileV1Schema,
+  lazyZodSchema(() => z.strictObject({
+    ...communityIndexListingV1Fields(),
+    tags: CommunityIndexListingDetailsV1Schema.shape.tags,
+    creatorProfile: z.optional(CommunityIndexCreatorProfileV1Schema),
+  })),
 ]);
 export const CommunityIndexRestrictedV1Schema = z.strictObject({ status: z.literal('restricted'), reason: z.string() });
 export const CommunityIndexNotFoundV1Schema = z.strictObject({ status: z.literal('not_found') });

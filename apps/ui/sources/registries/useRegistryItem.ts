@@ -1,9 +1,11 @@
-import type { RegistryKindV1, RegistryAppMappingV1 } from '@happier-dev/protocol/registries';
+import type { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { useRegistryActionRead } from './useRegistryActionRead';
 import { useRegistryItemSourceSelection } from './useRegistrySourceRevision';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-export function useRegistryItem(input: { kind: RegistryKindV1; sourceId: string; itemId: string; version?: string; creatorProfile?: true; appMappingCorrection?: RegistryAppMappingV1 }, enabled = true, options?: Readonly<{ installMachineId?: string | null; scope?: ServerAccountScope }>) {
+type RegistryItemReadInput = ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.items.read']['parse']>;
+
+export function useRegistryItem(input: RegistryItemReadInput, enabled = true, options?: Readonly<{ installMachineId?: string | null; scope?: ServerAccountScope }>) {
     const sourceIds = [input.sourceId];
     const selection = useRegistryItemSourceSelection(input.kind, enabled, sourceIds, options?.scope);
     const read = useRegistryActionRead('registries.items.read', input, value => value, selection.revision,

@@ -15,6 +15,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
@@ -216,6 +217,8 @@ export type StoreListingState =
 const styles = StyleSheet.create(theme => ({
     consequence: { color: theme.colors.text.secondary },
     content: { marginTop: theme.space.s24 },
+    listingDetails: { marginTop: theme.space.s24, gap: theme.space.s8 },
+    tags: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
 }));
 
 function StoreArtifactListing({ kind, reference, children }: Readonly<{
@@ -226,7 +229,8 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
     const reportTarget = useCommunityReportTarget(reference.sourceId);
     const read = useRegistryItem({ kind, sourceId: reference.sourceId, itemId: reference.itemId,
         ...(reference.version ? { version: reference.version } : {}),
-        ...(reportTarget ? { creatorProfile: true } : {}) });
+        ...(reportTarget ? { creatorProfile: true } : {}),
+        ...(kind === 'workflow' && reportTarget ? { listingDetails: true } : {}) });
     const reportScope = reportTarget?.kind === 'governed' ? reportTarget.scope : null;
     const recipient = useActiveServerAccountScope();
     const sourceTitle = useRegistrySourceDescriptor(reference.sourceId)?.title;
@@ -253,6 +257,15 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
             {packCopy ? <StoreAssetPackInstalled copy={packCopy} title={item.summary.title}
                 {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}
                     likes={item.summary.adoption?.likes ?? null} /> } : {})} /> : null}
+            {item.listingDetails?.markdownDescription.trim() ? <View style={styles.listingDetails}>
+                <Text variant="meta">{t('capabilities.store.community.publish.descriptionLabel')}</Text>
+                <Text>{item.listingDetails.markdownDescription}</Text>
+            </View> : null}
+            {item.listingDetails && item.listingDetails.tags.length > 0 ? <View style={styles.listingDetails}>
+                <Text variant="meta">{t('capabilities.store.community.publish.tagsLabel')}</Text>
+                <View style={styles.tags}>{item.listingDetails.tags.map((tag, index) =>
+                    <StatusPill key={`${tag}-${index}`} variant="neutral" hideDot label={tag} />)}</View>
+            </View> : null}
             {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
                     exact={isStoreExactDocumentPayload(item.payload)} /></View> : null}

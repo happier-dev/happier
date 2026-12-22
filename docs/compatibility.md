@@ -20068,6 +20068,19 @@ leaves the installed item unchecked because the Home may have disabled the
 whole Index. Older clients continue to use exact reads on updated Homes.
 Installed provenance and stored listing and version formats are unchanged.
 
+## Community Index listing description and tags (unreleased 0.3)
+
+The Community Index listing detail and its latest and pinned version routes
+accept `?listingDetails=1`. The detail adds `tags` alongside its existing
+`markdownDescription`. The version routes include both fields in the
+optional `listingDetails` object. The Registry exact item read takes
+`listingDetails: true` to request this projection. Reads without the selector
+keep their existing response shape.
+
+The selected representation has its own validator. Editing the description
+or tags refreshes this representation while preserving the frozen version
+and its payload. The Store displays the current description as plain text.
+
 ## Community Index owned-listing detail (unreleased 0.3)
 
 The signed `GET /v1/community-index/mine?slug=…` request uses the existing

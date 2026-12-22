@@ -36,12 +36,13 @@ export function communityIndexPublicReportRequestV1(catalogUrl: string, slug: st
     : { url: `${url}/report`, body: report };
 }
 
-export function communityIndexVersionUrlV1(catalogUrl: string, slug: string, version?: string, creatorProfile?: true): string {
+export function communityIndexVersionUrlV1(catalogUrl: string, slug: string, version?: string, creatorProfile?: true, listingDetails?: true): string {
   const listing = communityIndexListingUrlV1(catalogUrl, slug, version);
   const exact = version === undefined ? `${listing}/versions` : listing;
-  if (!creatorProfile) return exact;
+  if (!creatorProfile && !listingDetails) return exact;
   const url = new URL(exact);
-  url.searchParams.set('creatorProfile', '1');
+  if (creatorProfile) url.searchParams.set('creatorProfile', '1');
+  if (listingDetails) url.searchParams.set('listingDetails', '1');
   return url.href;
 }
 

@@ -23,11 +23,12 @@ export function parseHappierCatalogV1(value: unknown): HappierCatalogV1 {
 }
 
 export function bindHappierCatalogItemV1(value: unknown, request: Readonly<{
-  sourceId: string; kind: RegistryKindV1; itemId: string; version?: string; creatorProfile?: true;
+  sourceId: string; kind: RegistryKindV1; itemId: string; version?: string; creatorProfile?: true; listingDetails?: true;
 }>) {
   const parsed = RegistryItemV1Schema.safeParse(value);
   if (!parsed.success || parsed.data.summary.kind !== request.kind || parsed.data.summary.itemId !== request.itemId
     || parsed.data.creatorProfile !== undefined && request.creatorProfile !== true
+    || parsed.data.listingDetails !== undefined && request.listingDetails !== true
     || request.version !== undefined && parsed.data.summary.version !== request.version) {
     throw new RegistryFetchErrorV1({ state: 'invalid_source' });
   }

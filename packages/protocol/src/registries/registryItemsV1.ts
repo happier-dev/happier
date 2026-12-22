@@ -28,6 +28,7 @@ import { WorkflowDefinitionV1Schema } from '../workflows/workflowV1.js';
 import { projectRegistryAssetPackListingV1, RegistryAssetPackListingV1Schema, RegistryAssetPackPayloadV1Schema } from './registryAssetPackV1.js';
 import { RegistryWorkflowPublicationV1Schema } from './registryWorkflowPublicationV1.js';
 import { CommunityIndexCreatorProfileV1Schema } from './communityIndexCreatorProfileV1.js';
+import { CommunityIndexListingDetailsV1Schema } from './communityIndexListingMetadataV1.js';
 export { RegistryGitTreeRefV1Schema, WellKnownSkillRefV1Schema, RegistrySkillContentRefV1Schema,
   RegistryContentRefV1Schema, RegistryItemPointerV1Schema } from './registryContentRefV1.js';
 export type { WellKnownSkillRefV1, RegistrySkillContentRefV1, RegistryContentRefV1, RegistryItemPointerV1 } from './registryContentRefV1.js';
@@ -242,6 +243,7 @@ export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
   summary: RegistryItemSummaryV1Schema, payload: RegistryItemPayloadV1Schema,
   fetchedAt: z.number().check(z.int(), z.nonnegative()),
   creatorProfile: z.optional(CommunityIndexCreatorProfileV1Schema),
+  listingDetails: z.optional(CommunityIndexListingDetailsV1Schema),
 }).check(z.superRefine((item, ctx) => {
   const version = item.payload.kind === 'skill' ? item.payload.skill.ref.kind === 'gitTree' ? item.payload.skill.ref.commit : item.payload.skill.ref.digest
     : item.payload.kind === 'app' ? item.payload.ref.kind === 'gitTree' ? item.payload.ref.commit
