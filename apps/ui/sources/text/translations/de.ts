@@ -2192,6 +2192,7 @@ export const de: TranslationStructure = {
             offline: {
                 title: 'Plugin-Inhalt ist offline',
                 reason: 'Zeigt den zuletzt verfügbaren Inhalt schreibgeschützt, bis die Verbindung wieder steht.',
+                reasonUsable: 'Zeigt den zuletzt verfügbaren Inhalt. Was auf diesem Rechner läuft, wartet, bis er wieder verbunden ist.',
                 titleNothingLoaded: 'Dieser Rechner ist offline',
                 nothingCached: 'Offline · noch nichts zwischengespeichert',
                 reasonNothingLoaded: 'Von ihm wurde noch nichts geladen. Wähle einen anderen Rechner, um es auszuführen.',

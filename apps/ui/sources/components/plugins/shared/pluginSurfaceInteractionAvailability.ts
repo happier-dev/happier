@@ -161,7 +161,10 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
             title: sourceCause === 'unknown'
                 ? t('pluginSurfaces.state.sourceUnavailable.title')
                 : t('pluginSurfaces.state.offline.title'),
-            reason: preciseReason ?? t('pluginSurfaces.state.offline.reason'),
+            // Read-only only when the snapshot is inert; a page that stays usable names what waits for the Machine.
+            reason: preciseReason ?? (available
+                ? t('pluginSurfaces.state.offline.reasonUsable')
+                : t('pluginSurfaces.state.offline.reason')),
             accessibilityLabel: t('pluginSurfaces.offlineSnapshot.accessibilityLabel', { title: snapshotTitle }),
             nothingLoaded: false,
             kind: 'unavailable',
