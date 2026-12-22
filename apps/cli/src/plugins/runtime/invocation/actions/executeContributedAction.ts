@@ -62,7 +62,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
 import { checkManagedProviderOperationCustody, isAdmittedManagedProviderCustodyCurrent, type AdmittedManagedProviderOperationExecutionRequest,
@@ -1161,11 +1161,16 @@ export async function executeContributedAction(params: Readonly<{
       ?? params.admittedConnectedAccountPurposeBinding?.executeBrokeredAction;
     const nativeCredentials = params.admittedManagedProviderOperation?.managedNativeCredentials;
     const requestId = params.context.operationRequestId ?? params.approvalContext?.actionRequestId ?? undefined;
-    const requesterAccount = readRequesterAccountActionContext(
-      params.approvalContext?.externalActionExecutionAuthorization
-        ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
-        ?? params.context.operationRpcContext?.callerInputAuthorization,
-    )?.savedSecretOperationContext;
+    const requesterAuthorization = params.approvalContext?.externalActionExecutionAuthorization
+      ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
+      ?? params.context.operationRpcContext?.callerInputAuthorization;
+    const requesterAccount = readRequesterAccountActionContext(requesterAuthorization)?.savedSecretOperationContext;
+    // Another person's signed request spends only their own admitted Saved Secret custody.
+    // Without it, the installed Account's custody must not stand in (resolveRequesterSavedSecretActionCustody).
+    if (!requesterAccount
+      && resolveReceivedSessionRequester({ externalActionExecutionAuthorization: requesterAuthorization }) !== null) {
+      return { matched: true, result: actionHandlerNotStartedFailure('client_required', 'Saved Secret requester custody is unavailable') };
+    }
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
