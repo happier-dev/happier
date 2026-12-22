@@ -3590,6 +3590,7 @@ const addFlowsTranslations = { ja: {
         hostKeyChangedBody: 'このサーバーを作り直していない場合、誰かが接続を傍受している可能性があります。信頼する前に、新しいフィンガープリントをプロバイダーの表示と照合してください。',
         anotherLead: ({ home }) => `そのマシンのターミナルで実行してください。Happier をインストールして ${home} に参加します。`,
         certificateFilesNeeded: 'この Home が証明書を求める場合、新しいコンピューターには証明書ファイルが必要です：',
+        certificateFilesGuide: 'ガイドを読む',
         anotherTerminalAction: '代わりにターミナルコマンドを使う',
         machineWatching: ({ subject }) => `${subject} を待っています：`,
         subjectThisComputer: 'このマシン',

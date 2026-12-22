@@ -21,6 +21,7 @@ import { MachineDataDisclosureSection } from './MachineDataDisclosureSection';
 import { SetupPathPanel, type SetupPath } from '@/components/ui/setupBlocks/SetupPathPanel';
 import { Text } from '@/components/ui/text/Text';
 import { InlineCode } from '@/components/ui/text/InlineCode';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { HAPPIER_DESKTOP_DOWNLOAD_URL } from '@/constants/downloadUrls';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -100,6 +101,9 @@ function useMachineAddCreate(props: Readonly<{ serverId: string; enabled: boolea
     }, [binding, open, props.enabled]);
     return open;
 }
+
+/** Published docs: setting up certificate sign-in, including the files a new computer needs. */
+const MTLS_GUIDE_URL = 'https://docs.happier.dev/apps/cli#try-a-client-certificate-for-a-home-03-development';
 
 const PATH_ICON: Readonly<Record<MachineAddPathId, IconName>> = {
     thisComputer: 'laptop',
@@ -318,6 +322,7 @@ function MachineAddPane(props: Readonly<{
     onStartSession: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
 }>) {
     const { flow, pathId, testID, onPage } = props;
+    const { theme } = useUnistyles();
     const router = useRouter();
     const headerDrawn = useMachineAddPaneHeaderDrawn();
     const path = flow.paths.find((candidate) => candidate.id === pathId) ?? null;
@@ -395,13 +400,26 @@ function MachineAddPane(props: Readonly<{
 
     const run = flow.run && flow.run.kind === (pathId === 'ssh' ? 'ssh' : 'thisComputer') ? flow.run : null;
     // A remote computer's CLI cannot use this device's certificate: it joins with its own files (MTLS M3).
+    // A quiet note led by its key, with the guide that explains the files (lab r2 `machines`, Command step).
     const certificateFiles = flow.certificateFilesNeeded ? (
-        <Text testID={`${testID}.certificateFiles`} style={styles.note}>
-            {t('addFlows.certificateFilesNeeded')}{' '}
-            <InlineCode>happier server add …</InlineCode>{' '}
-            <InlineCode>--client-certificate …</InlineCode>{' '}
-            <InlineCode>--client-key …</InlineCode>
-        </Text>
+        <View testID={`${testID}.certificateFiles`} style={styles.certificateNote}>
+            <Icon name="key" size={14} color={theme.colors.text.secondary} />
+            <View style={styles.certificateNoteText}>
+                <Text variant="meta" style={styles.secondaryInk}>
+                    {t('addFlows.certificateFilesNeeded')}{' '}
+                    <InlineCode>happier server add …</InlineCode>{' '}
+                    <InlineCode>--client-certificate …</InlineCode>{' '}
+                    <InlineCode>--client-key …</InlineCode>
+                </Text>
+                <TextLinkButton
+                    testID={`${testID}.certificateFiles.guide`}
+                    label={t('addFlows.certificateFilesGuide')}
+                    size="meta"
+                    trailingIcon="arrow-square-out"
+                    onPress={() => { void requestOpenExternalUrl(MTLS_GUIDE_URL); }}
+                />
+            </View>
+        </View>
     ) : null;
 
     switch (pathId) {
@@ -718,6 +736,20 @@ const styles = StyleSheet.create((theme) => ({
     note: {
         flexShrink: 1,
         ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+    },
+    certificateNote: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s6,
+    },
+    certificateNoteText: {
+        flex: 1,
+        minWidth: 0,
+        alignItems: 'flex-start',
+        gap: theme.space.s2,
+    },
+    secondaryInk: {
         color: theme.colors.text.secondary,
     },
     hint: {

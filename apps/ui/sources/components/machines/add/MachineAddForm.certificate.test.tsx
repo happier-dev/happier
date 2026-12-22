@@ -43,12 +43,15 @@ const PANE = 'form.pane';
 beforeEach(async () => {
     await harness.reset();
     device.bindings.clear();
-    await harness.addHome({ name: 'Gateway', serverUrl: ORIGIN, serverIdentityId: 'srv_gateway_home', accountId: 'owner' });
+    const serverId = await harness.addHome({ name: 'Gateway', serverUrl: ORIGIN, serverIdentityId: 'srv_gateway_home', accountId: 'owner' });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    await storage.getState().activateSettingsScope({ serverId, accountId: 'owner' });
 });
 afterEach(async () => {
     const { discardMachineAdd } = await import('./useMachineAddFlow');
     await act(async () => discardMachineAdd());
     standardCleanup();
+    vi.unstubAllGlobals();
 });
 
 async function renderSsh() {
@@ -71,6 +74,12 @@ describe('Adding a Machine to a Home that needs a certificate', () => {
         await vi.waitFor(() => expect(screen.findByTestId(`${PANE}.certificateFiles`)).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('addFlows.certificateFilesNeeded'));
         expect(screen.getTextContent()).toContain('--client-certificate');
+        const open = vi.fn();
+        vi.stubGlobal('open', open);
+        await screen.pressByTestIdAsync(`${PANE}.certificateFiles.guide`);
+        await vi.waitFor(() => expect(open).toHaveBeenCalledWith(
+            'https://docs.happier.dev/apps/cli#try-a-client-certificate-for-a-home-03-development', '_blank', 'noopener,noreferrer',
+        ));
         await screen.unmount();
     });
 

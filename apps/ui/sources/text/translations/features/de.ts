@@ -3645,6 +3645,7 @@ const addFlowsTranslations = { de: {
         hostKeyChangedBody: 'Wenn du diesen Server nicht neu aufgesetzt hast, fängt womöglich jemand die Verbindung ab. Vergleiche den neuen Fingerabdruck mit deinem Anbieter, bevor du ihm vertraust.',
         anotherLead: ({ home }) => `Führe das in einem Terminal auf dem anderen Rechner aus. Es installiert Happier und tritt ${home} bei.`,
         certificateFilesNeeded: 'Wenn dieses Home ein Zertifikat verlangt, braucht der neue Rechner Zertifikatsdateien:',
+        certificateFilesGuide: 'Anleitung lesen',
         anotherTerminalAction: 'Stattdessen einen Terminalbefehl verwenden',
         machineWatching: ({ subject }) => `Warte auf ${subject} in `,
         subjectThisComputer: 'dieser Rechner',

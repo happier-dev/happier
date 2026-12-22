@@ -3626,6 +3626,7 @@ const addFlowsTranslations = { pt: {
         hostKeyChangedBody: 'Se não reconstruiu este servidor, alguém pode estar a intercetar a ligação. Compare a nova impressão digital com o seu fornecedor antes de confiar nela.',
         anotherLead: ({ home }) => `Execute isto num terminal dessa máquina. Instala o Happier e junta-se a ${home}.`,
         certificateFilesNeeded: 'Se este Home pedir um certificado, o novo computador precisa de arquivos de certificado:',
+        certificateFilesGuide: 'Ler o guia',
         anotherTerminalAction: 'Usar um comando de terminal em alternativa',
         machineWatching: ({ subject }) => `À espera de ${subject} em `,
         subjectThisComputer: 'esta máquina',

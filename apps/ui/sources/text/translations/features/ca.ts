@@ -3632,6 +3632,7 @@ const addFlowsTranslations = { ca: {
         hostKeyChangedBody: 'Si no has reconstruït aquest servidor, algú podria estar interceptant la connexió. Compara l’empremta nova amb el teu proveïdor abans de confiar-hi.',
         anotherLead: ({ home }) => `Executa això en un terminal d’aquella màquina. Instal·la Happier i s’uneix a ${home}.`,
         certificateFilesNeeded: 'Si aquest Home demana un certificat, l’ordinador nou necessita fitxers de certificat:',
+        certificateFilesGuide: 'Llegeix la guia',
         anotherTerminalAction: 'Fes servir una ordre de terminal en lloc seu',
         machineWatching: ({ subject }) => `Esperant ${subject} a `,
         subjectThisComputer: 'aquesta màquina',

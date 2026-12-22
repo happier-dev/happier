@@ -64,6 +64,7 @@ export type AddFlowsTranslation = Readonly<{
     hostKeyChangedBody: string;
     anotherLead: (params: Readonly<{ home: string; }>) => string;
     certificateFilesNeeded: string;
+    certificateFilesGuide: string;
     anotherTerminalAction: string;
     machineWatching: (params: Readonly<{ subject: string; }>) => string;
     subjectThisComputer: string;
@@ -224,6 +225,7 @@ export const addFlowsTranslationsEnglish = { en: {
         hostKeyChangedBody: 'If you didn’t rebuild this server, someone may be intercepting the connection. Compare the new fingerprint with your provider before trusting it.',
         anotherLead: ({ home }) => `Run this in a terminal on that machine. It installs Happier and joins ${home}.`,
         certificateFilesNeeded: 'If this Home asks for a certificate, the new computer needs certificate files:',
+        certificateFilesGuide: 'Read the guide',
         anotherTerminalAction: 'Use a terminal command instead',
         machineWatching: ({ subject }) => `Watching for ${subject} on `,
         subjectThisComputer: 'this machine',
