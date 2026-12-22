@@ -58,8 +58,11 @@ function makeLifetime(serverId: string, accountId = "acct-coalesce"): ActiveServ
 describe("contributionRegistryProjection.describe coalescing cost contract (P03 Pattern 1)", () => {
     let profileId: string;
     const serverIdentityId = "srv_proj_coalesce_cost";
+    const describeRequests = () => network.requests.filter(request =>
+        request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
 
     beforeEach(async () => {
+        network.resetRequests();
         clearDaemonMergedProjectionCacheForTests();
         const url = "https://proj-coalesce.example.test";
         await network.addHome(url, "acct-coalesce");
@@ -85,37 +88,36 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
 
     it("collapses N concurrent/repeated loadDaemonMergedProjectionInputs calls (including profileId vs serverIdentityId aliases) to 1 describe RPC", async () => {
         const deferred = createDeferred<unknown>();
-        const rpcSpy = vi.spyOn(serverScopedMachineRpc, "machineRpcWithServerScope").mockImplementation(async (params) => {
-            if (params.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
-                return await deferred.promise;
+        network.setRpcAckResponder(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                throw new Error(`unexpected RPC ${request.method}`);
             }
-            throw new Error(`unexpected rpc ${params.method}`);
+            return { ok: true, result: await deferred.promise };
         });
 
         const lifetimeProfile = makeLifetime(profileId);
         const lifetimeIdentity = makeLifetime(serverIdentityId);
 
         const p1 = loadDaemonMergedProjectionInputs({
-            machineId: "machine-coalesce-1",
+            machineId: "machine-1",
             serverId: profileId,
             accountLifetime: lifetimeProfile,
             sections: "complete",
         });
         const p2 = loadDaemonMergedProjectionInputs({
-            machineId: "machine-coalesce-1",
+            machineId: "machine-1",
             serverId: serverIdentityId,
             accountLifetime: lifetimeIdentity,
             sections: "complete",
         });
         const p3 = loadDaemonMergedProjectionInputs({
-            machineId: "machine-coalesce-1",
+            machineId: "machine-1",
             serverId: profileId,
             accountLifetime: lifetimeProfile,
             sections: ["familiesById.pluginUi"],
         });
 
-        await Promise.resolve();
-        await Promise.resolve();
+        await network.waitForRpcRequest(request => describeRequests().includes(request));
         deferred.resolve({
             protocolVersion: 1,
             projectionDigest: "a".repeat(64),
@@ -126,17 +128,17 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
         expect(r1).not.toBeNull();
         expect(r2).not.toBeNull();
         expect(r3).not.toBeNull();
-        expect(rpcSpy).toHaveBeenCalledTimes(1);
+        expect(describeRequests()).toHaveLength(1);
 
         // Immediate repeated calls for the same machine + revision hit cache with 0 extra RPCs.
         const r4 = await loadDaemonMergedProjectionInputs({
-            machineId: "machine-coalesce-1",
+            machineId: "machine-1",
             serverId: serverIdentityId,
             accountLifetime: lifetimeIdentity,
             sections: "complete",
         });
         expect(r4).toBe(r1);
-        expect(rpcSpy).toHaveBeenCalledTimes(1);
+        expect(describeRequests()).toHaveLength(1);
     });
 
     it("publishes 0 redundant notifications when a re-describe after revision bump returns an unchanged projection", async () => {
@@ -187,27 +189,26 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
 
     it("collapses concurrent direct machineContributionRegistryProjectionDescribe calls for the same machine + revision to 1 RPC", async () => {
         const deferred = createDeferred<unknown>();
-        const rpcSpy = vi.spyOn(serverScopedMachineRpc, "machineRpcWithServerScope").mockImplementation(async (params) => {
-            if (params.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
-                return await deferred.promise;
+        network.setRpcAckResponder(async request => {
+            if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                throw new Error(`unexpected RPC ${request.method}`);
             }
-            throw new Error(`unexpected rpc ${params.method}`);
+            return { ok: true, result: await deferred.promise };
         });
 
         const lifetime = makeLifetime(profileId);
-        const a = machineContributionRegistryProjectionDescribe("machine-direct-1", {
+        const a = machineContributionRegistryProjectionDescribe("machine-1", {
             serverId: profileId,
             accountLifetime: lifetime,
             sections: ["familiesById.pluginUi"],
         });
-        const b = machineContributionRegistryProjectionDescribe("machine-direct-1", {
+        const b = machineContributionRegistryProjectionDescribe("machine-1", {
             serverId: serverIdentityId,
             accountLifetime: lifetime,
             sections: ["familiesById.pluginUi"],
         });
 
-        await Promise.resolve();
-        await Promise.resolve();
+        await network.waitForRpcRequest(request => describeRequests().includes(request));
         deferred.resolve({
             protocolVersion: 1,
             projectionDigest: "c".repeat(64),
@@ -217,6 +218,6 @@ describe("contributionRegistryProjection.describe coalescing cost contract (P03 
         const [ra, rb] = await Promise.all([a, b]);
         expect(ra.supported).toBe(true);
         expect(rb.supported).toBe(true);
-        expect(rpcSpy).toHaveBeenCalledTimes(1);
+        expect(describeRequests()).toHaveLength(1);
     });
 });

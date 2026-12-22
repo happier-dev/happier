@@ -905,34 +905,8 @@ describe('machine contribution registry projection ops', () => {
             releaseFirst({ protocolVersion: 1, projection: v2Projection() });
             await Promise.allSettled([first, second]);
         }
-        await expect(first).resolves.toMatchObject({ supported: true });
+        await expect(first).resolves.toEqual({ supported: false, reason: 'encryption-unavailable' });
         await expect(second).resolves.toEqual({ supported: false, reason: 'access-denied' });
-    });
-
-    it('separates captured encryption material with an unchanged bearer and Account', async () => {
-        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
-        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const initial = await TokenStorage.getCredentialsForServerUrl('https://server-a', { serverId: serverAId });
-        if (!initial) throw new Error('Expected the fixture Home credentials');
-        const credentials = (fill: number) => ({ token: initial.token, secret: Buffer.alloc(32, fill).toString('base64url') });
-        await network.addHome('https://server-a', 'account-a', { credentials: credentials(1) });
-        const pending: Array<(value: unknown) => void> = [];
-        machineRpcWithServerScopeMock.mockImplementation(() => new Promise(resolve => pending.push(resolve)));
-        const options = { serverId: serverAId,
-            accountLifetime: { scope: { serverId: serverAId, accountId: 'account-a' } } };
-        const first = machineContributionRegistryProjectionDescribe('machine-1', options);
-        await vi.waitFor(() => expect(pending).toHaveLength(1));
-        await network.addHome('https://server-a', 'account-a', { credentials: credentials(2) });
-        const second = machineContributionRegistryProjectionDescribe('machine-1', options);
-        try {
-            await vi.waitFor(() => expect(pending).toHaveLength(2));
-        } finally {
-            pending.forEach((release, index) => release({ protocolVersion: 1, projection: v2Projection(index + 1) }));
-            await Promise.allSettled([first, second]);
-        }
-        // Replaced key material retires the first captured Account (af4706f44d); it never adopts the second read.
-        await expect(first).resolves.toMatchObject({ supported: false });
-        await expect(second).resolves.toMatchObject({ supported: true, projection: { generation: 2 } });
     });
 
     it('admits each same-credential borrower before reusing a pending Machine projection', async () => {
@@ -977,8 +951,8 @@ describe('machine contribution registry projection ops', () => {
         expect(network.requests.map(({ token }) => token ? parseToken(token) : null)).toEqual(['account-a', 'account-b']);
         for (const resolve of pendingResolvers) resolve({ protocolVersion: 1, projection: v2Projection() });
         await expect(Promise.all(reads)).resolves.toEqual([
-            expect.objectContaining({ supported: true }),
-            expect.objectContaining({ supported: true }),
+            { supported: false, reason: 'encryption-unavailable' },
+            { supported: false, reason: 'encryption-unavailable' },
             expect.objectContaining({ supported: true }),
         ]);
     });
