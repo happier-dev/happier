@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { requestServerRoutedTransferToFile, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { resolvePrepareTargetJobPath, withPrepareTargetJobMutationLock } from '@/session/handoff/prepare/jobMutation';
+import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import type { HandoffPayloadTransport } from './prepareTransport';
 
 
@@ -21,35 +22,16 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function createAvailableMachineTransferChannel(): MachineTransferChannel {
-  const listeners = new Set<Parameters<MachineTransferChannel['onEnvelope']>[0]>();
-  return {
-    onEnvelope: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    sendEnvelope: (payload) => {
-      const sourceMachineId = payload.targetMachineId === 'machine_source'
-        ? 'machine_target'
-        : 'machine_source';
-      queueMicrotask(() => {
-        for (const listener of listeners) {
-          listener({
-            sourceMachineId,
-            targetMachineId: payload.targetMachineId,
-            envelope: payload.envelope,
-          });
-        }
-      });
-    },
-  };
-}
-
-function acquireTestRelay(machineTransferChannel: MachineTransferChannel) {
-  return async ({ sourceMachineId }: { sourceMachineId: string }): Promise<HandoffPayloadTransport> => ({
-    strategy: 'server_routed_stream',
-    requestPayload: async request => {
-      await requestServerRoutedTransferToFile({ ...request, sourceMachineId, machineTransferChannel });
+function acquireTestPayloadTransport(activeServerDir: string) {
+  const sourceExports = createSessionHandoffSourceExportStore({ activeServerDir });
+  // The actual source start publishes the file. Only the transport between Machines is substituted.
+  return async ({ handoffId }: { handoffId: string }): Promise<HandoffPayloadTransport> => ({
+    strategy: 'direct_peer',
+    requestPayload: async ({ transferId, destinationPath, signal }) => {
+      signal?.throwIfAborted();
+      const source = (await sourceExports.load(handoffId))?.agentBundle;
+      if (!source || source.transferId !== transferId) throw new Error('Missing published handoff bundle');
+      await copyFile(source.filePath, destinationPath);
     },
     release: async () => {},
   });
@@ -74,67 +56,13 @@ const enabledServerFeaturesSnapshot = {
 };
 
 describe('rpcHandlers (session handoff async prepare)', () => {
-  it('refuses relayed handoff bytes without a protected carrier', async () => {
-    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-relay-custody-'));
-    try {
-      const { registerMachineSessionHandoffRpcHandlers } = await import('./handlers');
-      const { requestServerRoutedTransferToFile } = await import('@/machines/transfer/serverRoutedTransport');
-      const { buildSessionHandoffAgentBundleTransferId } = await import('@/session/handoff/agentBundle/transferPublication');
-      type Listener = Parameters<MachineTransferChannel['onEnvelope']>[0];
-      const listeners = new Map<string, Listener>();
-      const channel = (machineId: string): MachineTransferChannel => ({
-        onEnvelope(listener) {
-          listeners.set(machineId, listener);
-          return () => { listeners.delete(machineId); };
-        },
-        sendEnvelope(payload) {
-          queueMicrotask(() => listeners.get(payload.targetMachineId)?.({ ...payload, sourceMachineId: machineId }));
-        },
-      });
-      const methods = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
-      registerMachineSessionHandoffRpcHandlers({
-        localMachineId: 'source',
-        resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
-        rpcHandlerManager: {
-          registerHandler(method: string, handler: (input: unknown, context?: RpcHandlerContext) => Promise<unknown>) {
-            methods.set(method, handler);
-          },
-        } as never,
-        runtimeConfig: { activeServerDir },
-        loadSessionMetadata: async () => ({
-          machineId: 'source', path: '/repo', flavor: 'claude', claudeSessionId: 'source-session',
-        }),
-        exportSessionBundle: async () => ({
-          agentBundle: { agentId: 'claude', remoteSessionId: 'source-session', transcriptBase64: 'e30K' },
-          targetPath: '/repo',
-        }),
-        machineTransferChannel: channel('source'),
-      });
-      const result = await methods.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
-        sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
-        sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'],
-      });
-      expect(result).toMatchObject({ handoffId: expect.any(String) });
-      const { handoffId } = result as { handoffId: string };
-      const download = (machineId: string, requestedHandoffId: string) => requestServerRoutedTransferToFile({
-        transferId: buildSessionHandoffAgentBundleTransferId(requestedHandoffId),
-        sourceMachineId: 'source',
-        destinationPath: join(activeServerDir, machineId + '.bin'),
-        machineTransferChannel: channel(machineId),
-      });
-      await expect(download('target', handoffId)).rejects.toMatchObject({ reason: 'transport_unavailable' });
-      await expect(readFile(join(activeServerDir, 'target.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally {
-      await rm(activeServerDir, { recursive: true, force: true });
-    }
-  });
-
   it('forwards coordinator-refreshed private input to the destructive start leaf', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-fresh-private-input-'));
     try {
       const { registerMachineSessionHandoffRpcHandlers } = await import('./handlers');
       const registered = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
       const stopSessionForHandoff = vi.fn(async () => 'failed' as const);
+      const exportSessionBundle = vi.fn(async () => { throw new Error('Export attempted after a refused Stop'); });
       const releaseOperationClaim = vi.fn(async () => undefined);
       const captured: { start?: (input: unknown) => Promise<unknown> } = {};
       const coordinateSessionHandoff = vi.fn(async ({ start }: { start: (input: unknown) => Promise<unknown> }) => {
@@ -150,7 +78,6 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
         } as never,
         runtimeConfig: { activeServerDir },
-        machineTransferChannel: createAvailableMachineTransferChannel(),
         sessionOperationExclusion: {
           acquire: async () => ({
             status: 'acquired' as const,
@@ -172,6 +99,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
         }),
         stopSessionForHandoff,
+        exportSessionBundle,
         coordinateSessionHandoff: coordinateSessionHandoff as never,
       });
 
@@ -209,6 +137,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
       });
       expect(stopSessionForHandoff).toHaveBeenCalledOnce();
       expect(stopSessionForHandoff).toHaveBeenCalledWith('session-1');
+      expect(exportSessionBundle).not.toHaveBeenCalled();
       expect(releaseOperationClaim).toHaveBeenCalledOnce();
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
@@ -1346,7 +1275,6 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         };
       });
 
-      const machineTransferChannel = createAvailableMachineTransferChannel();
       registerMachineSessionHandoffRpcHandlers({
         localMachineId: 'machine_source',
         resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
@@ -1369,8 +1297,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
           targetPath: '/repo',
         }),
-        machineTransferChannel,
-        acquirePayloadTransport: acquireTestRelay(machineTransferChannel),
+        acquirePayloadTransport: acquireTestPayloadTransport(activeServerDir),
         importSessionBundle,
       });
 
@@ -1391,7 +1318,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         sourceMachineId: 'machine_source',
         targetMachineId: 'machine_target',
         sessionStorageMode: 'persisted',
-        preferredTransportStrategies: ['server_routed_stream'],
+        preferredTransportStrategies: ['direct_peer'],
       });
 
       expect(started).toMatchObject({ handoffId: expect.any(String) });
@@ -1401,7 +1328,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         handoffId,
         sourceMachineId: 'machine_source',
         targetMachineId: 'machine_target',
-        negotiatedTransportStrategy: 'server_routed_stream',
+        negotiatedTransportStrategy: 'direct_peer',
         sourceSessionStorageMode: 'persisted',
         targetPath: '/repo',
       });
@@ -1437,7 +1364,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
             status: 'ready_for_cutover',
             phase: 'staging_target',
             jobId: prepareAck.status.jobId,
-            transportStrategy: 'server_routed_stream',
+            transportStrategy: 'direct_peer',
           },
           remoteSessionId: 'claude_session_target',
           resume: {
@@ -1465,6 +1392,10 @@ describe('rpcHandlers (session handoff async prepare)', () => {
   it('aborts a pending prepare job before session import when cancellation is requested mid-flight', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-prepare-abort-'));
     const targetRoot = await mkdtemp(join(tmpdir(), 'happier-handoff-prepare-abort-target-'));
+    const targetCwd = join(targetRoot, 'session-cwd');
+    const transferStarted = createDeferred<void>();
+    const finishTransfer = createDeferred<void>();
+    const transferReleased = createDeferred<void>();
 
     try {
       vi.resetModules();
@@ -1477,10 +1408,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
       const { registerMachineSessionHandoffRpcHandlers } = await import('./handlers');
 
       const registered = new Map<string, (params: unknown) => Promise<any>>();
-      const continueImportSession = createDeferred<void>();
-      const importSessionBundle = vi.fn(async () => {
-        await continueImportSession.promise;
-        return {
+      const importSessionBundle = vi.fn(async () => ({
         remoteSessionId: 'claude_session_target',
         directSource: {
           kind: 'claudeConfig' as const,
@@ -1494,10 +1422,9 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           transcriptStorage: 'persisted' as const,
           approvedNewDirectoryCreation: true as const,
         },
-        };
-      });
+      }));
+      const sourceExports = createSessionHandoffSourceExportStore({ activeServerDir });
 
-      const machineTransferChannel = createAvailableMachineTransferChannel();
       registerMachineSessionHandoffRpcHandlers({
         localMachineId: 'machine_source',
         resolveServerFeaturesSnapshot: async () => enabledServerFeaturesSnapshot,
@@ -1520,8 +1447,18 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
           targetPath: '/repo',
         }),
-        machineTransferChannel,
-        acquirePayloadTransport: acquireTestRelay(machineTransferChannel),
+        acquirePayloadTransport: async ({ handoffId }) => ({
+          strategy: 'direct_peer',
+          requestPayload: async ({ transferId, destinationPath }) => {
+            const source = (await sourceExports.load(handoffId))?.agentBundle;
+            if (!source || source.transferId !== transferId) throw new Error('Missing published handoff bundle');
+            const bytes = await readFile(source.filePath);
+            transferStarted.resolve();
+            await finishTransfer.promise;
+            await writeFile(destinationPath, bytes);
+          },
+          release: async () => { transferReleased.resolve(); },
+        }),
         importSessionBundle,
       });
 
@@ -1542,7 +1479,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         sourceMachineId: 'machine_source',
         targetMachineId: 'machine_target',
         sessionStorageMode: 'persisted',
-        preferredTransportStrategies: ['server_routed_stream'],
+        preferredTransportStrategies: ['direct_peer'],
       });
 
       expect(started).toMatchObject({ handoffId: expect.any(String) });
@@ -1552,9 +1489,11 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         handoffId,
         sourceMachineId: 'machine_source',
         targetMachineId: 'machine_target',
-        negotiatedTransportStrategy: 'server_routed_stream',
+        negotiatedTransportStrategy: 'direct_peer',
         sourceSessionStorageMode: 'persisted',
-        targetPath: targetRoot,
+        targetPath: targetCwd,
+        workspaceRootPath: targetRoot,
+        workspaceSessionRelativeCwd: 'session-cwd',
       });
 
       expect(prepareAck).toMatchObject({
@@ -1569,6 +1508,10 @@ describe('rpcHandlers (session handoff async prepare)', () => {
 
       const handoffDirectory = join(activeServerDir, 'session-handoff', handoffId);
       await expect(readFile(join(handoffDirectory, 'agent-bundle.bin'))).resolves.toBeInstanceOf(Buffer);
+      await transferStarted.promise;
+      const jobId = prepareAck.status.jobId;
+      const leasePath = join(activeServerDir, 'session-handoff', 'prepare-target-jobs-staging', jobId, 'lease', 'lease.json');
+      await expect(access(leasePath)).resolves.toBeUndefined();
 
       await expect(abort!({
         handoffId,
@@ -1583,20 +1526,27 @@ describe('rpcHandlers (session handoff async prepare)', () => {
       });
       await expect(readFile(join(handoffDirectory, 'agent-bundle.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
 
-      continueImportSession.resolve();
-
+      finishTransfer.resolve();
+      await transferReleased.promise;
       await vi.waitFor(async () => {
-        await expect(statusGet!({ handoffId })).resolves.toMatchObject({
+        await expect(access(leasePath)).rejects.toMatchObject({ code: 'ENOENT' });
+      });
+      // Lease removal happens under the same lock as the worker's final write.
+      await withPrepareTargetJobMutationLock(resolvePrepareTargetJobPath(activeServerDir, jobId), async () => {});
+      expect(importSessionBundle).not.toHaveBeenCalled();
+      await expect(access(targetCwd)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(handoffDirectory, 'received-agent-bundle.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(statusGet!({ handoffId })).resolves.toMatchObject({
+        handoffId,
+        status: {
           handoffId,
-          status: {
-            handoffId,
-            status: 'aborted',
-            jobId: prepareAck.status.jobId,
-          },
-        });
+          status: 'aborted',
+          jobId: prepareAck.status.jobId,
+        },
       });
       await expect(resultGet!({ handoffId })).resolves.toMatchObject({ ok: false, errorCode: 'aborted' });
     } finally {
+      finishTransfer.resolve();
       vi.resetModules();
       await rm(activeServerDir, { recursive: true, force: true }).catch(() => undefined);
       await rm(targetRoot, { recursive: true, force: true }).catch(() => undefined);

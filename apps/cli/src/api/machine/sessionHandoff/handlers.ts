@@ -5,14 +5,6 @@ import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actio
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
-import { selectTransferEnvelopeFormat } from '@happier-dev/transfers';
-import {
-  registerServerRoutedTransferResponder, ServerRoutedAbortTransferError,
-  type MachineTransferChannel,
-} from '../../../machines/transfer/serverRoutedTransport';
-import {
-  createFileTransferPayloadSource,
-} from '../../../machines/transfer/transferPayloadSource';
 import {
   exportSessionHandoffState,
 } from '../../../session/handoff/exportSessionHandoffState';
@@ -31,10 +23,6 @@ import {
   type SessionHandoffLocalMetadataSource,
 } from '../../../session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
 import { createSessionHandoffSourceExportStore, type SessionHandoffSourceExportRecord } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
-import {
-  parseSessionHandoffAgentBundleTransferId,
-  parseSessionHandoffWorkspaceSeedTransferId,
-} from '../../../session/handoff/agentBundle/transferPublication';
 import {
   createSessionHandoffPrepareTargetJobStore,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
@@ -159,7 +147,6 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     runtimeDescriptorV1?: RuntimeDescriptorV1;
     resume: SessionHandoffResumePlan;
   }>>;
-  machineTransferChannel?: MachineTransferChannel;
   clearHandoffExport?: (transferId: string) => void;
   acquirePayloadTransport?: Parameters<typeof createSessionHandoffPrepareTargetActionHandler>[0]['acquirePayloadTransport'];
   localInstallationId?: string;
@@ -321,34 +308,6 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3, input: raw, context,
     boundary: params.requesterBootstrapBoundary, handler: checkExistingState,
   }));
-
-  if (params.machineTransferChannel) {
-    const handoffEnvelopeFormat = selectTransferEnvelopeFormat();
-    registerServerRoutedTransferResponder({
-      machineTransferChannel: params.machineTransferChannel,
-      loadTransferPayloadSource: async (request) => {
-        const workspaceSeedTransfer = parseSessionHandoffWorkspaceSeedTransferId(request.transferId);
-        const transfer = workspaceSeedTransfer ?? parseSessionHandoffAgentBundleTransferId(request.transferId);
-        if (!transfer) return null;
-        const persisted = await sourceExportStore.load(transfer.handoffId);
-        if (!persisted || !persisted.sessionId || !persisted.sourceMachineId
-          || (params.localMachineId !== undefined && params.localMachineId !== persisted.sourceMachineId)
-          || persisted.targetMachineId !== request.requesterMachineId) return null;
-        const root = persisted.acceptedHandoffAuthorization?.binding;
-        if (root && root.accountId !== root.custodianAccountId) return null;
-        if (handoffEnvelopeFormat !== 'chunk_envelope_v1') {
-          throw new ServerRoutedAbortTransferError('transport_unavailable');
-        }
-        if (workspaceSeedTransfer) {
-          const files = persisted.workspaceSeed?.files;
-          const file = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;
-          return file ? createFileTransferPayloadSource(file) : null;
-        }
-        const bundle = persisted.agentBundle;
-        return bundle?.transferId === request.transferId ? createFileTransferPayloadSource(bundle) : null;
-      },
-    });
-  }
 
   const startHandler = createSessionHandoffStartActionHandler({
     activeServerDir: runtimeConfig.activeServerDir,

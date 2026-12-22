@@ -423,10 +423,8 @@ admitted Session, handoff, requester, Machines and installations. The
 prepared HTTP listener accepts the export token only on a stream verified
 for that grant. The proof private key stays on the receiver.
 
-When Iroh acquisition is unavailable or Standard-only, Home may authorize
-the existing V1 Machine relay for a same-Account handoff. Cross-Account
-handoff returns `transport_unavailable` when it cannot acquire Iroh and
-sends zero Session bundle or managed seed bytes through the Home relay.
+When the receiving daemon cannot acquire the finite Iroh carrier, both
+same-Account and cross-Account handoffs return `transport_unavailable`.
 Browser finite transfers keep the Home RPC phases described above.
 
 In current 0.3 development source, import finalization carries a closed domain

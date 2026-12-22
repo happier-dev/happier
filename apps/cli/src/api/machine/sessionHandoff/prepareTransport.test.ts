@@ -1,14 +1,13 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { MachineTransferReceiveEnvelope, SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol';
+import type { SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol';
 import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
 import { describe, expect, it, vi } from 'vitest';
 
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
-import { registerServerRoutedTransferResponder, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
 import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
 import {
   buildSessionHandoffAgentBundleTransferId,
@@ -27,27 +26,6 @@ const bundleId = buildSessionHandoffAgentBundleTransferId(request.handoffId);
 const managedSeedId = buildSessionHandoffWorkspaceSeedTransferId(request.handoffId);
 const bundle = createBufferTransferPayloadSource(Buffer.from('agent bundle'));
 const seed = createBufferTransferPayloadSource(Buffer.from('managed workspace seed'));
-
-function relayFixture() {
-  type Listener = (payload: MachineTransferReceiveEnvelope) => void;
-  const listeners = new Map<string, Listener>();
-  const frames: MachineTransferReceiveEnvelope[] = [];
-  const channel = (machineId: string): MachineTransferChannel => ({
-    onEnvelope(listener) {
-      listeners.set(machineId, listener);
-      return () => { listeners.delete(machineId); };
-    },
-    sendEnvelope(payload) {
-      const received = { ...payload, sourceMachineId: machineId };
-      frames.push(received);
-      listeners.get(payload.targetMachineId)?.(received);
-    },
-  });
-  const stop = registerServerRoutedTransferResponder({ machineTransferChannel: channel('source'),
-    loadTransferPayloadSource: ({ transferId }) => transferId === bundleId ? bundle : transferId === managedSeedId ? seed : null,
-  });
-  return { frames, machineTransferChannel: channel('target'), stop };
-}
 
 async function expectPayloads(transport: Awaited<ReturnType<typeof acquireHandoffPayloadTransport>>) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-handoff-transport-'));
@@ -98,7 +76,6 @@ describe('handoff finite payload transport', () => {
   });
 
   it('serves and consumes finite manifests for the agent bundle and managed seed', async () => {
-    const relay = relayFixture();
     const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     const admission = { homeId: 'home', accountId: 'owner', grantId: 'admitted-handoff-grant' };
     const openManifests: unknown[] = [];
@@ -116,7 +93,7 @@ describe('handoff finite payload transport', () => {
       });
       // The native TCP tunnel and Home request are the transport boundaries. The actual HTTP
       // listener, on-demand seed publication, encrypted stream, and receiving file sink run here.
-      const transport = await acquireHandoffPayloadTransport({ request, machineTransferChannel: relay.machineTransferChannel,
+      const transport = await acquireHandoffPayloadTransport({ request,
         openCarrier: async input => {
           if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
           await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
@@ -138,69 +115,46 @@ describe('handoff finite payload transport', () => {
         expect(manifest).toMatchObject({ transferId });
         expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
       }
-      expect(relay.frames).toEqual([]);
     } finally {
-
       httpBoundary.mockRestore();
       await tunnel?.close();
-      relay.stop();
       await listener.stop();
     }
   });
 
   it.each(['standard_only', 'iroh_unavailable', 'iroh_unreachable'] as const)('reports transport unavailable after same-Account %s', async mode => {
-    const relay = relayFixture();
-    try {
-      await expect(acquireHandoffPayloadTransport({ request, machineTransferChannel: relay.machineTransferChannel,
-        openCarrier: async input => {
-          if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
-          await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
-          if (mode === 'iroh_unreachable') throw Object.assign(new Error('endpoint unreachable'), { code: 'transport' });
-          throw machineCarrierUnavailableError();
-        },
-        prepare: async () => ({ kind: 'unavailable', allowServerRelay: true }),
-      })).rejects.toMatchObject({ code: 'transport_unavailable' });
-      expect(relay.frames).toEqual([]);
-    } finally {
-      relay.stop();
-    }
+    await expect(acquireHandoffPayloadTransport({ request,
+      openCarrier: async input => {
+        if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
+        await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+        if (mode === 'iroh_unreachable') throw Object.assign(new Error('endpoint unreachable'), { code: 'transport' });
+        throw machineCarrierUnavailableError();
+      },
+      prepare: async () => ({ kind: 'unavailable', allowServerRelay: true }),
+    })).rejects.toMatchObject({ code: 'transport_unavailable' });
   });
 
   it('refuses the classical relay for protected exports when carrier preparation cannot complete', async () => {
-    const relay = relayFixture();
-
-    try {
-      await expect(acquireHandoffPayloadTransport({
-        request: { ...request, allowServerRoutedFallback: true }, machineTransferChannel: relay.machineTransferChannel,
-        openCarrier: async input => {
-          await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
-          throw machineCarrierUnavailableError();
-        },
-        prepare: async () => ({ kind: 'unavailable', allowServerRelay: true }),
-      })).rejects.toMatchObject({ code: 'transport_unavailable' });
-      expect(relay.frames).toEqual([]);
-    } finally {
-
-      relay.stop();
-    }
+    await expect(acquireHandoffPayloadTransport({
+      request: { ...request, allowServerRoutedFallback: true },
+      openCarrier: async input => {
+        await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+        throw machineCarrierUnavailableError();
+      },
+      prepare: async () => ({ kind: 'unavailable', allowServerRelay: true }),
+    })).rejects.toMatchObject({ code: 'transport_unavailable' });
   });
 
-  it.each(['standard_only', 'iroh_unavailable', 'iroh_unreachable'] as const)('refuses cross-Account %s before either export sends a V1 frame', async mode => {
-    const relay = relayFixture();
-    try {
-      await expect(acquireHandoffPayloadTransport({
-        request: { ...request, allowServerRoutedFallback: true }, machineTransferChannel: relay.machineTransferChannel,
-        openCarrier: async input => {
-          if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
-          await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
-          if (mode === 'iroh_unreachable') throw Object.assign(new Error('endpoint unreachable'), { code: 'transport' });
-          throw machineCarrierUnavailableError();
-        },
-        prepare: async () => ({ kind: 'unavailable', allowServerRelay: false }),
-      })).rejects.toMatchObject({ code: 'transport_unavailable' });
-      expect(relay.frames).toEqual([]);
-    } finally {
-      relay.stop();
-    }
+  it.each(['standard_only', 'iroh_unavailable', 'iroh_unreachable'] as const)('reports transport unavailable after cross-Account %s', async mode => {
+    await expect(acquireHandoffPayloadTransport({
+      request: { ...request, allowServerRoutedFallback: true },
+      openCarrier: async input => {
+        if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
+        await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+        if (mode === 'iroh_unreachable') throw Object.assign(new Error('endpoint unreachable'), { code: 'transport' });
+        throw machineCarrierUnavailableError();
+      },
+      prepare: async () => ({ kind: 'unavailable', allowServerRelay: false }),
+    })).rejects.toMatchObject({ code: 'transport_unavailable' });
   });
 });

@@ -64,7 +64,6 @@ import { acquireHandoffPayloadTransport, handoffTransportUnavailable } from '@/a
 import { prepareAdmittedExternalActionHandoffCarrier } from '@/api/externalActionExecutionAuthorization';
 import { createWorkspaceMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
 import { readSessionHandoffRuntimeConfig, resolveSessionHandoffTransferTimeoutMs } from '@/api/machine/sessionHandoff/runtimeConfig';
-import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
 import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
@@ -1373,10 +1372,6 @@ export async function bootstrapMachineSyncRuntime(
       },
     });
 
-    const machineTransferChannel: MachineTransferChannel = {
-      onEnvelope: listener => connectedApiMachine.onMachineTransferEnvelope(listener),
-      sendEnvelope: payload => connectedApiMachine.sendMachineTransferEnvelope(payload),
-    };
     const handoffInstallationId = readInstallationIdentityIfExistsSync()?.installationId;
     const handoffAccountId = storedCredentials && readAccountIdFromToken(storedCredentials.token);
     const handoffServerId = configuration.activeServerId;
@@ -1405,7 +1400,7 @@ export async function bootstrapMachineSyncRuntime(
       }
       if (!authorization && admission.actorAccountId !== handoffAccountId) throw handoffTransportUnavailable();
       const owned = { handoffId: request.handoffId, sessionId: request.sessionId, sourceMachineId: request.sourceMachineId };
-      return acquireHandoffPayloadTransport({ request, openCarrier: handoffOpenCarrier, machineTransferChannel,
+      return acquireHandoffPayloadTransport({ request, openCarrier: handoffOpenCarrier,
         transferTimeoutMs: resolveSessionHandoffTransferTimeoutMs(readSessionHandoffRuntimeConfig()),
         prepare: carrierPublicKey => prepareAdmittedExternalActionHandoffCarrier({
           carrierPublicKey, installation: { machineId: params.machineId, installationId: signer.installationId, privateKey: signer.privateKey },
@@ -1440,7 +1435,6 @@ export async function bootstrapMachineSyncRuntime(
           void params.beforeShutdown().finally(() => params.requestShutdown('happier-app'));
         },
         memory: roleRuntime.memoryExternalObservation,
-        machineTransferChannel,
         ...(directPeerServerLifecycle
           ? {
               clearHandoffExport: directPeerServerLifecycle.clearPublishedTransfer,

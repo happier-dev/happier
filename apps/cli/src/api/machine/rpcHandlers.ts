@@ -161,8 +161,6 @@ import type {
   ExternalSessionOperationSocketCommandV1,
   ExternalSessionOperationSocketResponseV1,
   ExternalSessionTranscriptInvalidationV1,
-  MachineTransferReceiveEnvelope,
-  MachineTransferSendEnvelope,
   TransferEndpointCandidate,
   SessionConnectedServiceAuthSwitchRpcParams,
   SessionRunnerStatusGetRequestV1,
@@ -252,10 +250,6 @@ export type MachineRpcHandlers = {
   requestShutdown: () => void;
   /** The `memory` role's worker while that role runs; external Session observation feeds it. Its RPC family is the role's. */
   memory?: Pick<MemoryWorkerHandle, 'attachExternalObservation'>;
-  machineTransferChannel?: Readonly<{
-    onEnvelope: (listener: (payload: MachineTransferReceiveEnvelope) => void) => () => void;
-    sendEnvelope: (payload: MachineTransferSendEnvelope) => void;
-  }>;
   clearHandoffExport?: (transferId: string) => void;
   directTransferImport?: Readonly<{
     prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope) => Promise<Readonly<{
@@ -1114,7 +1108,6 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
         : 'failed';
     },
     ...(handlers.loadLocalSessionMetadata ? { loadLocalSessionMetadata: handlers.loadLocalSessionMetadata } : {}),
-    ...(handlers.machineTransferChannel ? { machineTransferChannel: handlers.machineTransferChannel } : {}),
     ...(handlers.clearHandoffExport ? { clearHandoffExport: handlers.clearHandoffExport } : {}),
     ...(params.deps?.resolveServerFeaturesSnapshot
       ? { resolveServerFeaturesSnapshot: params.deps.resolveServerFeaturesSnapshot }

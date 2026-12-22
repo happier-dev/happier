@@ -189,7 +189,7 @@ export async function resolvePrepareTargetBootstrap(
       : {}),
   });
 
-  await input.prepareJobStore.write(buildPrepareJobRecord({
+  const started = await input.prepareJobStore.write(buildPrepareJobRecord({
     jobId,
     handoffId: input.request.handoffId,
     createdAtMs,
@@ -197,7 +197,16 @@ export async function resolvePrepareTargetBootstrap(
     status: pendingStatus,
     prepareTargetRequest: persistedJob?.prepareTargetRequest ?? input.request,
     ...(input.prepareTargetAuthorization ? { prepareTargetAuthorization: input.prepareTargetAuthorization } : {}),
-  }));
+  }), 'prepare');
+  if (started.kind === 'refused') {
+    return { kind: 'response', response: { ok: false, errorCode: started.errorCode } };
+  }
+  if (started.kind === 'cancelled') {
+    return {
+      kind: 'response',
+      response: { handoffId: input.request.handoffId, status: started.record.status },
+    };
+  }
 
   let runJob = existingActiveJob;
   if (!runJob) {

@@ -2945,9 +2945,9 @@ offering them.
 The remote Session handoff payload uses the prepared finite-transfer listener
 over Iroh `happier/machine/1`. The target installation signs its Home carrier
 request and opens the tunnel with its locally generated proof key. The source
-binds its retained Agent bundle and managed seed to the grant. Same-Account
-handoff can use V1 Machine relay when Iroh acquisition is unavailable and Home
-allows the relay. Cross-Account handoff requires Iroh.
+binds its retained Agent bundle and managed seed to the grant. If Iroh
+acquisition is unavailable, the receiving daemon returns `transport_unavailable`
+for both same-Account and cross-Account handoffs.
 
 For an original Account Handoff, managed wake preparation and readiness read the
 exact admitted destination's Machine presence through the current requester

@@ -261,7 +261,13 @@ export type SessionHandoffPrepareTargetResumeAcceptance =
     }>;
 
 export type SessionHandoffPrepareTargetJobStore = Readonly<{
-  write: (record: SessionHandoffPrepareTargetJobRecordInput) => Promise<void>;
+  write: (
+    record: SessionHandoffPrepareTargetJobRecordInput,
+    operation?: 'prepare',
+  ) => Promise<
+    | Readonly<{ kind: 'written' | 'cancelled'; record: SessionHandoffPrepareTargetJobRecord }>
+    | Readonly<{ kind: 'refused'; errorCode: 'not_ready' }>
+  >;
   read: (jobId: string) => Promise<SessionHandoffPrepareTargetJobRecord | null>;
   waitForChange: (input: Readonly<{
     jobId: string;
@@ -777,10 +783,31 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
         }, finish);
       });
     },
-    async write(record) {
+    async write(record, operation) {
       const jobPath = resolveJobPath(record.jobId);
-      await withPrepareTargetJobMutationLock(jobPath, async () => {
+      return await withPrepareTargetJobMutationLock(jobPath, async () => {
         const current = await readPrepareTargetJobFileUnlocked(jobPath);
+        const cancelled = operation === 'prepare' && current?.cancelRequestedAtMs !== undefined;
+        if (cancelled) {
+          if (current.status.status === 'aborted') {
+            return { kind: 'cancelled', record: current };
+          }
+          if (current.schemaVersion === SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V2
+            && current.terminal.status === 'aborting') {
+            return { kind: 'refused', errorCode: 'not_ready' };
+          }
+          // A retained cancellation marker can predate the aborted status. Settle
+          // it here without publishing the worker's late progress or result.
+          const updatedAtMs = Math.max(current.updatedAtMs, record.updatedAtMs);
+          record = {
+            ...current,
+            updatedAtMs,
+            abortedAtMs: current.abortedAtMs ?? updatedAtMs,
+            status: { ...current.status, status: 'aborted' },
+            prepareTargetRequest: current.prepareTargetRequest ?? record.prepareTargetRequest,
+            prepareTargetResult: undefined,
+          };
+        }
         await mkdir(jobsDirectory, { recursive: true });
         if (current?.schemaVersion === SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V2) {
           const next = SessionHandoffPrepareTargetJobRecordV2Schema.parse({
@@ -793,7 +820,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
           });
           assertV2Identity(current, next);
           await publishRecord(jobPath, next);
-          return;
+          return { kind: cancelled ? 'cancelled' : 'written', record: next };
         }
         const parsed = SessionHandoffPrepareTargetJobRecordV1Schema.parse({
           ...(current?.prepareTargetAuthorization ? { prepareTargetAuthorization: current.prepareTargetAuthorization } : {}),
@@ -802,6 +829,7 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
         });
         if (current) assertV1Identity(current, parsed);
         await publishRecord(jobPath, parsed);
+        return { kind: cancelled ? 'cancelled' : 'written', record: parsed };
       });
     },
     async read(jobId) {

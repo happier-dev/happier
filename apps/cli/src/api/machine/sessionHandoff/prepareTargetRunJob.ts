@@ -1,10 +1,10 @@
+import { rm } from 'node:fs/promises';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCode } from '../../../session/handoff/agentBundle/import';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { RuntimeDescriptorV1, SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
 
-import { ServerRoutedAbortTransferError } from '../../../machines/transfer/serverRoutedTransport';
 import { readSessionHandoffAgentBundleFile } from '../../../session/handoff/agentBundle/file';
 import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
@@ -82,9 +82,6 @@ function resolveTypedImportFailureMessage(
 }
 
 function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
-  if (error instanceof ServerRoutedAbortTransferError && error.reason === 'transport_unavailable') {
-    return error.reason;
-  }
   if (error && typeof error === 'object' && 'code' in error
     && (error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
       || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
@@ -124,8 +121,9 @@ export async function runSessionHandoffPrepareTargetJob(
     : null;
   let managedAllocationPrepared = false;
   let targetReady = false;
+  let prepareCancelled = false;
 
-  const persistJobRecord = async (jobRecord: SessionHandoffPrepareTargetJobRecordInput): Promise<void> => {
+  const persistJobRecord = async (jobRecord: SessionHandoffPrepareTargetJobRecordInput) => {
     const mergedWithRequest =
       prepareTargetRequest && !jobRecord.prepareTargetRequest
         ? {
@@ -136,7 +134,9 @@ export async function runSessionHandoffPrepareTargetJob(
     if (mergedWithRequest.prepareTargetRequest) {
       prepareTargetRequest = prepareTargetRequest ?? mergedWithRequest.prepareTargetRequest;
     }
-    await prepareJobStore.write(mergedWithRequest);
+    const outcome = await prepareJobStore.write(mergedWithRequest, 'prepare');
+    prepareCancelled = outcome.kind !== 'written';
+    return outcome;
   };
 
   try {
@@ -224,7 +224,7 @@ export async function runSessionHandoffPrepareTargetJob(
             ...(reportAgentBundleTransferProgress ? { onProgress: reportAgentBundleTransferProgress } : {}) });
         }
         agentBundle = await readSessionHandoffAgentBundleFile(bundleFilePath);
-        await persistJobRecord(buildPrepareJobRecord({
+        const importing = await persistJobRecord(buildPrepareJobRecord({
           jobId,
           handoffId,
           createdAtMs,
@@ -237,24 +237,7 @@ export async function runSessionHandoffPrepareTargetJob(
             phaseDetail: 'importing_session',
           }),
         }));
-
-        const afterImportJob = await prepareJobStore.read(jobId);
-        if (afterImportJob?.cancelRequestedAtMs) {
-          const abortedAtMs = Date.now();
-          await persistJobRecord(buildPrepareJobRecord({
-            jobId,
-            handoffId,
-            createdAtMs,
-            updatedAtMs: abortedAtMs,
-            cancelRequestedAtMs: afterImportJob.cancelRequestedAtMs,
-            abortedAtMs,
-            status: {
-              ...afterImportJob.status,
-              status: 'aborted',
-            },
-          }));
-          return;
-        }
+        if (importing.kind !== 'written') return;
       }
 
       const managedAllocation = managedIdentity ? await managedDirectories.allocateForHandoff(managedIdentity) : null;
@@ -318,24 +301,7 @@ export async function runSessionHandoffPrepareTargetJob(
         ...(imported.runtimeDescriptorV1 ? { runtimeDescriptorV1: imported.runtimeDescriptorV1 } : {}),
         resume: managedIdentity ? { ...imported.resume, directory: targetPath, directoryKind: 'managed' } : imported.resume,
       };
-      const afterImportCompletionJob = await prepareJobStore.read(jobId);
-      if (afterImportCompletionJob?.cancelRequestedAtMs) {
-        const abortedAtMs = Date.now();
-        await persistJobRecord(buildPrepareJobRecord({
-          jobId,
-          handoffId,
-          createdAtMs,
-          updatedAtMs: abortedAtMs,
-          cancelRequestedAtMs: afterImportCompletionJob.cancelRequestedAtMs,
-          abortedAtMs,
-          status: {
-            ...readyForCutoverStatus,
-            status: 'aborted',
-          },
-        }));
-        return;
-      }
-      await persistJobRecord(buildPrepareJobRecord({
+      const prepared = await persistJobRecord(buildPrepareJobRecord({
         jobId,
         handoffId,
         createdAtMs,
@@ -344,7 +310,7 @@ export async function runSessionHandoffPrepareTargetJob(
         status: readyForCutoverStatus,
         prepareTargetResult: prepareResult,
       }));
-      targetReady = true;
+      targetReady = prepared.kind === 'written';
     } catch (error) {
       const failedAtMs = Date.now();
       const currentJob = await prepareJobStore.read(jobId);
@@ -359,14 +325,12 @@ export async function runSessionHandoffPrepareTargetJob(
         currentJob?.status ?? pendingStatus;
       const failedStatus: SessionHandoffStatus = {
         ...currentStatusWithoutFailure,
-        status: currentJob?.cancelRequestedAtMs
-          ? 'aborted'
-          : typedImportFailure?.code === 'target_identity_conflict'
-            ? 'reconciliation_required'
-            : typedImportFailure
-              ? 'failed'
-              : 'awaiting_recovery',
-        ...(typedImportFailure && !currentJob?.cancelRequestedAtMs
+        status: typedImportFailure?.code === 'target_identity_conflict'
+          ? 'reconciliation_required'
+          : typedImportFailure
+            ? 'failed'
+            : 'awaiting_recovery',
+        ...(typedImportFailure
           ? {
               failure: typedImportFailure,
               recoveryActions: [],
@@ -378,7 +342,7 @@ export async function runSessionHandoffPrepareTargetJob(
         handoffId,
         createdAtMs,
         updatedAtMs: failedAtMs,
-        ...(currentJob?.cancelRequestedAtMs ? { cancelRequestedAtMs: currentJob.cancelRequestedAtMs, abortedAtMs: failedAtMs } : { failedAtMs }),
+        failedAtMs,
         ...(lastErrorCode ? { lastErrorCode } : {}),
         lastErrorMessage,
         ...(error instanceof SessionHandoffTypedImportError ? { diagnostics: error.diagnostics } : {}),
@@ -394,6 +358,14 @@ export async function runSessionHandoffPrepareTargetJob(
     }
   } finally {
     try {
+      // The receiver may finish after Abort removed its files.
+      if (prepareCancelled && payloadTransport && bundleFilePath) {
+        await rm(bundleFilePath, { force: true }).catch(error => {
+          logger.warnLocalFile('[session-handoff] Cancelled prepare payload cleanup failed', {
+            errorClass: error instanceof Error ? error.name : 'unknown',
+          });
+        });
+      }
       await payloadTransport?.release();
       if (managedIdentity && managedAllocationPrepared && !targetReady) {
         await managedDirectories.abortHandoff(managedIdentity);

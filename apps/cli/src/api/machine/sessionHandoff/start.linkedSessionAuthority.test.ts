@@ -205,7 +205,6 @@ describe('session handoff start — source-derived transcript-storage authority'
           externalSessionV1: { v: 1, agentId: 'claude', machineId: 'machine-source', remoteSessionId: 'native-claude',
             source: { kind: 'claudeConfig', configDir, projectId: 'source-project' } } }),
         stopSessionForHandoff: stop, resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
-        machineTransferChannel: { onEnvelope: () => () => undefined, sendEnvelope: () => undefined },
       });
       const result = await handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
         sessionId: 'session', sourceMachineId: 'machine-source', targetMachineId: sameMachine ? 'machine-source' : 'machine-target',
@@ -264,7 +263,6 @@ describe('session handoff start — source-derived transcript-storage authority'
           nativeResumeIdentityV1: { v: 1, vendorResumeId: `native-${agent}` } }),
         stopSessionForHandoff: stop,
         resolveServerFeaturesSnapshot: () => enabledServerFeaturesSnapshot,
-        machineTransferChannel: { onEnvelope: () => () => undefined, sendEnvelope: () => undefined },
       });
       const result = await handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)!({
         sessionId: 'session', sourceMachineId: 'machine-source', targetMachineId: 'machine-target',

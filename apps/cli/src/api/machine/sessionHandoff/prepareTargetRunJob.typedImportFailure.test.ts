@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 
 import { createSessionHandoffPrepareTargetJobStore } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
-import { requestServerRoutedTransferToFile, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { acquireHandoffPayloadTransport } from './prepareTransport';
 import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
 import { isTerminalHandoffStatus, readPersistedPrepareJob } from './prepareTargetState';
 import { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
@@ -20,38 +21,29 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
     runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
   });
   afterAll(async () => { await runtime?.dispose(); });
-  it('publishes the relay refusal before attempting member import', async () => {
-    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-target-relay-refusal-'));
+  it('publishes finite carrier unavailability before attempting member import', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-target-carrier-unavailable-'));
     try {
       const handoffId = 'handoff_row33';
       const jobId = 'prepare_handoff_row33';
       const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
-      let receive: Parameters<MachineTransferChannel['onEnvelope']>[0] | undefined;
-      const machineTransferChannel: MachineTransferChannel = {
-        onEnvelope(handler) {
-          receive = handler;
-          return () => { receive = undefined; };
-        },
-        sendEnvelope({ targetMachineId, envelope }) {
-          if (envelope.kind !== 'open') return;
-          receive?.({ sourceMachineId: targetMachineId, targetMachineId: 'destination',
-            envelope: { kind: 'abort', transferId: envelope.transferId, reason: 'transport_unavailable' } });
-        },
-      };
       const importMember = vi.fn(async () => { throw new Error('Unexpected member import'); });
       await runSessionHandoffPrepareTargetJob({
         activeServerDir, handoffId, jobId, createdAtMs: 1,
         request: { handoffId, sourceMachineId: 'foreign-source', targetMachineId: 'destination',
           targetPath: activeServerDir, stateTransfer: 'transfer', sourceSessionStorageMode: 'persisted',
-          negotiatedTransportStrategy: 'server_routed_stream', endpointCandidates: [] },
-        actualTransportStrategy: 'server_routed_stream',
+          negotiatedTransportStrategy: 'direct_peer', endpointCandidates: [] },
+        actualTransportStrategy: 'direct_peer',
         pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
         prepareJobStore, sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
         prepareTargetJobLeaseOwnerId: `row33:${process.pid}`,
-        acquirePayloadTransport: async () => ({ strategy: 'server_routed_stream', release: async () => {},
-          requestPayload: async input => {
-            await requestServerRoutedTransferToFile({ ...input, machineTransferChannel, sourceMachineId: 'foreign-source' });
+        acquirePayloadTransport: request => acquireHandoffPayloadTransport({
+          request,
+          openCarrier: async input => {
+            await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+            throw machineCarrierUnavailableError();
           },
+          prepare: async () => ({ kind: 'unavailable', allowServerRelay: false }),
         }),
         memberImport: { agentUid: 997, workspaceRoot: activeServerDir, import: importMember },
         importSessionBundle: async () => { throw new Error('Unexpected host import'); },
