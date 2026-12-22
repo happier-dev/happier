@@ -40,7 +40,8 @@ export function isSameUsageCoachEffect(left: UsageCoachRemedy, right: UsageCoach
         if (remedy.kind === 'model') { const { expected: _condition, ...rest } = remedy; return rest; }
         return remedy;
     };
-    return sameStrictJsonValue(effect(left), effect(right));
+    // One side was stored: JSON drops the undefined members a fresh remedy still carries.
+    return sameStrictJsonValue(effect(left), effect(right), { omitUndefinedObjectMembers: true });
 }
 
 /** The remedy an approval's private preview recorded when it was created. */

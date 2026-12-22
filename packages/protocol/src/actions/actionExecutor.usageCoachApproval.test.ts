@@ -20,7 +20,8 @@ const person = { ...account, surface: 'ui', authority: 'present_user', actionCal
 const server = (id: string) => ({ id, name: id, transport: 'stdio' as const, stdio: { command: id, args: [] }, env: {}, createdAt: 1, updatedAt: 10 });
 const rule = (id: string, serverId: string) => ({ id, serverId, target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 20 });
 
-/** Real evaluation, remedy building, rules reducer and approval replay; only storage and the session spawn are substituted. */
+/** Real evaluation, remedy building, rules reducer and approval replay; only storage and the session spawn are substituted.
+ * Storage keeps what a real Artifact keeps: the request's JSON. */
 function createCoachHost() {
     let catalog: McpServerCatalogV1 = { v: 1, servers: [server('alpha'), server('beta'), server('other')],
         bindings: [rule('rule-alpha', 'alpha'), rule('rule-beta', 'beta')] };
@@ -53,9 +54,9 @@ function createCoachHost() {
     const executor = createActionExecutor({
         mcpServerAction: mcp, usageActions: { query: async () => { state.queries += 1; return evaluate(); } },
         sessionSpawnNew: async (input: unknown) => { state.spawned.push(input); return { type: 'error', errorCode: 'fixture_stop' }; },
-        approvalsCreate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'approval' }; },
+        approvalsCreate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'approval' }; },
         approvalsGet: async () => stored, isApprovalExecutionOriginCurrent: async () => true,
-        approvalsUpdate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+        approvalsUpdate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { ok: true }; },
     } as unknown as ActionExecutorDeps);
     return { state, executor, request: () => stored!, edit: (change: (request: Record<string, any>) => void) => {
         const next = structuredClone(stored) as Record<string, any>; change(next); stored = ApprovalRequestV2Schema.parse(next);
