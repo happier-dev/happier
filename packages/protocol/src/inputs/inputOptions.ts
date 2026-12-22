@@ -35,7 +35,7 @@ import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolde
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '../artifacts/artifactActionsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
-import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
+import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
 import type { InputOption, InputFieldHint, InputOptionsEmptyAction } from './inputFields.js';
 import type { InputOptionsConsumerV1 } from './inputOptionsConsumer.js';
@@ -53,7 +53,10 @@ import { createProjectAnchorOfKeyV1, readWorkspacePathSpellingV1 } from '../work
 import { MachineVitalsSnapshotV1Schema } from '../machines/vitals/machineVitalsRpcV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema } from '../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionChoicesSchema } from '../sessions/control/sessionConfigOptionV1.js';
-import { resolveSessionControlTarget } from '../actions/executor/sessionScope.js';
+import { resolveExecutionRunScope, resolveSessionControlTarget } from '../actions/executor/sessionScope.js';
+import type { DaemonExecutionRunEntry } from '../daemon/executionRuns.js';
+import type { ExecutionRunIntent } from '../execution/runs/runPrimitives.js';
+import type { ExecutionRunStatus } from '../execution/runs/listRequest.js';
 import { buildUsageScopeInventoryQuery, readUsageGroupByOptions, readUsagePeriodOptions } from './usageQuery.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1,
   resolveDeploymentTelemetryEnvironmentOptionsV1, resolveDeploymentTelemetryRouteOptionsV1 } from './deploymentTelemetryEnvironmentOptions.js';
@@ -140,15 +143,24 @@ function readMachineChoices(
 ): InputOption[] | null {
   const online: InputOption[] = [];
   const offline: InputOption[] = [];
-  for (const machine of readRecordListProperty(result, 'items')) {
-    if (typeof machine.revokedAt === 'number' && machine.revokedAt > 0 || readNonEmptyString(machine.replacedByMachineId)) continue;
+  for (const machine of readCurrentMachines(result)) {
     const choice = toChoice(machine);
     if (choice === 'invalid') return null;
     if (!choice) continue;
-    const answers = machine.presence === 'online' || (machine.presence === undefined && machine.active === true);
+    const answers = isMachineAnswering(machine);
     (answers ? online : offline).push({ ...choice, description: answers ? 'Online' : 'Offline' });
   }
   return [...online, ...offline];
+}
+
+/** A Machine inventory read's current Machines: retired and replaced ones are gone. */
+function readCurrentMachines(result: unknown): readonly Readonly<Record<string, unknown>>[] {
+  return readRecordListProperty(result, 'items').filter(machine =>
+    !(typeof machine.revokedAt === 'number' && machine.revokedAt > 0 || readNonEmptyString(machine.replacedByMachineId)));
+}
+
+function isMachineAnswering(machine: Readonly<Record<string, unknown>>): boolean {
+  return machine.presence === 'online' || (machine.presence === undefined && machine.active === true);
 }
 
 export function tryNormalizeExecutionBackendOptionValue(value: string): string | null {
@@ -288,6 +300,35 @@ function readDynamicOptionDirectory(
     return readSpawnPreviewDirectory(input);
   }
   return readNonEmptyString(input.directory) ?? readNonEmptyString(input.path);
+}
+
+const EXECUTION_RUN_INTENT_LABELS: Readonly<Record<ExecutionRunIntent, string>> = {
+  review: 'Review', plan: 'Plan', delegate: 'Delegated work', agent: 'Agent run', task: 'Task',
+  voice_agent: 'Voice agent', side_question: 'Side question', memory_hints: 'Memory hints',
+  scm_commit_message: 'Commit message', scm_diff_summary: 'Change summary',
+};
+const EXECUTION_RUN_STATUS_LABELS: Readonly<Record<ExecutionRunStatus, string>> = {
+  running: 'Running', succeeded: 'Finished', failed: 'Failed', cancelled: 'Stopped', timeout: 'Timed out',
+};
+
+function formatRunStartedAgo(startedAtMs: number, nowMs: number): string {
+  const minutes = Math.max(0, Math.floor((nowMs - startedAtMs) / 60_000));
+  if (minutes < 1) return 'started just now';
+  if (minutes < 60) return `started ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `started ${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return `started ${days} ${days === 1 ? 'day' : 'days'} ago`;
+}
+
+/** A Run named by its work (its given title, else its kind of work) with its state and start: never its id. */
+function readExecutionRunOption(run: DaemonExecutionRunEntry, nowMs: number, machineLabel: string | undefined): InputOption {
+  const display = readRecord((run as Record<string, unknown>).display);
+  const label = readNonEmptyString(display.title)?.trim() || readNonEmptyString(display.participantLabel)?.trim()
+    || EXECUTION_RUN_INTENT_LABELS[run.intent] || 'Run';
+  const description = [EXECUTION_RUN_STATUS_LABELS[run.status], formatRunStartedAgo(run.startedAtMs, nowMs),
+    ...(machineLabel ? [`on ${machineLabel}`] : [])].join(' · ');
+  return { value: run.runId, label, description };
 }
 
 const SESSION_GROUP_LABELS = { needsYou: 'Needs you', working: 'Working', recent: 'Recent' } as const;
@@ -696,6 +737,42 @@ export async function resolveInputOptions(params: Readonly<{
     if (!sessions.ok) return sessions;
     return { ok: true, result: sessions.result.map(option => ({ ...option,
       value: VoiceTrackedSessionAddressV1Schema.parse(option.value).sessionId })) };
+  }
+
+  if (optionsSourceId === EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID) {
+    // The App's Runs screen reads each answering Machine's own Run list (machines.runs.list, a read with no
+    // approval); a person opening a picker is only reading, so it reads the same list through the same owner.
+    if (!deps.machinesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:machines.list' };
+    const inventory = await deps.machinesList({ purpose: 'input' }, ctx);
+    const inventoryFailure = params.readFailure(inventory);
+    if (inventoryFailure) return inventoryFailure;
+    const machines = readCurrentMachines(inventory).flatMap(machine => {
+      const id = readNonEmptyString(machine.machineId) ?? readNonEmptyString(machine.id);
+      return id ? [{ id, label: readNonEmptyString(machine.label) ?? id, answers: isMachineAnswering(machine) }] : [];
+    });
+    const answering = machines.filter(machine => machine.answers);
+    if (answering.length === 0 && machines.length > 0) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
+    // A form with a Session (named, or the Session it opened from) offers that Session's Runs; an explicit null
+    // offers detached Runs. The Run Actions' own scope rule decides which.
+    const requestedSession = input.sessionId;
+    const scoped = requestedSession === null || readNonEmptyString(requestedSession) !== undefined
+      || readNonEmptyString(ctx.defaultSessionId) !== undefined;
+    const sessionScope = scoped ? resolveExecutionRunScope(input, ctx) : undefined;
+    const { createActionExecutor } = await import('../actions/actionExecutor.js');
+    const executor = createActionExecutor(deps);
+    const reads = await Promise.all(answering.map(async machine => ({ machine,
+      read: await executor.execute('machines.runs.list', { machineId: machine.id }, ctx) })));
+    ctx.signal?.throwIfAborted();
+    const answered = reads.flatMap(({ machine, read }) => read.ok ? [{ machine, runs: readRecordListProperty(read.result, 'runs') as unknown as DaemonExecutionRunEntry[] }] : []);
+    if (answered.length === 0 && reads[0] && !reads[0].read.ok) return reads[0].read;
+    const nowMs = Date.now();
+    const nameMachines = answered.length > 1;
+    return { ok: true, result: answered
+      .flatMap(({ machine, runs }) => runs
+        .filter(run => sessionScope === undefined || run.happySessionId === sessionScope)
+        .map(run => ({ run, machineLabel: nameMachines ? machine.label : undefined })))
+      .sort((left, right) => right.run.startedAtMs - left.run.startedAtMs)
+      .map(({ run, machineLabel }) => readExecutionRunOption(run, nowMs, machineLabel)) };
   }
 
   const inputTypeIdentity = parseInputTypeOptionsSourceId(optionsSourceId);

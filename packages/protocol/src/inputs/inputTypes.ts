@@ -18,6 +18,8 @@ export type InputTypeReferenceV1 = z.infer<typeof InputTypeReferenceV1Schema>;
 
 /** Exact Session operands use ids; scoped Session input types retain their qualified addresses. */
 export const SESSION_ID_INPUT_OPTIONS_SOURCE_ID = 'sessions.ids';
+/** Existing execution Runs by id, read from each Machine's own Run list (the Runs screen's read). */
+export const EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID = 'execution.runs.ids';
 export const EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID = 'execution.backends.enabled';
 
 /** A type selects its declared Resource; it is never an executable callback id. */

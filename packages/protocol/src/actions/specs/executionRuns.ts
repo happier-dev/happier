@@ -34,6 +34,7 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/creden
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScope.js';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputTypes.js';
 
 
 export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendTargetKeySchema, BackendTargetKeyV2Schema]));
@@ -556,7 +557,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Get a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'includeStructured', title: 'Include structured output', widget: 'boolean' },
       ],
     },
@@ -586,7 +587,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Send to execution run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
       ],
@@ -618,7 +619,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Ensure a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
       ],
     },
@@ -655,7 +656,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Ensure or start a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text' },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true },
         { path: 'start', title: 'Start request (json)', widget: 'textarea' },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
       ],
@@ -686,7 +687,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Start a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'displayMessage', title: 'Display message', widget: 'textarea' },
         { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
@@ -718,7 +719,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Read a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'streamId', title: 'Stream id', widget: 'text', required: true },
         { path: 'cursor', title: 'Cursor', widget: 'text' },
         { path: 'maxEvents', title: 'Max events', widget: 'text' },
@@ -750,7 +751,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Cancel a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'streamId', title: 'Stream id', widget: 'text', required: true },
       ],
     },
@@ -788,7 +789,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
 	      title: 'Stop a run',
 	      fields: [
           EXECUTION_RUN_SESSION_SCOPE_HINT,
-          { path: 'runId', title: 'Run id', widget: 'text', required: true },
+          { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         ],
 	    },
 	    outputSchema: ExecutionRunStopResponseSchema,
@@ -810,7 +811,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Cancel this response',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'occurrenceId', title: 'Occurrence id', widget: 'text', required: true },
         { path: 'turnId', title: 'Turn id', widget: 'text', required: true },
       ],
@@ -853,7 +854,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Run action',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'actionId', title: 'Action id', widget: 'text', required: true },
         { path: 'input', title: 'Input (JSON)', widget: 'textarea' },
       ],
@@ -871,7 +872,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     sideEffectClass: 'write',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: { title: 'Answer a detached run request', fields: [
-      { path: 'runId', title: 'Run id', widget: 'text', required: true },
+      { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
       { path: 'requestId', title: 'Request id', widget: 'text', required: true },
       { path: 'approved', title: 'Approve permission', widget: 'boolean' },
       { path: 'answers', title: 'Question answers (JSON)', widget: 'textarea' },
@@ -909,7 +910,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       title: 'Wait for a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
-        { path: 'runId', title: 'Run id', widget: 'text', required: true },
+        { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'timeoutSeconds', title: 'Timeout seconds (optional)', widget: 'text' },
       ],
     },
