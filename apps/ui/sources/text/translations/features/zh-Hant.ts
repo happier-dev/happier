@@ -13277,7 +13277,10 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             results: {
                 ended: ({ name }) => `已結束 ${name}`,
                 endedTree: ({ name, count }) => `已結束 ${name} 及 ${count} 個程序`,
-                survived: ({ name }) => `${name} 仍在執行：Happier 無法確認它已結束`,
+                survived: ({ name }) => `Happier 無法確認 ${name} 已停止`,
+                missingTopologyProof: ({ name }) => `Happier 無法驗證哪個終端機屬於 ${name}`,
+                terminalControlsRemain: "未能清除終端機的控制資訊。",
+                terminalAttachmentRemains: "未能清除終端機連線記錄。",
                 refused: ({ name }) => `無法停止 ${name}`,
                 cleanedUp: ({ count }) => `已清理 ${count} 個`,
                 skipped: ({ count, reason }) => `略過 ${count} 個：${reason}`,

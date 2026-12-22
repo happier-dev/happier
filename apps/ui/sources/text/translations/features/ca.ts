@@ -13363,7 +13363,10 @@ const machineDetailPageTranslations = { ca: translated({
             results: {
                 ended: ({ name }) => `${name} acabat`,
                 endedTree: ({ name, count }) => `${name} i ${count} ${count === 1 ? 'procés acabat' : 'processos acabats'}`,
-                survived: ({ name }) => `${name} encara s’executa: Happier no ha pogut confirmar que hagi acabat`,
+                survived: ({ name }) => `Happier no ha pogut confirmar que ${name} s’hagi aturat`,
+                missingTopologyProof: ({ name }) => `Happier no ha pogut verificar quin terminal correspon a ${name}`,
+                terminalControlsRemain: "No s’han pogut retirar els controls del terminal.",
+                terminalAttachmentRemains: "No s’ha pogut eliminar el registre de connexió del terminal.",
                 refused: ({ name }) => `No s’ha pogut aturar ${name}`,
                 cleanedUp: ({ count }) => `${count} ${count === 1 ? 'netejat' : 'netejats'}`,
                 skipped: ({ count, reason }) => `${count} ${count === 1 ? 'omès' : 'omesos'}: ${reason}`,

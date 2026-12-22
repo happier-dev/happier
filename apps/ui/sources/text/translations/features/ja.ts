@@ -13317,7 +13317,10 @@ const machineDetailPageTranslations = { ja: translated({
             results: {
                 ended: ({ name }) => `${name} を終了しました`,
                 endedTree: ({ name, count }) => `${name} と ${count} 個のプロセスを終了しました`,
-                survived: ({ name }) => `${name} はまだ動いています：終了を確認できませんでした`,
+                survived: ({ name }) => `Happier は ${name} の停止を確認できませんでした`,
+                missingTopologyProof: ({ name }) => `Happier は ${name} に対応するターミナルを確認できませんでした`,
+                terminalControlsRemain: "ターミナルの制御情報を削除できませんでした。",
+                terminalAttachmentRemains: "ターミナルの接続記録を削除できませんでした。",
                 refused: ({ name }) => `${name} を停止できませんでした`,
                 cleanedUp: ({ count }) => `${count} 個を片付けました`,
                 skipped: ({ count, reason }) => `${count} 個をスキップ：${reason}`,

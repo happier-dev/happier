@@ -13357,7 +13357,10 @@ const machineDetailPageTranslations = { pt: translated({
             results: {
                 ended: ({ name }) => `${name} encerrado`,
                 endedTree: ({ name, count }) => `${name} e ${count} ${count === 1 ? 'processo' : 'processos'} encerrados`,
-                survived: ({ name }) => `${name} ainda está rodando: o Happier não conseguiu confirmar que terminou`,
+                survived: ({ name }) => `O Happier não conseguiu confirmar que ${name} parou`,
+                missingTopologyProof: ({ name }) => `O Happier não conseguiu verificar a qual terminal ${name} pertence`,
+                terminalControlsRemain: "Não foi possível remover os controlos do terminal.",
+                terminalAttachmentRemains: "Não foi possível remover o registo de ligação ao terminal.",
                 refused: ({ name }) => `Não foi possível parar ${name}`,
                 cleanedUp: ({ count }) => `${count} ${count === 1 ? 'limpo' : 'limpos'}`,
                 skipped: ({ count, reason }) => `${count} ${count === 1 ? 'pulado' : 'pulados'}: ${reason}`,

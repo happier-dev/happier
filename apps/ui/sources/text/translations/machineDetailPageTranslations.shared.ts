@@ -2469,7 +2469,10 @@ export const english = {
         results: {
             ended: ({ name }: { name: string }) => `Ended ${name}`,
             endedTree: ({ name, count }: { name: string; count: number }) => `Ended ${name} and ${count} ${count === 1 ? 'process' : 'processes'}`,
-            survived: ({ name }: { name: string }) => `${name} is still running: Happier couldn’t confirm it ended`,
+            survived: ({ name }: { name: string }) => `Happier couldn’t confirm that ${name} stopped`,
+            missingTopologyProof: ({ name }: { name: string }) => `Happier couldn’t verify which terminal belongs to ${name}`,
+            terminalControlsRemain: "The terminal’s controls couldn’t be cleared.",
+            terminalAttachmentRemains: "The terminal attachment record couldn’t be cleared.",
             refused: ({ name }: { name: string }) => `Couldn’t stop ${name}`,
             cleanedUp: ({ count }: { count: number }) => `Cleaned up ${count}`,
             skipped: ({ count, reason }: { count: number; reason: string }) => `${count} skipped: ${reason}`,

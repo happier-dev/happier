@@ -13397,7 +13397,10 @@ const machineDetailPageTranslations = { pl: translated({
             results: {
                 ended: ({ name }) => `Zakończono: ${name}`,
                 endedTree: ({ name, count }) => `Zakończono: ${name} i procesy (${count})`,
-                survived: ({ name }) => `${name} nadal działa: Happier nie mógł potwierdzić zakończenia`,
+                survived: ({ name }) => `Happier nie mógł potwierdzić zatrzymania ${name}`,
+                missingTopologyProof: ({ name }) => `Happier nie mógł sprawdzić, który terminal należy do ${name}`,
+                terminalControlsRemain: "Nie udało się usunąć dostępu do sterowania terminalem.",
+                terminalAttachmentRemains: "Nie udało się usunąć wpisu połączenia z terminalem.",
                 refused: ({ name }) => `Nie można zatrzymać: ${name}`,
                 cleanedUp: ({ count }) => `Posprzątano: ${count}`,
                 skipped: ({ count, reason }) => `Pominięto: ${count} (${reason})`,

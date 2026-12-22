@@ -9,12 +9,13 @@ import {
   MachineProcessesStartAgainResultV1Schema,
   type MachineProcessesAnswerV1,
   type MachineProcessTargetV1,
+  type MachineProcessesActionResultV1,
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -136,6 +137,44 @@ function readActionResult<T>(
   return parsed.success
     ? { kind: 'ok', value: parsed.data }
     : { kind: 'failed' };
+}
+
+function describeProcessTargetReason(code: string, name: string): string {
+  switch (code) {
+    case 'missing_topology_proof':
+      return t('machineProcesses.results.missingTopologyProof', { name });
+    case 'termination_unverified':
+      return t('machineProcesses.results.survived', { name });
+    case 'terminal_control_serviceability_retirement_failed':
+      return t('machineProcesses.results.terminalControlsRemain');
+    case 'terminal_attachment_descriptor_retirement_failed':
+      return t('machineProcesses.results.terminalAttachmentRemains');
+    case 'other_principal':
+      return t('machineProcesses.detail.reasons.other_principal');
+    default:
+      return resolveActionExecutionErrorMessage({ code }, '', { closedCodesOnly: true });
+  }
+}
+
+function presentProcessTargetOutcome(
+  target: MachineProcessesActionResultV1['outcomes'][number],
+  name: string,
+  endedMessage: string,
+  refusedMessage: string,
+): Readonly<{ ended: boolean; notice: Omit<PresentationNotice, 'key'> }> {
+  const ended = target.outcome === 'ended' || target.outcome === 'gone_before';
+  const code = target.reasonCode;
+  const reason = code ? describeProcessTargetReason(code, name) : '';
+  return {
+    ended,
+    notice: {
+      severity: ended && !code ? 'info' : 'warning',
+      message: ended
+        ? reason ? `${endedMessage}. ${reason}` : endedMessage
+        : reason || (target.outcome === 'survived' ? t('machineProcesses.results.survived', { name }) : refusedMessage),
+      ...(code ? { code } : {}),
+    },
+  };
 }
 
 /**
@@ -307,15 +346,25 @@ export function useProcessesController(
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
-          const first =
-            result.kind === 'ok' ? result.value.outcomes[0] : undefined;
-          if (first?.outcome === 'ended' || first?.outcome === 'gone_before') {
-            const freed = first.freedBytes ?? null;
+          if (result.kind === 'declined') return;
+          const targetOutcome = result.kind === 'ok'
+            ? result.value.outcomes.find((entry) => entry.ref === target.ref)
+            : undefined;
+          const refusedMessage = t('machineProcesses.results.failedReason');
+          if (!targetOutcome) {
+            comeBack(item.key, result.kind === 'approval'
+              ? t('machineProcesses.results.approvalPending')
+              : resolveActionExecutionErrorMessage(outcome, refusedMessage));
+            return;
+          }
+          const { ended, notice } = presentProcessTargetOutcome(
+            targetOutcome, name, t('machineProcesses.results.ended', { name }), refusedMessage,
+          );
+          if (ended) {
+            const freed = targetOutcome.freedBytes ?? null;
             leave(item.key);
             // The freed amount is the measured drop, never the row's last number.
-            setPendingFreed(
-              (current) => current + (freed ?? optimistic),
-            );
+            setPendingFreed((current) => current + (freed ?? optimistic));
             settledAt.current = Date.now();
             setMeterNote({
               kind: 'freed',
@@ -325,16 +374,10 @@ export function useProcessesController(
                 ? () => startAgain(target.ref, name)
                 : null,
             });
-            return;
+          } else {
+            comeBack(item.key, notice.message);
           }
-          if (result.kind === 'declined') return;
-          const note =
-            result.kind === 'approval'
-              ? t('machineProcesses.results.approvalPending')
-              : first?.outcome === 'survived'
-                ? t('machineProcesses.results.survived', { name })
-                : resolveActionExecutionErrorMessage(outcome, t('machineProcesses.results.failedReason'));
-          comeBack(item.key, note);
+          if (notice.code) publishPresentationNotice({ key: `machine-processes:stop:${item.key}`, ...notice });
         })(),
         { tag: 'MachineProcesses.stop' },
       );
@@ -483,32 +526,32 @@ export function useProcessesController(
           const result = readActionResult(outcome, (value) =>
             MachineProcessesActionResultV1Schema.safeParse(value),
           );
-          const first =
-            result.kind === 'ok' ? result.value.outcomes[0] : undefined;
           if (result.kind === 'declined') return;
-          if (first?.outcome === 'ended' || first?.outcome === 'gone_before') {
-            leave(key);
-            setPendingFreed((current) => current + (first.freedBytes ?? 0));
-            settledAt.current = Date.now();
+          const noticeKey = `machine-processes:kill:${key}`;
+          const targetOutcome = result.kind === 'ok'
+            ? result.value.outcomes.find((entry) => entry.ref === target.ref)
+            : undefined;
+          const refusedMessage = t('machineProcesses.results.refused', { name });
+          if (!targetOutcome) {
             publishPresentationNotice({
-              key: `machine-processes:kill:${key}`,
-              severity: 'info',
-              message: tree
-                ? t('machineProcesses.results.endedTree', { name, count })
-                : t('machineProcesses.results.ended', { name }),
+              key: noticeKey,
+              severity: result.kind === 'approval' ? 'info' : 'warning',
+              message: result.kind === 'approval'
+                ? t('machineProcesses.results.approvalPending')
+                : resolveActionExecutionErrorMessage(outcome, refusedMessage),
             });
             return;
           }
-          publishPresentationNotice({
-            key: `machine-processes:kill:${key}`,
-            severity: result.kind === 'approval' ? 'info' : 'warning',
-            message:
-              result.kind === 'approval'
-                ? t('machineProcesses.results.approvalPending')
-                : first?.outcome === 'survived'
-                  ? t('machineProcesses.results.survived', { name })
-                  : resolveActionExecutionErrorMessage(outcome, t('machineProcesses.results.refused', { name })),
-          });
+          const endedMessage = tree
+            ? t('machineProcesses.results.endedTree', { name, count })
+            : t('machineProcesses.results.ended', { name });
+          const { ended, notice } = presentProcessTargetOutcome(targetOutcome, name, endedMessage, refusedMessage);
+          if (ended) {
+            leave(key);
+            setPendingFreed((current) => current + (targetOutcome.freedBytes ?? 0));
+            settledAt.current = Date.now();
+          }
+          publishPresentationNotice({ key: noticeKey, ...notice });
         })(),
         { tag: 'MachineProcesses.kill' },
       );
