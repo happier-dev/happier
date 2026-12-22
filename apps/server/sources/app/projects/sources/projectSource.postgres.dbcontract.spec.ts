@@ -11,16 +11,19 @@ import { readTeamAuthenticationConnectionDescriptorsInTx } from '@/app/auth/prov
 import { teamIdentityConnectionReferenceKey } from '@/app/teams/identity/teamIdentityConnectionLifecycle';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentV1 } from '@happier-dev/deployments/testing/v1';
 import { initEncrypt } from '@/modules/encrypt';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
 import { readDeploymentEnvironmentInTx, listDeploymentEnvironmentsInTx, readDeploymentReceiptInTx, listDeploymentReceiptsInTx } from '@/app/deployments/deploymentReadService';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { countScopedTeamProjectSourcesInTx } from './projectSourceQuery';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 
@@ -156,6 +159,54 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 expect({ state, scalarStatements, batchStatements }).toEqual({ state, scalarStatements: 1, batchStatements: 1 });
             }
         } finally { await client.$disconnect(); }
+    });
+
+    it('publishes the pinned Design System attachment to a Team Source without granting Artifact access', async () => {
+        const serverId = `srv_${'e'.repeat(32)}`;
+        process.env.HAPPIER_SERVER_IDENTITY_ID = serverId;
+        const [owner, member, sourceViewer] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        await makeShareEligibleForTest(owner.id, sourceViewer.id);
+        const team = await db.team.create({ data: { name: 'Design readers' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: member.id, role: 'member' },
+        ] });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, owner: { kind: 'team', teamId: team.id }, name: 'Team Design', requestKey: randomUUID(),
+            audience: [{ principal: { kind: 'account', accountId: sourceViewer.id }, level: 'view' }],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const artifact = await createArtifact({
+            actorUserId: owner.id, artifactId: randomUUID(),
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: DESIGN_SYSTEM_ARTIFACT_KIND_V1 }),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, v: 1 })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'Published System' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        });
+        if (!artifact.ok) throw new Error(artifact.error);
+        const sourceId = source.source.id;
+        const artifactId = artifact.artifact.id;
+        const attachment = { purpose: 'design_system', ref: { kind: 'design_system', artifactId },
+            revision: { kind: 'published', bodyVersion: artifact.artifact.bodyVersion } };
+
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            const response = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${sourceId}`,
+                headers: { 'x-test-user-id': owner.id },
+                payload: { serverId, sourceId, expectedRevision: source.source.revision, patch: {
+                    attachment: { kind: 'attach', attachment }, designBreakpoints: [1200, 390],
+                } } });
+            expect({ status: response.statusCode, result: response.json() }).toMatchObject({
+                status: 200, result: { ok: true, source: { id: sourceId, revision: source.source.revision + 1,
+                    attachments: [attachment], designBreakpoints: [1200, 390] } },
+            });
+        });
+        for (const actor of [member, sourceViewer]) {
+            expect(await inTx(tx => readProjectSourceInTx(tx, actor.id, { serverId, sourceId })))
+                .toMatchObject({ ok: true, source: { id: sourceId, attachments: [attachment] } });
+            expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { actorAccountId: actor.id, artifactId })))
+                .toEqual({ ok: false, error: 'artifact_not_found' });
+        }
     });
 
     it('tombstones a Source, hides it from selection and retains live and deleted Environment history', async () => {
