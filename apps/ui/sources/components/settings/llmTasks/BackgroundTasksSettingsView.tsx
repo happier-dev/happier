@@ -44,7 +44,7 @@ function MemoryRunnerEditor() {
             <MachineAdministrationTargetSelector selection={administrationTargetSelection} testIDPrefix="background-tasks-memory-machine" presentation="chip" />
             {access !== 'ready' ? <Item title={t(access === 'pending' ? 'common.loading' : 'common.unavailable')} /> : <>
                 <LlmTaskRunnerPicker task="memory_hints" value={choice} onChange={update} unsetMeansAuto={false} disabled={disabled}
-                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null} engineFieldTitle={null}
+                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
                     testIDPrefix="background-tasks-memory-runner" />
                 <Item title={t('settingsBackgroundTasks.useDefault')} selected={choice === undefined} disabled={disabled} onPress={() => update(undefined)} />
                 <Item title={t('settingsBackgroundTasks.turnOff')} selected={choice === null} disabled={disabled} onPress={() => update(null)} />
@@ -104,7 +104,7 @@ export function BackgroundTasksSettingsView() {
                 detail={isMemory ? t('settingsBackgroundTasks.perMachine') : backgroundRunnerSummary(summaryChoice, unset)} />
             {open && (isMemory ? <MemoryRunnerEditor /> : <>
                 <LlmTaskRunnerPicker task={task} value={choice} unsetMeansAuto={isDefault}
-                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null} engineFieldTitle={null}
+                    machineId={target?.machine.id ?? null} serverId={target?.serverId ?? null}
                     onChange={next => { void setSetting(setting, projectNativeJsonValueForTransport(next)); }}
                     testIDPrefix={`background-tasks-${task}`} />
                 {isVoice && !useDefaultForVoice && <Item title={t('settingsBackgroundTasks.useDefault')}
