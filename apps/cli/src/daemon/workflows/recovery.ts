@@ -68,7 +68,8 @@ type RecoveredInvocationPublisher = (input: Readonly<{
 export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'unresolved'; code?: string; failureCause?: ActionFailureCauseV1; waitForCompletion?: () => Promise<void>;
     setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }> }>
-  | Readonly<{ kind: 'completed'; result: JsonValue; usage?: WorkflowUsageV1 }>
+  /** `resultHeld`: the approved Action ran and its private result stayed with the person. */
+  | Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
@@ -340,6 +341,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       if (!isWorkflowJsonObject(schema)) {
         return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
       }
+      if (observation.resultHeld) return observation;
       const value = step.pauseForReview && invocation.progress.review?.resultSource?.kind === 'published'
         && invocation.progress.result !== undefined ? invocation.progress.result : observation.result;
       const validated = validateExecutionRunProfileResult(value, { kind: 'json', schema });

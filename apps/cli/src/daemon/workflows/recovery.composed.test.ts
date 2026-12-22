@@ -1,3 +1,4 @@
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -63,21 +64,25 @@ const now = '2026-09-08T12:00:00.000Z';
 const availability = { pause: false, resumeBoundary: false,
     restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] };
 
-it.each(['deny', 'approve', 'cancel', 'expiry'] as const)(
+it.each(['deny', 'approve', 'approve_private', 'cancel', 'expiry'] as const)(
   'retires cancelled Run approval custody once after a pushed %s receipt', async outcome => {
     const rootId = 'approval-root';
     const childId = 'approval-child';
+    // A built-in Action whose result stays with the person who approved it.
+    const privateActionId = outcome === 'approve_private' ? 'usage.sources.root.set' as const : null;
+    const actionId = privateActionId ?? 'example.workflow/actions/update';
+    const privateSource = { serverId: 'home', machineId, sourceId: 'old-root' };
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
-      blocks: [{ kind: 'action', id: 'leaf', actionId: 'example.workflow/actions/update', input: {} }] };
+      blocks: [{ kind: 'action', id: 'leaf', actionId, input: {} }] };
     const kit = createWorkflowRunStorageTestkit({ accountId, runId, machineId, now, origin: { kind: 'direct' },
       acceptedEnvelope: directAcceptedEnvelope({ definition, materializedLeaves: [{ sourceKey: '$root', blockId: 'leaf',
-        kind: 'action', actionId: 'example.workflow/actions/update', actionInput: {}, authoredWorkspace: { kind: 'inherit' },
+        kind: 'action', actionId, actionInput: {}, authoredWorkspace: { kind: 'inherit' },
         selection: {}, executionTarget: { kind: 'session' },
         actionContract: { inputSchema: {}, outputSchema: { type: 'object', properties: { updated: { type: 'boolean' } },
           required: ['updated'], additionalProperties: false } } }] }) });
-    const execution = { kind: 'action' as const, actionId: 'example.workflow/actions/update',
+    const execution = { kind: 'action' as const, actionId,
       actionRequestId: 'invocation', localInputId: 'input', input: {},
-      output: { kind: 'approval_request_created', artifactId: 'receipt', actionId: 'action.invoke' } };
+      output: { kind: 'approval_request_created', artifactId: 'receipt', actionId: privateActionId ?? 'action.invoke' } };
     const seal = (root: boolean) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: root ? rootId : childId,
         sequence: root ? '0' : '1', parentRecordId: root ? null : rootId, memberOrdinal: '0', attempt: '0' },
@@ -93,7 +98,15 @@ it.each(['deny', 'approve', 'cancel', 'expiry'] as const)(
     let settled = false;
     let wake: (() => void) | undefined;
     const changed = new Promise<void>(resolve => { wake = resolve; });
-    const request = () => ({ v: 1, kind: 'plugin_target_action', status: !settled ? 'open'
+    const privateRequest = () => ApprovalRequestV2Schema.parse({ v: 2, status: settled ? 'executed' : 'open',
+      createdAtMs: 1, updatedAtMs: settled ? 3 : 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+      summary: 'Update', actionId: privateActionId, actionArgs: privateSource, approval: { flow: 'blocking', result: 'required' },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        serverIdentityId: 'home-identity', accountId, machineId, actionId: privateActionId, requestId: 'invocation',
+        caller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      ...(settled ? { decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: true, effectAttempted: true, result: {} } } : {}) });
+    const request = () => privateActionId ? privateRequest() : ({ v: 1, kind: 'plugin_target_action', status: !settled ? 'open'
       : outcome === 'deny' ? 'rejected' : outcome === 'cancel' ? 'canceled' : outcome === 'approve' ? 'executed' : 'failed',
       createdAtMs: 1, updatedAtMs: settled ? 3 : 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
       summary: 'Update', qualifiedActionId: execution.actionId, input: {}, secretInputPaths: [],
@@ -122,6 +135,7 @@ it.each(['deny', 'approve', 'cancel', 'expiry'] as const)(
     settled = true;
     wake?.();
     await vi.waitFor(() => expect(kit.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' }));
+    if (privateActionId) expect(kit.rowById(childId)?.index.lifecycle).toBe('completed');
     const revision = kit.run().revision;
     await recover('control', undefined, runId);
     expect(kit.run().revision).toBe(revision);

@@ -3566,7 +3566,7 @@ async function executeActionBlock(
       if (phase.kind === 'completed') settlement = { kind: 'completed', result: phase.value };
       else if (phase.kind === 'failed') {
         const failure: Extract<ActionCompletionResult, { kind: 'failed' }> = phase;
-        settlement = { kind: 'failed', code: failure.errorCode,
+        settlement = failure.errorCode === 'approval_result_held' ? { kind: 'completed', result: {}, resultHeld: true } : { kind: 'failed', code: failure.errorCode,
           result: failure.value, failureCause: failure.failureCause, message: failure.error };
       } else return await fail('outcome_uncertain', 'outcome_uncertain');
     } else {
@@ -3603,7 +3603,8 @@ async function executeActionBlock(
       workDepth: context.workDepth, workspace, ...(context.origin ? { origin: context.origin } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     }) : undefined;
-    await prepareCompletion({ ok: true, result: settlement.result }, completionContext?.serverId);
+    await prepareCompletion(settlement.resultHeld ? { ok: false, errorCode: 'approval_result_held', error: 'approval_result_held' }
+      : { ok: true, result: settlement.result }, completionContext?.serverId);
   }
   // The one-shot call may have returned exact launch ids after this claim was
   // interrupted. Preserve that correspondence before stopping observation.
@@ -3671,6 +3672,9 @@ async function executeActionBlock(
     if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
     throw new WorkflowLeafFailure('cancelled', completed.errorCode);
   }
+  // The approved effect ran and its private result stayed with the person, so the step completes without one.
+  const resultHeld = completed.kind === 'failed' && completed.errorCode === 'approval_result_held';
+  if (resultHeld) completed = { kind: 'completed', value: {} };
   if (completed.kind !== 'completed') {
     await trySettleStaleSessionAttentionFailure({
       actionId,
@@ -3693,8 +3697,9 @@ async function executeActionBlock(
   }
   const outputSchema = readWorkflowActionOutputSchemaV1(frozen.actionContract);
   if (!isWorkflowJsonObject(outputSchema)) return await fail('schema_mismatch');
-  const validated = validateExecutionRunProfileResult(completed.value, { kind: 'json', schema: outputSchema });
-  const capturedOutput = validated.ok ? captureResult?.(validated.value) : undefined;
+  const validated = resultHeld ? { ok: true as const, value: completed.value }
+    : validateExecutionRunProfileResult(completed.value, { kind: 'json', schema: outputSchema });
+  const capturedOutput = validated.ok && !resultHeld ? captureResult?.(validated.value) : undefined;
   const capturedExecution = {
     ...(capturedOutput !== undefined && row.execution?.kind === 'action'
       ? { execution: { ...row.execution, output: capturedOutput } } : {}),

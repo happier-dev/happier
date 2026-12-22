@@ -23,7 +23,7 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 
 describe('workflow built-in Action approval holds', () => {
-  it('records the linked native approval while a Workflow source change waits for a decision', async () => {
+  it.each(['reject', 'approve'] as const)('links the native approval while a Workflow source change waits, then settles its %s decision', async choice => {
     const actionId = ActionIdSchema.parse('usage.sources.root.set');
     const artifactId = 'source-root-approval';
     const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
@@ -57,9 +57,12 @@ describe('workflow built-in Action approval holds', () => {
         const decision = await pending;
         return { ...decision, request: ApprovalRequestV2Schema.parse(decision.request) };
       },
+      isApprovalExecutionOriginCurrent: async () => true,
       usageSourceAction: async () => {
         effects++;
-        throw new Error('Rejected source change must not reach its Machine effect');
+        return { source: { serverId: 'home', machineId: 'machine', sourceId: 'new-root',
+          agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, root: { kind: 'override', path: '/private/new-root' },
+          consent: 'disabled', status: 'found', coverage: 'unknown', pendingCount: 0, asOfMs: null } };
       },
     });
     const coordinator = createTestWorkflowCoordinator({
@@ -123,14 +126,32 @@ describe('workflow built-in Action approval holds', () => {
       );
       expect(effects).toBe(0);
 
-      const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'reject' }, {
+      const decision = await executor.execute('approval.request.decide', { artifactId, decision: choice }, {
         surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
       });
       expect(decision).toMatchObject({ ok: true });
-      expect(await running).toMatchObject({ state: 'interrupted', reason: 'approval_rejected' });
-      expect(readInvocation()).toMatchObject({ lifecycle: 'failed', reason: 'approval_rejected' });
-      expect(storedApproval).toMatchObject({ status: 'rejected' });
-      expect(effects).toBe(0);
+      if (choice === 'reject') {
+        expect(await running).toMatchObject({ state: 'interrupted', reason: 'approval_rejected' });
+        expect(readInvocation()).toMatchObject({ lifecycle: 'failed', reason: 'approval_rejected' });
+        expect(storedApproval).toMatchObject({ status: 'rejected' });
+        expect(effects).toBe(0);
+      } else {
+        // The approved change ran. Its private result stays with the person, so the step completes without one.
+        const settled = await running;
+        expect(readInvocation()).toMatchObject({ lifecycle: 'completed', result: {} });
+        expect(settled).toMatchObject({ state: 'succeeded' });
+        expect(storedApproval).toMatchObject({ status: 'executed' });
+        expect(effects).toBe(1);
+        expect(JSON.stringify([readInvocation()?.result, storedApproval])).not.toContain('/private/new-root');
+        // A restarted Run reads the same answer from the recorded approval.
+        const recorded = readInvocation()?.execution;
+        if (recorded?.kind !== 'action') throw new Error('The settled step lost its Action');
+        expect(await readWorkflowActionApprovalSettlement({ runId, execution: recorded, read: async id => {
+          const read = await executor.execute('approval.request.get', { artifactId: id }, { surface: 'ui', authority: 'present_user',
+            serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' });
+          return read.ok ? read.result : null;
+        } })).toEqual({ kind: 'completed', result: {}, resultHeld: true });
+      }
     } finally {
       abort.abort();
       blockingApprovals.dispose();

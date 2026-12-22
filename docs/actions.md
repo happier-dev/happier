@@ -11972,6 +11972,7 @@ return their Artifact reference; only the deciding human receives fresh live cus
 Private-input requests still retain their original invocation. In 0.3 development,
 a successful approved effect returns `approval_result_held` to an automated caller
 without live-result custody; the Artifact keeps the observation-safe execution receipt.
+A waiting Workflow step records that as completed with an empty result, live and after a restart.
 Obtaining a fresh live result uses the feature's existing retry or credential-rotation flow.
 If the live invocation is lost, the secret is intentionally unrecoverable: revoke or
 rotate it through the existing credential owner.
