@@ -3,9 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { act, isValidElement, Profiler, type ReactNode } from 'react';
+import { act, isValidElement, Profiler, useMemo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
@@ -34,7 +35,10 @@ import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
 import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import {
+  ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1,
+  type PluginDynamicResourceRuntime, type ResourcesService,
+} from '@happier-dev/plugin-sdk/resources';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import {
@@ -69,6 +73,7 @@ import { WorkbenchRail } from './WorkbenchRail.js';
 const owner = 'owner-account';
 const connectionRef = { ownerAccountId: owner, connectionId: 'billing' };
 const chosenMachine = { machineId: 'machine', installationId: 'installation' };
+const consoleMountId = 'saved-query-console';
 const ownerCall = {
   requesterAccount: { accountId: owner },
   authority: 'present_user',
@@ -92,7 +97,10 @@ async function settle(rounds = 10) {
 }
 
 /** The daemon side is the real Workbench plugin over in-memory Account Collections and a real SQLite file. */
-async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void) {
+async function daemon(
+  setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void,
+  holdSqliteConnection = false,
+) {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-saved-query-ui-'));
   const path = join(directory, 'billing.sqlite');
   const database = openSqliteDatabaseSync(path);
@@ -166,6 +174,31 @@ async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSyn
   const unexpected = async (): Promise<never> => {
     throw new Error('Unexpected Saved Secret operation');
   };
+  const storage = { ...createMemoryDaemonStorageFixture().storage, account };
+  const secrets = {
+    readSavedSecret: async () => pathToFileURL(path).href,
+    saveShared: unexpected,
+    status: unexpected,
+    get: unexpected,
+    set: unexpected,
+    delete: unexpected,
+  };
+  let connectionDemand: {
+    producer: Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
+    context: ReturnType<typeof createTestResourceInvocationContext>;
+    subscriptionId?: string;
+  } | undefined;
+  const resources: ResourcesService = {
+    ...createTestResourceInvocationContext().resources,
+    async invokeDemand(input, options) {
+      const demand = connectionDemand;
+      if (!demand?.producer.invoke || demand.context.signal.aborted
+        || input.resourceId !== DATABASE_CONNECTION_RESOURCE_ID_V1 || input.subscriptionId !== demand.subscriptionId) {
+        throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+      }
+      return demand.producer.invoke(input.input, { signal: options?.signal ?? demand.context.signal });
+    },
+  };
   const kit = await createPluginTestkit({
     manifest: plugin.manifest,
     module: plugin,
@@ -177,21 +210,46 @@ async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSyn
         error: vi.fn(),
         diagnostic: vi.fn(),
       },
-      storage: { ...createMemoryDaemonStorageFixture().storage, account },
-      secrets: {
-        readSavedSecret: async () => pathToFileURL(path).href,
-        saveShared: unexpected,
-        status: unexpected,
-        get: unexpected,
-        set: unexpected,
-        delete: unexpected,
-      },
+      storage,
+      secrets,
+      ...(holdSqliteConnection ? { resources } : {}),
     },
   });
   cleanups.push(async () => {
-    await kit.dispose();
-    await rm(directory, { recursive: true, force: true });
+    try { await connectionDemand?.producer.dispose(); }
+    finally { await kit.dispose().finally(() => rm(directory, { recursive: true, force: true })); }
   });
+  async function readConnection() {
+    const demand = connectionDemand;
+    if (!demand || demand.context.signal.aborted) {
+      throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+    }
+    const content = await demand.producer.read(demand.context);
+    const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+    return { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(bytes)}`, bytes };
+  }
+  async function watchConnection(launchInput: JsonValue | undefined, signal: AbortSignal) {
+    if (connectionDemand && !connectionDemand.context.signal.aborted) {
+      throw new Error('The Console fixture expects one active connection watch');
+    }
+    await connectionDemand?.producer.dispose();
+    connectionDemand = undefined;
+    signal.throwIfAborted();
+    const resource = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1);
+    if (!resource?.createProducer) throw new Error('Expected the Workbench connection producer');
+    const context = createTestResourceInvocationContext({
+      ...ownerCall, signal, secrets, accountStorage: account, daemonStorage: storage.daemon, resources,
+      context: { kind: 'surface', mountInstanceKey: consoleMountId, launchInput: launchInput ?? null },
+    });
+    connectionDemand = { producer: await resource.createProducer(context), context };
+    return { digest: (await readConnection()).digest };
+  }
+  function bindConnectionSubscription(subscriptionId: string) {
+    if (!connectionDemand || connectionDemand.context.signal.aborted) {
+      throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+    }
+    connectionDemand.subscriptionId = subscriptionId;
+  }
   const invoked: { action: string; input: unknown }[] = [];
   /** The transport: every Workbench Action reaches the registered plugin Action as the signed-in owner. */
   async function invoke(action: string, input: unknown): Promise<JsonValue> {
@@ -200,7 +258,7 @@ async function daemon(setup?: (database: ReturnType<typeof openSqliteDatabaseSyn
       await kit.invokeAction(action, input as JsonValue, ownerCall),
     ) as JsonValue;
   }
-  return { invoke, invoked, grants, queryRows };
+  return { invoke, invoked, grants, queryRows, readConnection, watchConnection, bindConnectionSubscription };
 }
 
 function connectionDescriptor(): DatabaseDescriptorV1 {
@@ -237,11 +295,13 @@ async function mountConsole(
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
     descriptor?: DatabaseDescriptorV1;
+    holdSqliteConnection?: true;
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
     invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
   }>,
 ) {
-  const remote = await daemon(options.setupDatabase);
+  const { holdSqliteConnection } = options;
+  const remote = await daemon(options.setupDatabase, holdSqliteConnection);
   const descriptor = options.descriptor ?? connectionDescriptor();
   const snapshot = JSON.stringify({
     descriptor,
@@ -277,8 +337,23 @@ async function mountConsole(
     },
   );
   function MountedConsole(context: RenderContext) {
+    const sdkHostApi = context.hostApi;
+    const hostApi = useMemo((): RenderContext['hostApi'] => {
+      if (!holdSqliteConnection) return sdkHostApi;
+      return {
+        ...sdkHostApi,
+        async watchResource(...args) {
+          const watch = await sdkHostApi.watchResource(...args);
+          // The SDK fixture's handler receives the watch lifetime; its acknowledgement carries the ID.
+          if (args[0] === DATABASE_CONNECTION_RESOURCE_ID_V1) {
+            remote.bindConnectionSubscription(watch.subscriptionId);
+          }
+          return watch;
+        },
+      };
+    }, [holdSqliteConnection, remote, sdkHostApi]);
     mounted = useWorkbenchMount(
-      context,
+      { ...context, hostApi },
       { scope, descriptor } as never,
       {
         targetKey,
@@ -310,8 +385,8 @@ async function mountConsole(
     renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
   const page = await createPluginUiTestkit({
     identity: {
-      instanceId: 'saved-query-console',
-      mountNonce: 'saved-query-console',
+      instanceId: consoleMountId,
+      mountNonce: consoleMountId,
     },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
     surface: defineUiSurface((context: RenderContext) => options.phone
@@ -330,12 +405,14 @@ async function mountConsole(
     }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     handlers: {
-      readResource: async () => ({
-        contentType: 'application/json',
-        digest,
-        bytes: new TextEncoder().encode(snapshot),
-      }),
-      watchResource: async () => ({ digest }),
+      readResource: async ({ resource }) => {
+        if (holdSqliteConnection && resource === DATABASE_CONNECTION_RESOURCE_ID_V1) {
+          return remote.readConnection();
+        }
+        return { contentType: 'application/json', digest, bytes: new TextEncoder().encode(snapshot) };
+      },
+      watchResource: async ({ resource, input, signal }) => holdSqliteConnection && resource === DATABASE_CONNECTION_RESOURCE_ID_V1
+        ? remote.watchConnection(input, signal) : { digest },
       deviceState: (request) => {
         if (!request.key?.includes('database-console'))
           return { status: 'ready', value: null };
@@ -424,7 +501,7 @@ describe('saved queries in the Console', () => {
     const console = instance.console(targetKey);
     await act(async () => { await console.openSaved({ ...revision, sql }); });
     await settle();
-    expect(await page.getByRole('button', { name: 'Estimate bytes' })).toBeTruthy();
+    expect(control.presentation('Estimate bytes')).toBeDefined();
 
     await act(async () => console.setText('SELECT 43 AS value'));
     await settle();
@@ -470,7 +547,7 @@ describe('saved queries in the Console', () => {
 
   it('keeps the saved default when editing the statement around an unchanged parameter', async () => {
     const sql = 'SELECT ?1 AS original';
-    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
     const defaultValue = { type: 'text', value: 'monthly' };
     const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Parameterized answer', connectionRef, sql, parameters: [{ name: '?1', defaultValue }],
@@ -565,6 +642,7 @@ describe('saved queries in the Console', () => {
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql: 'SELECT 42 AS value;',
       showRail: true,
+      holdSqliteConnection: true,
     });
     await page.press(await page.getByRole('button', { name: 'Save query' }));
     await settle();
@@ -599,6 +677,7 @@ describe('saved queries in the Console', () => {
       operation: 'statement.run',
       mode: 'read',
       savedQuery: { ownerAccountId: owner, revision: 1 },
+      subscriptionId: expect.any(String),
     });
     expect(run?.input).not.toHaveProperty('statement');
     expect(
