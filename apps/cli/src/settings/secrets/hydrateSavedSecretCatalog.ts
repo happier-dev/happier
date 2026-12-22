@@ -34,12 +34,12 @@ import { deriveSavedSecretImportResourceIdV1, promoteProfileEnvironmentVariableS
   type SavedSecretLegacyChatCredentialV1,
   type SavedSecretLegacyVoiceCredentialV1,
   type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { openMcpServerCatalogContentV1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { openAcpCatalogContentV1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { openProviderConnectionsContentV1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1, type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { openRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
-import { openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, openMcpServerCatalogContentV1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, openAcpCatalogContentV1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { openProviderConnectionsContentV1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { connectedAccountCatalogCipherKindV1, openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1, type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { openRemoteHostCatalogContentV1, REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
+import { NOTIFICATION_CHANNELS_CIPHER_KIND_V1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 
@@ -52,7 +52,7 @@ import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfile
 import type { SavedSecret } from '@happier-dev/protocol';
 import { sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { resolveAccountContentSecretKey, type AdmittedAccountWritePolicy, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedStoredContentHistoryReader, resolveAccountContentSecretKey, type AdmittedAccountWritePolicy, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
@@ -75,6 +75,7 @@ import { createCliProfileStore, createCliProfileStoreForOperation } from '@/sett
 import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
 import { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
+import { PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
 import { openPromptLibraryContentV1, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readAccountSettingsSecretReadCustody, readAccountSettingsSecretValue } from './settingsSecretsKey';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -175,74 +176,85 @@ export async function captureSavedSecretReferenceCatalogsForOperation(input: Rea
     mcp.readRow(), acp.readRow(), providers.readRow(), connected.readRow('configurations'), connected.readRow('purposes'),
     remoteHosts.readRow(), notifications.readRow(), prompts.readRow('registry-sources'),
   ]);
-  const catalogs: { -readonly [Key in keyof SavedSecretSourceReferenceCatalogsV1]: SavedSecretSourceReferenceCatalogsV1[Key] } = {};
-  const census: SavedSecretDomainReferenceCensusV1 = { mcp: 'absent', acp: 'absent', providerConnections: 'absent',
-    connectedConfigurations: 'absent', connectedPurposes: 'absent', registrySources: 'absent' };
-  if (mcpRow.status === 'deleted') { census.mcp = mcpRow.revision; catalogs.mcp = null; }
-  else if (mcpRow.status === 'present') {
-    const opened = openMcpServerCatalogContentV1({ ...storage, content: mcpRow.content });
-    if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
-    census.mcp = mcpRow.revision; catalogs.mcp = opened.catalog;
-  } else if (mcpRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
-  if (acpRow.status === 'deleted') { census.acp = acpRow.revision; catalogs.acp = null; }
-  else if (acpRow.status === 'present') {
-    const opened = openAcpCatalogContentV1({ ...storage, content: acpRow.content });
-    if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
-    census.acp = acpRow.revision; catalogs.acp = opened.record;
-  } else if (acpRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
-  if (providerRow.status === 'deleted') { census.providerConnections = providerRow.revision; catalogs.providerConnections = null; }
-  else if (providerRow.status === 'present') {
-    const opened = openProviderConnectionsContentV1({ ...storage, content: providerRow.content });
-    if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
-    census.providerConnections = providerRow.revision; catalogs.providerConnections = opened.catalog;
-  } else if (providerRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
-  for (const [key, row] of [['configurations', configurationRow], ['purposes', purposeRow]] as const) {
-    const domain = key === 'configurations' ? 'connectedConfigurations' : 'connectedPurposes';
-    if (row.status === 'deleted') {
-      census[domain] = row.revision;
-      if (key === 'configurations') catalogs.connectedConfigurations = null; else catalogs.connectedPurposes = null;
-    } else if (row.status === 'present') {
-      const opened = openConnectedAccountCatalogContentV1({ ...storage, key, content: row.content });
+  // A row stays sealed to an earlier key until its own next write; one authenticated history lease opens them all.
+  const history = createAccountScopedStoredContentHistoryReader(storage.readPredecessorHistory);
+  try {
+    const catalogs: { -readonly [Key in keyof SavedSecretSourceReferenceCatalogsV1]: SavedSecretSourceReferenceCatalogsV1[Key] } = {};
+    const census: SavedSecretDomainReferenceCensusV1 = { mcp: 'absent', acp: 'absent', providerConnections: 'absent',
+      connectedConfigurations: 'absent', connectedPurposes: 'absent', registrySources: 'absent' };
+    if (mcpRow.status === 'deleted') { census.mcp = mcpRow.revision; catalogs.mcp = null; }
+    else if (mcpRow.status === 'present') {
+      const opened = await history.open({ kind: MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, mode: storage.mode, content: mcpRow.content },
+        predecessorHistory => openMcpServerCatalogContentV1({ ...storage, content: mcpRow.content, predecessorHistory }));
       if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
-      census[domain] = row.revision;
-      if (opened.record.key === 'configurations') catalogs.connectedConfigurations = opened.record.value;
-      else catalogs.connectedPurposes = opened.record.value;
-    } else if (row.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
-  }
-  let remoteHostRevision: NonNullable<SavedSecretReferenceCensusV1['remoteHosts']>['revision'] = 'absent';
-  if (remoteHostRow.status === 'deleted') { remoteHostRevision = remoteHostRow.revision; catalogs.remoteHostRecords = null; }
-  else if (remoteHostRow.status === 'present') {
-    const opened = openRemoteHostCatalogContentV1({ ...storage, content: remoteHostRow.content });
-    if (opened.status !== 'ready') throw new Error('saved_secret_reference_catalog_unavailable');
-    remoteHostRevision = remoteHostRow.revision; catalogs.remoteHostRecords = opened.hosts;
-  } else if (remoteHostRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
-  let notificationRevision: NonNullable<SavedSecretReferenceCensusV1['notificationChannels']>['revision'] = 'absent';
-  if (notificationRow.status === 'deleted') { notificationRevision = notificationRow.revision; catalogs.notificationChannels = null; }
-  else if (notificationRow.status === 'present') {
-    const opened = openNotificationChannelCatalogContentV1({ ...storage, content: notificationRow.content });
-    if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
-    notificationRevision = notificationRow.revision; catalogs.notificationChannels = opened.record;
-  } else if (notificationRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
-  if (registryRow.status === 'deleted') { census.registrySources = registryRow.revision; catalogs.registrySources = null; }
-  else if (registryRow.status === 'present') {
-    const opened = openPromptLibraryContentV1({ ...storage, key: 'registry-sources', content: registryRow.content });
-    if (opened.status !== 'opened' || opened.record.key !== 'registry-sources') throw new Error('saved_secret_reference_catalog_unavailable');
-    census.registrySources = registryRow.revision; catalogs.registrySources = opened.record.value;
-  } else if (registryRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
-  const references = listSavedSecretReferenceCatalogRefsV1({ ...catalogs, profileRecords: [] });
-  if (references.some(reference => reference.owner !== 'registrySource'
-    && parseSavedSecretRefV1(reference.secretId).kind !== 'shared_resource')) {
-    throw new Error('saved_secret_reference_catalog_unavailable');
-  }
-  const admitted = await mcp.readStorageContext();
-  mcp.assertCurrent(); acp.assertCurrent(); providers.assertCurrent(); connected.assertCurrent(); remoteHosts.assertCurrent();
-  await notifications.assertCurrent();
-  prompts.assertCurrent();
-  if (admitted.mode !== storage.mode || !isDeepStrictEqual(admitted.material, storage.material)
-    || context && !await context.isCurrent(input.signal)) throw new Error('saved_secret_account_mode_or_identity_changed');
-  return { catalogs, census,
-    remoteHosts: { revision: remoteHostRevision, resourceRefs: [...new Set(references.filter(reference => reference.owner === 'remoteHost').map(reference => reference.secretId))] },
-    notificationChannels: { revision: notificationRevision, resourceRefs: [...new Set(references.filter(reference => reference.owner === 'notificationChannel').map(reference => reference.secretId))] } };
+      census.mcp = mcpRow.revision; catalogs.mcp = opened.catalog;
+    } else if (mcpRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
+    if (acpRow.status === 'deleted') { census.acp = acpRow.revision; catalogs.acp = null; }
+    else if (acpRow.status === 'present') {
+      const opened = await history.open({ kind: ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, mode: storage.mode, content: acpRow.content },
+        predecessorHistory => openAcpCatalogContentV1({ ...storage, content: acpRow.content, predecessorHistory }));
+      if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
+      census.acp = acpRow.revision; catalogs.acp = opened.record;
+    } else if (acpRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
+    if (providerRow.status === 'deleted') { census.providerConnections = providerRow.revision; catalogs.providerConnections = null; }
+    else if (providerRow.status === 'present') {
+      const opened = await history.open({ kind: PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, mode: storage.mode, content: providerRow.content },
+        predecessorHistory => openProviderConnectionsContentV1({ ...storage, content: providerRow.content, predecessorHistory }));
+      if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
+      census.providerConnections = providerRow.revision; catalogs.providerConnections = opened.catalog;
+    } else if (providerRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
+    for (const [key, row] of [['configurations', configurationRow], ['purposes', purposeRow]] as const) {
+      const domain = key === 'configurations' ? 'connectedConfigurations' : 'connectedPurposes';
+      if (row.status === 'deleted') {
+        census[domain] = row.revision;
+        if (key === 'configurations') catalogs.connectedConfigurations = null; else catalogs.connectedPurposes = null;
+      } else if (row.status === 'present') {
+        const opened = await history.open({ kind: connectedAccountCatalogCipherKindV1(key), mode: storage.mode, content: row.content },
+          predecessorHistory => openConnectedAccountCatalogContentV1({ ...storage, key, content: row.content, predecessorHistory }));
+        if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
+        census[domain] = row.revision;
+        if (opened.record.key === 'configurations') catalogs.connectedConfigurations = opened.record.value;
+        else catalogs.connectedPurposes = opened.record.value;
+      } else if (row.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
+    }
+    let remoteHostRevision: NonNullable<SavedSecretReferenceCensusV1['remoteHosts']>['revision'] = 'absent';
+    if (remoteHostRow.status === 'deleted') { remoteHostRevision = remoteHostRow.revision; catalogs.remoteHostRecords = null; }
+    else if (remoteHostRow.status === 'present') {
+      const opened = await history.open({ kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1, mode: storage.mode, content: remoteHostRow.content },
+        predecessorHistory => openRemoteHostCatalogContentV1({ ...storage, content: remoteHostRow.content, predecessorHistory }));
+      if (opened.status !== 'ready') throw new Error('saved_secret_reference_catalog_unavailable');
+      remoteHostRevision = remoteHostRow.revision; catalogs.remoteHostRecords = opened.hosts;
+    } else if (remoteHostRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
+    let notificationRevision: NonNullable<SavedSecretReferenceCensusV1['notificationChannels']>['revision'] = 'absent';
+    if (notificationRow.status === 'deleted') { notificationRevision = notificationRow.revision; catalogs.notificationChannels = null; }
+    else if (notificationRow.status === 'present') {
+      const opened = await history.open({ kind: NOTIFICATION_CHANNELS_CIPHER_KIND_V1, mode: storage.mode, content: notificationRow.content },
+        predecessorHistory => openNotificationChannelCatalogContentV1({ ...storage, content: notificationRow.content, predecessorHistory }));
+      if (opened.status !== 'opened') throw new Error('saved_secret_reference_catalog_unavailable');
+      notificationRevision = notificationRow.revision; catalogs.notificationChannels = opened.record;
+    } else if (notificationRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
+    if (registryRow.status === 'deleted') { census.registrySources = registryRow.revision; catalogs.registrySources = null; }
+    else if (registryRow.status === 'present') {
+      const opened = await history.open({ kind: PROMPT_LIBRARY_ACCOUNT_CIPHER_KIND_V1, mode: storage.mode, content: registryRow.content },
+        predecessorHistory => openPromptLibraryContentV1({ ...storage, key: 'registry-sources', content: registryRow.content, predecessorHistory }));
+      if (opened.status !== 'opened' || opened.record.key !== 'registry-sources') throw new Error('saved_secret_reference_catalog_unavailable');
+      census.registrySources = registryRow.revision; catalogs.registrySources = opened.record.value;
+    } else if (registryRow.status !== 'absent') throw new Error('saved_secret_reference_catalog_unavailable');
+    const references = listSavedSecretReferenceCatalogRefsV1({ ...catalogs, profileRecords: [] });
+    if (references.some(reference => reference.owner !== 'registrySource'
+      && parseSavedSecretRefV1(reference.secretId).kind !== 'shared_resource')) {
+      throw new Error('saved_secret_reference_catalog_unavailable');
+    }
+    const admitted = await mcp.readStorageContext();
+    mcp.assertCurrent(); acp.assertCurrent(); providers.assertCurrent(); connected.assertCurrent(); remoteHosts.assertCurrent();
+    await notifications.assertCurrent();
+    prompts.assertCurrent();
+    if (admitted.mode !== storage.mode || !isDeepStrictEqual(admitted.material, storage.material)
+      || context && !await context.isCurrent(input.signal)) throw new Error('saved_secret_account_mode_or_identity_changed');
+    return { catalogs, census,
+      remoteHosts: { revision: remoteHostRevision, resourceRefs: [...new Set(references.filter(reference => reference.owner === 'remoteHost').map(reference => reference.secretId))] },
+      notificationChannels: { revision: notificationRevision, resourceRefs: [...new Set(references.filter(reference => reference.owner === 'notificationChannel').map(reference => reference.secretId))] } };
+  } finally { history.dispose(); }
 }
 
 export type SavedSecretPromotionOperationResultV1 =

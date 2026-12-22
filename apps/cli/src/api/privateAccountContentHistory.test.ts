@@ -10,12 +10,15 @@ import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type PrivateLabe
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { updateOwnedSavedSecretResourceForOperation } from '@/settings/secrets/personalSavedSecretActionHost';
-import { prepareSavedSecretResourceCreateForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { captureSavedSecretReferenceCatalogsForOperation, prepareSavedSecretResourceCreateForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -104,6 +107,38 @@ describe('ordinary CLI private Account content after two replacements', () => {
     expect(writes).toBe(0);
     await expect(read(createOperation({ ...replaced, credentialProvenance: 'api_token' })))
       .rejects.toMatchObject({ reason: 'reference_unavailable' });
+    expect(state.historyReads).toBe(1);
+  });
+
+  it('reads which rows use a Saved Secret while they are still sealed to an earlier key', async () => {
+    const { state, original, replaced } = await privateContentHome(app);
+    const secretId = formatSharedSavedSecretRefV1('retained-secret-1');
+    const rows = new Map<string, unknown>();
+    app.get('/v1/account/entity-rows/*', async request => {
+      const content = rows.get(request.url);
+      return content ? { status: 'present', revision: 0, content } : { status: 'absent' };
+    });
+    const endpoint = await app.listen({ port: 0, host: '127.0.0.1' });
+    const storage = await resolveCliAccountContentStorageContext({ credentials: original, serverBaseUrl: endpoint });
+    const seal = { mode: storage.mode, material: storage.material, writePolicy: storage.admittedWritePolicy };
+    rows.set(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1({ ...seal, catalog: { v: 1, bindings: [], servers: [{
+      id: 'retained-server', name: 'retained', transport: 'stdio', stdio: { command: 'node', args: [] },
+      env: { TOKEN: { t: 'savedSecret', secretId } }, createdAt: 1, updatedAt: 1,
+    }] } }));
+    rows.set(ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1({ ...seal, record: { v: 1, definitions: [] } }));
+    const capture = (credentials: StoredCredentials) => captureSavedSecretReferenceCatalogsForOperation({ credentials,
+      operationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+        snapshot: { source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token), settings: accountSettingsParse({}),
+          settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] } }) });
+    const expected = { catalogs: { mcp: { servers: [{ env: { TOKEN: { secretId } } }] }, acp: { definitions: [] } }, census: { mcp: 0, acp: 0 } };
+    await expect(capture(original)).resolves.toMatchObject(expected);
+    expect(state.historyReads).toBe(0);
+
+    state.replaced = true;
+    await expect(capture(replaced)).resolves.toMatchObject(expected);
+    // Every retained row shares one authenticated history read.
+    expect(state.historyReads).toBe(1);
+    await expect(capture({ ...replaced, credentialProvenance: 'api_token' })).rejects.toThrow('saved_secret_reference_catalog_unavailable');
     expect(state.historyReads).toBe(1);
   });
 
