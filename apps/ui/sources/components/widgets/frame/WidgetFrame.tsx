@@ -28,6 +28,7 @@ import {
 import { resolveThemeCardChromeStyle, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useOptionalHappierUiAccessibility } from '@happier-dev/plugin-ui/environment';
@@ -467,7 +468,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     const mark = props.mark === undefined
         ? null
         : typeof props.mark === 'string'
-            ? <Icon name={props.mark} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+            ? <IconsBesideLabel><Icon name={props.mark} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></IconsBesideLabel>
             : props.mark;
 
     // A card's footer stands on the inset its frame already gives its facts, so the link keeps the title's edge;

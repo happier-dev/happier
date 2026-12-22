@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierIconBesideLabelPx, resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
 import { Dimensions, View, Pressable, StyleProp, ViewStyle, TextStyle, Platform, StyleSheet as RNStyleSheet, type AccessibilityRole, type TextProps, type ViewProps, type LayoutChangeEvent } from 'react-native';
 import { Typography } from '@/constants/Typography';
 import { ListOptionPressable } from './listOptionSetPosition';
@@ -61,6 +61,8 @@ import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
 import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
+import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
 import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
@@ -1754,9 +1756,14 @@ function ItemRow(props: ItemProps & Readonly<{
             : isCozy
                 ? [styles.iconContainer, styles.iconContainerCozy, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
             : [styles.iconContainer, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null];
+    const iconLabelScale = useResolvedUiTextScale();
+    const labelScaledIconBoxStyle = iconLabelScale > 1 && icon != null && leftElement == null
+        ? { minWidth: resolveHappierIconBesideLabelPx(resolvedIconBoxSize, iconLabelScale) }
+        : null;
     // Tight title-only rows align the mark and label on the same centre line.
     const iconContainerStyle = [
         iconContainerBaseStyle,
+        labelScaledIconBoxStyle,
         isTight && !hasSubtitleContent ? null : ICON_LABEL_OPTICAL_NUDGE_STYLE,
         disabledPartFade,
     ];
@@ -1768,10 +1775,12 @@ function ItemRow(props: ItemProps & Readonly<{
     // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
     // status glyphs on non-navigation rows keep their own colour.
     const pageNavigationIconColor = isPageRow && showAccessory ? theme.colors.text.secondary : undefined;
-    const sizedIcon = React.useMemo(
-        () => resizeItemIconForDensity(icon, resolvedIconGlyphSize, pageNavigationIconColor),
-        [icon, pageNavigationIconColor, resolvedIconGlyphSize],
-    );
+    // The row's glyph stands beside its title, so it grows with the text scale and its box grows with it; an
+    // identity mark (`leftElement`) and the trailing controls keep their size (UI SYSTEM ORCH 2026-12-22 14:04).
+    const sizedIcon = React.useMemo(() => {
+        const resized = resizeItemIconForDensity(icon, resolvedIconGlyphSize, pageNavigationIconColor);
+        return resized == null ? resized : <IconLabelScaleProvider value={iconLabelScale}>{resized}</IconLabelScaleProvider>;
+    }, [icon, iconLabelScale, pageNavigationIconColor, resolvedIconGlyphSize]);
     const subtitleSizeStyle = pageRowStyles
         ? pageRowStyles.subtitle
         : catalogGeometry ? styles.subtitleCatalog

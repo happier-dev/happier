@@ -13,6 +13,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { combinedWebGradientStyle, GradientSurface } from '@/components/ui/surfaces/GradientSurface';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { resolveAndroidTranslucentUnlift, resolveThemeControlEdge, resolveThemeGloss, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { HappierSurfaceGradientLayer, happierSurfaceGradientWebStyle } from '@happier-dev/plugin-ui/presentation';
@@ -563,7 +564,8 @@ export const RoundButton = React.memo((props: {
                             <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyKeepsWords ? 0 : 1 }, iconSurfaceStyle]}>
                                 {state.busy && busyTradesMark
                                     ? <ActivitySpinner color={textColor} size={iconMatchedSpinnerSize(BUSY_MARK_SIZE)} />
-                                    : props.leading}
+                                    // A mark beside the label grows with its text; an untitled button's icon keeps its size.
+                                    : hasTitle ? <IconsBesideLabel>{props.leading}</IconsBesideLabel> : props.leading}
                             </View>
                         ) : null}
                         <Text
@@ -591,7 +593,7 @@ export const RoundButton = React.memo((props: {
                         </Text>
                         {props.trailing ? (
                             <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyKeepsWords ? 0 : 1 }, iconSurfaceStyle]}>
-                                {props.trailing}
+                                {hasTitle ? <IconsBesideLabel>{props.trailing}</IconsBesideLabel> : props.trailing}
                             </View>
                         ) : null}
                     </View>

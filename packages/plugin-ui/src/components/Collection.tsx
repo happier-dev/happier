@@ -50,7 +50,7 @@ import { createHappierNodeOutlet, HappierNodeOutletView } from '../presentation/
 import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import { HappierStatusDot } from '../presentation/status/StatusDot.js';
-import { PluginUiIconGlyph, type IconName } from './Icon.js';
+import { PluginUiIconGlyph, PluginUiIconLabelGrowthContext, type IconName } from './Icon.js';
 import { MarkSlotGlyphPx } from './pageHeaderMark.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
@@ -104,6 +104,7 @@ import { useHappierCollectionViewport, type HappierCollectionModel, type Happier
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
+import { resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../presentation/text/hostFontScale.js';
 import { useHappierLayoutTextAlign } from '../presentation/text/layoutTextAlign.js';
 import { CollectionCards, CollectionGroupActionButton, readCollectionLineHeight } from './CollectionCards.js';
 import { Dropdown } from './Overlay.js';
@@ -2053,6 +2054,8 @@ function ListCells<Item>(props: Readonly<{
   const [metaPlacement, setMetaPlacement] = useState<'inline' | 'beneath'>('inline');
   const measured = useRef({ row: 0, meta: 0 });
   const { textScale } = useHappierUiAccessibility();
+  // The glyph beside the title grows with the title's text, and its column with it (the rule core's rows use).
+  const labelTextGrowth = resolveHappierRowTextGrowth(textScale, useHappierHostFontScale(textScale));
   const titleMinWidth = listTitleMinWidth(textScale);
   const placeMeta = useCallback((next: Partial<{ row: number; meta: number }>) => {
     measured.current = { ...measured.current, ...next };
@@ -2072,6 +2075,10 @@ function ListCells<Item>(props: Readonly<{
   // The resting list on the page's canvas (rows parted by air): its marks take the page row's leading column.
   const restingFlat = props.wrapTitle && !page && props.ruledInsetPx === null;
   const leadingGlyphStyle = page ? pageRowGlyphStyle : restingFlat ? props.restingStyles.glyph : null;
+  // The glyph's column grows with it, from the width it has at rest (the page row's leading column, else the glyph box).
+  const restingGlyphColumnPx = typeof leadingGlyphStyle?.width === 'number' ? leadingGlyphStyle.width : TABLE.glyphBox;
+  const labelScaledGlyphStyle = labelTextGrowth > 1 && leadingControl === null && hasMark && !catalog
+    ? { minWidth: resolveHappierIconBesideLabelPx(restingGlyphColumnPx, labelTextGrowth) } : null;
   const secondLine = page ? { ...resolveHappierPageTextStyle('rowDescription', typography), flexShrink: 1 } : undefined;
   const where = bylineLead === null || bylineLead === false ? byline
     : <LeadingByline lead={bylineLead} line={byline} textStyle={secondLine ?? cellTextStyle} controls={anatomy.bylineHasControls} />;
@@ -2147,14 +2154,17 @@ function ListCells<Item>(props: Readonly<{
       )}
       {props.listHasLeading || hasMark || badge !== null ? (
         <View pointerEvents={leadingControl === null ? layer?.leaf : layer?.control}
-          style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle]}>
+          style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle)
+            : [glyphStyle, { justifyContent: 'flex-start' }, leadingGlyphStyle, labelScaledGlyphStyle]}>
           {badge !== null ? (
             <View style={glyphWithBadgeStyle}>
               {mark}
               <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
             </View>
-          ) : leadingControl !== null || catalog || page || restingFlat || !hasMark ? mark
-            : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}
+          ) : leadingControl !== null || catalog || !hasMark ? mark
+            // The glyph stands beside the title, so it grows with the title's text (the rule core's rows use).
+            : <PluginUiIconLabelGrowthContext.Provider value={labelTextGrowth}>{page || restingFlat ? mark
+              : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}</PluginUiIconLabelGrowthContext.Provider>}
         </View>
       ) : null}
       <View

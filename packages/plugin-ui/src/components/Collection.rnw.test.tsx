@@ -176,6 +176,7 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierColumnEdgeContext } from '../presentation/layout/columnEdge.js';
 import { HappierPageSectionDefaultSurfaceContext, HappierPageSheet } from '../presentation/layout/PageSection.js';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
+import { Icon } from './Icon.js';
 import { capabilityCollectionAnatomy } from './Capabilities.js';
 import { HappierCollectionNavigationBackClosesDetailContext } from '../presentation/collection/collectionLayout.js';
 import {
@@ -584,6 +585,7 @@ function mount(
     renderDestinationRow?: PluginUiPresentationHost['renderDestinationRow'];
     renderPopover?: PluginUiPresentationHost['renderPopover'];
     renderPassiveControlTooltip?: PluginUiPresentationHost['renderPassiveControlTooltip'];
+    renderIcon?: PluginUiPresentationHost['renderIcon'];
     motion?: HappierCollectionMotionDriver;
     reducedMotion?: boolean;
     /** The reader's text size (1 = normal). */
@@ -618,6 +620,7 @@ function mount(
   const host = {
     ...presentationHost(options.motion, options.pane?.binding),
     ...(options.renderPassiveControlTooltip ? { renderPassiveControlTooltip: options.renderPassiveControlTooltip } : {}),
+    ...(options.renderIcon ? { renderIcon: options.renderIcon } : {}),
     ...(options.renderPageScroller === undefined ? {} : { renderPageScroller: options.renderPageScroller }),
     ...(options.createScrollActivityTracker === undefined ? {}
       : { createScrollActivityTracker: options.createScrollActivityTracker }),
@@ -2064,6 +2067,34 @@ describe('Collection table', () => {
       } finally {
         view.unmount();
       }
+    }
+  });
+
+  it('draws a list row glyph beside its title at 1x, 1.5x and 2x its resting size, its column growing with it', () => {
+    // The rule core's label slots use (UI SYSTEM ORCH 2026-12-22 14:04): an icon beside a label grows with its text.
+    const glyphAt = (textScale: number) => {
+      const view = mount({
+        presentation: 'list',
+        textScale,
+        anatomy: { ...anatomy, glyph: () => <Icon name="file" /> },
+        renderIcon: (input) => <Text testID={`row-glyph:${input.size}`}>•</Text>,
+      });
+      try {
+        view.measure(1440);
+        const glyph = view.container.querySelector<HTMLElement>('[data-testid^="row-glyph:"]');
+        expect(glyph).not.toBeNull();
+        const px = Number(glyph!.dataset.testid!.slice('row-glyph:'.length));
+        return { px, columnMinWidth: Number.parseFloat(getComputedStyle(glyph!.parentElement!).minWidth) || 0 };
+      } finally {
+        view.unmount();
+      }
+    };
+    const resting = glyphAt(1);
+    for (const textScale of [1.5, 2]) {
+      const grown = glyphAt(textScale);
+      expect(grown.px).toBe(resting.px * textScale);
+      // The column holds the grown glyph rather than letting it overrun the title.
+      expect(grown.columnMinWidth).toBeGreaterThanOrEqual(grown.px);
     }
   });
 

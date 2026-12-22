@@ -5,6 +5,7 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -95,7 +96,7 @@ export const SetupBlockTile = React.memo(function SetupBlockTile(props: SetupBlo
     return (
         <SetupBlockPaper testID={props.testID} layout={props.layout} dismiss={props.dismiss}>
             <View style={card ? styles.glyphCard : styles.glyphRow}>
-                {props.glyph ?? (props.icon ? <Icon name={props.icon} size={20} color={theme.colors.text.secondary} /> : null)}
+                {props.glyph ?? (props.icon ? <IconsBesideLabel><Icon name={props.icon} size={20} color={theme.colors.text.secondary} /></IconsBesideLabel> : null)}
             </View>
             <View style={card ? styles.textCard : styles.textRow}>
                 <Text style={[styles.title, card ? styles.titleCard : null]}>{props.title}</Text>
@@ -118,7 +119,8 @@ export const SetupBlockTile = React.memo(function SetupBlockTile(props: SetupBlo
 
 const styles = StyleSheet.create((theme) => ({
     glyphCard: {
-        height: 22,
+        // The glyph grows with the title's text scale, so the band holds it rather than clipping it.
+        minHeight: 22,
         flexDirection: 'row',
         alignItems: 'center',
     },

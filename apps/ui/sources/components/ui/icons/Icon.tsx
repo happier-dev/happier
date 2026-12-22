@@ -14,7 +14,8 @@ import { resolvePhosphorIconGlyph, usePhosphorIconRegistry } from './resolvePhos
 import { useIconFamily, useIconStrokeWidth } from './iconFamily';
 import { resolveIconPixelGridNudgePx } from './iconOpticalAlignment';
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
-import { resolveHappierIconSize } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierIconBesideLabelPx, resolveHappierIconSize } from '@happier-dev/plugin-ui/presentation';
+import { useIconLabelScale } from './iconLabelScale';
 
 export type { IconName };
 
@@ -150,7 +151,8 @@ export const Icon = React.memo((props: IconProps) => {
     const needsPhosphor = hugeGlyph === undefined && bootFilledPaths === undefined && known;
     const phosphorRegistry = usePhosphorIconRegistry(needsPhosphor);
     const Glyph = needsPhosphor ? (phosphorRegistry?.[props.name] ?? resolvePhosphorIconGlyph(props.name)) : undefined;
-    const nominal = props.size ?? DEFAULT_SIZE_PX;
+    // Beside a label the icon grows with that label's text; a standalone control's icon keeps its size.
+    const nominal = resolveHappierIconBesideLabelPx(props.size ?? DEFAULT_SIZE_PX, useIconLabelScale());
     const scale = ICON_INK_SCALE[props.name] ?? 1;
     const renderedSize = Math.round(nominal * scale);
     const pixelGridNudge = resolveIconPixelGridNudgePx(props.name, renderedSize);

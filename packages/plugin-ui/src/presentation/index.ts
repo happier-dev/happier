@@ -17,7 +17,7 @@ export { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE, useHappierFieldReadOnly } from './f
 // Where row).
 export { createHappierNodeOutlet, HappierNodeOutletView, type HappierNodeOutlet } from './layout/nodeOutlet.js';
 // Host-only: fixed-height host rows grow by the same factor as the collection row's own lines.
-export { resolveHappierRowTextGrowth, useHappierHostFontScale } from './text/hostFontScale.js';
+export { resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from './text/hostFontScale.js';
 export * from './index.public.js';
 // Host-only: the one Store listing card the Publish preview and a creator's "Published in Store" draw.
 export { HappierStoreListingCard, type HappierStoreListingCardProps } from './capabilities/StoreListingCard.js';
