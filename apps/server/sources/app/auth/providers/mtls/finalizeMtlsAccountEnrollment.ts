@@ -11,8 +11,9 @@ import { linkIdentityInTx, ProviderAlreadyLinkedError } from '@/app/auth/provide
 import { provisionFreshAccountInTx } from '@/app/auth/provisionFreshAccountInTx';
 import { deriveAccountEncryptionCurrentnessFromRow, verifyAccountContentKeyBinding, type VerifiedAccountContentKeyBinding } from '@/app/encryption/accountContentKeyAdmission';
 import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { readAuthMtlsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
+import { readAuthMtlsFeatureEnv, type AuthMtlsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import type { HomeGovernancePolicyRecord } from '@/app/home/governance/governancePolicy';
+import { recordFirstMtlsMappingInTx } from '@/app/home/settings/homeSettings';
 import { shouldDenyPublicSignupProvisioningAction } from '@/app/integrations/publicUrl/publicSignupProvisioningPolicy';
 import { requireTeamInvitationFreshAccountAdmissionReferenceInTx } from '@/app/teams/invitations/freshAccountAdmission';
 import { isTeamMembershipAdmissionEnabled } from '@/app/teams/memberships/membershipService';
@@ -27,7 +28,7 @@ import {
     type PreparedExistingMtlsSignIn,
 } from './finalizeMtlsAuthentication';
 import { consumeAcquiredMtlsAuthenticationClaimInTx, type AcquiredMtlsAuthenticationClaim, type MtlsTeamInvitationReference } from './mtlsClaimCode';
-import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, type MtlsIdentity } from './mtlsIdentity';
+import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, resolveNewMtlsMappingAdmissionInTx, type MtlsIdentity } from './mtlsIdentity';
 
 type EnrollmentContext = Readonly<{
     env: NodeJS.ProcessEnv;
@@ -43,7 +44,10 @@ export async function resolveMtlsAccountEnrollmentInTx(
     tx: Tx,
     context: EnrollmentContext,
     mode: 'sign_in_existing' | 'confirm_new',
-): Promise<{ kind: 'existing_plain'; prepared: PreparedExistingMtlsSignIn } | { kind: 'new_enrollment' }> {
+): Promise<
+    | { kind: 'existing_plain'; prepared: PreparedExistingMtlsSignIn }
+    | { kind: 'new_enrollment'; firstMapping?: Pick<AuthMtlsFeatureEnv, 'identitySource' | 'forwardedFormat'> }
+> {
     const { env, homeGovernancePolicy, requestIp, identity } = context;
     const invitation = context.team?.invitation;
     const settings = readAuthMtlsFeatureEnv(env);
@@ -80,10 +84,9 @@ export async function resolveMtlsAccountEnrollmentInTx(
         env, requestIp, methodId: 'mtls', mode: 'keyed',
     }))) throw new MtlsFinalizationAbort('not-eligible');
 
-    if (mapping === 'unrecorded' && await tx.accountIdentity.findFirst({ where: { provider: 'mtls' }, select: { id: true } })) {
-        throw new MtlsFinalizationAbort('not-eligible');
-    }
-    return { kind: 'new_enrollment' };
+    const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, mapping);
+    if (newMapping === 'inherited') throw new MtlsFinalizationAbort('not-eligible');
+    return { kind: 'new_enrollment', ...(newMapping === 'first_link' ? { firstMapping: settings } : {}) };
 }
 
 export async function finalizeMtlsAccountEnrollmentInTx(
@@ -103,7 +106,8 @@ export async function finalizeMtlsAccountEnrollmentInTx(
 ): Promise<Readonly<{ token: string; teamId?: string | null }>> {
     const { env, homeGovernancePolicy, identity } = context;
     const invitation = context.team?.invitation;
-    await resolveMtlsAccountEnrollmentInTx(tx, context, 'confirm_new');
+    const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, 'confirm_new');
+    if (admission.kind !== 'new_enrollment') throw new MtlsEnrollmentIdentityUnavailable();
 
     let locator: ReturnType<typeof privacyKit.decodeBase64>;
     let signature: Uint8Array;
@@ -142,6 +146,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
         throw new MtlsFinalizationAbort('not-eligible');
     }
 
+    if (admission.firstMapping) await recordFirstMtlsMappingInTx(tx, admission.firstMapping);
     const accountId = randomUUID();
     const authenticationEvidence = [{ kind: 'home_method', methodId: 'mtls' }] as const;
     try {

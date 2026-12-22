@@ -1,9 +1,9 @@
 import * as privacyKit from "privacy-kit";
 import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
-import { isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { HOME_CERTIFICATE_SETTING_KEYS, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
-import { type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
@@ -14,7 +14,7 @@ import {
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
-import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readAuthMtlsFeatureEnv, type AuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
@@ -404,6 +404,44 @@ async function lockHomeSettingsRowInTx(tx: Tx): Promise<void> {
     }
 }
 
+async function writeHomeSettingsRevisionInTx(
+    tx: Tx,
+    revision: number,
+    data: Readonly<{ values: object; encryptedSecrets?: Uint8Array<ArrayBuffer> | null }>,
+): Promise<boolean> {
+    if (revision === 0) {
+        try {
+            await tx.homeSettings.create({ data: { id: HOME_SETTINGS_ID, revision: 1, ...data }, select: { id: true } });
+        } catch (error) {
+            if (isPrismaErrorCode(error, "P2002")) return false;
+            throw error;
+        }
+        return true;
+    }
+    const updated = await tx.homeSettings.updateMany({
+        where: { id: HOME_SETTINGS_ID, revision },
+        data: { revision: revision + 1, ...data },
+    });
+    return updated.count === 1;
+}
+
+/** Record the already-active configuration with the first certificate link in its Serializable transaction. */
+export async function recordFirstMtlsMappingInTx(
+    tx: Tx,
+    mapping: Pick<AuthMtlsFeatureEnv, "identitySource" | "forwardedFormat">,
+): Promise<void> {
+    const row = await tx.homeSettings.findUnique({ where: { id: HOME_SETTINGS_ID }, select: { revision: true, values: true } });
+    const values = {
+        ...readHomeSettingsJsonObject(row?.values),
+        [HOME_CERTIFICATE_SETTING_KEYS.identitySource]: mapping.identitySource,
+        [HOME_CERTIFICATE_SETTING_KEYS.forwardedFormat]: mapping.forwardedFormat,
+    };
+    if (!await writeHomeSettingsRevisionInTx(tx, row?.revision ?? 0, { values })) {
+        throw new TransactionReplayRequiredError("home-settings-revision-changed");
+    }
+    await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
+}
+
 /**
  * Applies one partial write under compare-and-set on `revision` (owners only, `manageHomeSettings`).
  * Every key is validated against the registry before anything is written; the first failing key is
@@ -505,7 +543,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
         const base = readRuntimeHomeBaseEnv() ?? process.env;
         const policyValues = homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication);
-        const currentEnv = buildHomeConfigEnvFromRecord(base, current, registry, policyValues);
+        let currentEnv = buildHomeConfigEnvFromRecord(base, current, registry, policyValues);
         const proxy = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY;
         const prospectiveBase = changes.some(change => change.key === proxy.key)
             ? { ...base, [proxy.key]: buildStartupHomeEnv({
@@ -516,9 +554,34 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         const proposedEnv = buildHomeConfigEnvFromRecord(prospectiveBase, {
             revision: current.revision, values, sealedSecrets: sealed,
         }, registry, policyValues);
-        if (changes.some(change => change.key === FEATURE_ENV_KEYS.authMtlsIdentitySource
-            || change.key === FEATURE_ENV_KEYS.authMtlsForwardedFormat) && !readAuthMtlsFeatureEnv(proposedEnv).forwardingConfigured) {
-            return { status: "invalid", key: FEATURE_ENV_KEYS.authMtlsIdentitySource, reason: "invalid_type" };
+        const { identitySource, forwardedFormat } = HOME_CERTIFICATE_SETTING_KEYS;
+        if (changes.some(change => change.key === identitySource || change.key === forwardedFormat)) {
+            const proposedMapping = readAuthMtlsFeatureEnv(proposedEnv);
+            if (!proposedMapping.forwardingConfigured) {
+                return { status: "invalid", key: identitySource, reason: "invalid_type" };
+            }
+            const proposedValues = {
+                [identitySource]: proposedMapping.identitySource,
+                [forwardedFormat]: proposedMapping.forwardedFormat,
+            };
+            for (const key of [identitySource, forwardedFormat]) {
+                const entry = registry[key];
+                if (!entry || !readServerConfigRaw(base, entry)) continue;
+                if ((hasOwn(values, key) && values[key] !== proposedValues[key])
+                    || (!hasOwn(values, key) && hasOwn(current.values, key))) {
+                    return { status: "invalid", key, reason: "not_home_editable" };
+                }
+            }
+
+            // A deployment override can already differ from the recorded mapping. Review
+            // against the mapping that admitted the existing links before advancing it.
+            if (typeof current.values[identitySource] === "string" || typeof current.values[forwardedFormat] === "string") {
+                currentEnv = {
+                    ...currentEnv,
+                    [identitySource]: typeof current.values[identitySource] === "string" ? current.values[identitySource] : currentEnv[identitySource],
+                    [forwardedFormat]: typeof current.values[forwardedFormat] === "string" ? current.values[forwardedFormat] : currentEnv[forwardedFormat],
+                };
+            }
         }
         const impact = await planMtlsMappingChangeInTx(tx, {
             currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
@@ -546,20 +609,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         values[RETENTION_POLICY_CONTRACT_VERSION_KEY] = 1;
     }
 
-    const data = { values: values as object, encryptedSecrets: encodeSealedSecrets(sealed) };
-    if (current.revision === 0) {
-        try {
-            await tx.homeSettings.create({ data: { id: HOME_SETTINGS_ID, revision: 1, ...data }, select: { id: true } });
-        } catch (error) {
-            if (isPrismaErrorCode(error, "P2002")) throw new HomeSettingsMutationAbortError("revision_conflict");
-            throw error;
-        }
-    } else {
-        const updated = await tx.homeSettings.updateMany({
-            where: { id: HOME_SETTINGS_ID, revision: current.revision },
-            data: { revision: current.revision + 1, ...data },
-        });
-        if (updated.count === 0) return { status: "revision_conflict" };
+    if (!await writeHomeSettingsRevisionInTx(tx, current.revision, { values, encryptedSecrets: encodeSealedSecrets(sealed) })) {
+        // A losing insert must leave the transaction before another database read.
+        if (current.revision === 0) throw new HomeSettingsMutationAbortError("revision_conflict");
+        return { status: "revision_conflict" };
     }
 
     if (mtlsChanges.length > 0) await applyMtlsIdentityChangesInTx(tx, mtlsChanges);

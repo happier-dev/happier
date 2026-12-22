@@ -10,6 +10,7 @@ import type { IncomingMessage } from 'node:http';
 import { isCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { hasDedicatedCertificateGateways } from '@/app/api/utils/apiProxyTrust';
 import { z } from "zod/mini";
+import type { Tx } from "@/storage/inTx";
 import { certificateHeaderForFormat, decodeForwardedCertificate } from "./decodeForwardedCertificate";
 
 /** Forwarded certificate identity is meaningful only behind its trusted ingress. */
@@ -111,6 +112,19 @@ export function readMtlsMappingAdmission(env: NodeJS.ProcessEnv, settings = read
         || (format === undefined && settings.forwardedFormat !== "legacy_headers"
         && origin?.base[FEATURE_ENV_KEYS.authMtlsForwardedFormat] !== undefined)) return "unrecorded";
     return "compatible";
+}
+
+/**
+ * An inherited Home must explicitly establish its prior mapping before automatic enrollment.
+ * The provider lookup is needed only for a deployment override without a recorded baseline.
+ */
+export async function resolveNewMtlsMappingAdmissionInTx(
+    tx: Tx,
+    mapping: ReturnType<typeof readMtlsMappingAdmission>,
+): Promise<"compatible" | "changed" | "inherited" | "first_link"> {
+    if (mapping !== "unrecorded") return mapping;
+    const existing = await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } });
+    return existing ? "inherited" : "first_link";
 }
 
 export function acceptsMtlsIdentityBinding(

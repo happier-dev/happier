@@ -155,6 +155,11 @@ Have the gateway remove client-supplied certificate and identity headers.
 Restrict upstream access to the gateway. The gateway must verify client TLS
 before it forwards certificate evidence.
 
+When the deployment sets a non-default identity source or forwarding format on
+a fresh Home, the first certificate link records both active values. On an
+upgraded Home with existing certificate links and no recorded mapping, save the
+original mapping before admitting new certificate Accounts under an override.
+
 Keep independent operator access when changing the mapping. If deployment
 variables lock the old mapping, first record the same values in Home settings
 with the overrides removed, then use **Sign-in providers → Certificate** to

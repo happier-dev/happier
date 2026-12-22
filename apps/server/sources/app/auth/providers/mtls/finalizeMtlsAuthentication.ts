@@ -7,11 +7,11 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
 import { resolveMtlsHomeAdmission } from "@/app/auth/methods/mtlsHomeAdmission";
 import { applyMtlsIdentityChangesInTx, linkIdentityInTx, MtlsIdentitySnapshotStaleError } from "@/app/auth/providers/accountIdentityLifecycle";
-import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, type MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, resolveNewMtlsMappingAdmissionInTx, type MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
-import { readHomeConfigEnvAndPolicyInTx } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnvAndPolicyInTx, recordFirstMtlsMappingInTx } from "@/app/home/settings/homeSettings";
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { requireTeamInvitationFreshAccountAdmissionReferenceInTx } from "@/app/teams/invitations/freshAccountAdmission";
 import { readActiveTeamInvitationAdmissionReferenceInTx } from "@/app/teams/invitations/invitationLifecycle";
@@ -166,11 +166,11 @@ export async function finalizeMtlsAuthenticationInTx(
                 methodId: "mtls",
                 mode: "keyless",
             }))) abort("not-eligible");
-        if (mapping === "unrecorded" && await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } })) {
-            abort("not-eligible");
-        }
         const eligibility = resolveKeylessAutoProvisionEligibility(env);
         if (!eligibility.ok) abort(eligibility.error);
+        const newMapping = await resolveNewMtlsMappingAdmissionInTx(tx, mapping);
+        if (newMapping === "inherited") abort("not-eligible");
+        if (newMapping === "first_link") await recordFirstMtlsMappingInTx(tx, settings);
         accountId = randomUUID();
         await provisionFreshAccountInTx(tx, {
             insertSemantics: { kind: "must_create", accountId },

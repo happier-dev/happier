@@ -13,7 +13,7 @@ import { readHomeDeploymentEnv, readStartupHomeEnv } from "@/app/home/settings/s
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { inReadSnapshot } from "@/storage/inTx";
 import { readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
-import { acceptsMtlsIdentityBinding, extractSubjectCommonName, readMtlsMappingAdmission, readMtlsRequestEvidence } from "./mtlsIdentity";
+import { acceptsMtlsIdentityBinding, extractSubjectCommonName, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveNewMtlsMappingAdmissionInTx } from "./mtlsIdentity";
 
 const proxy = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY;
 const proxyRegistry = { [proxy.key]: proxy };
@@ -63,8 +63,7 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
             return { status: "recognized", identity: displayIdentity, eligibility: "existing" };
         }
 
-        if (readMtlsMappingAdmission(env, settings) === "unrecorded"
-            && await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } })) {
+        if (await resolveNewMtlsMappingAdmissionInTx(tx, readMtlsMappingAdmission(env, settings)) === "inherited") {
             return unavailable("not_eligible");
         }
 

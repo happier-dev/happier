@@ -106,6 +106,50 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it("persists a saved certificate format under its deployment lock", async () => {
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
+        vi.stubEnv(key, "nginx_escaped_pem");
+        try {
+            const owner = await createAccount("owner");
+            const app = createTestApp();
+            const save = await post(app, "/v1/home/settings/set", owner.token, {
+                expectedRevision: 0, values: { [key]: "nginx_escaped_pem" },
+            });
+            expect(save.statusCode, save.body).toBe(200);
+            expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toMatchObject({
+                revision: 1, values: { [key]: "nginx_escaped_pem" },
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("reviews adoption of a changed deployment format against the recorded baseline", async () => {
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
+        vi.stubEnv(key, "rfc9440_client_cert");
+        try {
+            await db.homeSettings.create({ data: {
+                id: "home", revision: 1, values: { [key]: "nginx_escaped_pem" },
+            } });
+            await db.accountIdentity.create({ data: {
+                accountId: owner.accountId, provider: "mtls", providerUserId: "owner@example.com",
+                profile: { email: "owner@example.com", upn: null, issuer: null, subject: null, fingerprint: null, evidence: "verified_leaf_v1" },
+            } });
+            const preview = await post(app, "/v1/home/settings/set", owner.token, {
+                expectedRevision: 1, values: { [key]: "rfc9440_client_cert" },
+            });
+            expect(preview.statusCode, preview.body).toBe(409);
+            expect(preview.json()).toMatchObject({ error: "home_mtls_mapping_review" });
+            expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toMatchObject({
+                revision: 1, values: { [key]: "nginx_escaped_pem" },
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("reviews and rebinds a certificate identity rule change with existing certificate links", async () => {
         const owner = await createAccount("owner");
         const app = createTestApp();

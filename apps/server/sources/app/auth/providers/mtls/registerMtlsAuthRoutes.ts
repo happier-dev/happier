@@ -18,7 +18,7 @@ import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveNewMtlsMappingAdmissionInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import {
     applySignedInMtlsIdentityInTx,
@@ -46,7 +46,7 @@ import {
     resolveMtlsSecurityBinding,
 } from "./mtlsClaimCode";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
-import { readHomeConfigEnvAndPolicyInTx } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnvAndPolicyInTx, recordFirstMtlsMappingInTx } from "@/app/home/settings/homeSettings";
 import {
     resolveTeamInvitationFreshAccountAdmissionReferenceInTx,
     TeamInvitationFreshAccountAdmissionAbort,
@@ -752,6 +752,13 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     if ("accountId" in authorization) {
                         if (!await canConnectMtlsIdentityInTx(tx, { env, homeGovernancePolicy, accountId: request.userId })) throw new MtlsFinalizationAbort("not-eligible");
                         if (!await consumeAcquiredMtlsAuthenticationClaimInTx(tx, acquired)) throw new MtlsFinalizationAbort("invalid-code");
+                        const settings = readAuthMtlsFeatureEnv(env);
+                        const mapping = readMtlsMappingAdmission(env, settings);
+                        if (mapping === "changed") throw new MtlsFinalizationAbort("not-eligible");
+                        if (authorization.expectedIdentityId === null
+                            && await resolveNewMtlsMappingAdmissionInTx(tx, mapping) === "first_link") {
+                            await recordFirstMtlsMappingInTx(tx, settings);
+                        }
                         await applySignedInMtlsIdentityInTx(tx, {
                             accountId: request.userId,
                             expectedIdentityId: authorization.expectedIdentityId,
