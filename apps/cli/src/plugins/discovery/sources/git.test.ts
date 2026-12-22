@@ -122,6 +122,7 @@ describe('Git plugin source acquisition', () => {
 
       const observeCase = async <T>(fn: () => Promise<T>) => {
         const tracePath = join(root, `trace-${++caseIndex}.jsonl`);
+        const packetsPath = join(root, `packets-${caseIndex}.log`);
         vi.stubEnv('GIT_CONFIG_COUNT', '3');
         vi.stubEnv('GIT_CONFIG_KEY_0', `url.${repoFileUrl}.insteadOf`);
         vi.stubEnv('GIT_CONFIG_VALUE_0', githubLocator);
@@ -130,6 +131,7 @@ describe('Git plugin source acquisition', () => {
         vi.stubEnv('GIT_CONFIG_KEY_2', 'protocol.file.allow');
         vi.stubEnv('GIT_CONFIG_VALUE_2', 'always');
         vi.stubEnv('GIT_TRACE2_EVENT', tracePath);
+        vi.stubEnv('GIT_TRACE_PACKET', packetsPath);
 
         const commandCounts: Record<string, number> = {};
         const spy = vi.spyOn(scm, 'runScmCommand').mockImplementation(async (input) => {
@@ -142,7 +144,7 @@ describe('Git plugin source acquisition', () => {
         try {
           const result = await fn();
           const uploadPacks = await readUploadPackEvents(tracePath);
-          return { result, commandCounts, uploadPacks };
+          return { result, commandCounts, uploadPacks, packetsPath };
         } finally {
           spy.mockRestore();
         }
@@ -163,13 +165,13 @@ describe('Git plugin source acquisition', () => {
         'check-ref-format': 1,
         init: 1,
         remote: 1,
-        fetch: 1,
+        fetch: 2,
         'rev-parse': 1,
         'ls-tree': 1,
+        'rev-list': 1,
         checkout: 1,
       });
-      expect(stableTag.uploadPacks.filter((entry) => !entry.startsWith('checkout/'))).toEqual(['fetch/upload-pack']);
-      expect(stableTag.uploadPacks).toEqual(['fetch/upload-pack', 'checkout/fetch/upload-pack', 'checkout/fetch/upload-pack']);
+      expect(stableTag.uploadPacks).toEqual(['fetch/upload-pack', 'fetch/upload-pack']);
 
       // Case B: Annotated release tag behind HEAD (peels FETCH_HEAD^{commit} to commit SHA, not tag SHA)
       releaseFetch.mockResolvedValueOnce(Response.json({ tag_name: 'v1.1.0' }));
@@ -186,13 +188,13 @@ describe('Git plugin source acquisition', () => {
         'check-ref-format': 1,
         init: 1,
         remote: 1,
-        fetch: 1,
+        fetch: 2,
         'rev-parse': 1,
         'ls-tree': 1,
+        'rev-list': 1,
         checkout: 1,
       });
-      expect(annotatedTag.uploadPacks.filter((entry) => !entry.startsWith('checkout/'))).toEqual(['fetch/upload-pack']);
-      expect(annotatedTag.uploadPacks).toEqual(['fetch/upload-pack', 'checkout/fetch/upload-pack', 'checkout/fetch/upload-pack']);
+      expect(annotatedTag.uploadPacks).toEqual(['fetch/upload-pack', 'fetch/upload-pack']);
 
       // Case C: Same-named branch via explicit qualified ref (shared preview + install resolver)
       const branchSelection = await observeCase(() =>
@@ -216,13 +218,13 @@ describe('Git plugin source acquisition', () => {
         'check-ref-format': 1,
         init: 1,
         remote: 1,
-        fetch: 1,
+        fetch: 2,
         'rev-parse': 1,
         'ls-tree': 1,
+        'rev-list': 1,
         checkout: 1,
       });
-      expect(branchSelection.uploadPacks.filter((entry) => !entry.startsWith('checkout/'))).toEqual(['fetch/upload-pack']);
-      expect(branchSelection.uploadPacks).toEqual(['fetch/upload-pack', 'checkout/fetch/upload-pack', 'checkout/fetch/upload-pack']);
+      expect(branchSelection.uploadPacks).toEqual(['fetch/upload-pack', 'fetch/upload-pack']);
 
       // Case D: Missing GitHub release (404) falls back to default HEAD
       releaseFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
@@ -239,10 +241,11 @@ describe('Git plugin source acquisition', () => {
         clone: 1,
         'rev-parse': 1,
         'ls-tree': 1,
+        'rev-list': 1,
+        fetch: 1,
         checkout: 1,
       });
-      expect(missingRelease.uploadPacks.filter((entry) => !entry.startsWith('checkout/'))).toEqual(['clone/upload-pack']);
-      expect(missingRelease.uploadPacks).toEqual(['clone/upload-pack', 'checkout/fetch/upload-pack', 'checkout/fetch/upload-pack']);
+      expect(missingRelease.uploadPacks).toEqual(['clone/upload-pack', 'fetch/upload-pack']);
 
       // Case E: Non-GitHub host falls back to default HEAD without calling GitHub release API
       const nonGithub = await observeCase(() =>
@@ -258,10 +261,11 @@ describe('Git plugin source acquisition', () => {
         clone: 1,
         'rev-parse': 1,
         'ls-tree': 1,
+        'rev-list': 1,
+        fetch: 1,
         checkout: 1,
       });
-      expect(nonGithub.uploadPacks.filter((entry) => !entry.startsWith('checkout/'))).toEqual(['clone/upload-pack']);
-      expect(nonGithub.uploadPacks).toEqual(['clone/upload-pack', 'checkout/fetch/upload-pack', 'checkout/fetch/upload-pack']);
+      expect(nonGithub.uploadPacks).toEqual(['clone/upload-pack', 'fetch/upload-pack']);
 
       // Case F: Invalid selected tree (symlink in selected subdirectory on release tag) — 1 upload-pack, no clone, no checkout
       releaseFetch.mockResolvedValueOnce(Response.json({ tag_name: 'v1.2.0-symlink' }));
@@ -324,6 +328,48 @@ describe('Git plugin source acquisition', () => {
       } finally {
         midFlightSpy.mockRestore();
       }
+
+      const selectedCommands = 32;
+      for (let index = 0; index < selectedCommands; index += 1) {
+        await writeFile(join(pluginRoot, 'commands', `step-${index}.md`), `Run step ${index}.\n`);
+      }
+      await writeFile(join(repo, 'unrelated.txt'), 'This blob is outside the selected plugin.');
+      await mkdir(join(repo, '.codex-plugin'));
+      await writeFile(join(repo, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'perf-root', version: '4.0.0' }));
+      const wideCommit = await commitPlugin('4.0.0', 'release 4.0.0');
+      await runRepo(['tag', 'v4.0.0']);
+      const selectedBlob = await runRepo(['rev-parse', 'HEAD:plugins/kit/commands/step-31.md']);
+      const siblingBlob = await runRepo(['rev-parse', 'HEAD:unrelated.txt']);
+      const wide = await observeCase(async () => {
+        releaseFetch.mockResolvedValueOnce(Response.json({ tag_name: 'v4.0.0' }));
+        return previewGitPluginSource({ locator: githubLocator, subdirectory: 'plugins/kit' });
+      });
+      expect(wide.result).toMatchObject({
+        ok: true,
+        resolvedCommit: wideCommit,
+        summary: { version: '4.0.0', vendorPlugin: { contentCounts: { commands: selectedCommands + 1 } } },
+      });
+      const packets = await readFile(wide.packetsPath, 'utf8');
+      expect(packets).toContain(`want ${selectedBlob}`);
+      expect(packets).not.toContain(`want ${siblingBlob}`);
+      expect(wide.uploadPacks).toHaveLength(2);
+
+      const rootCheckout = await observeCase(async () => {
+        releaseFetch.mockResolvedValueOnce(Response.json({ tag_name: 'v4.0.0' }));
+        return previewGitPluginSource({ locator: githubLocator });
+      });
+      expect(rootCheckout.result).toMatchObject({
+        ok: true, resolvedCommit: wideCommit, summary: { version: '4.0.0' },
+      });
+      expect(rootCheckout.uploadPacks).toHaveLength(2);
+
+      await runRepo(['config', 'uploadpack.allowFilter', 'false']);
+      const completePack = await observeCase(async () => {
+        releaseFetch.mockResolvedValueOnce(Response.json({ tag_name: 'v4.0.0' }));
+        return previewGitPluginSource({ locator: githubLocator, subdirectory: 'plugins/kit' });
+      });
+      expect(completePack.result).toEqual(wide.result);
+      expect(completePack.uploadPacks).toHaveLength(1);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

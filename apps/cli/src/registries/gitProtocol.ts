@@ -34,8 +34,8 @@ function registryGitOutput(result: Awaited<ReturnType<typeof runScmCommand>>): s
 
 type GitProtocol = NonNullable<RegistryFetchContextV1['git']>;
 type RepositoryAccess = Readonly<{ env: Record<string, string>; header?: ReturnType<typeof registryTokenHeader> }>;
-type GitReadOptions = Pick<Parameters<typeof runScmCommand>[0], 'maxOutputBytes' | 'stdoutConsumer'>;
-type Repository = Readonly<{ commit: string; run: (args: string[], options?: GitReadOptions) => Promise<string> }>;
+type GitCommandOptions = Pick<Parameters<typeof runScmCommand>[0], 'maxOutputBytes' | 'stdoutConsumer' | 'stdin'>;
+type Repository = Readonly<{ commit: string; run: (args: string[], options?: GitCommandOptions) => Promise<string> }>;
 type GitCheckout = Readonly<{ sourceRootPath: string; commit: string }>;
 type CheckoutGitProtocol = GitProtocol & Readonly<{
   withCheckout: <T>(source: RegistrySourceV1, subdirectory: string | undefined, consume: (checkout: GitCheckout) => Promise<T>) => Promise<T>;
@@ -75,7 +75,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       ...(access.header ? { authorizationHeader: access.header.value, authorizationHeaderName: access.header.name } : {}) };
   }
   function runRepositoryGit(source: RegistrySourceV1, access: RepositoryAccess,
-    request: Pick<Parameters<typeof runScmCommand>[0], 'cwd' | 'args'> & GitReadOptions,
+    request: Pick<Parameters<typeof runScmCommand>[0], 'cwd' | 'args'> & GitCommandOptions,
     relay?: AuthenticatedScmRepositoryRelay): ReturnType<typeof runScmCommand> {
     const command = { bin: 'git', env: access.env, signal: input.signal, ...request };
     if (!input.anotherAccount) return runScmCommand(command);
@@ -103,7 +103,7 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
       const relay = input.anotherAccount ? await openAuthenticatedScmRepositoryRelay({
         repositories: [relayRepository(source, access)], cwd, ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
       if (relay) relays.push(relay);
-      async function command(directory: string, args: string[], options?: GitReadOptions) {
+      async function command(directory: string, args: string[], options?: GitCommandOptions) {
         input.signal?.throwIfAborted();
         const result = await runRepositoryGit(source, access, { cwd: directory, args: ['-c', 'core.symlinks=false', ...args], ...options }, relay);
         input.signal?.throwIfAborted();
@@ -175,6 +175,14 @@ export function createRegistryGitProtocolV1(input: Readonly<{ signal?: AbortSign
           const entries = await tree(repository, folder, false);
           if (!entries.length || entries.some(entry => entry.mode === '120000' || entry.mode === '160000')) {
             throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+          }
+          // A path checkout in a partial clone lazy-fetches each missing blob separately.
+          const selection = folder ? `${commit}:${folder}` : `${commit}^{tree}`;
+          const objects = await repository.run(['rev-list', '--objects', '--no-object-names', '--missing=print', selection]);
+          const missing = objects.split(/\r?\n/).filter(line => line.startsWith('?')).map(line => line.slice(1));
+          if (missing.length) {
+            await repository.run(['-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '--no-tags', '--no-write-fetch-head',
+              '--no-recurse-submodules', '--filter=blob:none', '--stdin', 'origin'], { stdin: `${missing.join('\n')}\n` });
           }
           const checkout = await mkdtemp(join(tmpdir(), 'happier-plugin-git-checkout-'));
           directories.push(checkout);
