@@ -31,6 +31,7 @@ export function databaseWorkbenchConfiguration(options = {}) {
         'home-url': { type: 'string' },
         'home-id': { type: 'string' },
         'home-stack': { type: 'string' },
+        'home-observation': { type: 'string' },
         'app-asset': { type: 'string' },
         'app-asset-sri': { type: 'string' },
         'loaded-sha': { type: 'string' },
@@ -81,6 +82,19 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     const homeId = (await baseline.json()).capabilities?.serverIdentity?.serverIdentityId;
     assert.ok(homeId);
     if (values['home-id']) assert.equal(homeId, values['home-id'], 'Home server identity mismatch');
+    if (values['home-observation'] !== undefined) {
+        // The controller observes the owned listener on its worker before dispatching a split-host fixture.
+        const observation = JSON.parse(values['home-observation']);
+        assert.equal(observation?.operation, 'paired-home-loaded', 'Expected the controller Home listener observation');
+        assert.equal(`app-seat-${observation.label}`, stackName, 'Observed Home Stack mismatch');
+        assert.equal(observation.home, home, 'Observed Home route mismatch');
+        assert.equal(observation.app, app, 'Observed App route mismatch');
+        assert.equal(observation.homeId, homeId, 'Observed Home identity mismatch');
+        assert.equal(observation.source, values['loaded-sha'], 'Observed Home source mismatch');
+        assert.ok(Number.isInteger(observation.ownedListenerPid) && observation.ownedListenerPid > 0);
+        assert.match(observation.homeBundle, /^[a-f0-9]{16}$/u, 'Expected the observed Home bundle identity');
+        return homeId;
+    }
     const { readStackInfoSnapshot } = await import('../../../../../apps/stack/scripts/stack/stack_info_snapshot.mjs');
     const { baseDir, urls, runtime } = await readStackInfoSnapshot({
         rootDir: fileURLToPath(new URL('../../../../../apps/stack/', import.meta.url)),
