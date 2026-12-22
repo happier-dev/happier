@@ -1,13 +1,20 @@
 import * as React from 'react';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { act, renderScreen } from '@/dev/testkit';
+import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const { environmentAfterDelete, useDeploymentEnvironmentRowParts } = await import('./DeploymentEnvironmentCollection');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { storage } = await import('@/sync/domains/state/storageStore');
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
 
 const row = (id: string, projectSourceId = 'source-app') => ({ environment: { id, projectSourceId } }) as never;
 
@@ -54,5 +61,43 @@ it('keeps every row model stable across a minute rollover and unrelated parent r
   } finally {
     await screen.unmount();
     vi.useRealTimers();
+  }
+});
+
+it('keeps a Deployment row on the admitted Home when the same Machine id is published by the active Home', async () => {
+  const activeHome = await homes.addHome({ name: 'Personal', serverUrl: 'https://personal.test', accountId: 'alice' });
+  const projectHome = await homes.addHome({ name: 'Project', serverUrl: 'https://project.test', accountId: 'alice', active: false });
+  const account = await captureLazyActionAccountContext(projectHome);
+  const previous = storage.getState();
+  const detail = createDeploymentEnvironmentHeaderV1({ id: 'environment-project', serverId: projectHome });
+  const link = {
+    v: 1,
+    id: 'target-link-project',
+    environmentId: detail.id,
+    revision: 1,
+    targetKind: 'ownServer',
+    source: { kind: 'native' },
+    members: [{ machineId: 'shared-machine', installationId: 'shared-installation', role: 'runtime' }],
+  } as never;
+  const item = { environment: detail, title: 'Project app', runtimeTargetLink: link, currentDeployment: null } as never;
+  let parts: ReturnType<typeof useDeploymentEnvironmentRowParts> = [];
+  function Capture() {
+    parts = useDeploymentEnvironmentRowParts([item], 'environment', account.accountLifetime);
+    return null;
+  }
+  let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+  try {
+    const machine = (displayName: string) => createMachineFixture({ id: 'shared-machine', installationId: 'shared-installation',
+      metadata: { ...createMachineFixture().metadata!, displayName } });
+    await publishMachineInventoryForTest({ serverId: activeHome, accountId: 'alice' }, [machine('Personal runner')]);
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [machine('Project runner')]);
+    screen = await renderScreen(<Capture />);
+    expect(parts[0]?.runsOn).toBe('Project runner');
+  } finally {
+    await screen?.unmount();
+    standardCleanup();
+    account.dispose();
+    await homes.reset();
+    storage.setState(previous);
   }
 });
