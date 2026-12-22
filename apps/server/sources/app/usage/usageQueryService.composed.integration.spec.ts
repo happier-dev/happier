@@ -16,12 +16,15 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { buildClaudeAssistantUsageObservation } from '../../../../../packages/plugins/claude/src/agent/usage/buildAssistantObservation';
 import { buildClaudeSdkResultUsageObservation } from '../../../../../packages/plugins/claude/src/agent/usage/buildSdkResultObservation';
 import { buildUsageEventIngestRequest } from '../../../../cli/src/usage/buildUsageEventIngestRequest';
+import { createUsageObservationPublisher } from '../../../../cli/src/usage/createUsageObservationPublisher';
+import { ingestNativeUsageEvents } from './ingestUsageEvent';
 import { captureUsageAnalytics, projectUsageAnalytics, queryUsageAnalytics } from './usageQueryService';
 import { headBatchRow, headPopulation } from './query/__fixtures__/headUsagePopulation';
 import { resolveCapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
 import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
 import { deleteNativeUsageHistory, recordUsageEvent } from './usageWriteService';
-import { getUsageAnalyticsQueryRequestKey, readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, readUsageAccountingMetadata, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
+    UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { deriveNativeUsageAccountingIdentity, deriveNativeUsageOverlapIdentity } from '../../../../cli/src/usage/collector/nativeUsageAccountingIdentity';
 import { createCodexExternalSessionsContribution } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution';
 import { createNativeUsageCollector } from '../../../../cli/src/usage/collector/nativeUsageCollector';
@@ -981,20 +984,24 @@ describe('native usage producer → ingest → query', () => {
                     return await contribution.readAccounting!({ source: capture.source, cursor: capture.cursor, signal });
                 },
                 subscribeSource: async () => ({ dispose() {} }),
-                publisher: {
-                    async publish(input) {
-                        const request = UsageEventIngestRequestSchema.parse(buildUsageEventIngestRequest({
-                            ...input, observedAt: input.observedAt ?? Date.now(),
-                        }));
-                        if (oldProducer && request.accounting) {
-                            const { nativeSessionKey: _session, responseKey: _response, ...evidence } = request.accounting;
-                            request.accounting = evidence;
-                        }
-                        nativeWire.push(request);
-                        const result = await recordUsageEvent(account.id, request);
-                        return { status: result.ok ? 'sent' : 'failed' };
+                // The HTTP transport is the boundary: the real publisher sends to Home's real batch ingest.
+                publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://home.test',
+                    emitUsageEvent: () => null,
+                    async postJson({ path, body }) {
+                        if (path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new Error(`Unexpected Usage route ${path}`);
+                        const batch = UsageNativeEventIngestBatchRequestSchema.parse(JSON.parse(JSON.stringify(body)));
+                        const events = batch.events.map(event => {
+                            const request = UsageEventIngestRequestSchema.parse(event);
+                            if (oldProducer && request.accounting) {
+                                const { nativeSessionKey: _session, responseKey: _response, ...evidence } = request.accounting;
+                                request.accounting = evidence;
+                            }
+                            nativeWire.push(request);
+                            return request;
+                        });
+                        return { ok: true, data: await ingestNativeUsageEvents(account.id, events, () => false, batch.sourceCoverage) };
                     },
-                },
+                }).publishNativeBatch,
                 async deleteHistory(capture, dateRange) {
                     const result = await deleteNativeUsageHistory(account.id, { machineId: machine.id, sourceRootKey: capture.sourceId, dateRange });
                     if (!result.ok) throw new Error('Native capture delete was refused');
