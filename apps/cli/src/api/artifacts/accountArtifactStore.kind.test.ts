@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { ArtifactKindCoverageV1Schema, decodeArtifactKindV1, deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ArtifactKindCoverageV1Schema, decodeArtifactKindV1, deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createAccountArtifactStore, encodeAccountArtifactListCursor } from './accountArtifactStore';
@@ -186,6 +186,26 @@ describe('Account Artifact coarse kind transport', () => {
     await artifacts.create({ artifactId, header, body });
     await expect(artifacts.update({ artifactId, header, body, expectedRevision: { headerVersion: 1, bodyVersion: 1 } }))
       .resolves.toMatchObject({ ok: true });
+  });
+
+  it.each([APPROVAL_PROFILE_ARTIFACT_KIND_V1, REPORT_SNAPSHOT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1])(
+    'keeps the %s kind Home reads on create, update and restore when query hints are unavailable', async kind => {
+    const header = { kind, title: 'Private' };
+    const current = row(artifactId, header, 1);
+    get.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname.endsWith('/revisions/1')
+      ? { bodyVersion: 1, body: current.body, createdAt: 1, sizeBytes: 8 } : current }));
+    const sent: unknown[] = [];
+    post.mockImplementation(async (_url: string, input: { kind?: string }) => {
+      sent.push(input.kind);
+      return { status: 200, data: { id: artifactId, success: true, headerVersion: 2, bodyVersion: 2 } };
+    });
+    const artifacts = store(false);
+    const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
+    await artifacts.create({ artifactId, header, body: 'original' });
+    await artifacts.update({ artifactId, header, body: 'edited', expectedRevision });
+    await artifacts.revisions.restore({ artifactId, bodyVersion: 1, expectedRevision });
+    const stored = deriveArtifactStoredKindV1(header);
+    expect(sent).toEqual([stored, stored, stored]);
   });
 
   it('omits unsupported optional hints on normal create, update, binary upload and restore without refusing content', async () => {

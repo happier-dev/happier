@@ -71,7 +71,7 @@ import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/ar
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
-import { deriveArtifactStoredKindV1, tryDeriveArtifactStoredKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, tryDeriveArtifactStoredKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
   writeArtifactKindBatchesV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -563,6 +563,10 @@ function raceRetainedNoticeWaiter<T>(promise: Promise<T>, signal?: AbortSignal):
   });
 }
 
+/** Home validates and authorizes these by stored kind, and an encrypted write without one clears it. */
+const homeReadKinds: ReadonlySet<unknown> = new Set([APPROVAL_PROFILE_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1,
+  SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, REPORT_SNAPSHOT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1]);
+
 export function createAccountArtifactStore(params: Readonly<{
   /** One admitted Review's data key, already wrapped by its requester. Never an Account key. */
   reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
@@ -658,8 +662,10 @@ export function createAccountArtifactStore(params: Readonly<{
       return snapshot?.status === 'ready' && readServerEnabledBit(snapshot.features, 'artifacts.queryHints') === true;
     } catch { return false; }
   };
+  // Other kinds are optional index hints, sent only when Home advertises them.
   const writeKind = async (header: Readonly<Record<string, unknown>>) =>
-    ((resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice') || isWorkflowPublicationHeaderV1(header) || await supportsQueryHints())
+    (homeReadKinds.has(header.kind) || resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice'
+      || isWorkflowPublicationHeaderV1(header) || await supportsQueryHints())
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
   // Account-mode conversion retains Artifact ids. A miss at the mode-private
   // digest therefore consults the incumbent private list, not a second index.
@@ -1688,12 +1694,7 @@ export function createAccountArtifactStore(params: Readonly<{
     input.signal?.throwIfAborted();
     const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, content.body), content.body);
     const header = codec.encode(nextHeader);
-    // Home validates Review metadata and authorizes signed publication by stored kind independently of query hints.
-    const requiresCreateKind = (nextHeader.kind === REVIEW_ARTIFACT_KIND_V1 && input.reviewMetadata !== undefined)
-      || nextHeader.kind === SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1
-      || input.authorizationHeaders && (nextHeader.kind === REPORT_SNAPSHOT_ARTIFACT_KIND_V1
-        || nextHeader.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 && input.artifactId !== undefined);
-    const kind = requiresCreateKind ? deriveArtifactStoredKindV1(nextHeader) : await writeKind(nextHeader);
+    const kind = await writeKind(nextHeader);
     const body = codec.encode({ body: content.body });
     const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders,
       readOwnerSealRecipient: readCreateOwnerSealRecipient }, undefined, codec)).wire;
