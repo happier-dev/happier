@@ -3451,7 +3451,7 @@ protectedRenderTest('renders outside the ref lock and publishes on the newest pa
 protectedRenderTest('returns its renderer refusal for the newest parent', true);
 protectedRenderTest('stops after the same refusal twice across unrelated edits', true, true);
 
-function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden, broadenAfterNarrowReplay } = {}) {
+function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden, broadenAfterNarrowReplay, capturedIndependent } = {}) {
   test(description, { skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0 }, async t => {
     allowFixtureCapture(t);
     const control = mkdtempSync(join(tmpdir(), 'happier-publication-overlap-'));
@@ -3460,6 +3460,7 @@ function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden
     const released = join(control, 'released');
     const runs = join(control, 'runs');
     const input = 'apps/cli/src/unrelated/rendererInput.mjs';
+    const independentSource = 'apps/cli/src/unrelated/standaloneCommand.ts';
     const authored = 'packages/plugins/design/src/manifest.ts';
     const peer = 'packages/plugins/peer/src/manifest.ts';
     const peerInput = 'apps/cli/src/unrelated/rendererPeerInput.mjs';
@@ -3477,6 +3478,7 @@ function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden
       'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
       [shared]: 'export const name = "base";',
       [input]: 'export const suffix = "base";',
+      [independentSource]: 'export const command = "base";',
       [authored]: 'export const title = "base";',
       [peer]: 'export const peerTitle = "base";',
       [peerInput]: 'export const peerSuffix = "base";',
@@ -3521,7 +3523,8 @@ function bundledReplayProtectionTest(description, { moveAtGrant, refuse, broaden
         return git('commit-tree', tree, '-p', parent, '-m', 'edit input\n\nLane: OVERLAP');
       });
     git('read-tree', base);
-    const independent = commit('independent.txt', 'independent');
+    const independent = capturedIndependent ? commit(independentSource, 'export const command = "moved";')
+      : commit('independent.txt', 'independent');
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
 
@@ -3601,6 +3604,8 @@ bundledReplayProtectionTest('one bundled replay releases input writers after a r
 bundledReplayProtectionTest('one bundled replay promotes a narrow renderer without leaving its old reservation', { broaden: true });
 
 bundledReplayProtectionTest('one bundled replay protects the broad render after a narrow replay', { broadenAfterNarrowReplay: true });
+
+bundledReplayProtectionTest('one bundled replay keeps checked render outputs across an independent captured source edit', { capturedIndependent: true });
 
 test('a dry publication reports the rendered candidate on the checked parent when the ref moves', async t => {
   let moved = false;

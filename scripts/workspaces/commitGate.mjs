@@ -538,11 +538,18 @@ async function publishFrozenCommit({
   // reloads. Offer the prior bundle to the new planner, never its verdict.
   let previousBundle;
   let releaseReplay;
+  let renderProtection;
+  const overlapsRenderProtection = (protection, paths) => {
+    const { selected, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges: true });
+    return generatorChanged || [...selected].some(name => !protection.selected || protection.selected.includes(name))
+      || recordedGeneratedInputsChanged(protection.paths, paths);
+  };
   const finishReplay = reason => {
     if (!releaseReplay) return;
     if (releaseReplay.protection) reportCommitPublicationSegment('render-protection-ended', { candidate, reason });
     releaseReplay();
     releaseReplay = undefined;
+    renderProtection = undefined;
   };
   const regenerable = changedRows.filter(({ status, path }) => status === 'M'
     && isCommitRegenerableOutput(path)
@@ -667,6 +674,7 @@ async function publishFrozenCommit({
               finishReplay('broadened');
               releaseReplay = reserveRenderReplay(repo, exclusive ? { bundled: true, protection } : { bundled: true });
               if (releaseReplay?.protection) {
+                renderProtection = protection;
                 preparation.protectedReplayAttempted = true;
                 reportCommitPublicationSegment('render-protection-started', { candidate, head, inputs: paths.length });
               }
@@ -837,9 +845,18 @@ async function publishFrozenCommit({
     if (replay.protocolInputs && recordedGeneratedInputsChanged(replay.protocolInputs, movedPaths)) return;
     // Only compare repeated refusals when their captured sources stayed unchanged.
     if (refusedInputs && recordedGeneratedInputsChanged(refusedInputs, movedPaths)) return;
-    if (runtime?.inputs.length && runtimeGeneratedInputsChanged({
-      repo, base: head, tree: currentHead, paths: movedPaths, inputs: runtime.inputs, git, conservative: true,
-    })) return;
+    if (runtime?.inputs.length) {
+      if (renderProtection && overlapsRenderProtection(renderProtection, movedPaths)) return;
+      // Reuse a complete writer observation for existing source edits. A
+      // captured add, removal or data change still requires ordinary replay.
+      const useObservedBundle = renderProtection && intervening.every(({ status, path }) =>
+        (status === 'M' && COMMIT_SOURCE_PATH.test(path)) || !recordedGeneratedInputsChanged(runtime.bundledInputs, [path]));
+      const inputs = useObservedBundle ? [...runtime.inline.inputs, ...runtime.projections.inputs,
+        ...runtime.bundledInputs.filter(path => runtime.bundled.verified(path))] : runtime.inputs;
+      if (runtimeGeneratedInputsChanged({
+        repo, base: head, tree: currentHead, paths: movedPaths, inputs, git, conservative: true,
+      })) return;
+    }
     const imports = gate?.check === 'local import closure' ? replay.failedImports : replay.passed;
     if (imports) {
       if (gate && (imports.observe.workingSourcesUnstable
@@ -863,10 +880,7 @@ async function publishFrozenCommit({
       const protectedReplay = preparationDir && activeRenderReplay(preparationDir, targetRef);
       if (protectedReplay && protectedReplay.marker !== releaseReplay?.protection) {
         const written = commitChangedPaths({ repo, base: head, tree, git }).map(({ path }) => path);
-        const { selected, generatorChanged } = selectBundledManifestChecks(written, { includeOutputChanges: true });
-        const bundlesOverlap = generatorChanged || [...selected].some(name => !protectedReplay.selected
-          || protectedReplay.selected.includes(name));
-        if (bundlesOverlap || recordedGeneratedInputsChanged(protectedReplay.paths, written)) {
+        if (overlapsRenderProtection(protectedReplay, written)) {
           reportCommitPublicationSegment('render-protection-wait', { candidate, protectedCandidate: protectedReplay.candidate });
           return { waitForReplay: protectedReplay.marker };
         }

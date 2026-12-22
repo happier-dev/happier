@@ -230,8 +230,9 @@ export async function withCommitPreparation(options, run, publication) {
     revision: packet.revision,
   };
   const admission = { dir, render: options.render, onWait: reportWait, queuePosition, onRetryRank: options.onRetryRank };
-  // A full FIFO replay must not overtake its predecessors on a borrowed quick seat.
-  if (options.scoped && !(replay && pool === 'admission')) {
+  const queueFirst = options.render === true && !replay && options.queueFirst;
+  // Full FIFO replays and explicitly prioritized renders get their turn in the full queue.
+  if (options.scoped && !queueFirst && !(replay && pool === 'admission')) {
     const keepRenderRank = queuePosition && hasRetainedJsonOwnerFileLockPosition(preparationAdmission(dir, true), queuePosition);
     const keepQuickRank = queuePosition && hasRetainedJsonOwnerFileLockPosition(preparationAdmission(dir, false), queuePosition);
     if (keepRenderRank && keepQuickRank) admission.queuePosition = undefined;
@@ -256,9 +257,7 @@ export async function withCommitPreparation(options, run, publication) {
     ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
     if (!result?.requiresFullPreparation) return result;
   }
-  const release = await acquireCommitPreparation({
-    ...admission, queueFirst: options.render === true && !replay && options.queueFirst,
-  });
+  const release = await acquireCommitPreparation({ ...admission, queueFirst });
   return runPreparation(release, options.render, run, publication);
 }
 

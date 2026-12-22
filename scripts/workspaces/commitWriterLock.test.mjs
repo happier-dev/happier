@@ -85,31 +85,41 @@ test('publication preparation admits four packets and grants the next seat in ar
   }
 });
 
-test('a designated repair gets the next numbered render turn without displacing the admitted head', async t => {
+test('a scoped repair with explicit priority takes the full render turn ahead of ordinary waiters', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-repair-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q', repo]);
   const release = await acquireCommitPreparation({ repo, render: true });
   const other = await acquireCommitPreparation({ repo, render: true });
+  const borrowed = Promise.withResolvers();
+  const finishBorrower = Promise.withResolvers();
+  const borrower = withCommitPreparation({ repo, render: true, scoped: true }, async usesQuickSeat => {
+    borrowed.resolve(usesQuickSeat);
+    await finishBorrower.promise;
+  });
   const order = [];
   const runs = [];
   try {
+    assert.equal(await Promise.race([borrowed.promise, borrower]), true);
     for (const name of ['head', 'ordinary', 'repair']) {
       const waiting = Promise.withResolvers();
       const run = withCommitPreparation({
-        repo, render: true, queueFirst: name === 'repair', onWait: waiting.resolve,
+        repo, render: true, scoped: name === 'repair', queueFirst: name === 'repair', onWait: waiting.resolve,
       }, async () => { order.push(name); });
       runs.push(run);
       await Promise.race([waiting.promise, run]);
     }
     assert.deepEqual(order, []);
     release();
+    await Promise.all(runs.slice(0, 2));
+    finishBorrower.resolve();
     await Promise.all(runs);
     assert.deepEqual(order, ['head', 'repair', 'ordinary']);
   } finally {
+    finishBorrower.resolve();
     release();
     other();
-    await Promise.all(runs);
+    await Promise.all([borrower, ...runs]);
   }
 });
 
