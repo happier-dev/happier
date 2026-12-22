@@ -3,8 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import {
     admitTeamCredentialBrokerPoolForBrokeredUseInTx,
+    readTeamCredentialBrokerPresenceDemand,
     resolveTeamCredentialBrokerPoolForSaveInTx,
 } from "./brokerPlacementResolver";
 
@@ -35,6 +37,7 @@ describe("Team credential broker Pool placement save", () => {
         } });
         return {
             pool,
+            machine,
             save: () => inTx(tx => resolveTeamCredentialBrokerPoolForSaveInTx(tx, {
                 custodianAccountId: custodian.id,
                 poolId: pool.id,
@@ -45,6 +48,35 @@ describe("Team credential broker Pool placement save", () => {
             })),
         };
     }
+
+    it("reads enabled Pool member IDs for presence without hydrating Machine rows", async () => {
+        const { pool, machine } = await fixture();
+        const disabled = await db.machine.create({ data: {
+            id: `disabled-${machine.id}`, accountId: pool.accountId, metadata: "{}", kind: "persistent",
+        } });
+        await db.machinePoolMember.create({ data: {
+            poolId: pool.id, machineId: disabled.id, priorityTier: 0, enabled: false,
+        } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const read = (custodianAccountId: string) => readTeamCredentialBrokerPresenceDemand({
+            resource: { custodianAccountId, brokerMachineId: null, brokerPoolId: pool.id },
+        });
+        let poolReads = 0;
+        let hydratedMachines = 0;
+        const stop = observeSqliteRequests({ after: ({ model }, result) => {
+            if (model !== "MachinePool" && model !== "MachinePoolMember") return;
+            poolReads++;
+            const members = result && typeof result === "object" && "members" in result ? result.members : result;
+            if (Array.isArray(members)) {
+                hydratedMachines += members.filter(member => member && typeof member === "object" && "machine" in member).length;
+            }
+        } });
+        try {
+            await expect(read(pool.accountId)).resolves.toEqual([machine.id]);
+            await expect(read(other.id)).resolves.toEqual([]);
+            expect({ poolReads, hydratedMachines }).toEqual({ poolReads: 2, hydratedMachines: 0 });
+        } finally { stop(); }
+    });
 
     it("saves a Pool that carries one eligible persistent broker member", async () => {
         const f = await fixture();

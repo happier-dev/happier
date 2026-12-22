@@ -635,6 +635,18 @@ export async function getMachinePoolCandidateSnapshots(params: Readonly<{
     return new Map(stored.map(pool => [pool.id, projectMachinePoolCandidateSnapshot(pool, inventory)]));
 }
 
+/** Projects the owned Pool's addressable presence targets without reading Machine state. */
+export async function readOwnedMachinePoolPresenceTargets(params: Readonly<{
+    accountId: string;
+    poolId: string;
+}>): Promise<readonly string[]> {
+    const pool = await db.machinePool.findFirst({
+        where: { id: params.poolId, accountId: params.accountId },
+        select: { members: { where: { enabled: true }, select: { machineId: true } } },
+    });
+    return pool?.members.map(member => member.machineId) ?? [];
+}
+
 /** Transaction-scoped read used by broker admission after presence is captured. */
 export async function getMachinePoolCandidateSnapshotInTx(
     tx: Tx,
