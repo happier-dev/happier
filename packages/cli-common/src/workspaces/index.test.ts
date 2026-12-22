@@ -381,6 +381,35 @@ describe('bundleWorkspacePackageWithRuntimeDependencies', () => {
     expect(hasBundledWorkspacePackagesHealthy({ repoRoot: root, hostPackageDir: hostDir })).toBe(false);
   });
 
+  it('accepts a published Babel package without its upstream source-only imports', () => {
+    const root = createTempRoot('workspace-babel-runtime-imports-');
+    const consumerDir = join(root, 'consumer');
+    const babelDir = join(consumerDir, 'node_modules', '@babel', 'core');
+    writePackage(consumerDir, { name: 'consumer', main: './index.js', dependencies: { '@babel/core': '8.1.5' } });
+    writePackage(babelDir, {
+      name: '@babel/core',
+      version: '8.1.5',
+      type: 'module',
+      main: './lib/index.js',
+      imports: {
+        '#config/files': {
+          'babel-src': { browser: './src/config/index-browser.ts', default: './src/config/index.ts' },
+          browser: './lib/config/index-browser.js',
+          default: './lib/config/index.js',
+        },
+      },
+    }, {
+      'lib/index.js': 'export { value } from "#config/files";',
+      'lib/config/index-browser.js': 'export const value = "browser";',
+      'lib/config/index.js': 'export const value = "node";',
+    });
+    const manifest = join(consumerDir, 'package.json');
+    expect(hasBundledWorkspaceRuntimeDependencyTreeHealthy(manifest)).toBe(true);
+
+    rmSync(join(babelDir, 'lib/config/index.js'));
+    expect(hasBundledWorkspaceRuntimeDependencyTreeHealthy(manifest)).toBe(false);
+  });
+
   it('publishes source entrypoint dependencies and detects runtime content drift independently of build receipts', () => {
     const root = createTempRoot('workspace-package-source-closure-');
     const sourceDir = join(root, 'packages', 'sdk');

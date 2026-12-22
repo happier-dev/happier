@@ -582,13 +582,17 @@ function readWorkspacePackageDetails(params: Readonly<{
   return { srcPackageJsonPath, rawPackageJson, distDir };
 }
 
-function collectWorkspacePackageReferencedFiles(rawPackageJson: any, includeTypes = true): Set<string> {
+function collectWorkspacePackageReferencedFiles(
+  rawPackageJson: any,
+  includeTypes = true,
+  upstreamSourceCondition?: string,
+): Set<string> {
   const referencedFiles = new Set<string>();
   collectPackageJsonRelativeFileTargets(rawPackageJson.main, referencedFiles);
   collectPackageJsonRelativeFileTargets(rawPackageJson.module, referencedFiles);
   if (includeTypes) collectPackageJsonRelativeFileTargets(rawPackageJson.types, referencedFiles);
-  collectPackageJsonRelativeFileTargets(rawPackageJson.exports, referencedFiles, includeTypes);
-  collectPackageJsonRelativeFileTargets(rawPackageJson.imports, referencedFiles, includeTypes);
+  collectPackageJsonRelativeFileTargets(rawPackageJson.exports, referencedFiles, includeTypes, upstreamSourceCondition);
+  collectPackageJsonRelativeFileTargets(rawPackageJson.imports, referencedFiles, includeTypes, upstreamSourceCondition);
   // Source entrypoints reach private sibling modules that are not package
   // exports. Publish their authored tree, not just the exported leaf files.
   if ([...referencedFiles].some((relativePath) => relativePath.startsWith('src/'))) {
@@ -1111,7 +1115,12 @@ function resolveBundledWorkspaceRepoRoot(params: Readonly<{
   return params.repoRoot;
 }
 
-function collectPackageJsonRelativeFileTargets(value: unknown, result: Set<string>, includeTypes = true): void {
+function collectPackageJsonRelativeFileTargets(
+  value: unknown,
+  result: Set<string>,
+  includeTypes = true,
+  upstreamSourceCondition?: string,
+): void {
   if (typeof value === 'string') {
     if (value.startsWith('./') && !value.includes('*')) {
       result.add(value.slice(2));
@@ -1120,12 +1129,12 @@ function collectPackageJsonRelativeFileTargets(value: unknown, result: Set<strin
   }
   if (!value || typeof value !== 'object') return;
   if (Array.isArray(value)) {
-    for (const item of value) collectPackageJsonRelativeFileTargets(item, result, includeTypes);
+    for (const item of value) collectPackageJsonRelativeFileTargets(item, result, includeTypes, upstreamSourceCondition);
     return;
   }
   for (const [condition, nested] of Object.entries(value)) {
-    if (!includeTypes && condition === 'types') continue;
-    collectPackageJsonRelativeFileTargets(nested, result, includeTypes);
+    if ((!includeTypes && condition === 'types') || condition === upstreamSourceCondition) continue;
+    collectPackageJsonRelativeFileTargets(nested, result, includeTypes, upstreamSourceCondition);
   }
 }
 
@@ -1166,9 +1175,14 @@ function hasBundledWorkspacePackageReferencedFiles(packageJsonPath: string): boo
   // Published third-party packages can advertise declarations they do not ship
   // (e.g. cbor-x's require/types). Runtime health requires executable targets;
   // first-party packages still own their checked declaration output contract.
+  const name = typeof pkg.name === 'string' ? pkg.name : '';
+  // Published Babel packages also retain the private babel-src condition, which
+  // points to the upstream checkout. Happier loads their shipped lib targets.
+  const upstreamSourceCondition = name.startsWith('@babel/') ? 'babel-src' : undefined;
   const relativeFileTargets = collectWorkspacePackageReferencedFiles(
     pkg,
-    typeof pkg.name === 'string' && pkg.name.startsWith(INTERNAL_PACKAGE_PREFIX),
+    name.startsWith(INTERNAL_PACKAGE_PREFIX),
+    upstreamSourceCondition,
   );
 
   for (const relPath of relativeFileTargets) {
