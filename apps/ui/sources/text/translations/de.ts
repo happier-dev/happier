@@ -17261,6 +17261,7 @@ settingsSession: {
         pageDescription: 'Die Sprache, die Happier auf allen deinen Geräten verwendet.',
         appLanguageTitle: 'App-Sprache',
         listDescription: 'Eine Änderung startet die App neu.',
+        loadFailed: "Diese Sprache konnte nicht geladen werden, Happier bleibt in der aktuellen Sprache. Prüfe deine Verbindung und versuche es erneut.",
         description: 'Wähl deine bevorzugte Sprache für die Oberfläche. Sie wird auf all deinen Geräten synchronisiert.',
         currentLanguage: 'Aktuelle Sprache',
         automatic: 'Automatisch',

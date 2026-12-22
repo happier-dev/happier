@@ -16231,6 +16231,7 @@ settingsSession: {
         pageDescription: 'L\'idioma que fa servir Happier a tots els teus dispositius.',
         appLanguageTitle: 'Idioma de l\'app',
         listDescription: 'En canviar-lo, l\'app es reinicia.',
+        loadFailed: "No s’ha pogut carregar aquest idioma, així que Happier es queda en l’idioma actual. Comprova la connexió i torna-ho a provar.",
         description: 'Tria el teu idioma preferit per a la interfície de l\'app. Això se sincronitzarà a tots els teus dispositius.',
         currentLanguage: 'Idioma actual',
         automatic: 'Automàtic',

@@ -17,7 +17,18 @@ import { installSessionSettingsEntryModuleMocks } from './sessionSettingsEntryTe
 const shared = vi.hoisted(() => ({
     preferredLanguage: null as string | null,
     confirm: vi.fn(async () => true),
+    alert: vi.fn(),
+    reloadApp: vi.fn(),
 }));
+
+// Only the locale file transport is faked (a network fetch on the web): Japanese cannot be fetched, the rest load.
+vi.mock('@/text/localeBundleLoaders', async (importOriginal) => {
+    const real = await importOriginal<typeof import('@/text/localeBundleLoaders')>();
+    return { loadLocaleBundle: async (language: Parameters<typeof real.loadLocaleBundle>[0]) => {
+        if (language === 'ja') throw new Error('Failed to fetch dynamically imported module');
+        return real.loadLocaleBundle(language);
+    } };
+});
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -50,13 +61,15 @@ vi.mock('expo-localization', () => ({
 }));
 
 vi.mock('@/hooks/inbox/useUpdates', () => ({
-    useUpdates: () => ({ reloadApp: vi.fn() }),
+    useUpdates: () => ({ reloadApp: shared.reloadApp }),
 }));
 
 beforeEach(() => {
     standardCleanup();
     shared.preferredLanguage = 'de';
     shared.confirm.mockClear();
+    shared.alert.mockClear();
+    shared.reloadApp.mockReset();
     installSessionSettingsEntryModuleMocks({
         textModule: async () => {
             const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -64,7 +77,7 @@ beforeEach(() => {
         },
         modalModule: async () => {
             const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-            return createModalModuleMock({ spies: { confirm: shared.confirm } }).module;
+            return createModalModuleMock({ spies: { confirm: shared.confirm, alert: shared.alert } }).module;
         },
     });
 });
@@ -105,11 +118,28 @@ describe('Language settings', () => {
             if (new URL(String(input)).pathname === '/v2/account/settings' && init?.method === 'POST') publishWrite(response);
             return response;
         });
+        shared.reloadApp.mockImplementation(() => ({
+            persistedLanguage: account?.persistedSettings.preferredLanguage,
+            projectedLanguage: storage.getState().settings.preferredLanguage,
+        }));
         await screen.pressByTestIdAsync('settings-language-option-fr');
 
         expect(shared.confirm).not.toHaveBeenCalled();
         expect((await writeCompleted).ok).toBe(true);
-        await vi.waitFor(() => expect(account?.persistedSettings.preferredLanguage).toBe('fr'));
-        expect(storage.getState().settings.preferredLanguage).toBe('fr');
+        await vi.waitFor(() => expect(shared.reloadApp).toHaveReturnedWith({
+            persistedLanguage: 'fr', projectedLanguage: 'fr',
+        }));
+    });
+
+    it('keeps the current language and the saved choice, and says so, when the new language cannot be loaded', async () => {
+        const { default: LanguageSettingsScreen } = await import('@/app/(app)/settings/language');
+        const screen = await renderSettingsView(React.createElement(LanguageSettingsScreen));
+
+        await screen.pressByTestIdAsync('settings-language-option-ja');
+
+        expect(shared.alert).toHaveBeenCalledWith('common.error', 'settingsLanguage.loadFailed');
+        expect(shared.reloadApp).not.toHaveBeenCalled();
+        expect(account!.persistedSettings.preferredLanguage).toBe('de');
+        expect(storage.getState().settings.preferredLanguage).toBe('de');
     });
 });

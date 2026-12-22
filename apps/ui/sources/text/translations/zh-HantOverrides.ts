@@ -14106,6 +14106,7 @@ settingsSession: {
         pageDescription: 'Happier 在你所有裝置上使用的語言。',
         appLanguageTitle: '應用程式語言',
         listDescription: '變更後應用程式會重新啟動。',
+        loadFailed: "無法載入該語言，Happier 將維持目前語言。請檢查網路連線後重試。",
         description: '選擇您希望應用程式介面使用的語言。此設定將在您的所有裝置間同步。',
         currentLanguage: '目前語言',
         automatic: '自動',

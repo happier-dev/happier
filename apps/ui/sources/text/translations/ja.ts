@@ -17443,6 +17443,7 @@ settingsSession: {
     pageDescription: 'すべてのデバイスで Happier が使う言語です。',
     appLanguageTitle: 'アプリの言語',
     listDescription: '変更するとアプリが再起動します。',
+    loadFailed: "この言語を読み込めなかったため、Happier は現在の言語のままです。接続を確認して、もう一度お試しください。",
     description:
       "アプリインターフェースの言語を選択します。この設定はすべてのデバイスで同期されます。",
     currentLanguage: "現在の言語",

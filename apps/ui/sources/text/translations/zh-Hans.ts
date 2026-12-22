@@ -16670,6 +16670,7 @@ settingsSession: {
     pageDescription: 'Happier 在你所有设备上使用的语言。',
     appLanguageTitle: '应用语言',
     listDescription: '更改后应用会重新启动。',
+    loadFailed: "无法加载该语言，Happier 将保持当前语言。请检查网络连接后重试。",
     description: "选择您希望应用界面使用的语言。此设置将在您的所有设备间同步。",
     currentLanguage: "当前语言",
     automatic: "自动",

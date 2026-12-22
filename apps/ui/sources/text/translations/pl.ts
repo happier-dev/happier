@@ -16995,6 +16995,7 @@ settingsSession: {
     pageDescription: 'Język, którego Happier używa na wszystkich Twoich urządzeniach.',
     appLanguageTitle: 'Język aplikacji',
     listDescription: 'Zmiana uruchamia aplikację ponownie.',
+    loadFailed: "Nie udało się wczytać tego języka, więc Happier pozostaje w obecnym języku. Sprawdź połączenie i spróbuj ponownie.",
     description:
       "Wybierz preferowany język interfejsu aplikacji. To ustawienie zostanie zsynchronizowane na wszystkich Twoich urządzeniach.",
     currentLanguage: "Aktualny język",

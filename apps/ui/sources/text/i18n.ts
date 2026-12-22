@@ -253,7 +253,16 @@ export async function preloadTranslations(language?: SupportedLanguage): Promise
     for (;;) {
         const requested = requestedLanguageOverride;
         const selected = requested ?? resolveLanguageFromDeviceLocales();
-        await preloadLocaleBundle(selected);
+        try {
+            await preloadLocaleBundle(selected);
+        } catch (error) {
+            if (requestedLanguageOverride !== requested) continue;
+            // A missing translation never stops the App: it starts in English and the saved choice stays, so the
+            // next start, and every settings projection while the language is not ready, loads it again.
+            console.error('Failed to load preferred language; starting in English:', error);
+            commitPreferredLanguage(DEFAULT_LANGUAGE);
+            return;
+        }
         if (requestedLanguageOverride !== requested) continue;
         commitPreferredLanguage(requested);
         return;

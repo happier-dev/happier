@@ -19554,6 +19554,7 @@ const enSettingsLanguage = {
   pageDescription: 'The language Happier uses on all your devices.',
   appLanguageTitle: 'App language',
   listDescription: 'Changing it restarts the app.',
+  loadFailed: 'That language couldn’t be loaded, so Happier stays in the current language. Check your connection and try again.',
   description:
     'Choose your preferred language for the app interface. This will sync across all your devices.',
   currentLanguage: 'Current language',

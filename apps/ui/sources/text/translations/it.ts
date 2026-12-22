@@ -17380,6 +17380,7 @@ settingsSession: {
     pageDescription: 'La lingua che Happier usa su tutti i tuoi dispositivi.',
     appLanguageTitle: 'Lingua dell\'app',
     listDescription: 'Cambiarla riavvia l\'app.',
+    loadFailed: "Non è stato possibile caricare questa lingua, quindi Happier resta nella lingua attuale. Controlla la connessione e riprova.",
     description:
       "Scegli la tua lingua preferita per l'interfaccia dell'app. Questo si sincronizza su tutti i tuoi dispositivi.",
     currentLanguage: "Lingua attuale",
