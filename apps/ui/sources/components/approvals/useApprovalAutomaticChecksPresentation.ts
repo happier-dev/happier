@@ -37,7 +37,11 @@ export function useApprovalAutomaticChecksPresentation(input: Readonly<{
     );
     return skips.length === 0 ? EMPTY_AUTOMATIC_CHECK_SKIPS : skips;
   }, [request]);
-  const executionAccountId = request?.requesterConfirmation?.executionAccountId;
+  const executionOriginAccountId = request?.executionOriginV1?.accountId;
+  const otherExecutionAccountId = input.scope && input.scope.accountId !== executionOriginAccountId
+    ? executionOriginAccountId : undefined;
+  const executionAccountId = request?.requesterConfirmation?.executionAccountId
+    ?? (request?.automaticChecks?.phase === 'consent' ? otherExecutionAccountId : undefined);
   const executionAccountActor = React.useMemo(() => (
     executionAccountId
       ? projectApprovalArtifactAccountActor({ artifactId, serverId, accountId: executionAccountId, accessGrants: accessGrants ?? null })

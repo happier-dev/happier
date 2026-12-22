@@ -128,6 +128,7 @@ describe('Action before checks on the approval card', () => {
         checks={pending}
         actionTitle="Deploy"
         serverId={null}
+        canAllow
         requestedByAgent
         onOpenRoute={() => undefined}
         testID="checks"
@@ -146,6 +147,24 @@ describe('Action before checks on the approval card', () => {
     // A check that asks again because its steps changed opens them in place.
     expect(screen.findByTestId('checks:review-steps')).not.toBeNull();
     await screen.unmount();
+  });
+
+  it('names the other execution Account for a viewer who can only skip a changed check', async () => {
+    const screen = await renderScreen(<ApprovalAutomaticChecks
+      checks={checks({ consents: [{ ...ref, decision: 'pending', review: { reason: 'steps' } }] })}
+      actionTitle="Deploy"
+      serverId={null}
+      canAllow={false}
+      automaticChecksExecutionAccountName="Deployment owner"
+      testID="checks"
+    />);
+
+    expect(screen.findByTestId('checks:consent')).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(text).toContain('workflows.triggers.checks.consentOnlyExecutionAccount');
+    expect(text).not.toContain('workflows.triggers.checks.consentOnlyYou');
+    expect(text).not.toContain('workflows.triggers.checks.consentChangedSteps');
+    expect(text).not.toContain('workflows.triggers.checks.consentFacts');
   });
 
   it('keeps a passed check and its Run on the executed approval', async () => {

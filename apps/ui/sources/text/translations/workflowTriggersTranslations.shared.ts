@@ -256,6 +256,12 @@ export const en = {
         consentReask: "You’re asked again when its steps or the Actions it runs before change, not when only Wait, Notify or If it fails changes.",
         consentOnlyYou: "Only you can allow it, from this Account. The agent can skip it to go on; until then it waits in your Inbox.",
         consentOnlyYouForPerson: "Only you can allow this check from this Account. You can also skip it to continue. Until you answer, it waits in your Inbox.",
+        consentViewerTitle: ({ workflow }: { workflow: string }) => `${workflow} runs before this Action`,
+        consentViewerFacts: ({ name }: { name: string }) => `Set up by ${name}`,
+        consentViewerChangedSteps: ({ workflow }: { workflow: string }) => `${workflow} has changed`,
+        consentOnlyExecutionAccount: ({ name }: { name: string | null }) => name
+            ? `Only ${name} can allow it, from their Account. You can skip it to go on.`
+            : "Only the Account running this check can allow it. You can skip it to go on.",
         reviewStepsFailed: "Couldn’t load its steps.",
         agentStepNote: "This step runs an agent with these instructions.",
         stepChanged: "Changed",

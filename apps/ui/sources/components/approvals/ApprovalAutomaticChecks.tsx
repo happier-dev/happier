@@ -317,10 +317,15 @@ export const ApprovalAutomaticChecks = React.memo(
       )?.workflowId;
       const title =
         pending.review?.reason === 'steps'
-          ? t('workflows.triggers.checks.consentChangedSteps', { workflow })
+          ? t(props.canAllow ? 'workflows.triggers.checks.consentChangedSteps' : 'workflows.triggers.checks.consentViewerChangedSteps', { workflow })
           : pending.review?.reason === 'match'
             ? t('workflows.triggers.checks.consentChangedMatch', { workflow })
-            : t('workflows.triggers.checks.consentTitle', { workflow });
+            : t(props.canAllow ? 'workflows.triggers.checks.consentTitle' : 'workflows.triggers.checks.consentViewerTitle', { workflow });
+      const guidance = props.canAllow
+        ? props.requestedByAgent ? t('workflows.triggers.checks.consentOnlyYou') : t('workflows.triggers.checks.consentOnlyYouForPerson')
+        : t('workflows.triggers.checks.consentOnlyExecutionAccount', {
+          name: props.automaticChecksExecutionAccountName ?? null,
+        });
       body = (
         <View
           style={styles.block}
@@ -337,9 +342,9 @@ export const ApprovalAutomaticChecks = React.memo(
             </Text>
           </View>
           <Text variant="meta" style={styles.secondary}>
-            {t('workflows.triggers.checks.consentFacts', { name: ownerLabel })}
+            {t(props.canAllow ? 'workflows.triggers.checks.consentFacts' : 'workflows.triggers.checks.consentViewerFacts', { name: ownerLabel })}
           </Text>
-          {pending.review ? (
+          {props.canAllow && pending.review ? (
             <Text variant="meta" style={styles.secondary}>
               {t('workflows.triggers.checks.consentReask')}
             </Text>
@@ -360,9 +365,7 @@ export const ApprovalAutomaticChecks = React.memo(
               testID={props.testID ? `${props.testID}:review-steps` : undefined} />
           ) : null}
           <Text variant="meta" style={styles.secondary}>
-            {props.requestedByAgent
-              ? t('workflows.triggers.checks.consentOnlyYou')
-              : t('workflows.triggers.checks.consentOnlyYouForPerson')}
+            {guidance}
           </Text>
         </View>
       );

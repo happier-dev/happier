@@ -22994,6 +22994,12 @@ const es: WorkflowTriggersCopy = {
         consentReask: "Se te vuelve a preguntar cuando cambian sus pasos o las acciones que precede, no cuando solo cambia Esperar, Notificar o Si falla.",
         consentOnlyYou: "Solo tú puedes permitirlo, desde esta cuenta. El agente puede omitirlo para continuar; mientras tanto espera en tu bandeja.",
         consentOnlyYouForPerson: "Solo tú puedes permitir esta comprobación desde esta cuenta. También puedes omitirla para continuar. Esperará en tu bandeja de entrada hasta que respondas.",
+        consentViewerTitle: ({ workflow }: { workflow: string }) => `${workflow} se ejecuta antes de esta acción`,
+        consentViewerFacts: ({ name }: { name: string }) => `Configurado por ${name}`,
+        consentViewerChangedSteps: ({ workflow }: { workflow: string }) => `${workflow} ha cambiado`,
+        consentOnlyExecutionAccount: ({ name }: { name: string | null }) => name
+            ? `Solo ${name} puede permitirla desde su cuenta. Puedes omitirla para continuar.`
+            : "Solo la cuenta que ejecuta esta comprobación puede permitirla. Puedes omitirla para continuar.",
         reviewStepsFailed: "No se pudieron cargar sus pasos.",
         agentStepNote: "Este paso ejecuta un agente con estas instrucciones.",
         stepChanged: "Cambiado",

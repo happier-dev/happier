@@ -23040,6 +23040,12 @@ const pt: WorkflowTriggersCopy = {
         consentReask: "Você é perguntado de novo quando mudam os passos ou as ações que ele antecede, não quando só muda Esperar, Notificar ou Se falhar.",
         consentOnlyYou: "Só você pode permitir, a partir desta conta. O agente pode pular para seguir; até lá, isso espera na sua caixa de entrada.",
         consentOnlyYouForPerson: "Só você pode permitir esta verificação a partir desta conta. Você também pode pulá-la para continuar. Ela aguarda na sua caixa de entrada até você responder.",
+        consentViewerTitle: ({ workflow }: { workflow: string }) => `${workflow} roda antes desta ação`,
+        consentViewerFacts: ({ name }: { name: string }) => `Configurado por ${name}`,
+        consentViewerChangedSteps: ({ workflow }: { workflow: string }) => `${workflow} mudou`,
+        consentOnlyExecutionAccount: ({ name }: { name: string | null }) => name
+            ? `Só ${name} pode permitir a verificação, usando a própria conta. Você pode pulá-la para continuar.`
+            : "Só a conta que roda esta verificação pode permiti-la. Você pode pulá-la para continuar.",
         reviewStepsFailed: "Não foi possível carregar os passos.",
         agentStepNote: "Este passo executa um agente com estas instruções.",
         stepChanged: "Alterado",

@@ -44,6 +44,8 @@ installHomeGovernanceBoundaries(harness);
 // Load the real reader/executor after boundary registration, before timed cases.
 // Cold transformation of their module graphs is not the approval contract.
 await import('@/sync/ops/actions/defaultActionExecutor');
+// Account labels acquire the friends feed from the runtime registered by the App entry.
+await import('@/sync/syncEngine');
 const { useApprovalArtifact } = await import('./useApprovalArtifact');
 
 const ACCOUNT_ID = 'account-1';
@@ -253,6 +255,64 @@ describe('useApprovalArtifact', () => {
             expect(hook.getCurrent().canAllow).toBe(expected);
             expect(harness.requestsFor(`/v1/artifacts/${artifactId}`)).toHaveLength(1);
         } finally { await hook.unmount(); }
+    });
+
+    it.each([ACCOUNT_ID, 'another-account'])('opens a held CLI Action for its execution Account (%s)', async (executionAccountId) => {
+        const serverId = await addHome(HOME_IDENTITY);
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyUsers({ 'another-account': {
+            id: 'another-account', name: 'Deployment owner', firstName: 'Deployment', lastName: 'owner',
+            username: 'deployment-owner', bio: null, avatar: null, badges: [], status: 'friend', publicKey: null,
+        } });
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions');
+        const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
+        const { createActionAutomationPortV1 } = await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
+        const { automationSubjectKeyV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
+        const actionId = 'account.name.set';
+        const subject = { kind: 'machine', serverId: HOME_IDENTITY, machineId: 'invoking-machine' } as const;
+        const automation = createActionAutomationPortV1({
+            accountId: executionAccountId,
+            // The Home supplies the shared trigger index. The real selector and executor create the held request.
+            seed: async () => ({ v: 1, rows: [{
+                automationId: 'shared', triggerId: 'check', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+                ownerAccountId: 'check-author', reachesOthers: true, actionIds: [actionId], phase: 'before', mode: 'wait',
+                subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, 'workflow'),
+            }] }),
+            settle: async () => {},
+        });
+        try {
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                actionAutomations: automation,
+                approvalsCreate: async ({ request }) => ({
+                    artifactId: await storeApproval(serverId, buildApprovalRequestArtifactHeaderV1(request), request),
+                }),
+            }));
+            const result = await executor.execute(actionId, { name: 'Updated Account name' }, {
+                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId, serverIdentityId: HOME_IDENTITY, runtimeAccountId: executionAccountId,
+                actionRequestId: 'consent-from-cli', externalActionTarget: { kind: 'machine', machineId: subject.machineId },
+            });
+            expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            if (!result.ok) throw new Error(result.error);
+            const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+            const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(result.result);
+            const hook = await renderReader(artifactId, serverId);
+            try {
+                await settle(hook, artifactId, state => expect(state.artifact?.id).toBe(artifactId));
+                const state = hook.getCurrent();
+                const body = state.artifact?.body;
+                if (typeof body !== 'string') throw new Error('Expected the opened Approval body');
+                const request = ApprovalRequestV2Schema.parse(JSON.parse(body));
+                expect(request.automaticChecks?.consents).toMatchObject([{ triggerId: 'check', decision: 'pending' }]);
+                expect(state.canAllow).toBe(executionAccountId === ACCOUNT_ID);
+                if (executionAccountId !== ACCOUNT_ID) {
+                    expect(state.automaticChecksExecutionAccountName).toBe('Deployment owner');
+                }
+            } finally { await hook.unmount(); }
+        } finally { automation.dispose(); }
     });
 
     it.each([true, false])('observes an unfocused approval only for a pending Action (%s)', async (observeWhileUnfocused) => {

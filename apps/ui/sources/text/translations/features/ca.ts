@@ -23072,6 +23072,12 @@ const ca: WorkflowTriggersCopy = {
         consentReask: "Se’t torna a preguntar quan canvien els seus passos o les accions que precedeix, no quan només canvia Esperar, Notificar o Si falla.",
         consentOnlyYou: "Només tu el pots permetre, des d’aquest compte. L’agent el pot ometre per continuar; mentrestant espera a la teva safata.",
         consentOnlyYouForPerson: "Només tu pots permetre aquesta comprovació des d’aquest compte. També la pots ometre per continuar. T’espera a la safata d’entrada fins que responguis.",
+        consentViewerTitle: ({ workflow }: { workflow: string }) => `${workflow} s’executa abans d’aquesta acció`,
+        consentViewerFacts: ({ name }: { name: string }) => `Configurat per ${name}`,
+        consentViewerChangedSteps: ({ workflow }: { workflow: string }) => `${workflow} ha canviat`,
+        consentOnlyExecutionAccount: ({ name }: { name: string | null }) => name
+            ? `Només ${name} ho pot permetre des del seu compte. Pots ometre-ho per continuar.`
+            : "Només el compte que executa aquesta comprovació la pot permetre. Pots ometre-la per continuar.",
         reviewStepsFailed: "No s’han pogut carregar els passos.",
         agentStepNote: "Aquest pas executa un agent amb aquestes instruccions.",
         stepChanged: "Canviat",

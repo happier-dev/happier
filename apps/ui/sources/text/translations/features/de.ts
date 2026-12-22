@@ -22566,6 +22566,12 @@ const de: WorkflowTriggersCopy = {
         consentReask: "Du wirst erneut gefragt, wenn sich seine Schritte oder die Aktionen ändern, vor denen es läuft – nicht, wenn sich nur Warten, Benachrichtigen oder Bei Fehler ändert.",
         consentOnlyYou: "Nur du kannst es erlauben, von diesem Konto aus. Der Agent kann es überspringen, um weiterzumachen; bis dahin wartet es in deinem Posteingang.",
         consentOnlyYouForPerson: "Nur du kannst diese Prüfung von diesem Konto aus erlauben. Du kannst sie auch überspringen, um fortzufahren. Bis zu deiner Antwort wartet sie in deinem Posteingang.",
+        consentViewerTitle: ({ workflow }: { workflow: string }) => `${workflow} läuft vor dieser Aktion`,
+        consentViewerFacts: ({ name }: { name: string }) => `Eingerichtet von ${name}`,
+        consentViewerChangedSteps: ({ workflow }: { workflow: string }) => `${workflow} hat sich geändert`,
+        consentOnlyExecutionAccount: ({ name }: { name: string | null }) => name
+            ? `Nur ${name} kann die Prüfung vom eigenen Konto aus erlauben. Du kannst sie überspringen, um weiterzumachen.`
+            : "Nur das Konto, auf dem diese Prüfung läuft, kann sie erlauben. Du kannst sie überspringen, um weiterzumachen.",
         reviewStepsFailed: "Die Schritte konnten nicht geladen werden.",
         agentStepNote: "Dieser Schritt führt einen Agenten mit diesen Anweisungen aus.",
         stepChanged: "Geändert",

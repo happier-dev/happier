@@ -22950,6 +22950,12 @@ const zhHant: WorkflowTriggersCopy = {
         consentReask: "當其步驟或其前置的動作變更時會再次詢問；僅等待、通知或失敗時的設定變更不會詢問。",
         consentOnlyYou: "只有你能在此帳號中允許它。代理可以略過以繼續；在此之前它會在你的收件匣中等待。",
         consentOnlyYouForPerson: "只有你能在此帳號中允許這項檢查。你也可以略過它並繼續。在你回覆之前，它會留在收件匣中。",
+        consentViewerTitle: ({ workflow }: { workflow: string }) => `${workflow} 會在此動作前執行`,
+        consentViewerFacts: ({ name }: { name: string }) => `由 ${name} 設定`,
+        consentViewerChangedSteps: ({ workflow }: { workflow: string }) => `${workflow} 已變更`,
+        consentOnlyExecutionAccount: ({ name }: { name: string | null }) => name
+            ? `只有 ${name} 可以從自己的帳號允許這項檢查。你可以跳過它繼續。`
+            : "只有執行這項檢查的帳號可以允許它。你可以跳過它繼續。",
         reviewStepsFailed: "無法載入步驟。",
         agentStepNote: "此步驟會依這些指示執行一個代理。",
         stepChanged: "已變更",

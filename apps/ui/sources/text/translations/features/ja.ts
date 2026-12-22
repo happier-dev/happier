@@ -22990,6 +22990,12 @@ const ja: WorkflowTriggersCopy = {
         consentReask: "手順や実行前のアクションが変わると再度確認されます。待機・通知・失敗時だけの変更では確認されません。",
         consentOnlyYou: "許可できるのはこのアカウントのあなただけです。エージェントはスキップして続行できます。それまでは受信箱で待機します。",
         consentOnlyYouForPerson: "このアカウントでチェックを許可できるのは、あなただけです。スキップして続行することもできます。回答するまで、この依頼は受信箱に残ります。",
+        consentViewerTitle: ({ workflow }: { workflow: string }) => `${workflow} はこのアクションの前に実行されます`,
+        consentViewerFacts: ({ name }: { name: string }) => `${name} が設定`,
+        consentViewerChangedSteps: ({ workflow }: { workflow: string }) => `${workflow} が変更されました`,
+        consentOnlyExecutionAccount: ({ name }: { name: string | null }) => name
+            ? `このチェックを許可できるのは、ご自身のアカウントを使う ${name} さんだけです。スキップして先に進めます。`
+            : "このチェックを実行するアカウントだけが許可できます。スキップして先に進めます。",
         reviewStepsFailed: "ステップを読み込めませんでした。",
         agentStepNote: "このステップはこの指示でエージェントを実行します。",
         stepChanged: "変更あり",
