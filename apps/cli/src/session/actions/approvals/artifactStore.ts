@@ -87,8 +87,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     onReady?: (created: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => void;
   }>): Promise<Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>>;
   targetActionApprovalsGet(args: Readonly<{ artifactId: string }>): Promise<TargetActionApprovalRequestV1 | null>;
-  targetActionApprovalsUpdate(args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1;
-    initialRead?: Readonly<{ request: unknown }> }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
+  targetActionApprovalsUpdate(args: Parameters<ReturnType<typeof createTargetActionApprovalLifecycle>['targetActionApprovalsUpdate']>[0]
+    & Readonly<{ initialRead?: Readonly<{ request: unknown }> }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
   createTargetActionExecutionUpdater: ReturnType<typeof createTargetActionApprovalLifecycle>['createTargetActionExecutionUpdater'];
   approvalsRecoverExecuting(args: Readonly<{ machineId: string }>): ReturnType<typeof recoverExecutingApprovals>;
   promptLibraryStore: PromptLibraryArtifactStore;
@@ -307,12 +307,12 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     skillRules: createSkillRules(),
     skillRulesForAuthorization: createSkillRules,
     ...targetLifecycle,
-    targetActionApprovalsUpdate: ({ artifactId, request, initialRead }) => {
+    targetActionApprovalsUpdate: ({ initialRead, ...update }) => {
       const preview = initialRead?.request;
       const basis = preview && typeof preview === 'object' ? decisionBasis?.get(preview) : undefined;
-      const matches = basis?.artifact.artifactId === artifactId;
+      const matches = basis?.artifact.artifactId === update.artifactId;
       if (matches && preview && typeof preview === 'object') decisionBasis?.delete(preview);
-      return targetLifecycle.targetActionApprovalsUpdate({ artifactId, request }, matches ? basis : undefined);
+      return targetLifecycle.targetActionApprovalsUpdate(update, matches ? basis : undefined);
     },
     approvalsRecoverExecuting: ({ machineId }) => recoverExecutingApprovals({ machineId, accountArtifactStore,
       approvalsUpdate: store.approvalsUpdate, targetActionApprovalsUpdate: store.targetActionApprovalsUpdate }),

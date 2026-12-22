@@ -1,4 +1,5 @@
 import type { TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
+import type { TargetActionApprovalTransitionOptions } from '../approvals/targetActionApprovalRequestTransition.js';
 import { projectTargetActionApprovalInvocationV1, TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { admitApprovalRequesterDecisionV1 } from '../approvals/approvalRequestV1.js';
 import { isApiTokenGrantTargetMemberV1 } from '../auth/apiTokenGrant.js';
@@ -68,7 +69,8 @@ function failure(errorCode: string, error = errorCode): ActionExecuteResult {
 export function createTargetActionApprovalDecision(deps: Readonly<{
   actionAutomations?: ActionAutomationPortV1;
   read: (artifactId: string, initialRead?: Readonly<{ request: unknown }>) => Promise<TargetActionApprovalRequestV1 | null>;
-  update: (args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1; context?: ActionExecutorContext }>) => Promise<TargetActionApprovalUpdateResult>;
+  update: (args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1; context?: ActionExecutorContext;
+    transition?: TargetActionApprovalTransitionOptions }>) => Promise<TargetActionApprovalUpdateResult>;
   now?: () => number;
   /** Only the original execution host can make a process-local liveness assertion. */
   hasLiveInvocation?: (artifactId: string) => boolean;
@@ -78,7 +80,8 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
     request: TargetActionApprovalRequestV1;
     context?: ActionExecutorContext;
     signal?: AbortSignal;
-    persist: (request: TargetActionApprovalRequestV1) => Promise<ActionExecuteResult | null>;
+    persist: (request: TargetActionApprovalRequestV1, transition?: TargetActionApprovalTransitionOptions) =>
+      Promise<ActionExecuteResult | null>;
     nextTimestamp: (request: TargetActionApprovalRequestV1) => number;
   }>) => Promise<ActionExecuteResult>;
 }>): NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> {
@@ -134,11 +137,13 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
       && (callerGrant || resolveHostStampedAuthority(context ?? {}) !== 'present_user')) return failure('present_user_required');
     if (existing.status === 'outcome_unknown') return failure('approval_execution_outcome_unknown');
     const nextTimestamp = (request: TargetActionApprovalRequestV1) => Math.max((deps.now ?? Date.now)(), request.updatedAtMs);
-    const persist = async (request: TargetActionApprovalRequestV1, revalidateDecision = false): Promise<ActionExecuteResult | null> => {
+    const persist = async (request: TargetActionApprovalRequestV1, revalidateDecision = false,
+      transition?: TargetActionApprovalTransitionOptions): Promise<ActionExecuteResult | null> => {
       try {
         // Consent writes recheck delegation; execution receipts retain already
         // committed consent even when the person has since opted out.
-        const updated = await deps.update({ artifactId, request, ...(revalidateDecision && context ? { context } : {}) });
+        const updated = await deps.update({ artifactId, request, ...(revalidateDecision && context ? { context } : {}),
+          ...(transition ? { transition } : {}) });
         return updated.ok ? null : failure(updated.errorCode, updated.error);
       } catch (error) {
         const code = readRpcErrorCode(error) ?? readRecord(error).code;
@@ -271,7 +276,8 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
       // Reuse the existing no-effect refusal when no live decision was delivered.
       return delivery.resolved ? buildTargetActionApprovalDecisionResult(approved) : await settleUnavailable();
     }
-    return deps.executeApproved ? await deps.executeApproved({ artifactId, request: approved, persist, nextTimestamp,
+    return deps.executeApproved ? await deps.executeApproved({ artifactId, request: approved, nextTimestamp,
+      persist: (request, transition) => persist(request, false, transition),
       ...(context ? { context } : {}), ...(signal ? { signal } : {}) }) : failure('approval_origin_unavailable');
   };
 }

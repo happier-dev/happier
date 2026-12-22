@@ -77,9 +77,11 @@ function batchFixtureItem(artifactId: string, raw: unknown) {
   } };
 }
 
-vi.mock('axios', () => ({
-  default: {
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  const transport = {
     defaults: {},
+    getUri: actual.default.getUri,
     interceptors: { request: { use: vi.fn() } },
     get: vi.fn(async (url: string, config?: unknown) => {
       if (url.endsWith('/recipients')) {
@@ -112,14 +114,17 @@ vi.mock('axios', () => ({
         : response;
     }),
     post: mockPost,
-  },
-}));
+  };
+  return { ...actual, default: transport };
+});
 
 vi.mock('@/configuration', () => ({
   configuration: {
     apiServerUrl: 'http://127.0.0.1:24599',
     activeServerId: 'home',
     activeServerDir: '/tmp/happier-cli-artifact-store-test',
+    settingsFile: '/tmp/happier-cli-artifact-store-test/settings.json',
+    organizationPolicy: { status: 'absent' },
   },
 }));
 
@@ -1096,8 +1101,7 @@ describe('createCliApprovalsArtifactStore', () => {
   });
 
   it('requires target-action approved→executing→terminal CAS transitions', async () => {
-    const credentials = createCredentials();
-    const store = createStore(credentials);
+    const store = createStore({ token: 'native-approval-account', encryption: null }, 'plain');
     const open = TargetActionApprovalRequestV1Schema.parse({
       v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'cli' }, requestedSurface: 'cli',
@@ -1111,7 +1115,7 @@ describe('createCliApprovalsArtifactStore', () => {
     const created = await store.targetActionApprovalsCreate({ request: open });
     const fullRecord = (payload: any, version: number) => ({ status: 200, data: {
       id: created.artifactId, header: payload.header, headerVersion: version,
-      ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'e2ee',
+      ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       body: payload.body, bodyVersion: version, dataEncryptionKey: createdPayload.dataEncryptionKey,
       seq: version, createdAt: 1, updatedAt: version,
     } });

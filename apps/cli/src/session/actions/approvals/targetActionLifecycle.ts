@@ -1,7 +1,7 @@
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import { approvalArtifactBodyMatchesHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createApprovalRequestArtifact } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayInputs, type TargetActionApprovalTransitionOptions } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 
 type ArtifactStore = Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'readMany' | 'readForUpdate' | 'create' | 'list'>;
@@ -21,12 +21,13 @@ export function createTargetActionApprovalLifecycle(input: Readonly<{
   prepareRequesterRecipient(artifactId: string, subject: TargetActionApprovalRequestV1['requesterConfirmation']): Promise<void>;
 }>) {
   const { accountArtifactStore } = input;
-  const writeTransition = async (artifactId: string, request: TargetActionApprovalRequestV1, previous?: ArtifactUpdateBasis) => {
+  const writeTransition = async (artifactId: string, request: TargetActionApprovalRequestV1, previous?: ArtifactUpdateBasis,
+    options?: TargetActionApprovalTransitionOptions) => {
     const current = previous ?? await accountArtifactStore.readForUpdate(artifactId);
     if (!current) return { ok: false as const, errorCode: 'not_found', error: 'artifact_not_found' };
     const existing = readTargetActionApprovalArtifact(current.artifact.header, current.artifact.body);
     if (!existing) return { ok: false as const, errorCode: 'subject_mismatch', error: 'target_action_approval_subject_mismatch' };
-    const transition = admitTargetActionApprovalTransition(existing, request);
+    const transition = admitTargetActionApprovalTransition(existing, request, options);
     if (!transition.ok) return transition;
     if (transition.unchanged) return { ok: true as const, next: null };
     const receipt = settleTargetActionApprovalReplayInputs(request);
@@ -34,10 +35,12 @@ export function createTargetActionApprovalLifecycle(input: Readonly<{
   };
   const isDefiniteVersionConflict = (updated: Awaited<ReturnType<typeof writeTransition>>) =>
     !updated.ok && updated.errorCode === 'version_mismatch' && 'writeCommitted' in updated && updated.writeCommitted === false;
-  const targetActionApprovalsUpdate = async ({ artifactId, request }: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>,
+  const targetActionApprovalsUpdate = async ({ artifactId, request, transition }: Readonly<{
+    artifactId: string; request: TargetActionApprovalRequestV1; transition?: TargetActionApprovalTransitionOptions;
+  }>,
     admittedBasis?: ArtifactUpdateBasis) => {
-    let updated = await writeTransition(artifactId, request, admittedBasis);
-    if (admittedBasis && isDefiniteVersionConflict(updated)) updated = await writeTransition(artifactId, request);
+    let updated = await writeTransition(artifactId, request, admittedBasis, transition);
+    if (admittedBasis && isDefiniteVersionConflict(updated)) updated = await writeTransition(artifactId, request, undefined, transition);
     return updated.ok ? { ok: true as const } : updated;
   };
 

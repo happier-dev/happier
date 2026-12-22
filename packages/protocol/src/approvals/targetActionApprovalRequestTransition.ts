@@ -109,10 +109,14 @@ export function targetActionApprovalRequestsEqual(
   return sameTargetValue(left, right);
 }
 
+/** The replay can settle a requester refusal only while the consent is still unclaimed. */
+export type TargetActionApprovalTransitionOptions = Readonly<{ beforeExecution?: true }>;
+
 /** Canonical admission before an Artifact owner's revision CAS. */
 export function admitTargetActionApprovalTransition(
   existing: TargetActionApprovalRequestV1,
   request: TargetActionApprovalRequestV1,
+  options?: TargetActionApprovalTransitionOptions,
 ): Readonly<{ ok: true; unchanged: boolean } | { ok: false; errorCode: string; error: string }> {
   // An idempotent retry may still carry the caller's original live operands.
   let receiptAlreadySettled = true;
@@ -129,6 +133,14 @@ export function admitTargetActionApprovalTransition(
   const invalid = { ok: false, errorCode: 'invalid_transition', error: 'target_action_approval_invalid_transition' } as const;
   if (existing.status === request.status && existing.updatedAtMs === request.updatedAtMs && targetActionApprovalRequestsEqual(existing, request)) {
     return existing.status === 'executing' ? invalid : { ok: true, unchanged: receiptAlreadySettled };
+  }
+  if (options?.beforeExecution) {
+    const refused = existing.status === 'approved' && request.status === 'failed'
+      && existing.replayPlacement !== undefined && existing.executionOriginV1?.caller.kind === 'workflowRun'
+      && isApprovalRequestExecutionApproved(request) && sameTargetValue(existing.decision, request.decision)
+      && request.execution?.ok === false && request.execution.effectAttempted === false
+      && request.execution.operationCredentialUses === undefined;
+    return refused && request.updatedAtMs >= existing.updatedAtMs ? { ok: true, unchanged: false } : invalid;
   }
   const isOpenDecision = existing.status === 'open'
     && (request.status === 'approved' || request.status === 'rejected' || request.status === 'canceled');
