@@ -6,6 +6,7 @@ import type {
     SessionListContextualSearchReason,
     SessionListIndexItem,
 } from '@/sync/domains/sessionList/sessionListIndex';
+import { isSessionListShortcutOccurrence } from '@/sync/domains/sessionList/sessionListIndexIdentity';
 import {
     areSessionListRenderablesEqual,
     type SessionListRenderableSession,
@@ -604,9 +605,8 @@ function buildSessionListRowViewModelCore(
         }) : null,
     };
     const entityId = sessionKey ? `session:${sessionKey}` : `session:${sessionId}`;
-    const cacheKey = item.occurrenceRole && item.occurrenceRole !== 'base'
-        ? `occurrence:${JSON.stringify([entityId, item.occurrenceRole])}`
-        : entityId;
+    // Private cache key: the fixed shortcut role precedes the entire entity key.
+    const cacheKey = isSessionListShortcutOccurrence(item) ? `occurrence:${item.occurrenceRole}:${entityId}` : entityId;
     const cached = SESSION_LIST_ROW_VIEW_MODEL_CACHE.get(cacheKey);
     if (
         cached !== undefined
