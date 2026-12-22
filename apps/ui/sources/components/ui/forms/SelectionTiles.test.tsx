@@ -86,6 +86,32 @@ describe('SelectionTiles', () => {
     expect(basis.endsWith('%')).toBe(true);
     expect(Number.parseFloat(basis) * 3).toBeGreaterThanOrEqual(100);
   });
+  it('keeps its measured columns when the grid\'s real width is a fraction under the reported one', async () => {
+    const screen = await renderScreen(
+      <SelectionTiles
+        variant="visual"
+        tileSizing="fill"
+        maximumColumns={2}
+        options={['a', 'b', 'c'].map((id) => ({ id, title: id }))}
+        value={null}
+        onChange={vi.fn()}
+        testIdPrefix="fraction"
+      />,
+    );
+    const grid = screen.root.findAll((node) => typeof node.props.onLayout === 'function')[0]!;
+    // The web reports a 426.67 px column as 427 (`offsetWidth` rounds to the nearest pixel).
+    await act(async () => {
+      grid.props.onLayout({ nativeEvent: { layout: { width: 427, height: 0, x: 0, y: 0 } } });
+    });
+    const tile = screen.root.findAll(
+      (node) => node.props?.testID === 'fraction:a' && typeof node.props?.style === 'function',
+    )[0]!;
+    const width = Object.assign({}, ...tile.props.style({ pressed: false }).flat().filter(Boolean)).width as number;
+    // Two tiles and their gap fit the narrowest width that rounds to 427, so the second never wraps to its own line.
+    expect(2 * width + 10).toBeLessThanOrEqual(426.5);
+    await screen.unmount();
+  });
+
   it('sizes a fill preview from its measured tile, so a narrow phone tile never widens to keep the preview\'s height (D9)', async () => {
     const { StyleSheet } = await import('react-native');
     const screen = await renderScreen(

@@ -90,7 +90,7 @@ export function StoreListingGalleryField(props: Readonly<{
         <View style={styles.addTile}>
           <View style={styles.addMark}><Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
           <Text variant="body" emphasis="medium">{t('capabilities.store.community.publish.addImages')}</Text>
-          <Text variant="meta" style={styles.secondary}>{t('capabilities.store.community.publish.addImagesHint')}</Text>
+          <Text variant="meta" style={[styles.secondary, styles.addHint]}>{t('capabilities.store.community.publish.addImagesHint')}</Text>
         </View>
       ),
     });
@@ -98,35 +98,37 @@ export function StoreListingGalleryField(props: Readonly<{
 
   const content = (
     <>
-      <SelectionTiles
-        variant="visual"
-        tileSizing="fill"
-        maximumColumns={2}
-        minimumTileWidth={140}
-        previewAspectRatio={16 / 9}
-        labels="hidden"
-        accessibilityLabel={t('capabilities.store.community.publish.galleryLabel')}
-        value={cover ?? null}
-        onChange={(next) => {
-          // Read-only (My listings before Edit, or while publishing) the pictures stay at full ink and keep the cover.
-          if (next && !disabled) onChange(current => ({ ...current, cover: next }));
-        }}
-        options={options}
-        renderOptionAccessory={({ option }) => {
-          const index = gallery.items.findIndex(item => item.key === option.id);
-          if (disabled || index < 0) return null;
-          return (
-            <PageHeaderMenu
-              testID={`store.gallery.menu.${option.id}`}
-              accessibilityLabel={t('common.moreActionsFor', { title: option.title })}
-              actions={[
-                ...(index === 0 ? [] : [{ id: 'move-earlier', testID: `store.gallery.move-earlier.${option.id}`, title: t('capabilities.store.community.publish.moveImageEarlier'), onSelect: () => moveEarlier(option.id) }]),
-                { id: 'remove', testID: `store.gallery.remove.${option.id}`, title: t('common.remove'), destructive: true, onSelect: () => remove(option.id) },
-              ]}
-            />
-          );
-        }}
-      />
+      <View style={styles.grid}>
+        <SelectionTiles
+          variant="visual"
+          tileSizing="fill"
+          maximumColumns={2}
+          minimumTileWidth={140}
+          previewAspectRatio={3 / 2}
+          labels="hidden"
+          accessibilityLabel={t('capabilities.store.community.publish.galleryLabel')}
+          value={cover ?? null}
+          onChange={(next) => {
+            // Read-only (My listings before Edit, or while publishing) the pictures stay at full ink and keep the cover.
+            if (next && !disabled) onChange(current => ({ ...current, cover: next }));
+          }}
+          options={options}
+          renderOptionAccessory={({ option }) => {
+            const index = gallery.items.findIndex(item => item.key === option.id);
+            if (disabled || index < 0) return null;
+            return (
+              <PageHeaderMenu
+                testID={`store.gallery.menu.${option.id}`}
+                accessibilityLabel={t('common.moreActionsFor', { title: option.title })}
+                actions={[
+                  ...(index === 0 ? [] : [{ id: 'move-earlier', testID: `store.gallery.move-earlier.${option.id}`, title: t('capabilities.store.community.publish.moveImageEarlier'), onSelect: () => moveEarlier(option.id) }]),
+                  { id: 'remove', testID: `store.gallery.remove.${option.id}`, title: t('common.remove'), destructive: true, onSelect: () => remove(option.id) },
+                ]}
+              />
+            );
+          }}
+        />
+      </View>
       {pickFailed ? <Text accessibilityLiveRegion="polite" style={styles.secondary}>{t('capabilities.store.community.publish.imagePickFailed')}</Text> : null}
     </>
   );
@@ -142,8 +144,11 @@ export function StoreListingGalleryField(props: Readonly<{
 const ADD_TILE_ID = 'store.gallery.add';
 
 const styles = StyleSheet.create(theme => ({
+  // Two tiles stay thumbnails on My listings' wide column.
+  grid: { maxWidth: 570 },
   image: { width: '100%', height: '100%' },
-  addTile: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.space.s4, padding: theme.space.s8 },
+  addTile: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s8 },
+  addHint: { textAlign: 'center' },
   addMark: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.elevated },
   secondary: { color: theme.colors.text.secondary },
 }));

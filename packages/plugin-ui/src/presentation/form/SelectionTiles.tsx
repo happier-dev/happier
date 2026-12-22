@@ -530,7 +530,9 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
   // Once measured, a grid that wraps gives every row the same tile width, so a short last
   // row lines up under the full rows instead of stretching across them.
   const wraps = columns < count && (fill || gridWidth > 0);
-  const measured = (gridWidth - VISUAL_GRID_GAP_PX * (columns - 1)) / columns;
+  // The web reports the grid's width rounded to a whole pixel, up to half a pixel more than it has. Columns sized to
+  // the rounded width would overrun the row and wrap the last one, so they share a width that is surely there.
+  const measured = (gridWidth - 0.5 - VISUAL_GRID_GAP_PX * (columns - 1)) / columns;
   const columnWidth = fill ? measured : Math.min(VISUAL_TILE_WIDTH_PX, measured);
   const columnBasis: ViewStyle | undefined = !wraps ? undefined
     : gridWidth > 0

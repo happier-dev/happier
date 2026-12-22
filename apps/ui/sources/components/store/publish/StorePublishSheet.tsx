@@ -365,7 +365,7 @@ export function StorePublishSheet(
           testID="store.publish.result"
         >
           <View style={styles.grid(phone)}>
-            <View style={styles.aside(phone)}>{preview}</View>
+            <View style={styles.aside(phone)}><View>{preview}</View></View>
             <View style={styles.aside(phone)}><HappierMetadata theme={pluginTheme} entries={facts} /></View>
           </View>
           {phase.sourceLink === 'failed' ? (
@@ -564,7 +564,8 @@ export function StorePublishSheet(
               {t('capabilities.store.community.publish.previewHint')}
             </Text>
           </View>
-          {preview}
+          {/* The card fills its parent; here it keeps its own height instead of the column's. */}
+          <View>{preview}</View>
           <HappierMetadata theme={pluginTheme} entries={facts} />
           {content}
           {props.publication.removed ? <View style={styles.removed}>
