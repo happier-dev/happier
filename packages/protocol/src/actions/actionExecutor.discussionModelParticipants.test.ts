@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { createActionExecutor } from './actionExecutor.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import { DiscussionParticipantRemoveInputV1Schema } from '../discussions/actions.js';
@@ -98,10 +100,15 @@ describe('Discussion model participant Action composition', () => {
 
   it('retains the selected recipe while ordinary Profile admission adds its skills', async () => {
     const selectedLaunch = { ...launch, profileId: 'review-profile' };
+    const targetKey = buildBackendTargetKeyV2(selectedLaunch.agentTarget);
     const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'review-profile', enabled: true,
-      definition: { kind: 'inline', profile: { v: 2, id: 'review-profile', name: 'Review', createdAt: 1, updatedAt: 1 } },
-      promptStack: [], secretBindings: {}, skillSeeds: ['review-seed'] });
+      definition: { kind: 'inline', profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: 'review-profile', name: 'Review', createdAt: 1, updatedAt: 1,
+        capabilitySelection: { skills: { forceIncludeSkillIds: ['review-seed'] } },
+      } },
+      secretBindings: {},
+    });
     // Only the persisted catalog is substituted; the Profile reader and its
     // Action, parser and seed admission remain the actual internal owners.
     const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
@@ -115,11 +122,13 @@ describe('Discussion model participant Action composition', () => {
       modelParticipant: { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, launch: selectedLaunch, sessionId: null,
         answerPolicy: 'when_addressed', createdAt: 1 } }),
       profileActionExecute,
+      readSessionStartAgentRouting: key => key === targetKey ? { target: selectedLaunch.agentTarget, key: targetKey } : undefined,
       sessionSpawnNew: async args => { births.push(args);
         return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }; },
     } as ActionExecutorDeps);
-    expect(await executor.execute('discussion.invite', { ...request,
-      participant: { ...request.participant, launch: selectedLaunch } }, context)).toMatchObject({ ok: true });
+    const result = await executor.execute('discussion.invite', { ...request,
+      participant: { ...request.participant, launch: selectedLaunch } }, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(births[0]?.discussionParticipantLaunch).toEqual(selectedLaunch);
     expect(births[0]?.capabilitySelection?.skills?.forceIncludeSkillIds).toContain('review-seed');
   });
