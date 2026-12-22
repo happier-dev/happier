@@ -10535,7 +10535,7 @@ const es: HomesJourneysTranslation = {
         wrongPasswordTitle: 'Esa contraseña no lo ha abierto',
         wrongPasswordBody: 'Usa la contraseña que venía con este archivo.',
         proxyTitle: 'Hay un proxy en medio',
-        proxyBody: 'Los certificados no pueden pasar por el proxy de esta red. Prueba con otra red.',
+        proxyBody: 'Happier no pudo conectarse a través del proxy de esta red. Pide ayuda a tu administrador de TI o prueba con otra red que tengas permiso para usar.',
         untrustedTitle: 'No se puede verificar este Home',
         untrustedBody: 'Este dispositivo no confía en el certificado propio del Home. Pregunta a quien lo administra.',
         installBody: 'Instala en este dispositivo el certificado proporcionado para este Home y vuelve a intentarlo.',

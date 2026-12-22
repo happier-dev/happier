@@ -383,7 +383,7 @@ export const en: HomesJourneysTranslation = {
         wrongPasswordTitle: 'That password didn’t open it',
         wrongPasswordBody: 'Use the password that came with this file.',
         proxyTitle: 'A proxy is in the way',
-        proxyBody: 'Certificates can’t pass through this network’s proxy. Try another network.',
+        proxyBody: 'Happier couldn’t connect through this network’s proxy. Ask your IT administrator for help, or try another network you’re allowed to use.',
         untrustedTitle: 'This Home can’t be verified',
         untrustedBody: 'This device doesn’t trust the Home’s own certificate. Ask the person who runs it.',
         installBody: 'Install the certificate provided for this Home on this device, then try again.',

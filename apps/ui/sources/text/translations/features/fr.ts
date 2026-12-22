@@ -10675,7 +10675,7 @@ const fr: HomesJourneysTranslation = {
         wrongPasswordTitle: 'Ce mot de passe ne l’a pas ouvert',
         wrongPasswordBody: 'Utilise le mot de passe fourni avec ce fichier.',
         proxyTitle: 'Un proxy bloque le passage',
-        proxyBody: 'Les certificats ne passent pas par le proxy de ce réseau. Essaie un autre réseau.',
+        proxyBody: 'Happier n’a pas pu se connecter via le proxy de ce réseau. Demande de l’aide à ton service informatique ou essaie un autre réseau que tu es autorisé à utiliser.',
         untrustedTitle: 'Ce Home ne peut pas être vérifié',
         untrustedBody: 'Cet appareil ne fait pas confiance au certificat propre du Home. Demande à la personne qui le gère.',
         installBody: 'Installe sur cet appareil le certificat fourni pour ce Home, puis réessaie.',

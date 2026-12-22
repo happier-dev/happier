@@ -10594,7 +10594,7 @@ const ja: HomesJourneysTranslation = {
         wrongPasswordTitle: 'このパスワードでは開けませんでした',
         wrongPasswordBody: 'このファイルと一緒に受け取ったパスワードを使ってください。',
         proxyTitle: 'プロキシが通信を妨げています',
-        proxyBody: 'このネットワークのプロキシは証明書を通しません。別のネットワークを試してください。',
+        proxyBody: 'Happier はこのネットワークのプロキシ経由で接続できませんでした。IT 管理者に相談するか、使用を許可されている別のネットワークをお試しください。',
         untrustedTitle: 'この Home を確認できません',
         untrustedBody: 'このデバイスは Home 自身の証明書を信頼していません。管理している人に確認してください。',
         installBody: 'この Home 用に渡された証明書をこのデバイスにインストールしてから、もう一度お試しください。',

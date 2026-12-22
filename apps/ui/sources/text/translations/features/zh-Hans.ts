@@ -10534,7 +10534,7 @@ const zhHans: HomesJourneysTranslation = {
         wrongPasswordTitle: '该密码无法打开它',
         wrongPasswordBody: '使用随此文件提供的密码。',
         proxyTitle: '有代理阻挡',
-        proxyBody: '证书无法通过此网络的代理。请换一个网络。',
+        proxyBody: 'Happier 无法通过此网络的代理连接。请联系 IT 管理员寻求帮助，或尝试使用你有权访问的其他网络。',
         untrustedTitle: '无法验证此 Home',
         untrustedBody: '此设备不信任该 Home 自己的证书。请询问管理它的人。',
         installBody: '在此设备上安装为此 Home 提供的证书，然后重试。',

@@ -10640,7 +10640,7 @@ const ca: HomesJourneysTranslation = {
         wrongPasswordTitle: 'Aquesta contrasenya no l’ha obert',
         wrongPasswordBody: 'Fes servir la contrasenya que venia amb aquest fitxer.',
         proxyTitle: 'Hi ha un proxy pel mig',
-        proxyBody: 'Els certificats no poden passar pel proxy d’aquesta xarxa. Prova una altra xarxa.',
+        proxyBody: 'Happier no s’ha pogut connectar a través del proxy d’aquesta xarxa. Demana ajuda a l’administrador de TI o prova una altra xarxa que tinguis permís per fer servir.',
         untrustedTitle: 'Aquest Home no es pot verificar',
         untrustedBody: 'Aquest dispositiu no confia en el certificat propi del Home. Pregunta a qui el gestiona.',
         installBody: 'Instal·la en aquest dispositiu el certificat proporcionat per a aquest Home i torna-ho a provar.',

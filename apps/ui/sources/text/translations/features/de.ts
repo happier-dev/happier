@@ -10651,7 +10651,7 @@ const de: HomesJourneysTranslation = {
         wrongPasswordTitle: 'Dieses Passwort hat sie nicht geöffnet',
         wrongPasswordBody: 'Nutze das Passwort, das zu dieser Datei gehört.',
         proxyTitle: 'Ein Proxy steht im Weg',
-        proxyBody: 'Zertifikate kommen nicht durch den Proxy dieses Netzwerks. Versuch es in einem anderen Netzwerk.',
+        proxyBody: 'Happier konnte über den Proxy dieses Netzwerks keine Verbindung herstellen. Wende dich an deine IT-Administration oder versuche es mit einem anderen Netzwerk, das du nutzen darfst.',
         untrustedTitle: 'Dieses Home lässt sich nicht prüfen',
         untrustedBody: 'Dieses Gerät vertraut dem eigenen Zertifikat des Homes nicht. Frag die Person, die es betreibt.',
         installBody: 'Installiere das Zertifikat für dieses Home auf diesem Gerät und versuch es dann noch einmal.',

@@ -10554,7 +10554,7 @@ const zhHant: HomesJourneysTranslation = {
         wrongPasswordTitle: '該密碼無法開啟它',
         wrongPasswordBody: '使用隨此檔案提供的密碼。',
         proxyTitle: '有代理伺服器阻擋',
-        proxyBody: '憑證無法通過此網路的代理伺服器。請換一個網路。',
+        proxyBody: 'Happier 無法透過此網路的 Proxy 連線。請聯絡 IT 管理員尋求協助，或試用其他你有權使用的網路。',
         untrustedTitle: '無法驗證此 Home',
         untrustedBody: '此裝置不信任該 Home 自己的憑證。請詢問管理它的人。',
         installBody: '在此裝置上安裝為此 Home 提供的憑證，然後再試一次。',
