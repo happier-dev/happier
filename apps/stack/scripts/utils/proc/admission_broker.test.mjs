@@ -2521,7 +2521,7 @@ async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, total
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
   // A successor must observe the same simulated host at offer and READY.
-  return { root, broker, memoryReaders: { sampleResources, readHostMemory } };
+  return { root, broker, memoryReaders: { sampleResources, readHostMemory, readHostLoad } };
 }
 
 // Nearest-rank p95 of 63,482 successful targeted-validation wrapper durations.
@@ -2699,6 +2699,73 @@ test('head priority: the rolling HEAD typecheck and focused test runs share a ra
   const started = await rolling.admit();
   await started.release();
   await focused.admit();
+});
+
+test('a focused exact refusal gets one ready edge between aged grants and must reacquire', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const aged = Date.now() - 2 * headReservationDelayMs;
+  const offer = (id, arrivedAt, kind) => acquire(root, priorityMemory(60), t, {
+    ...priorityIdentity(root, kind), arrivedAt, noWait: true, capacityWatchId,
+    capacityHeadId: id, capacityOfferId: id,
+  });
+  const old = () => offer('old', aged, 'ordinary');
+  const next = () => offer('next', aged + 1, 'ordinary');
+  const now = Date.now();
+  const fresh = () => offer('fresh', now, 'focused');
+  for (const submit of [old, next, fresh]) assert.equal((await (await submit()).next()).capacityHeadHeld, true);
+  await holder.release();
+  for (const [id, submit] of [['old', old], ['fresh', fresh], ['next', next]]) {
+    assert.deepEqual((await watch.next()).capacityOfferIds, [id]);
+    assert.equal((await requestAdmissionSample(root)).activeCount, 0);
+    await (await (await submit()).admit()).release();
+  }
+});
+
+test('a focused turn leaves an aged grant available when the test cannot fit', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(40), t, { cpuCost: 1 })).admit();
+  const first = await (await acquire(root, priorityMemory(60), t, {
+    arrivedAt: Date.now() - 2 * headReservationDelayMs, cpuCost: 1,
+  })).admit();
+  const old = await acquire(root, priorityMemory(60), t, {
+    arrivedAt: Date.now() - headReservationDelayMs, cpuCost: 1,
+  });
+  const focused = await acquire(root, priorityMemory(80), t, priorityIdentity(root, 'focused'));
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+  await first.release();
+  await (await old.admit()).release();
+  await holder.release();
+  await (await focused.admit()).release();
+});
+
+test('a sustained overdue backlog alternates with fresh focused work after queue-first preparation', linux, async t => {
+  const { root } = await priorityFixture(t);
+  const holder = await (await acquire(root, priorityMemory(100), t)).admit();
+  const aged = Date.now() - headReservationDelayMs - 100;
+  const pending = new Map();
+  for (const [name, kind, extra] of [
+    ['old1', 'ordinary', { arrivedAt: aged }],
+    ['old2', 'ordinary', { arrivedAt: aged + 1 }],
+    ['old3', 'ordinary', { arrivedAt: aged + 2 }],
+    ['new1', 'focused', {}],
+    ['new2', 'focused', {}],
+    ['prep', 'preparation', { queueFirst: true }],
+  ]) {
+    const client = await acquire(root, priorityMemory(60), t, { ...priorityIdentity(root, kind), ...extra });
+    pending.set(name, client.admit().then(slot => ({ name, slot })));
+  }
+  assert.equal((await requestAdmissionSample(root)).waitingCount, pending.size);
+  await holder.release();
+  for (const expected of ['prep', 'old1', 'new1', 'old2', 'new2', 'old3']) {
+    const { name, slot } = await Promise.race(pending.values());
+    pending.delete(name);
+    await slot.release();
+    assert.equal(name, expected);
+  }
 });
 
 test('a waiter past the reservation bound heads the queue ahead of later priority waiters', linux, async t => {

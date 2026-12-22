@@ -1266,8 +1266,10 @@ higher: the routed body exports the run's admission class to its
 bootstrap and preparation as `HAPPIER_ADMISSION_PREPARES_CLASS`, the client sends it as
 `preparesClass`, and the broker takes the maximum over waiting requests for the same
 step (same class and publication locks, or the same command identity without locks).
-Other classes ignore the field. The broker serves overdue waiters first in
-arrival order. Within the 22m24s bound, QA reload preparation
+Other classes ignore the field. The broker serves overdue waiters in arrival
+order. After an overdue grant, one fresh focused test can run before the next
+overdue waiter if it fits. This reserves no capacity and leaves queue-first
+preparation ahead of both. Within the 22m24s bound, QA reload preparation
 (`source-reload`) and learned wait durations can precede rank. The overdue rule
 prevents sustained ranked arrivals from starving rank-0 work
 (in one November 2026 measurement, package-dist and

@@ -703,9 +703,12 @@ export function createAdmissionBroker({ root,
     }
   }
 
-  // The hard wait bound precedes reload and rank. Serve overdue
-  // requests in arrival order so newer short jobs cannot keep taking their release.
+  // Only a confirmed aged grant opens one focused turn. Never bank turns
+  // or give a provisional offer, refusal or placement probe a vote.
+  let focusedTurn = false;
   const protectedTurn = (item, now) => item.queueFirst || overdue(item, now);
+  const freshFocused = (item, now) => FOCUSED_TEST_CLASSES.has(item.resourceClass ?? item.className)
+    && !protectedTurn(item, now);
   const waitingOnlyForDisk = item => item?.waitingForDisk && !item.waitingForMemory && !item.waitingForCpu;
   // Vitest timeouts include time spent runnable behind the host's backlog.
   // A load above one task per logical core rules out even the aged-head CPU exception.
@@ -1222,8 +1225,7 @@ export function createAdmissionBroker({ root,
     if (!watch || watch.socket.destroyed) return undefined;
     const bound = capacityWatchBound(item, blockingOfferSlotId);
     if (!bound) return undefined;
-    // One nominated watch retains the arrival. Until the existing age rule
-    // protects it, this is still only an observation of a no-wait refusal.
+    // One nominated watch retains the arrival for an aged or focused turn.
     const holdsHead = item.capacityHeadId !== undefined && bound.offer && eligibleForHead(item);
     if (holdsHead) {
       const head = { ...item, socket: watch.socket, slot: undefined, noWait: false, capacityHeadWatch: watch,
@@ -1952,10 +1954,12 @@ export function createAdmissionBroker({ root,
   async function drain({ memoryObserved = false, newArrival } = {}) {
     cpu = readCpuForOffer();
     const eligibilityTime = Date.now();
+    const considerFocused = focusedTurn && waiting.some(item => !item.slot && overdue(item, eligibilityTime));
     for (const watch of capacityWatches.values()) {
       if (watch.socket.destroyed) continue;
       for (const head of watch.heads.values()) {
-        if (!head.capacityHeadBound || !protectedTurn(head, eligibilityTime)) continue;
+        if (!head.capacityHeadBound || !(protectedTurn(head, eligibilityTime)
+          || (considerFocused && freshFocused(head, eligibilityTime)))) continue;
         watch.bounds.delete(head.capacityHeadBound.key);
         head.capacityHeadBound = undefined;
         waiting.push(head);
@@ -2071,8 +2075,9 @@ export function createAdmissionBroker({ root,
         ? item.writeDevices.some(device => follows(diskWaiters?.get(device)))
         : follows(firstDiskWaiter));
     };
+    let focused;
     const offerOrder = (item, p99DurationMs) => {
-      const followsProtected = firstProtected && serviceComparison(item, firstProtected) > 0;
+      const followsProtected = item !== focused && firstProtected && serviceComparison(item, firstProtected) > 0;
       const behindHead = head && (!followsProtected || firstProtected === head);
       const surplus = behindHead ? headSurplus : undefined;
       const timedBackfill = behindHead && headStartAt !== undefined
@@ -2097,6 +2102,18 @@ export function createAdmissionBroker({ root,
       return { extraGate, offerMemoryKiB, offerCpuCores,
         ...fitResources(item, offerMemoryKiB, ordinaryCpuCores, offerCpuCores) };
     };
+    // Let one fitting focused test go before the next aged waiter. Leave
+    // queue-first work and the ready handshake intact. The normal offer
+    // path still checks the writer, disk space and workspace locks.
+    if (focusedTurn && firstProtected && !firstProtected.queueFirst && !firstProtected.slot
+      && !firstProtected.capacityHeadReady && !items.some(item => item.slot && freshFocused(item, now))) {
+      focused = regularItems.find(item => !item.slot && freshFocused(item, now)
+        && canHoldHead(item, budget) && offerCapacity(item, {}).fits);
+      if (focused) {
+        ordered.splice(ordered.indexOf(focused), 1);
+        ordered.splice(ordered.indexOf(firstProtected), 0, focused);
+      }
+    }
     const noteCapacityWait = (item, waitingForMemory) => {
       if (!canReserveHead(item, cpu.pressure, now, budget)) return;
       if (!foundCapacityWaiter) {
@@ -2801,6 +2818,7 @@ export function createAdmissionBroker({ root,
           item.slot.admitted = true;
           publicationTurnReleased = releasePublicationTurns(item.slot);
           item.slot.admittedAt = item.slot.lastSampleAt = Date.now();
+          if (!item.queueFirst && !item.diskParent) focusedTurn = overdue(item, item.slot.admittedAt);
           refreshStallObservation();
           item.settled = true;
           removeWaiting(item);
