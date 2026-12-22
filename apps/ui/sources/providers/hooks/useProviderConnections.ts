@@ -54,11 +54,13 @@ export function useProviderConnections(input: Readonly<{
     machineId: string | null;
     serverId: string | null;
     connectionId?: string;
+    machineConnectionChecks?: boolean;
 }>): ProviderConnectionsQuery {
     // A missing addressed Home must not use the Action client's omitted-target
     // fallback to the active Home. Account reads may omit a Machine, not a Home.
     const { describeProviderConnections, ready, retryReadiness, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(input.serverId ?? []);
     const active = input.active ?? true;
+    const connectionChecksMachineId = input.machineConnectionChecks === false ? null : input.machineId;
     const declarations = useDaemonMergedProjectionInputs({ machineId: input.machineId, serverId: input.serverId,
         enabled: input.enabled && active && Boolean(input.machineId), sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
     const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 ?? null : null;
@@ -93,7 +95,7 @@ export function useProviderConnections(input: Readonly<{
     currentAccountLifetimeRef.current = accountLifetime;
     const scopeKey = JSON.stringify([
         input.enabled,
-        input.machineId,
+        connectionChecksMachineId,
         input.serverId,
         input.connectionId ?? null,
         resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : null,
@@ -102,7 +104,8 @@ export function useProviderConnections(input: Readonly<{
         resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : null]);
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
-    const machineQueryKey = input.machineId ? providerConnectionCheckQueryKey(input.machineId, input.connectionId) : null;
+    const machineQueryKey = connectionChecksMachineId
+        ? providerConnectionCheckQueryKey(connectionChecksMachineId, input.connectionId) : null;
     const readMachineSnapshot = React.useCallback(() => input.enabled && machineQueryKey && binding?.credentialKey
         && binding.isCurrent() && (accountLifetime?.isCurrent() ?? true)
         ? getProviderConnectionCheckSnapshot(binding.scope, binding.credentialKey, machineQueryKey) : null,
@@ -198,7 +201,7 @@ export function useProviderConnections(input: Readonly<{
         pendingRead.current?.abort();
         const controller = new AbortController();
         pendingRead.current = controller;
-        const machineId = input.machineId;
+        const machineId = connectionChecksMachineId;
         const serverId = input.serverId;
         setState((current) => current.scopeKey === scopeKey
             && current.accountLifetime === accountLifetime
@@ -314,7 +317,7 @@ export function useProviderConnections(input: Readonly<{
                     : current);
             }
         }
-    }, [accountLifetime, binding, resolution.kind, accountScopeKey, describeProviderConnections, ready, input.connectionId, input.enabled, input.machineId, input.serverId, machineQueryKey, readCatalogAdmission, readMachineSnapshot, scopeKey]);
+    }, [accountLifetime, binding, resolution.kind, accountScopeKey, connectionChecksMachineId, describeProviderConnections, ready, input.connectionId, input.enabled, input.serverId, machineQueryKey, readCatalogAdmission, readMachineSnapshot, scopeKey]);
 
     React.useEffect(() => {
         if (active && input.enabled && binding?.isCurrent() && binding.credentialKey && machineQueryKey

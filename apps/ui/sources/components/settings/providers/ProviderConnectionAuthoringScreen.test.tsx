@@ -337,8 +337,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         account.home.answer(account.serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async (request) => {
             const payload = request.payload as { authoringPreview?: unknown };
-            if (payload.authoringPreview) return await describeProviderConnections(payload);
-            return createProviderConnectionsDescribeFixture({
+            const description = createProviderConnectionsDescribeFixture({
                 connections: [],
                 available: [{
                     contributionKey: state.contributionKey,
@@ -351,6 +350,10 @@ describe('ProviderConnectionAuthoringScreen', () => {
                     ...(state.websiteUrl ? { websiteUrl: state.websiteUrl } : {}),
                 }],
             });
+            if (!payload.authoringPreview) return description;
+            const review = await describeProviderConnections(payload);
+            return review.status === 'success' && !review.available?.length
+                ? { ...review, available: description.available } : review;
         });
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROBE, async (request) => (
             await probeProviderDraft(request.payload)
@@ -377,6 +380,20 @@ describe('ProviderConnectionAuthoringScreen', () => {
             titles: screen.findAllByType(Item).map(item => item.props.title),
             requests: providerHarness.state.requests,
         }).toMatchObject({ title: expect.stringContaining('Boundary provider') }));
+    });
+
+    it('uses one Machine describe to open a ready native Provider draft', async () => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen contributionKey={state.contributionKey} />);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('settings-provider-authoring-connect')?.props.disabled).toBe(false);
+            expect(findComposite(screen, 'settings-provider-authoring-header', 'title')?.props.title).toContain(state.providerName);
+        });
+        await React.act(async () => { await flushHookEffects(); });
+        const describes = providerHarness.state.requests.filter(request =>
+            request.machineId === machine.id && request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE);
+        expect(describes).toMatchObject([{ payload: { authoringPreview: { contributionKey: state.contributionKey } } }]);
+        expect(run).not.toHaveBeenCalled();
     });
 
     it('edits a built-in connection name without re-describing its named preview and writes it only on Connect', async () => {
