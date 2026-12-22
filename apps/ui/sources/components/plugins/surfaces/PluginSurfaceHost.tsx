@@ -2207,7 +2207,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         enabled: needsMachineExecution || ephemeralMachineChoice,
         includeMachineCandidates: showsExecutionOriginSelector || ephemeralMachineChoice,
         contextualTarget: props.contextualExecutionTarget,
-        surfaceTarget: surfaceScope.declared && surfaceScope.targetKind === 'project' ? projectContext?.target : undefined,
+        surfaceTarget: surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
+            ? projectContext?.target : undefined,
     });
     const openFocusedMachinePicker = usePluginMachineExecutionOriginPickerOpener(mountedPluginId);
     const openMachinePicker = pluginExecution.canChooseMachine ? openFocusedMachinePicker : null;

@@ -19212,8 +19212,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
         } finally { await screen.unmount(); }
     });
 
-    it('admits a cold Project page read from its checkout absent from initial suppliers through the real host and shared loader', async () => {
-        const { action, manifest, artifactGraph, rawProjection, occurrenceId, sourceCustody } = await mountedCiReadFixture('project');
+    it.each(['project', 'services'] as const)('admits a cold %s placement read from its checkout absent from initial suppliers through the real host and shared loader', async (targetKind) => {
+        const { action, manifest, artifactGraph, rawProjection, occurrenceId, sourceCustody } = await mountedCiReadFixture(targetKind);
         const { readPluginUiContributionSupplies } = await import('@/sync/domains/plugins/ui/projectionUnion');
         const { DaemonPluginTargetedSourceDeclarationV1Schema, DaemonPluginUiTargetedContributionsReadRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { projectPluginUiTargetedContributionsV1 } = await import('@happier-dev/protocol/plugins/ui/targetedContributions');
@@ -19282,7 +19282,10 @@ describe('installed Session widget through the mounted plugin controller', () =>
             }
             if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { error: 'Method not found' };
             const selected = payload && typeof payload === 'object' && 'selection' in payload;
-            if (!selected) { manifests += 1; await reply.promise; }
+            if (!selected) {
+                manifests += 1;
+                if (targetKind === 'project') await reply.promise;
+            }
             return { protocolVersion: 1, projection: rawProjection('machine_1') };
         };
         const outcomes: unknown[] = [];
@@ -19311,7 +19314,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
                 suppliers: readPluginUiContributionSupplies(placement).map(supply => ({ machineId: supply.machineId,
                     phase: supply.phase, interactionEnabled: supply.interactionEnabled, occurrenceId: supply.occurrenceId })) };
         };
-        function ColdProject(context: RenderContext) {
+        function ColdPlacement(context: RenderContext) {
             const host = usePluginHostApi();
             sourceCause = React.useContext(PluginSurfaceSourceCauseContext);
             currentContext = context;
@@ -19323,32 +19326,60 @@ describe('installed Session widget through the mounted plugin controller', () =>
             }, [host]);
             return null;
         }
+        let revealServices: (() => void) | undefined;
         function Page() {
+            const [presented, setPresented] = React.useState(targetKind === 'project');
+            revealServices = () => setPresented(true);
             const shell = useAppShellPluginUiProjection(value => value);
             lastProjection = shell.pluginUiProjection;
             const placement = shell.pluginUiProjection?.surfacePlacementsById[`surfacePlacement:${pluginId}:ci-page`];
-            if (!placement) return null;
+            if (!placement || !presented) return null;
             initialSupplierCount ??= readPluginUiContributionSupplies(placement).length;
+            // Project Services addresses the local checkout alongside the Account plugin declaration.
+            const physicalPlacement = targetKind === 'services' ? {
+                machineId: checkoutMachine.id, serverId: scope.serverId, projectionInteractionEnabled: true,
+            } : undefined;
             return <PluginSurfacePlacementHost placement={placement} pluginUiProjection={shell.pluginUiProjection}
-                projectContext={projectContext} platform="web" />;
+                {...physicalPlacement} projectContext={projectContext} platform="web" />;
         }
         reactNativeSurfaceRuntime.enabled = true;
-        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(ColdProject) };
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(ColdPlacement) };
         declarativeActionExecuteMock.mockResolvedValue({ supported: true, result: { ok: true, result: { read: true } } });
         const screen = await renderScreen(<AppShellPluginUiProjectionProvider><Page /></AppShellPluginUiProjectionProvider>);
         try {
-            await vi.waitFor(() => expect(manifests, surfaceFixtureDiagnostics(screen, pluginId)).toBe(1));
+            if (targetKind === 'services') {
+                // Schedule the panel open and let the Home harness report a settled
+                // missing checkout projection as the failed assertion.
+                await runWithReactScheduler(async () => {
+                    expect(revealServices).toBeDefined();
+                    revealServices?.();
+                    await waitForHomeGovernance(() =>
+                        expect(manifests, 'Project Services must discover its checkout Machine').toBe(1));
+                });
+            } else {
+                await vi.waitFor(() => expect(manifests, JSON.stringify(readFacts())).toBe(1));
+            }
             expect(initialSupplierCount).toBe(0);
-            await vi.waitFor(() => expect(attempts, surfaceFixtureDiagnostics(screen, pluginId)).toBe(1));
-            expect(outcomes).toEqual([]);
-            expect(currentContext?.surface.machineConnectionPending).toBe(true);
-            await act(async () => { reply.resolve(); });
+            if (targetKind === 'project') {
+                await vi.waitFor(() => expect(attempts, JSON.stringify(readFacts())).toBe(1));
+                expect(outcomes).toEqual([]);
+                expect(currentContext?.surface.machineConnectionPending).toBe(true);
+                await act(async () => { reply.resolve(); });
+            }
             await vi.waitFor(() => expect(outcomes, JSON.stringify({ failures, current: readFacts() })).toEqual([{ read: true }]));
-            expect(currentContext?.surface.target).toMatchObject({ kind: 'project', checkout: { machineId: 'machine_1' } });
+            const checkout = { machineId: 'machine_1' };
+            expect(currentContext?.surface.target).toMatchObject(targetKind === 'project'
+                ? { kind: 'project', checkout }
+                : { kind: 'services', project: { checkout } });
             expect(manifests).toBe(1);
             expect(attempts).toBe(1);
             expect(declarativeActionExecuteMock).toHaveBeenCalledTimes(1);
-        } finally { reply.resolve(); await screen.unmount(); }
+        } finally {
+            // renderScreen registered the tree with the suite's standard cleanup. Release the
+            // test's held RPC here without awaiting a second React commit after an assertion.
+            reply.resolve();
+        }
+        await screen.unmount();
     });
 
     it('shares mounted Action demand across surfaces until revision, with no idle or abort reissue', async () => {
