@@ -21,6 +21,7 @@ export type CliProjectAdmission = Readonly<{
   admitProjectRows: (serverId: string, context: ActionExecutorContext | undefined, effectActionId: string, signal?: AbortSignal) => Promise<CliProjectRowsAdmission>;
   withProjectHome: <T>(operation: () => Promise<T>) => Promise<T>;
   projectRowsAuthority: (context?: ActionExecutorContext, effectActionId?: string, signal?: AbortSignal) => ProjectAccountRowsInput;
+  assertProjectRequesterCustodyCurrent: (context?: ActionExecutorContext) => Promise<void>;
   assertProjectRequesterCurrent: (context?: ActionExecutorContext) => Promise<void>;
   readProjectRows: (selection: ProjectAccountRowsSelection, signal?: AbortSignal, context?: ActionExecutorContext, effectActionId?: string) => ReturnType<typeof readProjectAccountRows>;
   readProjectRequesterArtifact: (ref: Parameters<NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountProjection']>['readArtifact']>[0], options: RequesterArtifactReadOptions | undefined, context: ActionExecutorContext) => ReturnType<NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountProjection']>['readArtifact']>;
@@ -136,7 +137,7 @@ export function createCliProjectAdmission(
     await assertProjectRequesterCurrent(context);
     return artifact?.artifactId === ref.artifactId ? artifact : null;
   };
-  return { resolveProjectHomeIdentity, projectHomeAdmission, projectAccountAdmission, admitProjectRows, withProjectHome, projectRowsAuthority, assertProjectRequesterCurrent, readProjectRows, readProjectRequesterArtifact };
+  return { resolveProjectHomeIdentity, projectHomeAdmission, projectAccountAdmission, admitProjectRows, withProjectHome, projectRowsAuthority, assertProjectRequesterCurrent, assertProjectRequesterCustodyCurrent, readProjectRows, readProjectRequesterArtifact };
 }
 
 export type CliAdmittedProjectRowsReader = (selection: ProjectAccountRowsSelection, signal: AbortSignal | undefined, context: ActionExecutorContext | undefined, fallbackActionId: string) => Promise<Awaited<ReturnType<typeof readProjectAccountRows>> | null>;

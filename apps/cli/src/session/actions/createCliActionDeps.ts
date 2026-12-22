@@ -399,7 +399,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const actionHomeId = params.serverIdentityId ?? projectHomeId;
   const localMachineId = params.runtimeActionMachineId ?? params.machineActionDirectTargetTransport?.machineId
     ?? params.sessionSpawnDirectTargetTransport?.machineId;
-  const { resolveProjectHomeIdentity, projectHomeAdmission, projectAccountAdmission, admitProjectRows, withProjectHome, projectRowsAuthority, assertProjectRequesterCurrent, readProjectRows, readProjectRequesterArtifact } = createCliProjectAdmission(params, { projectHomeId, actionHomeId, executionRunActionFailure });
+  const { resolveProjectHomeIdentity, projectHomeAdmission, projectAccountAdmission, admitProjectRows, withProjectHome, projectRowsAuthority, assertProjectRequesterCurrent, assertProjectRequesterCustodyCurrent, readProjectRows, readProjectRequesterArtifact } = createCliProjectAdmission(params, { projectHomeId, actionHomeId, executionRunActionFailure });
 
   const isSameActionHomeId = (serverId: string) => areServerProfileIdentifiersEquivalent(actionHomeId, serverId, identifier =>
     identifier === projectHomeId || identifier === params.serverIdentityId ? params.serverIdentityId : undefined);
@@ -1244,7 +1244,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       target?.kind === 'machine' ? target : undefined);
   };
 
-  const machineResourceDeps = createCliMachineResourceActionDeps(params, { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, machineRebootReferences,
+  const machineResourceDeps = createCliMachineResourceActionDeps(params, { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, assertProjectRequesterCustodyCurrent, projectAccountAdmission, withProjectHome, projectHomeId, machineRebootReferences,
     resolveServerRequestHeaders,
     usageSourceDismissalTransport: async (key, request, context) => {
       const denied = await admitAccountStorage(request.input.serverId, context);

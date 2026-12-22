@@ -37,10 +37,11 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { CliDeploymentEnvironmentAccessRead, CliDeploymentEnvironmentAccessObserve } from '@/deployments/createCliDeploymentActionDeps';
 export function createCliMachineResourceActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'readOwnedMachine' | 'isCredentialCurrent' | 'token' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'serverIdentityId' | 'machineActionDirectTargetTransport' | 'machineGuardAction' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
-  { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, readEnvironmentAccess, observeEnvironmentAccessChanges, executionRunActionFailure, machineRebootReferences, resolveServerRequestHeaders, usageSourceDismissalTransport }: Readonly<{
+  { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, assertProjectRequesterCustodyCurrent, projectAccountAdmission, withProjectHome, projectHomeId, readEnvironmentAccess, observeEnvironmentAccessChanges, executionRunActionFailure, machineRebootReferences, resolveServerRequestHeaders, usageSourceDismissalTransport }: Readonly<{
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
     callMachineAction: CliMachineActionCall;
     assertProjectRequesterCurrent: CliProjectAdmission['assertProjectRequesterCurrent'];
+    assertProjectRequesterCustodyCurrent: CliProjectAdmission['assertProjectRequesterCustodyCurrent'];
     projectAccountAdmission: CliProjectAdmission['projectAccountAdmission'];
     withProjectHome: CliProjectAdmission['withProjectHome'];
     projectHomeId: string;
@@ -54,6 +55,28 @@ export function createCliMachineResourceActionDeps(
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => CliProjectAdmissionFailure;
   }>,
 ): Pick<ActionExecutorDeps, 'machineScheduledAction' | 'machineStorageAction' | 'machineProcessesAction' | 'machineVitalsAction' | 'machineAgentIsolationAction' | 'machineServiceAction' | 'machineServiceScope' | 'machineServiceControl' | 'machineServiceExec' | 'machineServiceLogsRead' | 'machineAdminAccessAction' | 'machineReboot' | 'machineReachabilityAction' | 'machineResourcesPolicyAction' | 'machineRolesAction' | 'machineIsolationAction' | 'machineGuardAction' | 'usageSourceAction'> {
+  const admitCapturedMachineAccount = async (serverId: string, context: ActionExecutorContext, signal?: AbortSignal) => {
+    const denied = await projectAccountAdmission(serverId, context);
+    if (denied) return denied;
+    const assertCurrent = async () => {
+      signal?.throwIfAborted();
+      await assertProjectRequesterCustodyCurrent(context);
+      if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
+      }
+      signal?.throwIfAborted();
+    };
+    return { ok: true as const, checks: {
+      assertCurrent,
+      assertDisclosureCurrent: async () => {
+        signal?.throwIfAborted();
+        const homeDenied = await projectHomeAdmission(serverId, context);
+        if (homeDenied) throw createActionExecuteFailureError(homeDenied);
+        await assertCurrent();
+      },
+    } };
+  };
+
   const resolveOwnedMachineReader = async (): Promise<NonNullable<CliActionDepsParams['readOwnedMachine']>> => {
     if (params.readOwnedMachine) return params.readOwnedMachine;
     if (!params.credentials) return async () => null;
@@ -186,22 +209,12 @@ export function createCliMachineResourceActionDeps(
       const parsed = MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[actionId].safeParse(input);
       if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       const serverId = parsed.data.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
-      if (denied) return denied;
-      const assertCurrent = async () => {
-        signal?.throwIfAborted();
-        const scopeDenied = await projectAccountAdmission(serverId, context);
-        if (scopeDenied) throw createActionExecuteFailureError(scopeDenied);
-        await assertProjectRequesterCurrent(context);
-        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
-          throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        }
-        signal?.throwIfAborted();
-      };
+      const admission = await admitCapturedMachineAccount(serverId, context, signal);
+      if (!admission.ok) return admission;
       return withProjectHome(async () => {
         const spec = getActionSpec(actionId);
         const { executeCapturedMachineAction } = await import("@/api/machine/capturedMachineAction");
-        const raw = await executeCapturedMachineAction({ actionId, assertCurrent,
+        const raw = await executeCapturedMachineAction({ actionId, ...admission.checks,
           invoke: options => callMachineAction({ machineId: parsed.data.machineId, serverId,
             method: spec.bindings!.rpcMethod!, request: { ...parsed.data, serverId },
             authority: context.authority, context, effectActionId: actionId, exactMachine: true, timeoutMs: null,
@@ -231,21 +244,12 @@ export function createCliMachineResourceActionDeps(
       const parsed = MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS[actionId].safeParse(input);
       if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       const serverId = parsed.data.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
-      if (denied) return denied;
-      const assertCurrent = async () => {
-        signal?.throwIfAborted();
-        const scopeDenied = await projectAccountAdmission(serverId, context);
-        if (scopeDenied) throw createActionExecuteFailureError(scopeDenied);
-        await assertProjectRequesterCurrent(context);
-        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
-          throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        }
-        signal?.throwIfAborted();
-      };
+      const admission = await admitCapturedMachineAccount(serverId, context, signal);
+      if (!admission.ok) return admission;
+      const { assertCurrent } = admission.checks;
       return withProjectHome(async () => {
         const { executeCapturedMachineAction } = await import("@/api/machine/capturedMachineAction");
-        const raw = await executeCapturedMachineAction({ actionId, assertCurrent,
+        const raw = await executeCapturedMachineAction({ actionId, ...admission.checks,
           invoke: options => callMachineAction({ machineId: parsed.data.machineId, serverId,
             ...(['machines.processes.list', 'machines.processes.get', 'machines.processes.check'].includes(actionId) ? {
               processEnvironmentRead: async (target: Readonly<{ serverId: string; environmentId: string }>) => {
@@ -469,18 +473,10 @@ export function createCliMachineResourceActionDeps(
       const parsed = MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
       if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       const serverId = parsed.data.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
-      if (denied) return denied;
-      const assertCurrent = async () => {
-        signal?.throwIfAborted();
-        const scopeDenied = await projectAccountAdmission(serverId, context);
-        if (scopeDenied) throw createActionExecuteFailureError(scopeDenied);
-        await assertProjectRequesterCurrent(context);
-        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        signal?.throwIfAborted();
-      };
+      const admission = await admitCapturedMachineAccount(serverId, context, signal);
+      if (!admission.ok) return admission;
       return withProjectHome(async () => {
-        const raw = await executeCapturedMachineAction({ actionId, assertCurrent,
+        const raw = await executeCapturedMachineAction({ actionId, ...admission.checks,
           invoke: options => callMachineAction({ machineId: parsed.data.machineId, serverId,
             method: getActionSpec(actionId).bindings!.rpcMethod!, request: { ...parsed.data, serverId },
             authority: context.authority, context, effectActionId: actionId, exactMachine: true,
@@ -625,25 +621,17 @@ export function createCliMachineResourceActionDeps(
     machineGuardAction: async args => {
       const { actionId, input, context, signal } = args;
       const serverId = input.serverId ?? context.serverId ?? projectHomeId;
-      const denied = await projectAccountAdmission(serverId, context);
-      if (denied) return denied;
-      const assertCurrent = async () => {
-        signal?.throwIfAborted();
-        const denied = await projectAccountAdmission(serverId, context);
-        if (denied) throw createActionExecuteFailureError(denied);
-        await assertProjectRequesterCurrent(context);
-        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        signal?.throwIfAborted();
-      };
+      const admission = await admitCapturedMachineAccount(serverId, context, signal);
+      if (!admission.ok) return admission;
       const targetLocalAction = params.machineGuardAction;
       if (actionId === 'machines.guard.activity.undo' && targetLocalAction) {
         const { executeCapturedMachineAction } = await import("@/api/machine/capturedMachineAction");
         return withProjectHome(() =>
-        executeCapturedMachineAction({ actionId, assertCurrent, invoke: () => targetLocalAction(args) }));
+        executeCapturedMachineAction({ actionId, ...admission.checks, invoke: () => targetLocalAction(args) }));
       }
       const { executeMachineGuardAction } = await import('@/api/machine/machineGuard');
       return withProjectHome(() => executeMachineGuardAction({ actionId, input, serverId,
-        assertCurrent,
+        ...admission.checks,
         call: request => callMachineAction({ machineId: request.machineId, serverId, method: request.method,
           request: request.input, authority: context.authority, context, effectActionId: actionId, exactMachine: true,
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
