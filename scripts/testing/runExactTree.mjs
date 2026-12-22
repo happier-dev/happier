@@ -320,6 +320,11 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   const scratch = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
   const focusedScope = scoped && request.focusedWorktree && name === 'GREEN' && request.literalTests?.length
     && (component === 'apps/ui' || component === 'apps/cli') ? readOwnJobScopeMemoryMax()?.unit : undefined;
+  const expectedInstallIdentity = process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
+  const focusedSourceClaimed = Boolean(expectedInstallIdentity);
+  delete process.env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
+  if (focusedSourceClaimed && !focusedScope) throw Object.assign(new Error('Claimed checkout requires focused job custody'),
+    { code: 'HSTACK_DISK_UNAVAILABLE' });
   const source = focusedScope ? focusedSourceDirectory(scratch) : join(scratch, name);
   const cwd = join(source, component);
   const { prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
@@ -332,7 +337,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
   try {
     const { clone, materialize, policies, reused } = await prepareExactGateWorktree({
       repo: repository, state: source, ref: revision, tree, signal,
-      focusedScratch: focusedScope ? scratch : undefined,
+      focusedScratch: focusedScope ? scratch : undefined, focusedSourceClaimed,
     });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
       + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=${reused}`);
@@ -349,6 +354,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     const unitFiles = sourceOnly ? request.literalTests
       : flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration ? tests : undefined;
     const failures = await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
+      prepared: focusedSourceClaimed, expectedInstallIdentity,
       serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, reuseWorkerClients: scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';

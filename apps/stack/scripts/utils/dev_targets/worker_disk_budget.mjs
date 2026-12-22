@@ -218,9 +218,11 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   // The install writes through its own checkout, store and staging root.
   // Charge each device once for each phase that actually writes there.
   // A sibling can publish a missing install while this offer is waiting.
+  let publishedRevisionInstall = false;
   if (revisionInstall?.identity) {
     const { hasPublishedBasisInstall } = await import('../../build/source_revision_install_disk.mjs');
-    if (await hasPublishedBasisInstall(revisionInstall)) revisionInstall = undefined;
+    publishedRevisionInstall = await hasPublishedBasisInstall(revisionInstall);
+    if (publishedRevisionInstall) revisionInstall = undefined;
   }
   if (revisionInstall) {
     const { requiredAdditionalBytes: installBytes } = revisionInstall;
@@ -246,6 +248,7 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     ? filesystems.find(fs => !fits(fs, reservations.get(fs.device) ?? 0)) : undefined;
   const admitted = fitsAlone && !blockingFilesystem;
   return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
+    ...(publishedRevisionInstall ? { publishedRevisionInstall } : {}),
     requiredAdditionalBytes,
     ...(capacityExceeded ? { capacityExceeded: true } : {}),
     ...(blockingFilesystem ? { reservedCapacity: { device: blockingFilesystem.device,

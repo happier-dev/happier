@@ -60,7 +60,7 @@ case "$1" in
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 nl1 fixture-gate /dev/null /tmp /usr/bin 0 ;;
   --execution-workers-with-memory-floor=compilation-cli|--execution-workers-with-memory-floor=compilation-server)
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
-  --execution-worker-endpoints=focused-validation|--execution-worker-endpoints=focused-validation-ui)
+  --execution-worker-endpoints=focused-validation|--execution-worker-endpoints=focused-validation-ui|--execution-worker-endpoints=focused-validation-cli)
     [ "$PWD" = "$HAPPIER_GATE_TEST_PRIMARY" ] || exit 1
     case "\${HAPPIER_GATE_TEST_ENDPOINT_FAILURE-}" in
       unknown-option)
@@ -161,6 +161,22 @@ esac
       ...input, env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl2' },
     });
     assert.deepEqual(submission.selection?.workers.map(worker => worker.name), ['nl2']);
+  });
+  await t.test('a source CLI offer names its worker store only for a committed claim-aware runner', async () => {
+    const { CLI_SOURCE_ONLY_PREPARATION } = await import('../../apps/cli/scripts/vitestPreparation.mjs');
+    const cli = { ...input.request, component: 'apps/cli', resourceClass: 'focused-validation-cli',
+      command: ['pnpm', 'exec', 'vitest', 'run', 'src/unit.test.ts'], literalTests: ['src/unit.test.ts'],
+      focusedWorktree: true, cliTestPreparations: { [tree]: { scope: CLI_SOURCE_ONLY_PREPARATION } } };
+    const submit = async request => (await prepareExactTreeSubmission({ repo: linked, request, toolingRoot: repo,
+      env: { ...submissionEnv, HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'fixture-store') } })).phaseRequests.GREEN;
+    assert.equal((await submit(cli)).focusedSourceRepo, undefined);
+    await mkdir(join(repo, 'scripts/testing'), { recursive: true });
+    await cp(new URL('../testing/runExactTree.mjs', import.meta.url), join(repo, 'scripts/testing/runExactTree.mjs'));
+    git('add', 'scripts/testing/runExactTree.mjs');
+    git('commit', '-qm', 'support claimed checkouts');
+    assert.match((await submit(cli)).focusedSourceRepo, /\/fixture-store\/repo\.git$/u);
+    assert.equal((await submit({ ...cli, focusedWorktree: undefined })).focusedSourceRepo, undefined);
+    assert.equal((await submit({ ...cli, cliTestPreparations: { [tree]: { scope: 'host-native' } } })).focusedSourceRepo, undefined);
   });
   await t.test('a UI pair with the same dependency layout offers each phase to the eligible worker pool', async () => {
     const submission = await prepareExactTreeSubmission({

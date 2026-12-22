@@ -8,13 +8,14 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { prepareExactGateWorktree } from '../../../../../scripts/workspaces/commitPackageTypecheck.mjs';
-import { focusedIdleDirectories, focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, publishFocusedWorktree } from './focused_worktree_pool.mjs';
+import { claimFocusedWorktree, focusedIdleDirectories, focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, publishFocusedWorktree } from './focused_worktree_pool.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, processCensusEnv } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
 import { requestAdmissionSample } from '../proc/admission_client.mjs';
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
+import { revisionInstallDir } from '../../build/source_revision_install_disk.mjs';
 const custody = new URL('./remote_execution_custody.sh', import.meta.url).pathname;
 function running(pid) {
   const result = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
@@ -276,15 +277,16 @@ fi
   await mkdir(scratch, { mode: 0o700 });
   const source = focusedSourceDirectory(scratch);
   const target = git(repo, 'rev-parse', `${second}^{tree}`);
-  const prepare = async (label, state, focusedScratch, ref = second) => {
+  const prepare = async (label, state, focusedScratch, ref = second, focusedSourceClaimed = false) => {
     const written = async () => Number(/^write_bytes: (\d+)$/mu.exec(await readFile('/proc/self/io', 'utf8'))[1]);
     const before = await written();
     const tree = git(repo, 'rev-parse', `${ref}^{tree}`);
-    const result = await prepareExactGateWorktree({ repo: join(repo, '.git'), state, ref, tree, focusedScratch });
+    const result = await prepareExactGateWorktree({ repo: join(repo, '.git'), state, ref, tree, focusedScratch, focusedSourceClaimed });
     t.diagnostic(JSON.stringify({ label, ...result, physicalWriteBytes: await written() - before }));
     return result;
   };
-  const prepared = await prepare('warm', source, scratch);
+  assert.equal(claimFocusedWorktree(scratch, join(repo, '.git')), true);
+  const prepared = await prepare('warm', source, scratch, second, true);
   assert.equal(prepared.reused, true);
   assert.equal((await lstat(source)).ino, retained.ino);
   assert.equal(git(source, 'rev-parse', 'HEAD^{tree}'), target);
@@ -348,6 +350,12 @@ fi
   assert.equal(await readFile(join(coldNext, 'value'), 'utf8'), 'new tracked payload\r\n');
   assert.equal(await readFile(join(source, 'value'), 'utf8'), await readFile(join(coldNext, 'value'), 'utf8'));
   assert.equal(conversion.reused, false);
+  await saveIndex();
+  await complete();
+  assert.equal(claimFocusedWorktree(scratch, join(repo, '.git')), true);
+  await assert.rejects(prepare('claimed conversion', source, scratch, second, true),
+    { code: 'HSTACK_DISK_UNAVAILABLE' });
+  assert.equal(await readFile(join(source, 'value'), 'utf8'), 'new tracked payload\r\n');
 });
 
 test('two completed focused checkouts survive for overlapping reuse after separate admissions', {
@@ -380,10 +388,11 @@ test('two completed focused checkouts survive for overlapping reuse after separa
     diskDemands.push(result.requiredAdditionalBytes);
     return result;
   };
-  const broker = createAdmissionBroker({ root: admissionRoot, oldLockPath: join(root, 'legacy.lock'),
+  const brokerFor = rotational => createAdmissionBroker({ root: admissionRoot, oldLockPath: join(root, 'legacy.lock'),
     sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB: availableMemoryKiB }),
-    readCpuCapacity: () => 8, readCpuPressure: () => 0, readHostLoad: () => 0, readRotationalDisk: () => false,
+    readCpuCapacity: () => 8, readCpuPressure: () => 0, readHostLoad: () => 0, readRotationalDisk: () => rotational,
     readAdmittedCpuCores: () => 0, readIoFullPressure: () => 0, checkDisk: disk, admitDisk: disk });
+  const broker = brokerFor(false);
   await broker.start();
   t.after(() => broker.close());
 
@@ -399,6 +408,10 @@ test('two completed focused checkouts survive for overlapping reuse after separa
   t.after(() => server.close());
   const port = server.address().port;
   const worker = join(root, 'worker.mjs');
+  const installIdentity = 'e'.repeat(64);
+  const install = revisionInstallDir(join(root, 'source-revision-trees'), installIdentity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
   await writeFile(worker, `
     import { copyFile, lstat, readFile, writeFile } from 'node:fs/promises';
     import { once } from 'node:events';
@@ -414,14 +427,18 @@ test('two completed focused checkouts survive for overlapping reuse after separa
     const scope = (await readFile('/proc/self/cgroup', 'utf8')).trim().split('/').at(-1);
     await runAdmittedTask({ root: ${JSON.stringify(admissionRoot)}, className: 'focused-validation-cli', floorKiB: 2 * 1024 ** 2,
       machine: 'isolated-capacity-fixture', repoDir: ${JSON.stringify(repo)}, cacheBaseDir: ${JSON.stringify(cacheBaseDir)},
-      env: process.env }, async (_env, signal) => {
+      ...(label === 'D' && { noWait: true, focusedWorktree: true, component: 'apps/cli', entry: 'vitest',
+        exactAdmission: { focusedSourceRepo: 'repo/.git',
+          revisionInstall: { nodeAbi: process.versions.modules, [process.arch]: ${JSON.stringify(installIdentity)} } } }),
+      env: { ...process.env, HOME: ${JSON.stringify(root)}, HAPPIER_STACK_STORAGE_DIR: ${JSON.stringify(root)} } }, async (env, signal) => {
+      const focusedSourceClaimed = env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED === ${JSON.stringify(installIdentity)};
       const { reused } = await prepareExactGateWorktree({ repo: ${JSON.stringify(join(repo, '.git'))}, state: source,
-        ref, tree, focusedScratch: scratch, signal });
+        ref, tree, focusedScratch: scratch, signal, focusedSourceClaimed });
       await copyFile(source + '/.git/index', focusedSourceIndexFile(scratch));
       const { ino } = await lstat(source);
       const body = await readFile(source + '/authored.txt', 'utf8');
       const held = createConnection(${port}, '127.0.0.1');
-      held.once('connect', () => held.write(JSON.stringify({ label, scope, reused, ino, body }) + '\\n'));
+      held.once('connect', () => held.write(JSON.stringify({ label, scope, focusedSourceClaimed, reused, ino, body }) + '\\n'));
       try { await once(held, 'end', { signal }); } finally { held.destroy(); }
       await writeFile(focusedSourceScopeFile(scratch), scope + '\\n');
     });
@@ -473,11 +490,19 @@ fi
   const published = await Promise.all(focusedIdleDirectories(root).map(path => lstat(path)));
   assert.deepEqual(new Set(published.map(info => info.ino)), new Set([first.ino, second.ino]));
 
+  // Repeat on a rotational worker. C holds its ordinary writer. Only D can
+  // consume the other retained checkout with a compatible installation.
+  await broker.close();
+  const rotational = brokerFor(true);
+  await rotational.start();
+  t.after(() => rotational.close());
   const c = start('C', revisions[1]);
   const next = await c.facts;
   assert.equal(focusedIdleDirectories(root).length, 1);
   const d = start('D', revisions[0]);
   const parallel = await d.facts;
+  assert.equal(next.focusedSourceClaimed, false);
+  assert.equal(parallel.focusedSourceClaimed, true);
   const activeCount = (await requestAdmissionSample(admissionRoot)).activeCount;
   t.diagnostic(`Retained inodes ${first.ino}, ${second.ino}; claimed ${next.ino}, ${parallel.ino} with ${activeCount} live grants`);
   assert.deepEqual(focusedIdleDirectories(root), []);

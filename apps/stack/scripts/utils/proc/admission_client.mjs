@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
-import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
+import { expandHome, getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT } from './admission_socket.mjs';
 import { resolveReleasedUserService } from './released_spawn.mjs';
 import { exactTestStartStdio, inheritExactTestStart } from '../dev_targets/exact_test_start.mjs';
@@ -610,12 +610,17 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     let revisionInstall;
     let paired = false;
     if (exactCheckout && diskScratch && cacheBaseDir) {
-      const { estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
-      revisionInstall = await estimateBasisInstallDisk(exactAdmission?.revisionInstall ?? legacyRevisionInstall, env);
+      const { basisInstallDiskDemand, estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
+      // Keep the ABI-selected identity through READY. Only the broker observes
+      // whether this installation is still published alongside the checkout.
+      revisionInstall = exactAdmission?.focusedSourceRepo
+        ? basisInstallDiskDemand(exactAdmission.revisionInstall, env)
+        : await estimateBasisInstallDisk(exactAdmission?.revisionInstall ?? legacyRevisionInstall, env);
       paired = exactAdmission?.pairedJudgmentTreeId !== undefined && revisionInstall === undefined;
     }
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
       ...(revisionInstall ? { revisionInstall } : {}),
+      ...(exactAdmission?.focusedSourceRepo ? { focusedSourceRepo: expandHome(`~/${exactAdmission.focusedSourceRepo}`, env) } : {}),
       ...(focusedWorktree === true ? { focusedWorktree: true } : {}),
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
         ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
@@ -855,6 +860,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS = slotServer.address();
             } else delete acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
+            delete acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
+            if (response.focusedSourceClaimed === true) acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED = revisionInstall.identity;
             if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
             const workers = selectedWorkers ?? selectedCpuCores;
             if (workers !== undefined && (response.diskParentSlot === undefined || (!modernInherited && selectedWorkers > 0))) {
@@ -1264,13 +1271,15 @@ function exactMemoryOffer(frame, placement, basisInstallDiskDemand) {
 
 function readExactAdmission(facts, { className, requiredTools, failureId, capacityWatchId }) {
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
-    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree } = facts ?? {};
+    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree, focusedSourceRepo } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
     || (exactPreparationScope !== undefined && exactPreparationScope !== 'host-native')
     || (capacityOfferId !== undefined && (!capacityWatchId || capacityOfferId !== failureId))
     || (focusedWorktree !== undefined && focusedWorktree !== true)
+    || (focusedSourceRepo !== undefined && (typeof focusedSourceRepo !== 'string' || !focusedSourceRepo
+      || isAbsolute(focusedSourceRepo) || focusedSourceRepo.split('/').includes('..')))
     || !Array.isArray(projects) || projects.length !== 1 || projects[0] !== '.'
     || !Number.isSafeInteger(cpuCost) || cpuCost < 1
     || !Array.isArray(judgment?.treeIds) || judgment.treeIds.length !== 1 || !GIT_TREE_ID.test(judgment.treeIds[0] ?? '')
@@ -1283,6 +1292,7 @@ function readExactAdmission(facts, { className, requiredTools, failureId, capaci
     ...(facts.revisionInstall ? { revisionInstall: facts.revisionInstall } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
     ...(focusedWorktree === true ? { focusedWorktree } : {}),
+    ...(focusedSourceRepo ? { focusedSourceRepo } : {}),
     pairedJudgmentTreeId,
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };
 }
@@ -1396,7 +1406,9 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8'))
       : undefined;
     const legacyRevisionInstall = legacyRequest === undefined ? undefined : legacyRequest.revisionInstalls?.[continuation[4]] ?? {};
-    const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
+    const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload,
+      exactAdmission: !waitsForExactLaunch && exactAdmission?.focusedSourceRepo
+        ? { ...exactAdmission, focusedSourceRepo: undefined } : exactAdmission,
       legacyExactBuildCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
       focusedWorktree: (exactAdmission ?? legacyRequest)?.focusedWorktree,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),

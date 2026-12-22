@@ -2840,6 +2840,13 @@ compiler, while its checkout space, memory and CPU reservations remain active
 until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
+An ordinary focused CLI run proven to need only source files can share a
+rotational worker with an active writer. At the final admission check the
+broker must find a compatible installation and take exclusive custody of a
+warm checkout. If another command takes that checkout first, the request
+waits for capacity. A failed warm restore ends the attempt without a cold
+checkout. Older launchers keep the ordinary write turn.
+
 New scoped exact requests use the v15 controller on the coordinating checkout.
 It uses the worker broker's offer order when the worker publishes one. Older
 controllers keep their attached requests and older workers keep their existing

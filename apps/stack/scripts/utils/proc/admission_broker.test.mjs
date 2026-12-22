@@ -15,6 +15,7 @@ import { connectAdmissionBroker, projectExactAdmission, requestAdmissionSample, 
 import { revisionInstallDir, revisionInstallDiskDemand } from '../../build/source_revision_install.mjs';
 import * as admissionMemory from './admission_memory.mjs';
 import { slotAddress } from './admission_socket.mjs';
+import { focusedIdleDirectories, focusedSourceDirectory, focusedSourceIndexFile, focusedSourceScopeFile, publishFocusedWorktree } from '../dev_targets/focused_worktree_pool.mjs';
 import { tryWorkspaceBuildResources, withWorkspaceBuildResources } from './workspace_build_admission.mjs';
 import { callerHoldsWorkspaceBundleLock, createWorkspaceBundleLockPriorityScope, observeWorkspaceBundleLockPriority } from '../../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
@@ -6971,6 +6972,115 @@ test('a Home blocked on source publication leaves the rotational writer for an A
   assert.equal(source.acquired, true, 'the detached source producer must be free to take its own lock');
   await source.release();
   await granted.release();
+});
+
+async function seedFocusedCheckout(root, scratch, repo) {
+  const source = focusedSourceDirectory(scratch);
+  const scope = 'happier-jobs-1-2.scope';
+  await mkdir(scratch, { mode: 0o700 });
+  await mkdir(repo);
+  await mkdir(join(source, '.git/objects/info'), { recursive: true, mode: 0o700 });
+  await writeFile(join(source, '.git/objects/info/alternates'), join(repo, 'objects'));
+  await writeFile(focusedSourceIndexFile(scratch), '');
+  await writeFile(focusedSourceScopeFile(scratch), scope);
+  assert.equal(publishFocusedWorktree(scratch, scope), true);
+  await rm(focusedSourceScopeFile(scratch));
+  return focusedIdleDirectories(root)[0];
+}
+
+test('only a warm source CLI READY claims the checkout beside a rotational writer and keeps its bytes', linux, async t => {
+  let pressure = 0;
+  const diskReaders = { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => pressure, readRotationalDisk: () => true };
+  const { root, broker, memoryReaders } = await fixture(t, { ...diskReaders, cpuCores: 3 });
+  const scratch = join(root, 'scratch');
+  const repo = join(root, 'repo.git');
+  const idle = await seedFocusedCheckout(root, scratch, repo);
+  const identity = 'b'.repeat(64);
+  const install = revisionInstallDir(root, identity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  const marker = join(install, '.happier-revision-tree.json');
+  const publish = () => writeFile(marker, JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const inode = (await lstat(idle)).ino;
+  const writer = await (await acquire(root, 10, t)).admit();
+  const fields = { resourceClass: 'focused-validation-cli', component: 'apps/cli', focusedWorktree: true,
+    focusedSourceRepo: repo, revisionInstall: { ...revisionInstallDiskDemand(root, {}), identity },
+    diskScratch: scratch, noWait: true };
+  const offer = (extra, floor = 10) => acquire(root, floor, t, { ...fields, ...extra });
+  const blocked = async (extra, reason = 'HSTACK_DISK_UNAVAILABLE', floor) => {
+    const response = await (await offer(extra, floor)).next();
+    assert.equal(response.reason, reason, JSON.stringify(response));
+  };
+  await blocked();
+  await publish();
+  await blocked({ focusedSourceRepo: undefined });
+  await blocked({ revisionInstall: undefined });
+  await blocked({ component: 'apps/ui', resourceClass: 'focused-validation-ui' });
+  pressure = 60;
+  await blocked();
+  pressure = 0;
+  await blocked({}, 'HSTACK_MEMORY_BUSY', 95);
+  const compute = await (await acquire(root, 10, t, { cacheBaseDir: undefined })).admit();
+  const secondCompute = await (await acquire(root, 10, t, { cacheBaseDir: undefined })).admit();
+  await blocked({}, 'HSTACK_CPU_BUSY');
+  await compute.release();
+  await secondCompute.release();
+  await blocked({ minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') });
+  const missed = await (await offer()).admit(() => rm(marker), 'refused');
+  assert.equal(missed.admitted.reason, 'HSTACK_DISK_UNAVAILABLE');
+  await missed.release();
+  await publish();
+  const holder = await (await offer()).admit(async () => assert.equal((await lstat(idle)).ino, inode));
+  assert.equal(holder.admitted.focusedSourceClaimed, true);
+  assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
+  const other = join(root, 'other');
+  await mkdir(other, { mode: 0o700 });
+  const lost = await (await offer({ diskScratch: other })).admit(undefined, 'refused');
+  assert.equal(lost.admitted.waitingFor, 'disk');
+  await lost.release();
+  assert.equal(fs.existsSync(focusedSourceDirectory(other)), false);
+  await writer.release();
+  await broker.close();
+  const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
+    ...memoryReaders, ...diskReaders, readCpuCapacity: () => 128 });
+  t.after(() => successor.close());
+  await successor.start();
+  await holder.report({ kind: 'slot-disk-reservations', reservations: holder.reserved.diskReservations,
+    request: { repoDir: root, cacheBaseDir: root, className: 'validation', ...fields } });
+  const tight = await (await acquire(root, 10, t, { noWait: true,
+    minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') })).next();
+  assert.equal(tight.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.doesNotMatch(tight.cause, /rotational disk/u);
+  await (await acquire(root, 10, t, { noWait: true })).admit();
+});
+
+test('a source CLI client receives only the checkout claimed for its compatible install', linux, async t => {
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const scratch = join(root, 'claim');
+  const repo = join(root, 'store');
+  const idle = await seedFocusedCheckout(root, scratch, repo);
+  const identity = 'c'.repeat(64);
+  const install = revisionInstallDir(join(root, 'source-revision-trees'), identity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity: identity, binPaths: [] }));
+  const inode = (await lstat(idle)).ino;
+  const writer = await (await acquire(root, 10, t)).admit();
+  const env = { HOME: root, HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root,
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, TMPDIR: scratch };
+  const options = { root, className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', floorKiB: 10,
+    machine: 'fixture', repoDir: root, env, cacheBaseDir: root, noWait: true, focusedWorktree: true };
+  const revisionInstall = { nodeAbi: process.versions.modules, [process.arch]: identity };
+  const run = facts => runAdmittedTask({ ...options, exactAdmission: { revisionInstall, ...facts } }, async granted => {
+    assert.equal(granted.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED, identity);
+    assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
+    await assert.rejects(setCommitAdmissionDiskIdle(granted, false), { code: 'HSTACK_DISK_UNAVAILABLE' });
+  });
+  await assert.rejects(run({}), { code: 'HSTACK_DISK_UNAVAILABLE' });
+  await assert.rejects(run({ focusedSourceRepo: 'store', revisionInstall: { ...revisionInstall, nodeAbi: 'old' } }),
+    { code: 'HSTACK_DISK_UNAVAILABLE' });
+  await run({ focusedSourceRepo: 'store' });
+  await writer.release();
 });
 
 test('an exact validation yields its rotational write turn while retaining checkout space and compute', linux, async t => {

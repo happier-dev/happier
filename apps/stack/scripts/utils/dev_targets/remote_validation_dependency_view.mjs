@@ -121,6 +121,10 @@ export async function withRemoteValidationDependencies({
       throw error;
     });
   const needsServerClients = prepareServerClients && (serverSource || await runsServerSource(componentRelativeDir, repoDir, unitFiles));
+  // Prepared exact checkouts have no replica writer for run-local generation.
+  if (prepared && !workerRepoDir && needsServerClients) {
+    throw Object.assign(new Error('Exact Server clients require a disk writer'), { code: 'HSTACK_DISK_UNAVAILABLE' });
+  }
   const shared = sharePinnedView && commandOwned && !needsServerClients;
   // The broker reacquired the replica writer for a prepared test. A cold
   // install cannot wait for another grant inside that writer's lifetime.

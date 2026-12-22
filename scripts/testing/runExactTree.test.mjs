@@ -1111,7 +1111,7 @@ async function workerFixture(t, { component = 'component', setupSource, setupIns
       return child;
     },
   });
-  return { start, workerOptions, green, ref, repo, remote, git, request, toolingTree, env, baseTree, patch, greenPatch };
+  return { start, workerOptions, green, ref, repo, remote, git, request, toolingTree, env, baseTree, patch, greenPatch, install, installIdentity };
 }
 
 function warmExactToolingTip(git, remote) {
@@ -1123,6 +1123,49 @@ function warmExactToolingTip(git, remote) {
 }
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
+
+for (const server of [false, true]) workerTest(server
+  ? 'a claimed focused checkout refuses transitive Server generation before any setup'
+  : 'a claimed focused checkout never installs after its publication disappears and the writer drains', {
+  skip: process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1',
+}, async t => {
+  const { focusedSourceDirectory } = await import('../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs');
+  const { prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
+  const { CLI_SOURCE_ONLY_PREPARATION } = await import('../../apps/cli/scripts/vitestPreparation.mjs');
+  const { repo, remote, ref, green, request, env, install, installIdentity } = await workerFixture(t, {
+    component: 'apps/cli', changeLayout: false, setupSource(root) {
+      writeFileSync(join(root, 'apps/cli/case.test.ts'), '// @happier-test-preparation source\nimport "./fixture.testkit";');
+      writeFileSync(join(root, 'apps/cli/fixture.testkit.ts'), server ? 'import "../server/sources/example";' : 'export {};');
+      mkdirSync(join(root, 'apps/server/sources'), { recursive: true });
+      writeFileSync(join(root, 'apps/server/sources/example.ts'), 'export {};');
+    },
+  });
+  const scratch = mkdtempSync('/var/tmp/hstack-');
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  await prepareExactGateWorktree({ repo: remote, state: focusedSourceDirectory(scratch), ref: green, tree: request.green });
+  const workerRequest = join(repo, 'focused-worker.json');
+  writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true, literalTests: ['case.test.ts'],
+    cliTestPreparations: { [request.green]: { scope: CLI_SOURCE_ONLY_PREPARATION } } }));
+  const installer = join(scratch, 'installed');
+  writeFileSync(join(scratch, 'pnpm'), `#!/bin/sh
+case " $* " in *" --lockfile-only "*) exit 0 ;; esac
+touch "${installer}"
+exit 1
+`, { mode: 0o700 });
+  if (!server) rmSync(install, { recursive: true });
+  const result = spawnSync('systemd-run', ['--user', '--scope', '--quiet', '--slice=happier-jobs.slice',
+    '--unit=happier-jobs-' + process.pid + '-' + randomUUID() + '.scope', process.execPath,
+    fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)), '--worker', `--ref=${ref}`, '--phase=GREEN'],
+  { encoding: 'utf8', env: { ...buildNativeAdmissionFixtureEnv(env), HAPPIER_GIT_WORKER_REPOSITORY: remote,
+    HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_DEV_TARGET_EXECUTION: '1',
+    HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED: installIdentity, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, PATH: `${scratch}:${env.PATH}` } });
+  const output = result.stdout + result.stderr;
+  assert.match(output, /reused=true/u);
+  assert.equal(existsSync(installer), false, output);
+  assert.match(output, server ? /Server clients require a disk writer/u
+    : new RegExp('no published dependency installation matches ' + installIdentity, 'u'));
+  assert.equal(result.status, 80, output);
+});
 
 workerTest('a scoped focused worker reports its validated result through the process exit', async t => {
   const vitest = new URL('../../node_modules/vitest/vitest.mjs', import.meta.url);

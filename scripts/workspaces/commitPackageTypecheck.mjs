@@ -43,6 +43,7 @@ import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } 
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass, coherenceAdmissionProjects } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { claimFocusedWorktree } from '../../apps/stack/scripts/utils/dev_targets/focused_worktree_pool.mjs';
+import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPreparation.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolveReleasedSpawn } from '../../apps/stack/scripts/utils/proc/released_spawn.mjs';
@@ -2453,11 +2454,15 @@ async function dispatchAppWorker({ state, worker, app, pinned, signal, log, disp
   }
 }
 
+function gitWorkerRepository(slug) {
+  if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
+  return `${WORKER_STATE}/${slug}/repo.git`;
+}
+
 function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, publicationScope = '',
   rankingScope, activeWorkers, toolPaths, pinned = false, replaceExactClient = false }) {
   const slug = basename(state);
-  const remoteRepo = `${WORKER_STATE}/${slug}/repo.git`;
-  if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
+  const remoteRepo = gitWorkerRepository(slug);
   // SSH/process boundary for both Git transport and process custody.
   let workerSsh;
   const sshArgs = (ssh, command) => workerSsh.buildSshWorkerArgs({ ...ssh, ssh: ssh.alias, platform: 'posix' }, {
@@ -2762,7 +2767,7 @@ export async function exactConnections(primary, env, resourceClass, configured) 
   return { ...placement, eligible, workers };
 }
 
-export async function prepareExactTreeSubmission({ repo, toolingTree, request, id, submittedAt, arrivedAt,
+export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt, arrivedAt,
   signal, env = process.env }) {
   // Keep the paired worker for explicit Server-source preparation.
   if (request.red && request.preparationComponent === 'apps/ui' && request.validationKind !== 'typecheck'
@@ -2783,6 +2788,13 @@ export async function prepareExactTreeSubmission({ repo, toolingTree, request, i
     [name, await projectExactAdmission({ repoDir: repo, request, phase: name })])));
   if (Object.values(phaseRequests).includes(null)) return null;
   if (paired) phaseRequests.RED.pairedTreeId = green;
+  // Single checks launch the committed runner. A newer linked submitter must
+  // leave the normal writer in place until that runner consumes READY claims.
+  if (request.focusedWorktree && !red && !request.baselineProbe && !request.requiredTools
+    && cliTestPreparations?.[green]?.scope === CLI_SOURCE_ONLY_PREPARATION
+    && readBlobs(toolingRoot, ['HEAD:scripts/testing/runExactTree.mjs'])[0]?.includes('HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED')) {
+    phaseRequests.GREEN.focusedSourceRepo = gitWorkerRepository(basename(commitPackageTypecheckStateDir(repo, env)));
+  }
   signal?.throwIfAborted();
 
   const git = gitAt(repo);
@@ -3234,7 +3246,7 @@ function exactGateWorktreeSlots(state) {
   });
 }
 
-export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch }) {
+export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, focusedScratch, focusedSourceClaimed = false }) {
   // The existing worker store supplies the objects. The command scratch
   // owner can remove the entire checkout without a linked registration.
   const gitCommand = async (cwd, args) => {
@@ -3257,7 +3269,7 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
   if (focusedScratch) {
     const started = performance.now();
     try {
-      if (claimFocusedWorktree(focusedScratch, repo)) {
+      if (focusedSourceClaimed || claimFocusedWorktree(focusedScratch, repo)) {
         // The terminal custody owner restores the index saved before the
         // payload ran. Recreate other metadata from the worker store so prior
         // checkout configuration or local attributes cannot change the bytes.
@@ -3292,6 +3304,9 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal,
       }
     } catch (error) {
       signal?.throwIfAborted();
+      // A READY claim holds checkout bytes but no cold materialization turn.
+      if (focusedSourceClaimed) throw Object.assign(new Error('Warm checkout unavailable. Retry with a writer.', { cause: error }),
+        { code: 'HSTACK_DISK_UNAVAILABLE' });
       console.error(`[exact-tree] warm checkout preparation failed (${error.code ?? error.name})`);
       removeOwnedDirectorySync(state);
     }
