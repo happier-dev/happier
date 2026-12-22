@@ -1,0 +1,285 @@
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { createKeyChallengeProofSigningInputV3, createMtlsAccountEnrollmentContinuationV1 } from '@happier-dev/protocol/auth/keyChallenge';
+import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { readCliHomeCertificateMethods } from '@/auth/cliHomeCertificateSignIn';
+import { readStoredCredentials } from '@/persistence';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { setStdioTtyForTest } from '@/testkit/process/stdio';
+import { resolveCliHomeTarget } from '@/server/homeTarget';
+import { prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { doAuth } from './auth';
+
+const terminal = vi.hoisted(() => ({
+  choice: 'certificate-enroll',
+  offered: undefined as ReadonlyArray<string> | undefined,
+}));
+const platform = vi.hoisted(() => ({ prepareManagedHomeHttps: vi.fn(), stopManagedHomeHttps: vi.fn() }));
+vi.mock('@happier-dev/iroh-native/node', async importOriginal => ({
+  ...await importOriginal<typeof import('@happier-dev/iroh-native/node')>(),
+  loadIrohNodeNative: () => ({ available: true, native: platform }),
+}));
+vi.mock('ink', () => ({
+  // Exercise the real chooser options at the terminal renderer boundary.
+  render(element: { props: {
+    certificateMethods?: ReadonlyArray<string>;
+    onSelect(method: string): void;
+    onCancel(): void;
+  } }) {
+    const { certificateMethods, onSelect, onCancel } = element.props;
+    terminal.offered = certificateMethods;
+    queueMicrotask(() => {
+      if (terminal.choice === 'cancel') return onCancel();
+      onSelect(certificateMethods?.includes(terminal.choice) ? terminal.choice : 'web');
+    });
+    return { unmount() {} };
+  },
+}));
+
+afterEach(() => {
+  terminal.choice = 'certificate-enroll';
+  terminal.offered = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it('waits for a manual choice during forced reauthentication even when the Home offers automatic certificate entry', async () => {
+  const root = await createTempDir('happier-cli-mtls-force-');
+  const gateway = 'https://forced-certificate-entry.example.test';
+  const previousPolicy = configuration.organizationPolicy;
+  const env = createEnvKeyScope([
+    'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID',
+    'HAPPIER_AUTH_METHOD', 'HAPPIER_TAILSCALE_AUTO_PUBLIC_URL', 'NO_PROXY',
+  ]);
+  const previousTty = setStdioTtyForTest({ stdin: true, stdout: true });
+  const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
+  Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
+  terminal.choice = 'cancel';
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('test-command-exit'); });
+  const seen: string[] = [];
+  const listener = createServer((request, response) => {
+    if (request.headers['x-happier-home-client-certificate-admission'] !== 'signed-local-admission') {
+      response.writeHead(403).end();
+      return;
+    }
+    seen.push(request.url ?? '');
+    const instruction = { methodId: 'mtls', action: 'login', mode: 'keyless' };
+    if (request.url === '/v1/features') {
+      response.setHeader('content-type', 'application/json').end(JSON.stringify({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_certificate_force' }, server: { canonicalServerUrl: gateway } },
+      }));
+    } else if (request.url === '/v1/auth/entry') {
+      response.setHeader('content-type', 'application/json').end(JSON.stringify({
+        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: instruction,
+        actions: [{ ...instruction, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Client certificate' } }],
+      }));
+    } else {
+      response.writeHead(403).end();
+    }
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address() as AddressInfo;
+  platform.prepareManagedHomeHttps.mockResolvedValue({ handle: 'force-test', port, capability: 'signed-local-admission' });
+  platform.stopManagedHomeHttps.mockResolvedValue(undefined);
+  try {
+    env.patch({
+      HAPPIER_HOME_DIR: root, HAPPIER_SERVER_URL: gateway, HAPPIER_LOCAL_SERVER_URL: undefined,
+      HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_AUTH_METHOD: undefined, HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: '0',
+      NO_PROXY: new URL(gateway).host,
+    });
+    reloadConfiguration();
+    Object.defineProperty(configuration, 'organizationPolicy', { value: resolveInstalledOrganizationPolicy({
+      file: { status: 'present', raw: JSON.stringify({
+        schemaVersion: 4, organization: 'Example',
+        home: { url: gateway, locked: true, clientCertificate: { reference: 'managed-force-test', locked: true } },
+      }) },
+    }) });
+    const { handleAuthLogin } = await import('@/cli/commands/auth/login');
+    await expect(handleAuthLogin(['--force', '--no-daemon-start'])).rejects.toThrow('test-command-exit');
+    expect(seen).toContain('/v1/auth/entry');
+    expect(seen).not.toContain('/v1/auth/mtls');
+    expect(terminal.offered).toContain('certificate');
+    await expect(readStoredCredentials()).resolves.toBeNull();
+  } finally {
+    if (rawMode) Object.defineProperty(process.stdin, 'setRawMode', rawMode);
+    else delete (process.stdin as { setRawMode?: unknown }).setRawMode;
+    previousTty();
+    Object.defineProperty(configuration, 'organizationPolicy', { value: previousPolicy });
+    env.restore();
+    reloadConfiguration();
+    prepareConfiguredManagedCertificateForUrl('https://unrelated.example.test', 'home');
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+    await removeTempDir(root);
+  }
+});
+
+it('accepts the exact keyed automatic instruction only when the approved Home has a configured certificate', async () => {
+  const gateway = 'https://certificate-entry.example.test';
+  const carrier = 'http://127.0.0.1:38384';
+  const endpointId = 'c'.repeat(64);
+  const target = await resolveCliHomeTarget({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor: {
+    v: 1, homeServerIdentityId: 'srv_certificate_entry', canonicalServerUrl: gateway, revision: 1,
+    endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId }],
+  } });
+  const selected = {
+    target,
+    runtime: { carrier: 'iroh', runtimeOrigin: carrier, authenticatedCredentialDestination: { kind: 'iroh', endpointId } },
+  } as const;
+  const action = { methodId: 'mtls', action: 'provision', mode: 'keyed' };
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+    expect(String(input)).toBe(`${carrier}/v1/auth/entry`);
+    return Response.json({
+      v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: action,
+      actions: [{ ...action, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Client certificate' } }],
+    });
+  }));
+  const previous = configuration.homeClientCertificate;
+  try {
+    Object.defineProperty(configuration, 'homeClientCertificate', { value: { origin: gateway } });
+    await expect(readCliHomeCertificateMethods(selected)).resolves.toEqual({
+      methods: ['certificate-enroll'], automatic: 'certificate-enroll',
+    });
+    Object.defineProperty(configuration, 'homeClientCertificate', { value: undefined });
+    await expect(readCliHomeCertificateMethods(selected)).resolves.toEqual({ methods: ['certificate-enroll'], automatic: null });
+  } finally {
+    Object.defineProperty(configuration, 'homeClientCertificate', { value: previous });
+  }
+});
+
+it.each([
+  'keyed', 'returning encrypted account', 'wrong challenge Home', 'keyless',
+  'untrusted gateway', 'redirected gateway', 'without a TTY',
+] as const)(
+  'uses the exact offered certificate action for %s',
+  async scenario => {
+    const root = await createTempDir('happier-cli-mtls-entry-');
+    const env = createEnvKeyScope([
+      'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID',
+      'HAPPIER_AUTH_METHOD', 'HAPPIER_NO_BROWSER_OPEN', 'HAPPIER_TAILSCALE_AUTO_PUBLIC_URL',
+    ]);
+    const interactive = scenario !== 'without a TTY';
+    const restoreTty = setStdioTtyForTest({ stdin: interactive, stdout: interactive });
+    terminal.choice = scenario === 'keyless' ? 'certificate' : 'certificate-enroll';
+    const rawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
+    Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected pairing request'));
+    const fakeOrigin = 'https://certificate-entry.example.test';
+    const identity = 'srv_certificate_entry';
+    const token = 'certificate-enrollment-token';
+    const code = 'pending-certificate-enrollment-code';
+    const operation = createMtlsAccountEnrollmentContinuationV1(code);
+    const challenge = {
+      challengeId: 'certificate_enrollment_challenge', nonce: 'bm9uY2U',
+      issuedAt: new Date(Date.now() - 10).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      audience: { origin: fakeOrigin, serverIdentityId: scenario === 'wrong challenge Home' ? 'srv_other_home' : identity },
+    };
+    let proofHash = '';
+    let claimed = false;
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      expect(url.origin).toBe(fakeOrigin);
+      requests.push(url.pathname);
+      if (url.pathname === '/v1/features') return Response.json({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: fakeOrigin } },
+      });
+      if (url.pathname === '/v1/auth/entry') return Response.json({
+        v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+        actions: [{ kind: 'authenticate', methodId: 'mtls',
+          ...(scenario === 'keyless' ? { action: 'login', mode: 'keyless' } : { action: 'provision', mode: 'keyed' }),
+          origin: 'home', presentation: { displayName: 'Client certificate' } }],
+      });
+      if (url.pathname === '/v1/auth/mtls') {
+        if (scenario === 'untrusted gateway') {
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }) });
+        }
+        if (scenario === 'redirected gateway') {
+          expect(init?.redirect).toBe('manual');
+          return new Response(null, { status: 307, headers: { Location: 'https://unrelated.example.test/certificate' } });
+        }
+        const body = JSON.parse(String(init?.body));
+        if (scenario === 'keyless') {
+          expect(body).toEqual({});
+          return Response.json({ success: true, token });
+        }
+        expect(body.purpose).toBe(operation.kind);
+        if (scenario === 'returning encrypted account') {
+          return Response.json({ error: 'restore-required' }, { status: 409 });
+        }
+        proofHash = body.proofHash;
+        return Response.json({ success: true, pending: code });
+      }
+      if (url.pathname === '/v1/auth/challenge') {
+        expect(JSON.parse(String(init?.body))).toEqual({ continuation: operation });
+        return Response.json(challenge);
+      }
+      if (url.pathname === '/v1/auth/mtls/claim') {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toMatchObject({ purpose: operation.kind, code, challengeId: challenge.challengeId, proofSuite: 'ed25519' });
+        expect(createHash('sha256').update(body.proof, 'utf8').digest('hex')).toBe(proofHash);
+        const locator = decodeBase64(body.publicKey, 'base64');
+        expect(tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
+          proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account', locator, challenge, continuation: operation.digest,
+        }), decodeBase64(body.signature, 'base64'), locator)).toBe(true);
+        expect(verifyAccountContentKeyBindingV1({
+          accountSigningPublicKey: locator, contentPublicKey: decodeBase64(body.contentPublicKey, 'base64'),
+          signature: decodeBase64(body.contentPublicKeySig, 'base64'),
+        })).not.toBeNull();
+        claimed = true;
+        return Response.json({ success: true, token });
+      }
+      return Response.json({ error: 'unsupported' }, { status: 404 });
+    }));
+    try {
+      env.patch({
+        HAPPIER_HOME_DIR: root, HAPPIER_SERVER_URL: fakeOrigin, HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_AUTH_METHOD: undefined, HAPPIER_NO_BROWSER_OPEN: '1',
+        HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: '0',
+      });
+      reloadConfiguration();
+      const outcome = await doAuth({ callerIntent: 'setup-managed' });
+      if (scenario === 'keyed') {
+        expect(claimed, `Reached Home paths: ${requests.join(', ')}`).toBe(true);
+        expect(outcome).toMatchObject({ token, encryption: { type: 'dataKey' } });
+        await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: { type: 'dataKey' } });
+        expect(log).toHaveBeenCalledWith(expect.stringMatching(/Account recovery key:/u));
+      } else if (scenario === 'keyless') {
+        expect(outcome).toMatchObject({ token, encryption: null });
+        await expect(readStoredCredentials()).resolves.toMatchObject({ token, encryption: null });
+        expect(requests).not.toContain('/v1/auth/challenge');
+      } else {
+        expect(outcome).toBeNull();
+        await expect(readStoredCredentials()).resolves.toBeNull();
+        expect(requests).not.toContain('/v1/auth/mtls/claim');
+        if (scenario === 'without a TTY') expect(requests).not.toContain('/v1/auth/mtls');
+        else if (scenario === 'returning encrypted account') expect(log).toHaveBeenCalledWith(expect.stringMatching(/needs recovery/u));
+        else if (scenario === 'untrusted gateway' || scenario === 'redirected gateway') {
+          expect(log).toHaveBeenCalledWith(expect.stringMatching(/Choose another way/u));
+          expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/request'), expect.anything(), expect.anything());
+        }
+        else expect(requests).toContain('/v1/auth/challenge');
+      }
+    } finally {
+      if (rawMode) Object.defineProperty(process.stdin, 'setRawMode', rawMode);
+      else delete (process.stdin as { setRawMode?: unknown }).setRawMode;
+      restoreTty();
+      env.restore();
+      reloadConfiguration();
+      await removeTempDir(root);
+    }
+  },
+);

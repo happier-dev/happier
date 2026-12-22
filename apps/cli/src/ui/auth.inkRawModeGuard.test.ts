@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 
 let renderMode: 'select-web' | 'cancel' = 'select-web';
@@ -44,13 +45,20 @@ function setRawModeSupportForTest(supported: boolean): () => void {
 }
 
 describe('doAuth (Ink raw mode guard)', () => {
-  const envKeys = ['HAPPIER_AUTH_METHOD'] as const;
+  const env = createEnvKeyScope([
+    'HAPPIER_AUTH_METHOD', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
+    'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_TAILSCALE_AUTO_PUBLIC_URL',
+  ]);
+  const homeUrl = 'https://ink-cancellation.example.test';
   let restoreTty: (() => void) | null = null;
   let restoreRawMode: (() => void) | null = null;
 
   beforeEach(() => {
     vi.useRealTimers();
-    for (const key of envKeys) delete process.env[key];
+    env.patch({
+      HAPPIER_AUTH_METHOD: undefined, HAPPIER_SERVER_URL: homeUrl, HAPPIER_LOCAL_SERVER_URL: undefined,
+      HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_TAILSCALE_AUTO_PUBLIC_URL: '0',
+    });
     renderMock.mockClear();
     renderMode = 'select-web';
     axiosPostMock.mockClear();
@@ -62,6 +70,8 @@ describe('doAuth (Ink raw mode guard)', () => {
   });
 
   afterEach(() => {
+    env.restore();
+    vi.unstubAllGlobals();
     restoreRawMode?.();
     restoreRawMode = null;
     restoreTty?.();
@@ -84,6 +94,14 @@ describe('doAuth (Ink raw mode guard)', () => {
     restoreRawMode?.();
     restoreRawMode = setRawModeSupportForTest(true);
     renderMode = 'cancel';
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname !== '/v1/features') return new Response(null, { status: 404 });
+      return Response.json({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_ink_cancel_test' }, server: { canonicalServerUrl: homeUrl } },
+      });
+    }));
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: string | number | null) => {
       throw new Error(`process.exit:${String(code ?? '')}`);
     }) as typeof process.exit);

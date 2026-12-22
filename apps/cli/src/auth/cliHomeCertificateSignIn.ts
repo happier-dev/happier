@@ -1,0 +1,174 @@
+import { randomBytes } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import {
+  canonicalizeKeyChallengeV2AudienceOrigin,
+  createKeyChallengeProofSigningInputV3,
+  createMtlsAccountEnrollmentContinuationV1,
+  KeyChallengeV2IssueResponseSchema,
+} from '@happier-dev/protocol/auth/keyChallenge';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+
+import { fetchCliHomeAuthEntry } from '@/auth/accountService/cliAuthEntryClient';
+import { assertRecoveryKeySignInAllowed } from '@/auth/assertRecoveryKeySignInAllowed';
+import { createExternalAuthProof } from '@/auth/externalAuthProof';
+import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
+import type { TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
+import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
+import { promptInput } from '@/terminal/prompts/promptInput';
+import { fetchWithConfiguredHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+
+export type CliHomeCertificateMethod = 'certificate' | 'certificate-enroll';
+
+export async function readCliHomeCertificateMethods(input: Readonly<{
+  target: ResolvedHomeTarget;
+  runtime: TerminalAuthEnrollmentRuntime;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ methods: readonly CliHomeCertificateMethod[]; automatic: CliHomeCertificateMethod | null }>> {
+  const ordinary = { methods: [], automatic: null };
+  const gateway = resolveHomeCertificateTarget({
+    savedApplicationUrl: input.target.applicationUrl,
+    descriptor: input.target.descriptor,
+    credentialDestination: input.target.credentialDestination,
+  });
+  if (gateway.status !== 'ready') return ordinary;
+  const entry = await fetchCliHomeAuthEntry({ serverUrl: input.runtime.runtimeOrigin, purpose: 'home', signal: input.signal });
+  if (entry.kind !== 'ready' || entry.projection.state !== 'ready') return ordinary;
+  const { actions, autoRedirect } = entry.projection;
+  const methods = new Set<CliHomeCertificateMethod>();
+  let automatic: CliHomeCertificateMethod | null = null;
+  for (const action of actions) {
+    if (action.methodId !== 'mtls' || action.origin !== 'home') continue;
+    let method: CliHomeCertificateMethod;
+    if (action.action === 'provision' && action.mode === 'keyed') method = 'certificate-enroll';
+    else if ((action.action === 'login' || action.action === 'provision') && action.mode === 'keyless') method = 'certificate';
+    else continue;
+    methods.add(method);
+    if (autoRedirect?.methodId === action.methodId && autoRedirect.action === action.action && autoRedirect.mode === action.mode
+        && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl)) automatic = method;
+  }
+  return { methods: Array.from(methods), automatic };
+}
+
+type CertificateResponse = Readonly<{ token: string; opened: OpenTerminalProvisioningResponseResult }>;
+type CertificateOutcome =
+  | Readonly<{ kind: 'authenticated'; response: CertificateResponse }>
+  | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'destination_unavailable' | 'refused' }>;
+
+type CertificatePayload = Readonly<{ success?: unknown; error?: unknown; token?: unknown; pending?: unknown }>;
+async function readPayload(response: Response): Promise<CertificatePayload> {
+  const value: unknown = await response.json().catch(() => null);
+  return value && typeof value === 'object' ? value : {};
+}
+
+function readToken(payload: CertificatePayload): string | null {
+  return payload.success === true && typeof payload.token === 'string' && payload.token ? payload.token : null;
+}
+
+function readRefusal(response: Response, payload: CertificatePayload): CertificateOutcome {
+  return { kind: response.status === 409 && payload.error === 'restore-required' ? 'restore' : 'refused' };
+}
+
+export async function signInWithCliHomeCertificate(input: Readonly<{
+  method: CliHomeCertificateMethod;
+  target: ResolvedHomeTarget;
+  runtime: TerminalAuthEnrollmentRuntime;
+  canonicalServerUrl: string;
+  serverId: string;
+  serverIdentityId: string;
+  automatic: boolean;
+  current: () => boolean;
+  signal?: AbortSignal;
+}>): Promise<CertificateOutcome> {
+  const gateway = await resolveCliHomeCertificateTarget({
+    target: input.target, serverIdentityId: input.serverIdentityId, signal: input.signal,
+    verifiedEndpointUrl: input.runtime.carrier === 'https' ? input.runtime.runtimeOrigin : undefined,
+  });
+  if (!gateway || !input.current()) return { kind: 'destination_unavailable' };
+  const post = (base: string, path: string, body: object, signal?: AbortSignal) =>
+    fetchWithCredentialRedirectRefusal(`${base.replace(/\/+$/u, '')}${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal, redirect: 'error',
+    }, fetchWithConfiguredHomeTransport);
+
+  const keyed = input.method === 'certificate-enroll';
+  const proof = keyed ? createExternalAuthProof() : undefined;
+  input.signal?.throwIfAborted();
+  const started = await post(gateway, '/v1/auth/mtls', proof
+    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash }
+    : {}, input.signal);
+  const pending = await readPayload(started);
+  if (!started.ok) return readRefusal(started, pending);
+  const existingToken = readToken(pending);
+  if (existingToken) return { kind: 'authenticated', response: {
+    token: existingToken, opened: { type: 'tokenOnly', authenticated: true },
+  } };
+  if (!proof || pending.success !== true || typeof pending.pending !== 'string' || !pending.pending) return { kind: 'refused' };
+
+  await assertRecoveryKeySignInAllowed(input.serverId);
+  input.signal?.throwIfAborted();
+  if (!input.current()) return { kind: 'cancelled' };
+  const hosted = isHappierCloudServerUrl(input.canonicalServerUrl);
+  if (hosted || input.automatic) {
+    const prompt = hosted
+      ? 'Accept the Happier Terms of Service (https://docs.happier.dev/legal/terms) [y/N]? '
+      : 'Create an encrypted Happier account for this certificate [y/N]? ';
+    const accepted = await promptInput(prompt, { signal: input.signal });
+    if (!/^y(?:es)?$/iu.test(accepted.trim())) return { kind: 'declined' };
+  }
+  input.signal?.throwIfAborted();
+  if (!input.current()) return { kind: 'cancelled' };
+  const code = pending.pending;
+  const operation = createMtlsAccountEnrollmentContinuationV1(code);
+  const issued = await post(input.runtime.runtimeOrigin, '/v1/auth/challenge', { continuation: operation }, input.signal);
+  if (!issued.ok) return { kind: 'refused' };
+  const challenge = KeyChallengeV2IssueResponseSchema.safeParse(await issued.json());
+  const audience = canonicalizeKeyChallengeV2AudienceOrigin(input.canonicalServerUrl);
+  if (!audience || !challenge.success || challenge.data.audience.origin !== audience
+      || challenge.data.audience.serverIdentityId !== input.serverIdentityId) return { kind: 'destination_unavailable' };
+
+  const secret = randomBytes(32);
+  const signing = tweetnacl.sign.keyPair.fromSeed(secret);
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+  let keepMachineKey = false;
+  try {
+    const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+      proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account', locator: signing.publicKey,
+      challenge: challenge.data, continuation: operation.digest,
+    }), signing.secretKey);
+    const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentPublicKeySig = signAccountContentKeyBindingV1({
+      accountSigningSecretKey: signing.secretKey, contentPublicKey,
+    });
+    input.signal?.throwIfAborted();
+    if (!input.current()) return { kind: 'cancelled' };
+    // A sent claim can commit even if the terminal is cancelled. Read it and
+    // show its recovery key before returning to the normal custody checks.
+    const claimed = await post(input.runtime.runtimeOrigin, '/v1/auth/mtls/claim', {
+      purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519',
+      publicKey: encodeBase64(signing.publicKey, 'base64'), signature: encodeBase64(signature, 'base64'),
+      contentPublicKey: encodeBase64(contentPublicKey, 'base64'), contentPublicKeySig: encodeBase64(contentPublicKeySig, 'base64'),
+      ...(hosted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+    });
+    const payload = await readPayload(claimed);
+    if (!claimed.ok) return readRefusal(claimed, payload);
+    const token = readToken(payload);
+    if (!token) return { kind: 'refused' };
+    console.log(`Account recovery key: ${formatRecoveryKey(secret)}`);
+    console.log('Store this recovery key somewhere safe. It is required to recover this Account.');
+    const contentRoot = deriveAccountContentRootV2(secret);
+    keepMachineKey = true;
+    return { kind: 'authenticated', response: { token,
+      opened: { type: 'dataKey', key: machineKey, contentRoot, authenticated: true },
+    } };
+  } finally {
+    secret.fill(0);
+    signing.secretKey.fill(0);
+    if (!keepMachineKey) machineKey.fill(0);
+  }
+}

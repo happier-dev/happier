@@ -1,26 +1,26 @@
-import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
+import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { normalizeBaseUrl } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSettingsWithServerProfileObservations } from '@/persistence';
 
 /** Uses the selected profile without changing ordinary Home transport. */
 export async function resolveCliHomeCertificateTarget(input: Readonly<{
-  serverId: string;
   serverIdentityId: string;
   /** A bound host can reuse its authenticated observation of this exact endpoint. */
   verifiedEndpointUrl?: string;
   signal?: AbortSignal;
-}>): Promise<string | null> {
-  const profile = (await readSettingsWithServerProfileObservations()).servers?.[input.serverId];
-  if (!profile || profile.homeConnectionDescriptorAuthority === 'advisory') return null;
-  const descriptor = profile.homeConnectionDescriptor;
-  if (descriptor &&
-      (profile.homeConnectionDescriptorAuthority !== 'exact' || descriptor.homeServerIdentityId !== input.serverIdentityId)) {
-    return null;
-  }
+}> & (Readonly<{ serverId: string }> | Readonly<{ target: ResolvedHomeTarget }>)): Promise<string | null> {
+  const resolved = 'target' in input ? input.target : undefined;
+  const serverId = 'serverId' in input ? input.serverId : resolved?.profileId;
+  const profile = serverId ? (await readSettingsWithServerProfileObservations()).servers?.[serverId] : undefined;
+  if ((serverId && !profile) || profile?.homeConnectionDescriptorAuthority === 'advisory') return null;
+  const descriptor = resolved?.descriptor ?? profile?.homeConnectionDescriptor;
+  if (descriptor && (descriptor.homeServerIdentityId !== input.serverIdentityId
+      || (profile && profile.homeConnectionDescriptorAuthority !== 'exact'))) return null;
   const target = resolveHomeCertificateTarget({
-    savedApplicationUrl: profile.serverUrl,
+    savedApplicationUrl: resolved?.applicationUrl ?? profile?.serverUrl,
     descriptor,
+    credentialDestination: resolved?.credentialDestination,
   });
   if (target.status !== 'ready') return null;
   input.signal?.throwIfAborted();

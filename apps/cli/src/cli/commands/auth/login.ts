@@ -42,6 +42,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   const requireAccountMaterial = args.includes('--recover-account-material');
   const options = argvBeforeOptionTerminator(args);
   const forceAuth = args.includes('--force') || args.includes('-f');
+  let requireManualSignIn = forceAuth;
   const keepMachineId = options.includes('--keep-machine-id');
   if (keepMachineId && (!options.includes('--force') && !options.includes('-f')
     || hasFlagValue(options, '--email') || hasFlagValue(options, '--key') || requireAccountMaterial)) {
@@ -123,6 +124,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     let existingCreds = readiness.credentials;
 
     if (readiness.unusableReason === 'credentials-rejected' && existingCreds) {
+        requireManualSignIn = true;
         const replacementAccountId = readAccountIdFromToken(existingCreds.token);
         const out = createOutputBuilder();
         out.line(warn('Stored credentials were rejected by the selected server'));
@@ -174,6 +176,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   try {
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
+      ...(requireManualSignIn ? { requireManualSignIn: true } : {}),
       ...(requireAccountMaterial ? { requireAccountMaterial: true } : {}),
       ...(rePair ? { rePair } : {}),
       ...(signal ? { signal } : {}),
