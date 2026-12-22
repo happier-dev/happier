@@ -200,8 +200,6 @@ type ReachabilitySupervisorEntry = {
     transportSelected: boolean;
     /** The carrier admission starting this entry has just compared the Home's identity; its first probe need not. */
     homeJustChecked: boolean;
-    /** When the last probe compared this plain-HTTP Home; the dial it admits joins it (same window as below). */
-    homeCheckedAt: number;
     token: string | null;
     readToken?: () => string | null;
     state: ManagedConnectionState;
@@ -292,7 +290,6 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null, cer
         certificateEndpoint: certificate,
         transportSelected: false,
         homeJustChecked: false,
-        homeCheckedAt: Number.NEGATIVE_INFINITY,
         token,
         state: {
             phase: 'idle',
@@ -636,9 +633,9 @@ export async function recheckPlainHttpHomeForDial(params: Readonly<{
         if (answer !== 'same_home') throw createHomeCheckRefusal(answer);
         return;
     }
-    if (entry.state.phase === 'online' && !entry.invalidateInFlight
-        && Date.now() - entry.homeCheckedAt < TRANSPORT_FAILURE_COALESCE_MS) return;
-    await invalidateEntrySupervisor(entry);
+    // Joins a check that is running, never one that has finished: a dropped socket dials again at once, and
+    // an answer from before the drop says nothing about who has the address now.
+    await invalidateEntrySupervisor(entry, entry.state.phase === 'online' && !entry.invalidateInFlight);
     // This check may have been cancelled by a newer one, which is then the one that answers.
     await waitForRunningCheck(entry);
     if (entry.state.phase !== 'online') {
@@ -688,8 +685,7 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
     // since the last one, so it is asked who it is before the bearer goes there.
     const homeJustChecked = entry.homeJustChecked;
     entry.homeJustChecked = false;
-    if (homeJustChecked) entry.homeCheckedAt = Date.now();
-    else if (token && !entry.homeCarrier && networkAllowed) {
+    if (!homeJustChecked && token && !entry.homeCarrier && networkAllowed) {
         const answer = await checkPlainHttpHome({
             ...readEntryAddress(entry), signal: entry.probeLifetime.signal,
         });
@@ -699,7 +695,6 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
                 : { status: 'server_unreachable', errorMessage: 'Server unreachable' };
             return { probe, bearer: token };
         }
-        entry.homeCheckedAt = Date.now();
     }
     let bearer = token;
     const probe = await probeServerReadiness({

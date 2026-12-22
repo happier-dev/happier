@@ -162,6 +162,26 @@ describe('a focused plain-HTTP Home whose connection is lost and started again',
             expect((await signedRequest(address)).status).toBe(200);
         }, 90_000);
 
+    // The address moves while the socket is connected; no network event is reported. The dropped socket dials again at once.
+    it.each(['has just been checked', 'was checked a while ago'] as const)(
+        'asks who answers before a dropped socket connects again when the Home %s', async (checked) => {
+            const { address, port, home } = await connectAtHome();
+            await vi.waitFor(() => expect(home.openWebSockets()).toBe(1), { timeout: 10_000 });
+            if (checked === 'has just been checked') await invalidateAllServerReachabilitySupervisors();
+            else await new Promise((resolve) => setTimeout(resolve, 400));
+            const signedAtHome = home.signIns();
+            expect(signedAtHome).toBeGreaterThan(0);
+            await home.leaveNetwork();
+            const stranger = await start(STRANGER, port);
+            home.dropSockets();
+
+            await vi.waitFor(() => expect(stranger.requests() + stranger.signIns()).toBeGreaterThan(0), { timeout: 10_000 });
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            expect(stranger.signIns()).toBe(0);
+            expect(stranger.requests()).toBeGreaterThan(0);
+            expect(peekServerReachabilityState(address, credentials.token)?.failure?.code).toBe('home-identity-mismatch');
+        }, 30_000);
+
     it('asks who answers before requests resume when the App returns with its socket kept', async () => {
         const { address, port, home } = await connectAtHome();
         await vi.waitFor(() => expect(home.openWebSockets()).toBe(1), { timeout: 10_000 });
