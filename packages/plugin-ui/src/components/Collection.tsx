@@ -262,7 +262,7 @@ export type CollectionAnatomy<Item> = Readonly<{
    */
   wrapItem?: (item: Item, content: ReactNode) => ReactNode;
   /** The item's mark. A list shares the leading column when any of its rows supplies a mark or leading control. */
-  glyph: (item: Item) => ReactNode;
+  glyph: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /** `false`: this kind's rows draw no glyph column, so its loading rows draw none either (no item exists yet to ask). */
   loadingGlyph?: boolean;
   /**
@@ -2040,7 +2040,7 @@ function ListCells<Item>(props: Readonly<{
   const meta = titleMeta === undefined || titleMeta === null || titleMeta === false ? null : titleMeta;
   const badge = anatomy.glyphBadge?.(item) ?? null;
   const leadingControl = anatomy.leadingControl?.(item) ?? null;
-  const mark = leadingControl ?? anatomy.glyph(item);
+  const mark = leadingControl ?? anatomy.glyph(item, props.bylineLayout);
   const hasMark = !isEmptySlot(mark);
   // ST-5: on a narrow row a speaking status and its fix (the row's action) replace the visible description.
   const [narrow, setNarrow] = useState(false);

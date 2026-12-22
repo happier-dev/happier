@@ -1,4 +1,4 @@
-import { daemonProjectionSectionsCover, readDaemonProjectionSectionPlugins } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DAEMON_PROJECTION_LIST_EXTENSIONS, daemonProjectionSectionsCover, readDaemonProjectionSectionPlugins } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { MachineContributionRegistryProjectionDescribeResult } from '@/sync/ops/machineContributionRegistryProjection';
 
 type ReadyProjection = Extract<MachineContributionRegistryProjectionDescribeResult, { supported: true }>;
@@ -20,8 +20,13 @@ export function mergeProjectionSections(incoming: ReadyProjection, previous: Rea
     const sliced = (section: string) => readDaemonProjectionSectionPlugins(next.loadedSections, section) instanceof Set;
     const joined = <T extends object>(section: string, before: T | undefined, after: T | undefined): T | undefined =>
         sliced(section) ? { ...before, ...after } as T : undefined;
-    const pluginUi = joined('familiesById.pluginUi', previous.projection.familiesById.pluginUi?.entriesById,
-        incoming.projection.familiesById.pluginUi?.entriesById);
+    const partialPluginUi = !loaded.has('familiesById.pluginUi') && (sliced('familiesById.pluginUi')
+        || loaded.has('searchProviders') || loaded.has(DAEMON_PROJECTION_LIST_EXTENSIONS));
+    const pluginUi = partialPluginUi ? { ...previous.projection.familiesById.pluginUi?.entriesById,
+        ...incoming.projection.familiesById.pluginUi?.entriesById } : undefined;
+    const machineProvisioners = joined('familiesById.machineProvisioners',
+        previous.projection.familiesById.machineProvisioners?.entriesById,
+        incoming.projection.familiesById.machineProvisioners?.entriesById);
     // An unchanged response refers to the issuer's held inputs. A concurrent
     // section publication has expanded that answer, so publish the joined facts.
     const { unchanged: _unchanged, ...response } = incoming;
@@ -39,9 +44,10 @@ export function mergeProjectionSections(incoming: ReadyProjection, previous: Rea
                 ?? field('resourcesById'),
             settingsById: field('settingsById'),
             familiesById: { ...previous.projection.familiesById, ...incoming.projection.familiesById,
-                ...(loaded.has('searchProviders') && !loaded.has('familiesById.pluginUi') && previous.projection.familiesById.pluginUi
-                    ? { pluginUi: previous.projection.familiesById.pluginUi } : {}),
                 ...(pluginUi ? { pluginUi: { family: 'pluginUi' as const, entriesById: pluginUi } } : {}),
+                ...(machineProvisioners ? {
+                    machineProvisioners: { family: 'machineProvisioners' as const, entriesById: machineProvisioners },
+                } : {}),
             },
         },
         deferredProjection: {

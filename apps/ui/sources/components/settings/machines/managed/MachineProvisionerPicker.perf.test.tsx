@@ -13,7 +13,7 @@ import { ProvisionersCheckBatchInputV1Schema } from '@happier-dev/protocol/machi
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { createManagedControllerMachineFixture as createControllerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createManagedControllerMachineFixture as createControllerFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -45,6 +45,7 @@ const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/back
 const { resetMachineProjectionReadsForTests } = await import('@/sync/ops/machineContributionRegistryProjection');
 const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
 const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+const { usePresetTableAnatomy } = await import('../presets/presetTable');
 
 const vercelManifest = PluginPortableReleaseManifestV1Schema.parse(VERCEL_PLUGIN.manifest);
 const limaManifest = PluginPortableReleaseManifestV1Schema.parse(LIMA_PLUGIN.manifest);
@@ -126,6 +127,90 @@ describe('MachineProvisionerPicker open cost contracts', () => {
     clearDaemonMergedProjectionCacheForTests();
     resetMachineProjectionReadsForTests();
     await harness.reset();
+  });
+
+  it('reads each shown provisioner once when drawing three saved Presets across two providers', async () => {
+    const homeId = 'srv_saved_preset_facts';
+    const accountId = 'preset-owner';
+    const serverId = await harness.addHome({ name: 'Presets Home', serverUrl: 'https://preset-facts.example',
+      serverIdentityId: homeId, accountId, currentAccount: true, active: true });
+    const machine = createControllerFixture({ id: 'presets-controller', installationId: 'presets-installation', activeAt: Date.now() });
+    await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
+
+    const providers = [vercelManifest, limaManifest].map(manifest => {
+      const definition = { ...manifest.contributes.machineProvisioners[0]!, title: `Fixture ${manifest.id}` };
+      const provider = { pluginId: manifest.id, localId: definition.id };
+      return { definition, provider, manifest };
+    });
+    const action = (pluginId: string, id: string, title: string) => PluginProjectedActionV2Schema.parse({
+      id, pluginId, title, occurrenceId: 'fixture-occurrence',
+      scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
+    });
+    const actions = [
+      ...providers.flatMap(({ provider, definition }) => definition.actions.options
+        ? [action(provider.pluginId, definition.actions.options, 'Saved Preset options')] : []),
+      ...Array.from({ length: 64 }, (_, index) => action('fixture.unrelated', `unrelated-${index}`, 'Unrelated action '.repeat(60))),
+    ];
+    const deferred = buildDeferredDaemonProjectionSections(
+      DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+        protocolVersion: 1, projectionDigest: 'a'.repeat(64),
+        projection: {
+          ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+          actionsById: Object.fromEntries(actions.map(entry => [
+            buildQualifiedPluginContributionKey({ pluginId: entry.pluginId, localId: entry.id }), entry,
+          ])),
+          familiesById: { machineProvisioners: { family: 'machineProvisioners', entriesById: Object.fromEntries(
+            providers.map(({ provider, definition, manifest }) => {
+              const key = buildQualifiedPluginContributionKey(provider);
+              return [key, { id: key, pluginId: provider.pluginId, pluginVersion: manifest.version, definition }];
+            }),
+          ) } },
+        },
+      }),
+    );
+    boundary.rpc.mockImplementation(async (request: {
+      method: string;
+      payload: { sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] }; sectionDemand?: readonly string[] };
+    }) => {
+      if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+        return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+      }
+      const { sectionRead, sectionDemand } = request.payload;
+      return sectionRead
+        ? deferred.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests)
+        : deferred.describe(sectionDemand);
+    });
+
+    const names = ['Studio sandbox', 'Review sandbox', 'Build sandbox'];
+    const presets = names.map((name, index) => {
+      const { provider, definition } = providers[index % providers.length]!;
+      return createPlainManagedMachinePresetFixture({
+        id: `saved-preset-${index}`, homeId, revision: 1, name, owner: { kind: 'account', accountId },
+        controller: { machineId: machine.id, installationId: 'presets-installation' },
+        launch: { name, provider, schemaVersion: definition.schemaVersion, choices: {} },
+      }).opened;
+    });
+    function PresetRows() {
+      const anatomy = usePresetTableAnatomy({ host: 'presets', facts: { inUse: true, lastUsed: true, nextStep: false }, onNextStep() {} });
+      const layout = { fieldColumns: true };
+      const size = anatomy.fields?.find(field => field.key === 'size');
+      return <>{presets.map(preset => {
+        const item = { key: preset.id, title: preset.name, preset, serverId };
+        return <React.Fragment key={item.key}>{anatomy.glyph(item, layout)}
+          {anatomy.byline?.(item, layout)}{size?.render(item)}</React.Fragment>;
+      })}</>;
+    }
+    const screen = await renderScreen(<PresetRows />);
+    try {
+      await waitForHomeGovernance(() => {
+        for (const { definition } of providers) expect(screen.getTextContent()).toContain(definition.title);
+      });
+      const reads = boundary.rpc.mock.calls.filter(([request]) =>
+        request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+      expect(reads).toHaveLength(providers.length);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('does not hydrate actionsById/resourcesById/connectedAccounts, does not re-issue list, and skips bundled loads when controller covers account offers', async () => {

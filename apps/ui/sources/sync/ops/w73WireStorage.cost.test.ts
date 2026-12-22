@@ -85,7 +85,7 @@ function buildMultiPluginProjectionFixture(pluginCount: number, targetPluginId: 
             }];
         }),
     ));
-    const pluginUiEntries = Object.fromEntries(pluginIds.map((pluginId) => [
+    const pluginUiEntries = Object.fromEntries<unknown>(pluginIds.map((pluginId) => [
         `translations:${pluginId}`,
         {
             id: `translations:${pluginId}`,
@@ -96,6 +96,14 @@ function buildMultiPluginProjectionFixture(pluginCount: number, targetPluginId: 
             bundles: { en: { description: `Translations bundle for ${pluginId} `.repeat(32) } },
         },
     ]));
+    const listExtensionId = `listExtension:${targetPluginId}:stage`;
+    pluginUiEntries[listExtensionId] = {
+        id: listExtensionId, pluginId: targetPluginId, occurrenceId: `${targetPluginId}:1`, contributionKind: 'listExtension',
+        identity: { pluginId: targetPluginId, localId: 'stage' },
+        listExtension: { id: 'stage', entity: 'sessionWork', filterFields: [{
+            id: 'stage', title: 'Stage', source: { factKey: 'stage' }, value: { kind: 'set' },
+        }] },
+    };
     const connectedAccountsEntries = Object.fromEntries(pluginIds.slice(0, 20).map((pluginId) => [
         `${pluginId}/account`,
         {
@@ -156,11 +164,13 @@ function buildMultiPluginProjectionFixture(pluginCount: number, targetPluginId: 
 async function measureDeferredHydration(
     snapshot: ReturnType<typeof buildDeferredDaemonProjectionSections>,
     sections: readonly string[] | undefined,
+    initialReply?: ReturnType<typeof snapshot.describe>,
 ) {
-    let rpcPages = 0;
-    let wireBytes = 0;
-    await readDeferredProjection({
-        manifest: snapshot.manifest,
+    const manifest = initialReply ?? snapshot.manifest;
+    let rpcPages = initialReply ? 1 : 0;
+    let wireBytes = initialReply ? Buffer.byteLength(JSON.stringify(initialReply), 'utf8') : 0;
+    const hydrated = await readDeferredProjection({
+        manifest,
         ...(sections !== undefined ? { sections } : {}),
         held: new Map(),
         read: async (digest, offset, includeDigests) => {
@@ -170,7 +180,7 @@ async function measureDeferredHydration(
             return reply;
         },
     });
-    return { rpcPages, wireBytes };
+    return { rpcPages, wireBytes, hydrated };
 }
 
 describe('W73-NETWORK-WIRE-STORAGE-P2: UI network wire-size & RPC coalescing cost contracts', () => {
@@ -235,6 +245,27 @@ describe('W73-NETWORK-WIRE-STORAGE-P2: UI network wire-size & RPC coalescing cos
         expect(settingsReads).toHaveLength(1);
         expect(statusReads).toHaveLength(1);
         expect(settingsWrites).toHaveLength(2);
+    });
+
+    it('receives the Sessions list declarations in one cold Describe without unrelated UI entries', async () => {
+        const pluginId = 'happier.triage';
+        const built = buildMultiPluginProjectionFixture(60, pluginId);
+        const { rpcPages, hydrated } = await measureDeferredHydration(built, LIST_EXTENSION_PROJECTION_SECTIONS,
+            built.describe(LIST_EXTENSION_PROJECTION_SECTIONS));
+        expect(rpcPages).toBe(1);
+        expect(Object.keys(hydrated?.projection.familiesById.pluginUi?.entriesById ?? {})).toEqual([
+            `listExtension:${pluginId}:stage`,
+        ]);
+    });
+
+    it('reads list extensions from the full UI family when the answering Machine has an older manifest', async () => {
+        const pluginId = 'happier.triage';
+        const built = buildMultiPluginProjectionFixture(3, pluginId);
+        const legacy = { ...built.describe(['familiesById.pluginUi']) };
+        Reflect.deleteProperty(legacy, 'listExtensions');
+        const { hydrated } = await measureDeferredHydration(built, LIST_EXTENSION_PROJECTION_SECTIONS,
+            legacy);
+        expect(hydrated?.projection.familiesById.pluginUi?.entriesById[`listExtension:${pluginId}:stage`]).toBeDefined();
     });
 
     it('proves narrowed projection sections slash cold RPC wire bytes on 60-plugin fixtures and are wired on all target surfaces', async () => {

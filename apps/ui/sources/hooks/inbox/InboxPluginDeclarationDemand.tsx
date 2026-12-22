@@ -2,11 +2,10 @@ import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
-import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useAppShellMachinePresentationCoverage } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 
-const INBOX_PROJECTION_SECTIONS = ['resourcesById', 'actionsById', ...LIST_EXTENSION_PROJECTION_SECTIONS] as const;
+const INBOX_PROJECTION_SECTIONS = ['resourcesById', 'actionsById', 'familiesById.pluginUi'] as const;
 
 export function useInboxPluginDeclarationCoverage() {
     const lifetime = useActiveServerAccountScopeLifetime();

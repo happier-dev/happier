@@ -175,21 +175,24 @@ function isMemberPluginInteractive(member: PluginUiProjectionUnionMember, plugin
     return member.currentPluginIds?.has(pluginId) === true || memberHasMountedPresentation(member, pluginId) || member.interactionEnabled;
 }
 
-const scopedPresentationSectionByField = new Map<keyof PluginUiProjectionModel, AppShellPresentationSection>(
-    Object.entries(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION).flatMap(([section, fields]) =>
-        fields.map(field => [field, section as AppShellPresentationSection] as const)),
-);
+const scopedPresentationSectionsByField = new Map<keyof PluginUiProjectionModel, AppShellPresentationSection[]>();
+for (const section of Object.keys(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION) as AppShellPresentationSection[]) {
+    for (const field of APP_SHELL_PRESENTATION_FIELDS_BY_SECTION[section]) {
+        const sections = scopedPresentationSectionsByField.get(field);
+        if (sections) sections.push(section);
+        else scopedPresentationSectionsByField.set(field, [section]);
+    }
+}
 
 function memberHasMountedPresentation(member: PluginUiProjectionUnionMember, pluginId: string, field?: UnionMapKey): boolean {
     return member.mountedPresentationPluginIds?.has(pluginId) === true && (field === undefined
-        || MOUNTED_PLUGIN_UI_SECTIONS.some(section => section === scopedPresentationSectionByField.get(field)));
+        || scopedPresentationSectionsByField.get(field)?.some(section => MOUNTED_PLUGIN_UI_SECTIONS.some(mounted => mounted === section)));
 }
 
 function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey): boolean {
     const sections = member.currentPresentationSections;
     if (!sections) return false;
-    const section = scopedPresentationSectionByField.get(field);
-    return section !== undefined && sections.includes(section);
+    return scopedPresentationSectionsByField.get(field)?.some(section => sections.includes(section)) === true;
 }
 
 /** Installed release slots bind the graph omitted by portable manifest-only declarations. */

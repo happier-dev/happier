@@ -1,7 +1,7 @@
 import { DaemonContributionRegistryProjectionSectionsResponseSchema, reassembleDaemonProjectionSections,
     applyDaemonProjectionSectionBindings,
-    DaemonProjectionSectionBodyResponseSchema, computeDaemonProjectionSectionDigestAsync, demandedDaemonProjectionSections,
-    DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
+    DaemonProjectionSectionBodyResponseSchema, computeDaemonProjectionSectionDigestAsync, demandedDaemonProjectionSections, readDaemonProjectionSectionIndexDigest,
+    DAEMON_PROJECTION_LIST_EXTENSIONS, DAEMON_PROJECTION_SECTION_STALE_CODE, DAEMON_PROJECTION_SECTION_FRAME_BYTES,
     groupDaemonProjectionSectionDemand, isDaemonProjectionSectionPartDemanded,
     type DaemonProjectionDeferredSectionsResponse, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { digest as platformDigest } from '@/platform/digest';
@@ -93,6 +93,24 @@ export function packSectionReadIncludeDigests(
 /** The protocol content address, hashed on the platform's native SHA-256 (WebCrypto / expo-crypto). */
 function computeSectionDigest(body: readonly string[]): Promise<string> {
     return computeDaemonProjectionSectionDigestAsync(body, bytes => platformDigest('SHA-256', bytes));
+}
+
+function readPluginUiEntries(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !('family' in value)
+        || value.family !== 'pluginUi' || !('entriesById' in value)
+        || !value.entriesById || typeof value.entriesById !== 'object' || Array.isArray(value.entriesById)
+        || Object.keys(value).length !== 2) throw new InvalidDaemonProjectionSection('section-projection');
+    return value.entriesById as Record<string, unknown>;
+}
+
+// Narrow Search, collections and per-plugin answers share the UI family.
+function mergeProjectionFamilies(previous: unknown, incoming: unknown) {
+    const before = previous as Record<string, unknown>;
+    const after = incoming as Record<string, unknown>;
+    if (!before || !Object.hasOwn(before, 'pluginUi') || !Object.hasOwn(after, 'pluginUi')) return { ...before, ...after };
+    return { ...before, ...after, pluginUi: { family: 'pluginUi',
+        entriesById: { ...readPluginUiEntries(before.pluginUi), ...readPluginUiEntries(after.pluginUi) },
+    } };
 }
 
 export async function readDeferredProjection(params: Readonly<{
@@ -292,12 +310,13 @@ export async function readDeferredProjection(params: Readonly<{
         section !== 'installedPackagesById' || !params.admittedInstalledPackages);
     const indexDigests = indexSections.flatMap(section => {
         const binding = params.manifest.bindingSections?.[section];
-        return binding ? [params.manifest.sections[section]!, binding] : [params.manifest.sections[section]!];
+        const digest = readDaemonProjectionSectionIndexDigest(params.manifest, section)!;
+        return binding ? [digest, binding] : [digest];
     });
     // Without a device store hydration keeps its synchronous claim order.
     if (params.store) await restore(indexDigests);
     const frames = new Map(await Promise.all(indexSections.map(async section => {
-        const digest = params.manifest.sections[section]!;
+        const digest = readDaemonProjectionSectionIndexDigest(params.manifest, section)!;
         const binding = params.manifest.bindingSections?.[section];
         const [index, values] = await Promise.all([
             body(digest, indexDigests, true),
@@ -359,6 +378,9 @@ export async function readDeferredProjection(params: Readonly<{
         const validFragment = section === 'searchProviders'
             ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['actionsById', 'familiesById'])
                 && keysAre(fragment.projection.familiesById, ['pluginUi'])
+            : section === DAEMON_PROJECTION_LIST_EXTENSIONS
+                ? keysAre(fragment, ['projection']) && keysAre(fragment.projection, ['familiesById'])
+                    && keysAre(fragment.projection.familiesById, ['pluginUi'])
             : section === 'base'
             ? keysAre(fragment, ['protocolVersion', 'projectionDigest', 'projection'])
                 && keysAre(fragment.projection, ['v', 'generation', 'diagnostics'])
@@ -372,7 +394,7 @@ export async function readDeferredProjection(params: Readonly<{
             else {
                 if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InvalidDaemonProjectionSection('section-projection');
                 for (const [field, child] of Object.entries(value)) Object.defineProperty(projection, field, {
-                    value: field === 'familiesById' ? { ...(projection.familiesById as object), ...(child as object) } : child,
+                    value: field === 'familiesById' ? mergeProjectionFamilies(projection.familiesById, child) : child,
                     enumerable: true, configurable: true,
                 });
             }
