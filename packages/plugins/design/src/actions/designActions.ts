@@ -9,12 +9,14 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID, designCheckHint } from './designActionIds.js';
+import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { settleDesignBulkWriteFailure } from './designBulkApplyResult.js';
+import { applyDesignFrameOperations, checkAfterEdit } from './designFrameEditing.js';
 import {
     decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAddImageResultSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
+    DesignRepoFrameEditResultSchema,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
@@ -22,7 +24,7 @@ import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWo
 import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
-import { DESIGN_PACKAGE_MIME_V1, designPackageAssetIdFromSha256, encodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
+import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
@@ -236,13 +238,12 @@ type PickedImageUpload = Readonly<{
 }>;
 
 async function saveRepo(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1,
-    title?: string, media?: DesignParameterMedia, upload?: PickedImageUpload) {
+    title?: string, media?: DesignParameterMedia) {
     const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoSave, basis.ref.machineId, {
         ref: basis.ref, repoSaveBasis: basis.expectedRepoSaveBasis, before: basis.work, work,
         ...(title === undefined ? {} : { title }),
         ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: basis.confirmUnsupportedMarkup } : {}),
         ...(media ? { media: encodeRepoMedia(media) } : {}),
-        ...(upload ? { source: upload.source, pickedImage: upload.pickedImage } : {}),
     }));
     const frames = Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
         [id, { ...frame, frameRevision: result.frameRevisions[id] ?? frame.frameRevision }]));
@@ -334,53 +335,24 @@ export async function readMutation(context: PluginAccountActionContext, input: W
     return basis;
 }
 
-function checkAfterEdit<T extends { ref: DesignWorkRefV1 }>(address: T, work: DesignWorkV1, frameId: string,
-    repoTokenModes?: OpenRepoWork['repoTokenModes']) {
-    const frameRevision = work.frames[frameId]!.frameRevision;
-    const scene = resolveDesignRenderScene(work, { frameId, frameRevision }, undefined, repoTokenModes);
-    if (!scene.ok) return undefined;
-    return designCheckHint({ ...address, frameId, frameRevision, viewportId: scene.viewportId, modeId: scene.modeId });
-}
-
 async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z.ZodObject<typeof frameMutation>>,
     operations: readonly DesignLayerEditV1[], allowLocked?: boolean, image?: z.infer<typeof DesignUploadedImageV1Schema>,
     upload?: PickedImageUpload): Promise<Record<string, JsonValue>> {
     const target = input.ref;
     const expected = input.expectedRevision;
-    const asset = image && decodeDesignImageAsset(image);
-    if (upload && (target.kind !== 'repo' || asset)) fail('design_invalid_edit', 'Select a repository Work for the picked file.');
-    const assetId = upload ? designPackageAssetIdFromSha256(upload.pickedImage.mime, upload.source.sha256) : asset?.assetId;
-    const withAsset = (work: DesignWorkV1) => assetId ? includeDesignWorkAssetIds(work, [assetId]) : work;
-    const assertInsertedAssets = (work: DesignWorkV1) => {
-        let assetIds: Set<string> | undefined;
-        for (const edit of operations) {
-            if (edit.op !== 'insert_layers') continue;
-            for (const layer of Object.values(edit.layerTree.nodes)) {
-                if (layer.kind === 'element' && layer.assetId !== undefined) {
-                    assetIds ??= new Set(work.assets);
-                    if (!assetIds.has(layer.assetId)) {
-                        fail('design_invalid_edit', 'The updated work has invalid scene references.');
-                    }
-                }
-            }
-        }
-    };
-    const addedMedia = asset ? { assets: new Map([[asset.assetId, asset]]), fontFaces: [] } : undefined;
     if (target.kind === 'repo') {
-        const basis = await readMutation(context, { ...input, ref: target }, { includeAssets: false });
-        const frame = basis.work.frames[input.frameId];
-        if (frame?.frameRevision !== input.expectedFrameRevision) {
-            fail('version_mismatch', 'The repository Design frame changed. Refresh to open the current version.',
-                frame ? { frameRevision: frame.frameRevision } : undefined);
-        }
-        const workWithAsset = withAsset(basis.work);
-        assertInsertedAssets(workWithAsset);
-        const next = editDesignWorkLayers(workWithAsset, input.frameId, operations, 1, { allowLocked });
-        const saved = await saveRepo(context, basis, next.work, undefined, addedMedia, upload);
-        const designCheck = checkAfterEdit({ ref: target, repoSaveBasis: saved.repoSaveBasis }, saved.work, input.frameId, basis.repoTokenModes);
-        return { repoSaveBasis: saved.repoSaveBasis, frameRevision: saved.work.frames[input.frameId]!.frameRevision,
-            frameRevisions: saved.frameRevisions, result: { inverse: next.inverse }, rebased: false, ...(designCheck ? { designCheck } : {}) };
+        if (!input.repoSaveBasis || expected) fail('design_invalid_edit', 'Read the repository Work to get its save basis.');
+        const { frameId, expectedFrameRevision, repoSaveBasis, confirmUnsupportedMarkup } = input;
+        const saved = DesignRepoFrameEditResultSchema.parse(await executeRepoAction(context, ids.repoSave, target.machineId, {
+            ref: target, repoSaveBasis, edit: { frameId, expectedFrameRevision, operations: [...operations],
+                ...(allowLocked === undefined ? {} : { allowLocked }) },
+            ...(confirmUnsupportedMarkup === undefined ? {} : { confirmUnsupportedMarkup }),
+            ...(upload ? upload : image ? { image } : {}),
+        }));
+        return { ...saved, rebased: false };
     }
+    const asset = image && decodeDesignImageAsset(image);
+    const addedMedia = asset ? { assets: new Map([[asset.assetId, asset]]), fontFaces: [] } : undefined;
     if (!expected || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
         fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
     }
@@ -395,9 +367,7 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
             || frame?.frameRevision !== input.expectedFrameRevision) {
             conflict(expectedRevision, artifact.revision, frame?.frameRevision);
         }
-        const workWithAsset = withAsset(work);
-        assertInsertedAssets(workWithAsset);
-        return editDesignWorkLayers(workWithAsset, input.frameId, operations, artifact.revision.bodyVersion + 1, { allowLocked });
+        return applyDesignFrameOperations(work, input.frameId, operations, artifact.revision.bodyVersion + 1, allowLocked, asset?.assetId);
     }
 
     const packageRead = asset ? undefined : { prepareSnapshotRewrite: true } as const;

@@ -153,6 +153,53 @@ it('opens a populated Work in two reads, then saves consecutive frame edits with
     expect(reopened.media?.assets.get(image.assetId)?.bytes).toEqual(Buffer.from(image.bytes));
 });
 
+it('admits one checkout to save a UI frame edit and preserves the exact stale basis refusal', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const admissions = vi.fn(async () => io.admit());
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: admissions,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input, options) {
+            if (typeof id !== 'object') throw new Error(`Unexpected action ${id}`);
+            expect(options?.machineId).toBe(ref.machineId);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    try {
+        const sibling = folder + manifest.frames.CON!.file;
+        const originalSibling = await readFile(join(root, sibling));
+        const input = { ref, repoSaveBasis: opened.repoSaveBasis, frameId: 'Frame',
+            expectedFrameRevision: opened.work.frames.Frame!.frameRevision, mutationId: 'repo-text-change',
+            operations: [{ op: 'set_text', nodeId: 'title', text: 'Ready to publish' }] };
+        const invoke = () => account.invokeAction(DESIGN_ACTION_IDS.edit, input, { surface: 'ui', accountScope });
+        io.reads.length = 0;
+        const ack = await invoke();
+        expect(ack).toMatchObject({ verdict: 'committed', mutationId: input.mutationId,
+            result: { inverse: [expect.objectContaining({ op: 'set_text', nodeId: 'title' })] } });
+        const readsForEdit = io.reads.flat();
+        const saved = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+        expect(saved.work.frames.Frame?.layerTree.nodes.title).toEqual({ kind: 'text', text: 'Ready to publish' });
+        expect(ack).toMatchObject({ frameRevision: saved.work.frames.Frame!.frameRevision,
+            designCheck: { input: { ref, frameRevision: saved.work.frames.Frame!.frameRevision } } });
+        expect(await readFile(join(root, sibling))).toEqual(originalSibling);
+        const admissionsForEdit = admissions.mock.calls.length;
+        io.writes.length = 0;
+        await expect(invoke()).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(io.writes).toEqual([]);
+        expect({ admissions: admissionsForEdit, manifests: readsForEdit.filter(path => path === ref.path).length,
+            editedFrames: readsForEdit.filter(path => path === folder + manifest.frames.Frame!.file).length })
+            .toEqual({ admissions: 1, manifests: 1, editedFrames: 1 });
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
 it('opens hand-authored HTML without node IDs, saves an edit, and reopens without rewriting a sibling frame', async () => {
     const { port } = await checkout();
     const manifest = await seed(port);

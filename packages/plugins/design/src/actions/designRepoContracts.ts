@@ -13,7 +13,8 @@ import { designId } from '../artifacts/designMarkup.js';
 import { DesignPackageFontFacesV1Schema, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { DesignRepoManifestSchema } from '../artifacts/designRepoFormat.js';
 import { DesignBreakpointProjectionSchema, DesignTokenModesV1Schema } from '../artifacts/designSystemV1.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignLayerEditV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
 
 export const DESIGN_REPO_DIRECTORY = '.happier/designs';
 export const DESIGN_REPO_MANIFEST = 'work.json';
@@ -256,6 +257,22 @@ export const DesignRepoAddImageInputSchema = z.strictObject({
 
 export const DesignRepoAddImageResultSchema = DesignRepoSaveResultSchema.extend({
     assetIds: z.array(designId),
+});
+
+const { frameRevision } = DesignFrameV1Schema.shape;
+export const DesignRepoFrameEditInputSchema = z.strictObject({
+    ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema,
+    confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
+    edit: z.strictObject({ frameId: designId, expectedFrameRevision: frameRevision,
+        operations: DesignLayerEditBatchV1Schema, allowLocked: z.boolean().optional() }),
+});
+
+export const DesignRepoFrameEditResultSchema = DesignRepoSaveResultSchema.pick({ repoSaveBasis: true, frameRevisions: true }).extend({
+    frameRevision, result: z.strictObject({ inverse: z.array(DesignLayerEditV1Schema) }),
+    designCheck: z.strictObject({ action: z.literal(DESIGN_ACTION_IDS.lint), input: z.strictObject({
+        ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, frameId: designId,
+        frameRevision, viewportId: designId, modeId: designId,
+    }) }).optional(),
 });
 
 export const DesignRepoListResultSchema = z.strictObject({ works: z.array(z.strictObject(repoWorkSummary)) });
