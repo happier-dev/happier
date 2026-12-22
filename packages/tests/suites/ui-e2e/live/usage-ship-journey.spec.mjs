@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -53,6 +53,9 @@ import { waitFor } from '../../../src/testkit/timing.ts';
 const { values } = parseArgs({ options: {
     'app-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-sha': { type: 'string' },
     'account-mode': { type: 'string', default: 'e2ee' }, 'cdp-url': { type: 'string' }, captures: { type: 'string' },
+    // A plugin project from `happier plugins create`, holding the sources in
+    // fixtures/plugin-platform/usage-snapshot-chart and built with `happier plugins dev build`. Without it the step is left out.
+    'snapshot-plugin': { type: 'string' },
     // Diagnosis only: replay chosen steps, or record a failed step and run the rest. Only an unbroken
     // run of every step reports the journey as passed.
     steps: { type: 'string' }, 'keep-going': { type: 'boolean', default: false },
@@ -138,7 +141,7 @@ async function prepareDaemon({ scratch, env }) {
 }
 
 function journey(live, fixture) {
-    const { auth, accountId, serverId, machineId, scratch, act, request, ownedSessions, prepared, restartDaemon } = fixture;
+    const { auth, accountId, serverId, machineId, scratch, act, cli, request, ownedSessions, prepared, restartDaemon } = fixture;
     const { native, claude } = prepared;
     const machine = { serverId, machineId };
     let page;
@@ -679,6 +682,69 @@ function journey(live, fixture) {
             emit('session_usage_scoped', { tokens: 34 });
         },
 
+        async snapshot() {
+            // An installed external plugin's widget, posted to its own Session's Board as a snapshot.
+            const pluginId = 'qa.usage-placement-plots';
+            const title = 'Placement snapshot chart';
+            const project = join(scratch, 'snapshot-plugin');
+            await cp(values['snapshot-plugin'], project, { recursive: true, verbatimSymlinks: true });
+            const installed = await cli('plugins', 'install', project, '--dev');
+            const { artifactId } = installed.data ?? {};
+            if (artifactId) {
+                const { request: review } = await act('approval.request.get', { artifactId });
+                assert.deepEqual([review.actionId, review.actionArgs.path, review.preview.pluginInstall.pendingReview.review.pluginId],
+                    ['plugins.install', project, pluginId]);
+                assert.equal((await act('approval.request.decide', { artifactId, decision: 'approve' }, true)).status, 'executed');
+            } else assert(installed.ok, 'plugin_install_refused');
+            const { plugins } = await act('plugins.list', {});
+            assert.equal(plugins.find(plugin => plugin.pluginId === pluginId)?.enabled, true);
+            emit('external_plugin_installed');
+
+            const session = await spawn();
+            const route = `/session/${encodeURIComponent(session)}/details`;
+            const board = async options => {
+                const opened = await live.openMounted(route, { details: 'board' }, ['session-board-pane-surface-add-trigger'], options);
+                return { opened, cards: opened.getByTestId(/^session-board-item-[a-f0-9-]{36}$/u).filter({ hasText: title }) };
+            };
+            const reads = async card => {
+                // The reading layer lies over the bars, so point at the bar's place as a mouse would. Its text floats over the page.
+                await card.getByTestId('plugin-declarative-chart-bucket-"Station one"').hover({ force: true });
+                const reading = page.getByTestId('plugin-declarative-chart-lens-lens').filter({ visible: true });
+                await expect(reading).toHaveText(/^Station one.*[^0-9]731$/u);
+                await page.mouse.move(0, 0);
+                await expect(reading).toHaveCount(0);
+            };
+            const { opened, cards } = await board({ page });
+            page = opened;
+            await page.getByTestId('session-board-pane-surface-add-trigger').click();
+            await page.getByText(title, { exact: true }).filter({ visible: true }).last().click();
+            await page.getByRole('button', { name: 'Add to the board', exact: true }).filter({ visible: true }).last().click();
+            await expect(cards).toHaveCount(1, { timeout: minute });
+            // The panel stays open to add another. Close it as a person would.
+            await page.keyboard.press('Escape');
+            await expect(page.getByTestId('session-board-pane-surface-add-popover')).toBeHidden();
+            await reads(cards.first());
+            await cards.first().getByTestId(/-actions$/u).filter({ visible: true }).first().click();
+            await page.getByText(/^Post a snapshot to this board/u).filter({ visible: true }).last().click();
+            await reads(page.getByTestId(/\.snapshot\.document$/u));
+            await expect(cards).toHaveCount(1);
+            await page.getByTestId(/\.snapshot\.primary$/u).click();
+            await expect(cards).toHaveCount(2, { timeout: minute });
+            await page.close();
+
+            // A cold page still holds the posted numbers.
+            page = undefined;
+            const cold = await board();
+            page = cold.opened;
+            await expect(cold.cards).toHaveCount(2, { timeout: minute });
+            const posted = cold.cards.filter({ hasText: /\bas of\b|\bposted by\b/iu });
+            await expect(posted).toHaveCount(1);
+            await reads(posted);
+            await live.capture(page, 'snapshot-posted');
+            await stop(session);
+            emit('snapshot_posted_and_reopened', { value: 731 });
+        },
+
         async remeasure() {
             const usage = await measure('unchanged_after_import');
             const appendedAt = performance.now();
@@ -721,7 +787,8 @@ try {
     await withLiveUsageAccount({ app, home, label, emit, prepareDaemon, prepareAccount: live.prepareAccount }, async fixture => {
         assert.equal((await (await fixture.request('/v1/account/encryption')).json()).mode, accountMode, 'account_mode_mismatch');
         const { steps, recover } = journey(live, fixture);
-        const chosen = values.steps?.split(',') ?? Object.keys(steps);
+        const chosen = values.steps?.split(',')
+            ?? Object.keys(steps).filter(name => name !== 'snapshot' || values['snapshot-plugin']);
         const broken = [];
         for (const name of chosen) {
             emit('step_started', { name });
