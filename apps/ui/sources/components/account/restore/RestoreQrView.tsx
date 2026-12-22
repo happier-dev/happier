@@ -367,6 +367,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     }, [params]);
 
     useEffect(() => {
+        if (embedded) return;
         let mounted = true;
         fireAndForget((async () => {
             const features = await getReadyServerFeatures();
@@ -376,7 +377,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         return () => {
             mounted = false;
         };
-    }, []);
+    }, [embedded]);
 
     const rowBack = useStepRowBack();
     const [pairingLinkShown, setPairingLinkShown] = React.useState(false);

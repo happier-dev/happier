@@ -310,6 +310,35 @@ describe('RestoreQrView known-target requester QR', () => {
         await seedHome();
     });
 
+    function focusedFeatureReads(): number {
+        return homes.requests.filter(request => request.serverId === focusedProfileId
+            && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')).length;
+    }
+
+    it('reads the focused Home features for the standalone recovery footer', async () => {
+        resetServerFeaturesClientForTests();
+        const recoveryFeatures = createRootLayoutFeaturesResponse();
+        tryWriteServerEnabledBitInPlace(recoveryFeatures, 'auth.recovery.providerReset', true);
+        homes.answer(focusedProfileId, '/v1/features', { body: recoveryFeatures });
+        homes.answer(focusedProfileId, '/v1/features/authenticated', { body: recoveryFeatures });
+        const before = focusedFeatureReads();
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <RestoreQrView entryIntent="enter_home" />
+        </AuthProvider>);
+        await vi.waitFor(() => expect(screen.findHostByTestId('restore-open-lost-access')).not.toBeNull());
+        expect(focusedFeatureReads() - before).toBe(1);
+    });
+
+    it('registers the embedded requester QR without a focused Home features read', async () => {
+        resetServerFeaturesClientForTests();
+        const before = focusedFeatureReads();
+        const screen = await mount();
+        expect(parseHomeQrInviteDeepLink(link)?.invite.home).toEqual(descriptor);
+        expect(registeredPublicKey).toBeTruthy();
+        expect(screen.findHostByTestId('restore-open-lost-access')).toBeNull();
+        expect(focusedFeatureReads() - before).toBe(0);
+    });
+
     it('keeps the pairing-link way in the row before the invite arrives and cannot open it early', async () => {
         const codeStart = createDeferred<Response>();
         pendingCodeStart = codeStart.promise;
