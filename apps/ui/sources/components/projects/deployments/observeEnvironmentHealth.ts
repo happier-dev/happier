@@ -489,6 +489,11 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
 /** List and detail borrow the same current aggregate for an admitted Environment and runtime basis. */
 function subscribeEnvironmentHealth(lifetime: ServerAccountScopeLifetime, target: EnvironmentHealthTarget, borrower: HealthBorrower) {
     const { environment, runtimeTargetLink: link } = target;
+    if (!link && environment.runtimeTargetLinkId) {
+        // A reader without the named runtime link (a Machine link grant) has no runtime basis to observe here.
+        borrower.publish({ environmentId: environment.id, status: 'unavailable', members: [] });
+        return () => {};
+    }
     const activeMembers = link?.targetKind === 'ownServer' ? link.members.filter(member => member.state === 'active') : [];
     const key = JSON.stringify([environment.id, environment.protection, link?.id,
         link && environment.ingress?.kind === 'edgeCaddy'
