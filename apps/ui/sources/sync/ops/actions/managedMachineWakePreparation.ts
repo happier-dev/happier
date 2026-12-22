@@ -11,6 +11,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
+import { readHomeTransportFailure } from '@/sync/http/client';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { executeUiManagedMachineRuntimeDemand } from './managedMachineWake';
 import { readUiManagedProvisioners } from './managedProvisionerAction';
@@ -149,7 +150,8 @@ export function createUiManagedMachineWakeReads(account: LazyActionAccountContex
                 return read.target?.machineId ?? null;
             } catch (error) {
                 const code = context.signal?.aborted ? 'cancelled'
-                    : error instanceof SessionSnapshotReadError ? error.errorCode : 'session_target_unavailable';
+                    : error instanceof SessionSnapshotReadError ? error.errorCode
+                    : readHomeTransportFailure(error) ?? 'session_target_unavailable';
                 return { ok: false as const, errorCode: code, error: code };
             }
         },

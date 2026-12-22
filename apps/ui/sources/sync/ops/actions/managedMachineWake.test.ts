@@ -3,6 +3,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 import { ManagedMachineReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor, createHostReviewedChildPortV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -39,6 +40,31 @@ installApprovalCommonModuleMocks();
 afterEach(async () => { await standardCleanup(); });
 
 describe('managed explicit execution readiness', () => {
+    it('preserves the offline Home refusal during question Action wake preparation', async () => {
+        const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://offline-question.test',
+            serverIdentityId: 'srv_offline_question', accountId: 'question-owner' }], route: () => undefined });
+        const account = await captureLazyActionAccountContext(homes.homes.a!.id);
+        try {
+            const answerAtDaemon = vi.fn(async () => ({ ok: true }));
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                prepareHostReviewedChildren: request => prepareUiManagedMachineWake(request, account),
+                sessionUserActionAnswer: answerAtDaemon,
+            }));
+            // The browser run reaches this real carrier owner after Chromium goes offline.
+            // Publish the supervisor's boundary snapshot here and let the carrier create its refusal.
+            storage.getState().setEndpointConnectivity({ status: 'offline', reason: null, attempt: 0,
+                nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
+            const result = await executor.execute(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
+                sessionId: 'offline-question-session', requestId: 'question-1',
+                answers: [{ question: 'Continue?', values: ['Yes'] }],
+            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: account.serverId, serverIdentityId: account.serverIdentityId, runtimeAccountId: account.accountId });
+
+            expect(result).toMatchObject({ ok: false, errorCode: 'transport_unavailable' });
+            expect(answerAtDaemon).not.toHaveBeenCalled();
+        } finally { account.dispose(); await homes.dispose(); }
+    });
+
     it.each(['demand', 'pending', 'unavailable'] as const)('joins one cold Home census after reconnect before starting a Session (%s)', async phase => {
         const census = createDeferred<Response>();
         const censusStarted = createDeferred<void>();
