@@ -77,14 +77,19 @@ type RecoveryActionExecutor = Readonly<{
   ) => Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode: string }>>;
 }>;
 
+type WorkflowSessionAuthorizationHeaders = NonNullable<Parameters<typeof resolveSessionTransportContext>[0]['resolveAuthorizationHeaders']>;
+
 export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal;
   sessionCreationTag?: SessionCreationTagV1;
+  /** A signed API-token requester reads through its signed Home requests, never a bearer. */
+  resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>) {
   const target = await resolveSessionTransportContext({ reason: 'session-control',
     usage: 'read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
+    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
   if (!target.ok || target.sessionId !== params.sessionId || target.rawSession.id !== params.sessionId) {
@@ -165,6 +170,7 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
   sessionId: string;
   machineId?: string;
   signal?: AbortSignal;
+  resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>): Promise<WorkflowSessionConversation | null> {
   const authorized = await resolveWorkflowAuthorizedSession(params);

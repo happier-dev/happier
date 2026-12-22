@@ -4,7 +4,7 @@ import type { CliActionDepsParams, ResolvedSessionTransport } from './cliActionD
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import type { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRequesterAccountEncryptionMaterialSnapshot, readSignedRequesterContentRefusal } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountEncryptionMaterialSnapshot, readSignedRequesterContentRefusal, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -84,6 +84,29 @@ import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-pr
 import type { WorkflowIngressContextV1 } from '@happier-dev/protocol';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+
+
+/** Signs the exact Home reads that open an origin Session with the API-token root's own projection. */
+async function signTokenOriginSessionReads(
+  http: NonNullable<ExternalActionExecutionAuthorizationV1['requesterHttpProjection']>,
+  effectActionId: string, sessionId: string, signal?: AbortSignal,
+): Promise<ReadonlyMap<string, Readonly<Record<string, string>>> | undefined> {
+  const { sessionDetailRequestPath } = await import('@/session/transport/http/sessionsHttp');
+  // The plugin Start's origin read asks for the plain and the access-projected Session detail.
+  const paths = [ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+    ...([undefined, 1] as const).map(version => sessionDetailRequestPath(sessionId, version))];
+  const signed = await Promise.all(paths.map(path => http.createRequestHeaders({ method: 'GET', path, effectActionId,
+    ...(signal ? { signal } : {}) })));
+  const headers = new Map<string, Readonly<Record<string, string>>>();
+  for (const [index, path] of paths.entries()) {
+    const signedHeaders = signed[index];
+    if (!signedHeaders) return undefined;
+    headers.set(path, { ...signedHeaders });
+  }
+  return headers;
+}
 
 export type CliWorkflowFamilyHost = Readonly<{
   readLocalActionSpec: ReadLocalWorkflowActionSpec;
@@ -922,16 +945,33 @@ export function createCliWorkflowFamily(
           // A root admitted without content custody says so; the Start must read the encrypted origin Session.
           const contentRefusal = authorization ? readSignedRequesterContentRefusal(authorization) : undefined;
           if (contentRefusal) return contentRefusal;
-          const requester = readRequesterAccountActionTransportContext(authorization);
-          const credentials = requester?.credentials ?? params.credentials;
+          // Requester custody is chosen once from the admitted root: a Session root keeps its
+          // carrier; an API-token root spends its admitted token projection through signed Home reads.
+          const tokenRoot = authorization && 'credentialId' in authorization.binding ? authorization : undefined;
+          const tokenHttp = tokenRoot?.requesterHttpProjection;
+          const tokenContent = tokenRoot && tokenHttp ? requireSignedRequesterAccountContentCredentials(tokenRoot) : undefined;
+          if (tokenContent && !tokenContent.ok) {
+            throw createActionExecuteFailureError({ ...tokenContent, effectAttempted: false });
+          }
+          // The token's own signed projection signs the origin read, once here; never the installed custodian.
+          const tokenHeaders = tokenRoot && tokenHttp && tokenContent?.ok
+            ? await signTokenOriginSessionReads(tokenHttp, tokenRoot.binding.actionId, originSessionId, context.signal) : undefined;
+          const custody = tokenHttp && tokenContent?.ok && tokenHeaders ? { credentials: tokenContent.credentials,
+            serverHttpBaseUrl: tokenHttp.serverHttpBaseUrl, isCurrent: () => tokenHttp.isCurrent(),
+            resolveAuthorizationHeaders: (request: Readonly<{ method: 'GET' | 'POST'; path: string }>) =>
+              request.method === 'GET' ? tokenHeaders.get(request.path) ?? null : null }
+            : tokenHttp ? undefined : readRequesterAccountActionTransportContext(authorization);
+          const credentials = custody?.credentials ?? params.credentials;
           const unavailable = () => actionStartTargetUnavailableV1(context, 'workflow_owner', 'caller_workspace_unavailable');
-          if (!credentials || ((authorization || context.externalActionCredential) && !requester)
+          if (!credentials || ((authorization || context.externalActionCredential) && !custody)
             || (context.serverId && !isSameActionHomeId(context.serverId))) return unavailable();
           const { resolveWorkflowSessionConversation, consumeVerifiedWorkflowSessionAuthorization } =
             await import('@/daemon/workflows/invocationRecoveryObserver');
-          const pluginOrigin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
-            () => resolveWorkflowSessionConversation({ credentials, sessionId: originSessionId, signal: context.signal }));
-          if (!pluginOrigin || (requester && !await requester.isCurrent())) return unavailable();
+          const pluginOrigin = await runWithServerHttpBaseUrl(custody?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+            () => resolveWorkflowSessionConversation({ credentials, sessionId: originSessionId, signal: context.signal,
+              ...(custody && 'resolveAuthorizationHeaders' in custody
+                ? { resolveAuthorizationHeaders: custody.resolveAuthorizationHeaders } : {}) }));
+          if (!pluginOrigin || (custody && !await custody.isCurrent())) return unavailable();
           const origin = consumeVerifiedWorkflowSessionAuthorization(pluginOrigin, {
             credentials, sessionId: originSessionId, machineId: pluginOrigin.machineId,
           });

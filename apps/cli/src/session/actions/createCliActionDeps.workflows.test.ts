@@ -59,14 +59,14 @@ import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/l
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
-import { prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareApiTokenDeploymentAccountProjection, prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
@@ -122,7 +122,13 @@ vi.mock('@/daemon/externalActions/signedRootActionClient', async (importOriginal
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { encodeBase64, encrypt } from '@/api/encryption';
+import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { logger } from '@/ui/logger';
@@ -322,6 +328,109 @@ describe('createCliActionDeps workflow boundary', () => {
       ? readInvocation ? { invocation: { index, progress } } : { run: { id: runId, ownerAccountId: 'requester' }, definition }
       : { ok: false, errorCode: 'content_unavailable',
           failureCause: { phase: 'workflow.run.encryption', errorCode: 'encryption_material_unavailable' } });
+  });
+
+  it.each((['plain', 'e2ee'] as const).flatMap(mode => (['owner', 'cross_person'] as const).map(origin => ({ mode, origin }))))(
+    'reads a plugin Start origin Session through the API-token requester custody, not the installed Account ($mode, $origin)', async ({ mode, origin }) => {
+    // The requester (API token) and the installed daemon Account differ. The origin Session must be read
+    // with the token root's signed Home request and opened with its admitted content, never a bearer.
+    const home = 'https://token-origin-home.test';
+    const machineId = 'machine-1';
+    const originSessionId = 'c223456789012345678901234';
+    const identity = createMachineInstallationIdentityFixture();
+    const target = { kind: 'machine', machineId } as const;
+    const tokenId = '00000000-0000-4000-8000-000000000041';
+    const serverIdentityId = 'srv_requester-home'; // Home identities match the server identity pattern the wrap producer checks.
+    const machineKey = new Uint8Array(32).fill(31);
+    const contentPublicKeyBytes = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentPublicKey = encodeBase64(contentPublicKeyBytes);
+    const wrappingSecret = new Uint8Array(32).fill(37);
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'token-origin-root', binding: {
+      accountId: 'requester', principalId: 'requester', credentialId: tokenId, grant: API_TOKEN_FULL_GRANT_V1,
+      custodianAccountId: 'installed-owner', serverIdentityId, machineId, installationId: identity.installationId,
+      actionId: 'action.invoke', requestId: 'token-origin', requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: mode, target,
+    } });
+    const rootVerificationUrl = `${home}${bindExternalActionExecutionAuthorizationVerifyHttpPathV1(root.binding.actionId)}`;
+    http.post.mockImplementation(async (url: string, _body: unknown, options: { headers: Record<string, string> }) => {
+      if (url !== rootVerificationUrl) throw new Error(`after_origin_ingress:${new URL(url).pathname}`);
+      expect(options.headers).not.toHaveProperty('Authorization');
+      expect(options.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, root.token);
+      expect(options.headers).toHaveProperty(EXTERNAL_ACTION_EFFECT_ACTION_HEADER, root.binding.actionId);
+      return { status: 200, data: { ok: true } };
+    });
+    const signedAuthorization = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+      serverId: 'requester-profile', serverIdentityId, serverHttpBaseUrl: home, target, installationId: identity.installationId,
+      privateKey: Buffer.from(identity.privateKeyBase64, 'base64url'), isCurrent: async () => true });
+    if (!signedAuthorization?.requesterHttpProjection) throw new Error('signed_requester_projection_required');
+    // Match daemon ingress: the HTTP projection stays frozen and custody attaches to the invocation carrier.
+    const authorization = Object.defineProperties({ ...signedAuthorization }, Object.getOwnPropertyDescriptors(signedAuthorization));
+    http.request.mockImplementation(async (request: { url: string }) => {
+      if (!String(request.url).endsWith('/v1/auth/api-tokens/encryption-access')) throw new Error(`unexpected_request:${request.url}`);
+      return { status: 200, data: { v: 1, accountId: 'requester', tokenId, encryptionAccess: wrapApiTokenEncryptionAccessV1({
+        context: { serverIdentityId, accountId: 'requester', tokenId, contentPublicKey },
+        wrappingSecret, contentPrivateKey: machineKey, randomBytes: length => new Uint8Array(length).fill(1) }) } };
+    });
+    const retire = mode === 'e2ee' ? retainApiTokenDeploymentContentAccess(authorization, { contentPublicKey,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url') }) : () => {};
+    onTestFinished(retire);
+    const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+    if (!custody) throw new Error(`token_content_custody_required:${JSON.stringify(http.request.mock.calls.map(([request]) => request?.url))}`);
+    onTestFinished(() => custody.dispose());
+    const sessionDataKey = new Uint8Array(32).fill(41);
+    const metadata = { machineId, path: tmpdir(), flavor: 'codex' };
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+      createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey },
+        dataKeyPublicKey: contentPublicKeyBytes }).contentPublicKeyFingerprint);
+    const sessionReads: Array<Record<string, string>> = [];
+    http.get.mockImplementation(async (url: string, options: { headers: Record<string, string> }) => {
+      const path = new URL(url).pathname;
+      expect(new URL(url).origin).toBe(home);
+      // Signed by the token root's own projection for its admitted effect, never as the installed Account.
+      expect(options.headers).not.toHaveProperty('Authorization');
+      expect(options.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, root.token);
+      expect(options.headers).toHaveProperty(EXTERNAL_ACTION_EFFECT_ACTION_HEADER, 'action.invoke');
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture(
+        mode === 'plain' ? { mode } : { mode, version: 1, contentKeyFingerprint, signingKeyFingerprint: 'a'.repeat(64) }) };
+      if (path === `/v2/sessions/${originSessionId}`) {
+        sessionReads.push(options.headers);
+        const owned = createSessionNotificationContextFixture(originSessionId);
+        return { status: 200, data: { session: { ...owned, active: true, encryptionMode: mode,
+          ...(mode === 'plain' ? { metadata: JSON.stringify(metadata) } : {
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionDataKey,
+              recipientPublicKey: contentPublicKeyBytes, randomBytes: length => new Uint8Array(length).fill(43) })),
+            metadata: encodeBase64(encrypt(sessionDataKey, 'dataKey', metadata), 'base64'),
+          }),
+          ...(origin === 'cross_person' ? { effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'shared-origin' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) } } : {}),
+        } } };
+      }
+      throw new Error(`unexpected_requester_read:${path}`);
+    });
+    const installedToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'installed-owner' })).toString('base64url')}.signature`;
+    const deps = createCliActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null,
+      serverId: 'requester-profile', serverIdentityId, serverHttpBaseUrl: home,
+      externalActionMachineRequestPrivateKey: Buffer.from(identity.privateKeyBase64, 'base64url'),
+      externalActionMachineInstallationId: identity.installationId,
+      resolveServerFeaturesSnapshot: () => enabledFeatures });
+    const result = await deps.workflowAction!({ actionId: 'workflow.run.start', input: {
+      runId: '77777777-7777-4777-8777-777777777790', source: { kind: 'inline', definition: { version: 1, blocks: [
+        { kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } },
+      ] } } }, context: { surface: 'plugin', authority: 'account_automation', serverId: 'requester-profile',
+      actionCaller: { kind: 'plugin', pluginId: 'qa.token-origin', contributionLocalId: 'invoke' },
+      defaultSessionId: originSessionId, externalActionTarget: target,
+      externalActionExecutionAuthorization: authorization, actionRequestId: root.binding.requestId } })
+      .catch((error: unknown) => error);
+    expect(sessionReads).toHaveLength(1);
+    // The installed Account's credentials never reach any request.
+    expect(JSON.stringify([http.get.mock.calls, http.post.mock.calls, http.request.mock.calls])).not.toContain(installedToken);
+    if (origin === 'cross_person') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(JSON.stringify(result)).toContain('caller_workspace_unavailable');
+      return;
+    }
+    // Past the origin ingress, the Start continues as the requester; it is no longer refused for its workspace.
+    expect(JSON.stringify(result), JSON.stringify(result)).not.toContain('caller_workspace_unavailable');
   });
 
   it('names an unusable E2EE currentness reading instead of an unknown Run encryption failure', async () => {

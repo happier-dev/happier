@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
@@ -178,7 +179,7 @@ export async function resolveSessionTransportContext(
         return { ok: false, code: 'encryption_material_unavailable' };
     }
     const currentnessAuthorizationHeaders = params.resolveAuthorizationHeaders?.({
-        method: 'GET', path: '/v1/account/encryption/currentness',
+        method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     });
     if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
         throw createExternalActionHeaderRefusalError();
