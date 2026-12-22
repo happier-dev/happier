@@ -440,11 +440,20 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             }
         }
     }
-    root.replaceChildren(title, ...elements);
+    const children = [title, ...elements];
     if (action) {
         const button = document.createElement('button');
         button.type = 'button'; button.textContent = 'Load earlier messages';
-        button.addEventListener('click', action, { once: true }); root.append(button);
+        button.addEventListener('click', action, { once: true });
+        children.push(button);
+    }
+    const retained = new Set<Node>(children);
+    for (const child of Array.from(root.childNodes)) {
+        if (!retained.has(child)) root.removeChild(child);
+    }
+    for (const [index, child] of children.entries()) {
+        const next = root.childNodes[index];
+        if (next !== child) root.insertBefore(child, next ?? null);
     }
 }
 

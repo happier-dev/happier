@@ -44,10 +44,20 @@ interface ElementBoundary {
 }
 // One browser HTTP signature avoids losing URL admission to merged Node overloads in vi.Mock.
 type BrowserFetchBoundary = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-interface RootBoundary { ownerDocument: DocumentBoundary; replaceChildren(...children: ElementBoundary[]): void; append(element: ElementBoundary): void; textContent: string; getAttribute(name: string): string | null }
+interface RootBoundary {
+    ownerDocument: DocumentBoundary;
+    childNodes: ElementBoundary[];
+    replaceChildren(...children: ElementBoundary[]): void;
+    insertBefore(child: ElementBoundary, next: ElementBoundary | null): void;
+    removeChild(child: ElementBoundary): void;
+    append(element: ElementBoundary): void;
+    textContent: string;
+    getAttribute(name: string): string | null;
+}
 interface DocumentBoundary { getElementById(): RootBoundary; createElement(tag: string): ElementBoundary }
 function createBrowserBoundary(delivery?: string) {
     const elements: ElementBoundary[] = [];
+    const detached: string[] = [];
     const document: DocumentBoundary = { getElementById: () => root, createElement: (tag: string): ElementBoundary => ({ tag, textContent: null, ownerDocument: document,
         value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
@@ -65,11 +75,26 @@ function createBrowserBoundary(delivery?: string) {
         removeAttribute(name) { delete this.attributes[name]; },
         addEventListener(_type, callback) { this.click = callback; },
     }) };
-    const root: RootBoundary = { ownerDocument: document, getAttribute: name => name === 'data-public-share-delivery' ? delivery ?? null : null,
-        replaceChildren: (...children: ElementBoundary[]) => { elements.splice(0, elements.length, ...children); },
+    const root: RootBoundary = { ownerDocument: document, childNodes: elements, getAttribute: name => name === 'data-public-share-delivery' ? delivery ?? null : null,
+        replaceChildren: (...children: ElementBoundary[]) => {
+            detached.push(...elements.splice(0, elements.length, ...children).flatMap(row => row.attributes["data-message-id"] ?? []));
+        },
+        insertBefore(child, next) {
+            if (elements.includes(child)) this.removeChild(child);
+            const index = next === null ? elements.length : elements.indexOf(next);
+            if (index < 0) throw new Error('Insertion reference is not attached');
+            elements.splice(index, 0, child);
+        },
+        removeChild(child) {
+            const index = elements.indexOf(child);
+            if (index < 0) throw new Error('Removed child is not attached');
+            elements.splice(index, 1);
+            const id = child.attributes['data-message-id'];
+            if (id) detached.push(id);
+        },
         append: (element: ElementBoundary) => elements.push(element),
         set textContent(value: string) { elements.splice(0, elements.length, { tag: "#text", textContent: value, ownerDocument: document, value: '', hidden: false, disabled: false, style: { cssText: '' }, attributes: {}, childNodes: [], append() {}, replaceChildren() {}, getBoundingClientRect: () => ({ height: 240 }), setAttribute() {}, hasAttribute: () => false, toggleAttribute: () => false, removeAttribute() {}, addEventListener() {} }); } };
-    return { elements, document, root };
+    return { elements, document, root, detached };
 }
 
 // Inspect the attached DOM, not just the root children or detached created nodes.
@@ -1313,20 +1338,23 @@ describe("isolated public viewer browser boundary", () => {
             spy.mockRestore();
         }
 
-        // Verify the bundled browser pagination flow merges pages cleanly in seq order without relying on text reconstruction.
-        const { elements, document } = createBrowserBoundary();
+        // Exercise the emitted viewer through a real pagination click.
+        const { elements, document, detached } = createBrowserBoundary();
         const browserFetch = vi.fn<BrowserFetchBoundary>()
             .mockResolvedValueOnce(new Response(JSON.stringify(page1)))
             .mockResolvedValueOnce(new Response(JSON.stringify(page2)));
         runInNewContext(viewerBrowserScript, { document, location, fetch: browserFetch, TextEncoder, TextDecoder,
             URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array, addEventListener() {} });
         await vi.waitFor(() => expect(openedTexts(elements)).toContain("Second message"));
+        const retainedRow = elements.find(el => el.attributes["data-message-id"] === "m2");
+        expect(Boolean(retainedRow)).toBe(true);
         elements.find(el => el.tag === "button")?.click?.();
         await vi.waitFor(() => expect(openedTexts(elements)).toContain("First message"));
         const renderedOrder = attachedElements(elements)
             .filter(el => el.tag === "section" && el.attributes["data-message-id"])
             .map(el => el.attributes["data-message-id"]);
         expect(renderedOrder).toEqual(["m1", "m2"]);
+        expect(detached.filter(id => id === "m2").length).toBe(0);
         expect(browserFetch).toHaveBeenCalledTimes(2);
     });
 });
