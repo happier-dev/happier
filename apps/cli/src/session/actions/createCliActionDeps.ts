@@ -86,7 +86,7 @@ import { createCliCloudSocialPostAction } from './cliActionDeps/cloudSocialPosts
 import { createCliBotTemplateActionDeps } from './cliActionDeps/botTemplates';
 import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInventory';
 import { createCliWorkflowRunStorage } from './workflowRunStorage';
-import { createCliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
+import { createCliWorkflowFamily, type CliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { createCliAwarenessActionDeps } from './cliActionDeps/awareness';
@@ -314,6 +314,7 @@ function readConfigOptionsRecord(value: unknown): Record<string, SpawnConfigOpti
 
 export type CliActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'sessionSendMessage' | 'sessionList' | 'daemonMemorySearch' | 'daemonMemoryEnsureUpToDate' | 'executionRunStart' | 'agentsModelsList' | 'sessionActivityGet' | 'executionRunList' | 'detachedExecutionRunSend' | 'executionRunWait' | 'executionRunGet' | 'sessionFork' | 'daemonMemoryGetWindow' | 'sessionOpen' | 'sessionRollback'>> & Readonly<{
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
+  prepareSessionInitialAutomations: CliWorkflowFamily['prepareSessionInitialAutomations'];
 }>;
 
 export function projectCliAccountCallerContext(context: ActionExecutorContext, homeAccountId: string | null): ActionExecutorContext {
@@ -1083,7 +1084,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, sessionRead, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId,
   };
   const workflowFamily = createCliWorkflowFamily(params, workflowFamilyHost, workflowRunStorageHost);
-  const { workflowTriggers, prepareNativeGoalOwner, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
+  const { workflowTriggers, prepareSessionInitialAutomations, prepareNativeGoalOwner, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
     startCombinedWorkflow, waitForCombinedWorkflow, readCombinedWorkflowInvocations } = workflowFamily;
   params.registerWorkflowTriggerList?.(async (input, context) => {
     const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
@@ -1111,7 +1112,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const machineInventoryDeps = createCliMachineInventoryActionDeps(params, { callMachineAction, inventoryDeps });
   let spawnActionDeps: Promise<ReturnType<typeof createCliSpawnActionDeps>> | undefined;
   const loadSpawnActionDeps = () => spawnActionDeps ??= import('@/session/creation/cliActionDeps')
-    .then(({ createCliSpawnActionDeps }) => createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, workflowTriggers,
+    .then(({ createCliSpawnActionDeps }) => createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, prepareSessionInitialAutomations,
       readMachineAgentProjection: (target, context) => machineInventoryDeps.machinePluginProjectionRead({ ...target, selection: 'agents' }, context),
     }));
   const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody,
@@ -1410,6 +1411,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         checks: workflowFamily.actionAutomationChecks })
       : notEvaluatedActionAutomationPortV1,
     prepareNativeGoalOwner,
+    prepareSessionInitialAutomations,
     machinePresetPrepare: params.machinePresetPrepare,
     machinePresetArchive: params.machinePresetArchive,
     privateLabelOpen: async (request, context) => {

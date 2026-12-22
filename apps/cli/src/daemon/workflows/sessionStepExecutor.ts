@@ -168,6 +168,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   /** The accepted selected Role, never re-resolved from mutable Settings. */
   frozenRole?: ResolvedRoleV1;
   admittedPresetSecretBindingsV1?: ActionExecutorContext['admittedPresetSecretBindingsV1'];
+  initialTriggers?: Parameters<WorkflowStepExecutor>[0]['initialTriggers'];
   observationOnly?: boolean;
   retainedStartupOperation?: ActionCompletionOperation;
   retainedStartupOperationSnapshot?: unknown;
@@ -231,7 +232,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
-  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, automationCause, workflowApprovalProfileSource, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -621,6 +622,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           key in SessionSpawnNewInputV2BaseSchema.shape && value !== undefined
           && (value !== null || key === 'approvalProfileId'))),
         ...launch,
+        ...(initialTriggers?.length ? { initialTriggers } : {}),
         ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
         ...(request.unlistedTools !== undefined ? { unlistedTools: request.unlistedTools } : {}),
         ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
@@ -1510,6 +1512,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ...(params.participant?.kind === 'model' ? { launch: params.participant.launch } : {}),
         ...(frozenRole ? { frozenRole } : {}),
         ...(params.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: params.admittedPresetSecretBindingsV1 } : {}),
+        ...(params.initialTriggers?.length ? { initialTriggers: params.initialTriggers } : {}),
         ...(initialTitle === null ? {} : { initialTitle }),
         workspace: params.workspace,
         creationKey: `workflow:${params.runId}:${params.invocationRecordId ?? params.invocation.logicalInvocationRecordId}`,

@@ -144,6 +144,15 @@ export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof ret
   } satisfies Custody;
 }
 
+/** Reuse the same trigger custody with the already admitted standing Session requester. */
+export function createWorkflowSessionRequesterCustody(happyHomeDir: string, requester: AdmittedRequesterSessionBootstrap) {
+  return createWorkflowRequesterCustody({
+    happyHomeDir, credentials: requester.credentials, attribution: requester.attribution,
+    homeServerIdentityId: requester.homeServerIdentityId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+    machineAdmission: requester.savedSecretOperationContext.machineAdmission,
+  });
+}
+
 type InitialTrigger = SessionInitialTriggerAdmissionV1['triggers'][number];
 export async function retainWorkflowInitialTriggerCredentials(input: Omit<Parameters<typeof retainWorkflowRequesterCredentials>[0], 'scopeId'>
   & Readonly<{ initialTriggers: readonly (Pick<SessionInitialTriggerAdmissionV1, 'automationId' | 'enabled' | 'assignments'> & {

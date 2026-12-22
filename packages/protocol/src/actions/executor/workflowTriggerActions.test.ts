@@ -397,6 +397,37 @@ it('preserves the typed placement refusal before saving a hosted trigger with a 
   expect(f.rows.size).toBe(0);
 });
 
+it.each(['create', 'rearm'] as const)('refuses to %s a Restricted Automation whose saved child needs a private Session Preset', async operation => {
+  const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
+    { kind: 'step', id: 'private-start', document: { text: 'Review', references: [], attachments: [] },
+      execution: { executionTarget: { kind: 'session' }, profileId: 'private-session-preset' },
+      input: [], result: { kind: 'text' } },
+  ] });
+  const f = fixture(child);
+  const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({
+    version: 1, defaults: {}, blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }],
+  }) };
+  const draft = { target, project: { ...project, sessionPlacement: {
+    kind: 'preset' as const, homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', presetId: 'hosted-machine-preset',
+  } }, trigger };
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>(async () => null);
+  const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm });
+  const saved = operation === 'rearm' ? await actions.add(draft, caller) : undefined;
+  const before = [...f.rows.entries()];
+  const request = saved
+    ? actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision,
+      patch: {}, armingCustody: 'hosted' }, caller)
+    : actions.add({ ...draft, armingCustody: 'hosted' }, caller);
+
+  const refusal = await request.catch(error => normalizeWorkflowActionThrownError(error, undefined, true,
+    saved ? 'workflow.trigger.update' : 'workflow.trigger.add'));
+  expect(refusal).toMatchObject({ ok: false, errorCode: 'placement_cannot_read_private_session_preset',
+    details: { blockId: 'private-start' } });
+  expect(prepareArm).not.toHaveBeenCalled();
+  expect([...f.rows.entries()]).toEqual(before);
+});
+
 it('lets an Agent request a detached Cloud Social Run through server admission without a Machine assignment', async () => {
   const f = fixture();
   const runNow = vi.fn(async (automationId: string) => manualReceipt(automationId));

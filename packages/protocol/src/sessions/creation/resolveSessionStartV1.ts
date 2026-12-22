@@ -1,6 +1,9 @@
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type BackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import type { CodingPromptBehaviorOverridesV1 } from '../../prompts/codingPromptBehaviorV1.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
+import type { SessionInitialTriggerV1 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import type { RoleSelectionRefusalV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { readRoleEngineSessionModelSelectionV1 } from '../../prompts/roles/roleArtifactV1.js';
@@ -42,6 +45,7 @@ type SessionStartPresetV1 = Setup & ProfileCompatibilitySummary & Readonly<{
   startsAs?: z.infer<typeof SessionPresetStartsAsV1Schema>;
   codingPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
   toolCalls?: TranscriptToolCalls;
+  automations?: readonly SessionInitialTriggerV1[];
 }>;
 
 /** Launch choices from an opened Preset, including privately converted released rows. */
@@ -115,6 +119,8 @@ function fixedPlacement(setup: Setup | undefined): ManagedSessionPlacementV1 | u
 
 export type ResolveSessionStartV1Input = Readonly<{
   composer: StartChoicesV1;
+  initialTriggers?: readonly SessionInitialTriggerV1[];
+  suppressInheritedAutomations?: boolean;
   preset?: SessionStartPresetV1;
   row?: Setup;
   role?: Readonly<{ ok: true; selection: ResolvedRoleV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
@@ -252,12 +258,30 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       directory, sessionPlacement: active.placement.value, transcriptStorage,
       capabilitySelection: capabilities, projectContext: input.projectContext,
       initialToolCalls: preset?.toolCalls, codingPromptBehaviorOverrides: preset?.codingPromptBehaviorOverrides,
+      initialTriggers: input.suppressInheritedAutomations ? input.initialTriggers?.slice()
+        : mergeSessionStartAutomationsV1(input.initialTriggers, preset?.automations, role?.automations),
       connectedServices: active.connectedServices.flatMap(service => service.value ? [service.value] : []),
       secretReferenceOverlay: input.secretReferences,
     } };
   };
   return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement: managed.placement,
     complete };
+}
+
+export function mergeSessionStartAutomationsV1(authored: readonly SessionInitialTriggerV1[] | undefined,
+  preset: readonly SessionInitialTriggerV1[] | undefined, role: readonly SessionInitialTriggerV1[] | undefined) {
+  if (!preset?.length && !role?.length) return authored?.slice();
+  const selected = [...(authored ?? [])];
+  const keyOf = ({ target, trigger }: SessionInitialTriggerV1) => createCanonicalJsonSigningInput(
+    projectNativeJsonValueForTransport([target, trigger]));
+  const seen = new Set(selected.map(keyOf));
+  for (const automation of [...(preset ?? []), ...(role ?? [])]) {
+    const key = keyOf(automation);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    selected.push(automation);
+  }
+  return selected;
 }
 
 /** Pure start selection for callers that already supply the placement's facts. */

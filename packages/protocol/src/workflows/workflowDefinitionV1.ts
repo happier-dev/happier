@@ -52,6 +52,7 @@ import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
 import { ExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
+import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
@@ -195,6 +196,8 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   role: zMini.optional(ResolvedRoleV1Schema),
   /** Reference-only credentials for this particular admitted Session start. */
   admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
+  /** Automation drafts frozen with the selected setup, admitted at standing Session birth. */
+  initialTriggers: z.optional(z.array(SessionInitialTriggerV1Schema)),
   /** A conditional Agent leaf with a frozen no-effect admission result. */
   unavailableEngine: z.optional(z.strictObject({
     code: z.literal('target_unavailable'), reason: z.literal('engine_unavailable'),
@@ -220,6 +223,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
       admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
+      initialTriggers: z.optional(z.array(SessionInitialTriggerV1Schema)),
     })),
   })),
   participantBindings: z.optional(z.strictObject({
@@ -231,6 +235,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
       executionTarget: WorkflowRunExecutionTargetV1Schema,
       role: zMini.optional(ResolvedRoleV1Schema),
       admittedPresetSecretBindingsV1: MaterializedPresetBindings(),
+      initialTriggers: z.optional(z.array(SessionInitialTriggerV1Schema)),
     })),
   })),
   childRef: zMini.optional(WorkflowDefinitionRefV1StringSchema),
@@ -571,7 +576,10 @@ export const WorkflowAcceptedCloudSnapshotV1Schema = lazyZodSchema(() => z.stric
 }));
 export type WorkflowAcceptedCloudSnapshotV1 = z.infer<typeof WorkflowAcceptedCloudSnapshotV1Schema>;
 
-export const WorkflowRunAcceptedContentV1Schema = lazyZodSchema(() => z.union([
+export const WorkflowRunAcceptedContentV1Schema: z.ZodMiniUnion<readonly [
+  typeof WorkflowAcceptedSnapshotV1Schema,
+  typeof WorkflowAcceptedCloudSnapshotV1Schema,
+]> = lazyZodSchema(() => z.union([
   WorkflowAcceptedSnapshotV1Schema,
   WorkflowAcceptedCloudSnapshotV1Schema,
 ]));

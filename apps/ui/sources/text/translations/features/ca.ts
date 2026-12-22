@@ -24686,6 +24686,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         workDepthExceeded: 'Això superaria el teu límit de delegació. Fes-ho en aquesta sessió o augmenta el límit a Configuració › Delegació.',
         definitionExceedsAuthority: 'L’agent no pot desar un flux de treball que pugui fer més del que l’agent mateix pot iniciar.',
         sourceUnavailable: 'Aquest flux de treball no està disponible, de manera que els seus activadors no es poden executar.',
+        placementCannotReadPrivateSessionPreset: 'Tria una màquina que pugui obrir el preajust privat de sessió que fa servir aquest flux de treball.',
         placementRequiresSessionMachine: 'Tria la màquina de la sessió per als passos que en llegeixen el contingut.',
         legacyConversionUnsupported: 'Aquest flux de treball encara no es pot canviar aquí. Continua funcionant tal com està.',
         nativeGoalOwner: 'L’agent ja continua treballant cap als objectius pel seu compte en aquesta sessió.',

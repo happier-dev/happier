@@ -7,6 +7,7 @@ import { ActionInputPathSchema, type ActionInputFieldHint, type ActionInputHints
 import { isUrlJsonSchemaFormat, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from './actionInputJsonSchema.js';
 import { readActionSchemaTopLevelFieldNames } from './actionCliProjection.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
+import { dereferenceSchemaNode } from '../plugins/actions/inputSchemaTraversal.js';
 
 const localInputKinds = {
   machine: /^(?:machine|machines|membershipMachines|deviceOverride)$|(?:[Mm]achine|[Dd]evice)Ids?$/u,
@@ -71,7 +72,8 @@ function fieldTitle(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function fieldPresentation(schema: JsonSchemaObject): Pick<ActionInputFieldHint, 'widget' | 'options' | 'listSeparator'> {
+function fieldPresentation(position: JsonSchemaObject, root: JsonSchemaObject): Pick<ActionInputFieldHint, 'widget' | 'options' | 'listSeparator'> {
+  const schema = dereferenceSchemaNode(position, root, 'bare');
   // Composable literal unions declare the same choices as a string enum.
   const alternatives = schema.anyOf ?? schema.oneOf;
   if (!schema.$ref && !schema.allOf && Array.isArray(alternatives) && alternatives.length > 0
@@ -90,8 +92,10 @@ function fieldPresentation(schema: JsonSchemaObject): Pick<ActionInputFieldHint,
     case 'number': return { widget: 'number' };
     case 'integer': return { widget: 'integer' };
     case 'array': {
-      if (!isSchema(schema.items) || schema.items.type !== 'string') return { widget: 'json' };
-      const item = fieldPresentation(schema.items);
+      if (!isSchema(schema.items)) return { widget: 'json' };
+      const itemSchema = dereferenceSchemaNode(schema.items, root, 'bare');
+      if (itemSchema.type !== 'string') return { widget: 'json' };
+      const item = fieldPresentation(itemSchema, root);
       return item.widget === 'select' ? { widget: 'multiselect', options: item.options }
         : item.widget === 'text' || item.widget === 'url' ? { widget: 'text_list', listSeparator: 'newline' } : { widget: 'json' };
     }
@@ -144,7 +148,7 @@ export function deriveActionInputHints(
             ...fields[authoredIndex],
             path,
             title: fields[authoredIndex]?.title ?? fieldTitle(key),
-            widget: fields[authoredIndex]?.widget ?? fieldPresentation(property).widget,
+            widget: fields[authoredIndex]?.widget ?? fieldPresentation(property, schema).widget,
             defaultValue: required ? fixed.data : undefined,
             // Keep the schema's fixed value available to draft seeding and out of every form state.
             visibleWhen: { op: 'and', all: [truthy, { op: 'not', predicate: truthy }] },
@@ -166,7 +170,7 @@ export function deriveActionInputHints(
         path,
         title: typeof property.title === 'string' && property.title.trim() ? property.title : fieldTitle(key),
         ...(typeof property.description === 'string' && property.description.trim() ? { description: property.description } : {}),
-        ...(alternatives.length > 1 ? { widget: 'json' as const } : fieldPresentation(property)),
+        ...(alternatives.length > 1 ? { widget: 'json' as const } : fieldPresentation(property, schema)),
         ...(required ? { required: true } : {}),
       });
     }

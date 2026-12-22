@@ -111,6 +111,7 @@ const SessionSpawnNewErrorCodeV1Schema = lazyZodSchema(() => z.union([
     'agent_signed_out',
     SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING,
     SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD,
+    SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE,
   ]),
   SessionAccessErrorCodeV1Schema,
 ]));

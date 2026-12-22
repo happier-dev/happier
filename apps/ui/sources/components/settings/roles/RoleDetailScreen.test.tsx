@@ -1,10 +1,10 @@
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { RoleArtifactV1Schema, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { ROLE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { RoleOverrideRecordV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -16,6 +16,7 @@ import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { createDeferred, createMachineFixture, renderHook, renderScreen, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
 import { List } from '@happier-dev/plugin-ui/components';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
+import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -272,6 +273,33 @@ describe('Settings › Roles detail', () => {
             expect(notice?.props.details.join('\n')).toContain('action_disabled');
         }
         expect(home.artifacts.list().some(row => row.approvalStatus === 'open')).toBe(false);
+    });
+
+    it.each(['user', 'built_in'] as const)('saves an Automation through the %s Role writer', async source => {
+        const id = source === 'built_in' ? 'orchestrator' : roleId;
+        const openAutomation = 'settings.roles.detail.automations.open';
+        const prompt = 'Summarize what changed';
+        const screen = await renderRole(id);
+        await screen.pressByTestIdAsync(openAutomation);
+        await act(async () => { screen.tree.changeTextByTestId('new-session-automation-then', prompt); });
+        await screen.pressByTestIdAsync('new-session-automation-add');
+        const saved = await vi.waitFor(() => {
+            const role = source === 'built_in' ? overrides().orchestrator : storedRole();
+            expect(role?.automations).toMatchObject([{
+                trigger: { kind: 'sessionLifecycle', enabled: true },
+                target: { kind: 'inline' },
+            }]);
+            const entry = role?.automations?.[0];
+            if (!entry) throw new Error('Expected the saved Role Automation');
+            return entry;
+        });
+        await screen.unmount();
+
+        const reopened = await renderRole(id);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(formatTriggerSetSummary([saved.trigger])));
+        await reopened.pressByTestIdAsync(openAutomation);
+        await reopened.pressByTestIdAsync('new-session-trigger-draft:0');
+        expect(reopened.tree.findByTestId('new-session-trigger-popover-prompt')?.props.value).toBe(prompt);
     });
 
     it('persists delegation in the role Artifact or the reader override', async () => {

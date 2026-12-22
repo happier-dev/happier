@@ -9708,6 +9708,7 @@ const enNewSession = {
   startNewSessionInFolder: 'New session here',
   failedToStart:
     'Couldn’t start the session. Try again or review the selected machine and session settings.',
+  automationsUnsupportedOnRestrictedMachine: "Automations cannot be attached when starting a session on a Restricted machine. Choose another machine or remove the Automations from this setup.",
   guestReconnectedBeforeSessionConfirmed:
     'The computer reconnected before Happier could confirm that your session was created. You can retry this start.',
   checkoutUnavailableBody:

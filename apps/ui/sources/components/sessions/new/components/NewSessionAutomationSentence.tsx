@@ -17,6 +17,7 @@ import { formatCronSentence, formatTriggerSummary, weekdayName } from '@/compone
 import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import {
     buildTriggerDefinition,
+    createDefaultWhen,
     readDeviceTimeZone,
     type SessionTriggerWhenKind,
     type TriggerWhenValue,
@@ -77,7 +78,7 @@ function nextOccurrenceDate(hour: number, minute: number, nowMs: number): string
 
 /** The trigger form's own When, so both targets save through the trigger form's builders. */
 function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen, nowMs: number): TriggerWhenValue {
-    if (when.kind === 'event') return { kind: when.event };
+    if (when.kind === 'event') return createDefaultWhen(when.event);
     const timezone = readDeviceTimeZone();
     if (when.repeat === 'once') {
         const time = formatClockTimeInput(when);
@@ -136,7 +137,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
     /** A phone sheet names the popover in its header, so the body drops its title. */
     titled: boolean;
     newSession?: NewSessionAutomationControls;
-    onAddThisSession: (entry: SessionInitialTriggerV1) => void;
+    onAddThisSession: (entry: SessionInitialTriggerV1) => void | false | Promise<void | false>;
+    onChooseWorkflow?: (when: TriggerWhenValue) => void;
     /** Added or handed to the editor: the popover's work is done. */
     onDone: () => void;
     onCancel: () => void;
@@ -228,10 +230,10 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 : t('workflows.triggers.composerSentence.summaryNew', { when: whenWords }));
     const withDraft = (rows: readonly NewSessionAutomationTriggerDraft[]) => definition === null ? rows
         : [...rows, { clientId: randomUUID(), definition }];
-    const add = () => {
+    const add = async () => {
         if (here) {
             if (thisSessionEntry === null) return;
-            props.onAddThisSession(thisSessionEntry);
+            if (await props.onAddThisSession(thisSessionEntry) === false) return;
         } else {
             if (controls?.replaceTriggers === undefined || definition === null || promptMissing) return;
             controls.replaceTriggers(withDraft(controls.triggers));
@@ -246,6 +248,9 @@ export function NewSessionAutomationSentence(props: Readonly<{
     return <FloatingOverlay maxHeight={props.maxHeight} scrollEnabled surfaceChrome="theme" arrow={props.arrow ?? false}
         footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={props.titled ? styles.foot : [styles.foot, styles.footSheet]}>
             {props.titled ? elsewhere : null}
+            {here && props.onChooseWorkflow && triggerWhen !== null ? <TextLinkButton testID={`${testID}-workflow`}
+                label={t('workflows.triggers.then.runWorkflow')}
+                onPress={() => props.onChooseWorkflow?.(triggerWhen)} /> : null}
             <View style={styles.footEnd}>
                 <RoundButton size="small" display="inverted" testID={`${testID}-cancel`} title={t('common.cancel')} onPress={props.onCancel} />
                 {here || controls?.replaceTriggers ? <RoundButton size="small" testID={`${testID}-add`}

@@ -10,6 +10,7 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessi
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { RoleArtifactV1Schema } from '../prompts/roles/roleArtifactV1.js';
+import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { ActionIdSchema } from '../actions/actionIds.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actions/actionCatalog.js';
@@ -17,6 +18,11 @@ import { projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelP
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { sessionModelSelectionV2TeamBindingIntent } from '../providers/selection/v2.js';
+
+const afterTurn = SessionInitialTriggerV1Schema.parse({
+  target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+  trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+});
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const context = {
@@ -52,10 +58,10 @@ describe('accepted Workflow selection bindings', () => {
   it('freezes a Session Preset Role and merged capabilities before a Workflow starts the leaf', async () => {
     const roleId = 'docs-reviewer';
     const role = RoleArtifactV1Schema.parse({ name: 'Docs reviewer', instructions: roleInstructionsFromTextV1('Review the docs'),
-      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'review-model' },
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'review-model' }, automations: [afterTurn],
       runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
     const profile = { ...LaunchProfileV2Schema.parse({ ...emptyProfile('docs'), startsAs: { kind: 'role', roleId },
-      capabilitySelection: { skills: { forceIncludeSkillIds: ['writing', 'omit'] } },
+      capabilitySelection: { skills: { forceIncludeSkillIds: ['writing', 'omit'] } }, automations: [afterTurn],
       envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
       extraEnvironmentVariables: [{ name: 'KEY', value: 'environment-value-excluded-from-workflow', isSecret: true }],
     }), secretBindings: { TOKEN: 'admitted-secret-reference' } };
@@ -69,7 +75,7 @@ describe('accepted Workflow selection bindings', () => {
     }, readRoleSelection: async (id?: string) => id === roleId ? { settingsRoles: { [roleId]: role } } : {} };
     const accepted = await materialize({ definition: authored, effects });
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
-      role: { roleId, workspaceWrites: 'deny' },
+      role: { roleId, workspaceWrites: 'deny' }, initialTriggers: [afterTurn],
       admittedPresetSecretBindingsV1: { requirements: [{ name: 'TOKEN', required: true }],
         bindings: { TOKEN: { ref: 'admitted-secret-reference' } } },
       selection: { profileId: profile.id, agentTarget,

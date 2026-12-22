@@ -142,6 +142,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     waiting_for_keys: { titleKey: 'workflows.readState.keysTitle', repair: 'retry', accessibilitySemantics: 'status' },
     storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
     placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
+    placement_cannot_read_private_session_preset: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_rearm_required: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_controller_online_required: { repair: 'retry', accessibilitySemantics: 'alert' },

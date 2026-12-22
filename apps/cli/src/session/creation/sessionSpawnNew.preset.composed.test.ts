@@ -18,6 +18,7 @@ import { createProfileOperations } from '@happier-dev/protocol/profiles/profileO
 import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { applyInitialSessionCreationFactsToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 afterEach(() => vi.restoreAllMocks());
@@ -112,6 +113,11 @@ describe('Session start from a Preset', () => {
         const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
         const key = buildBackendTargetKeyV2(target);
         const modelSelection = { v: 1, ref: { agentTargetKey: key, providerConnectionId: 'team-codex', modelId: 'work-model' }, updatedAt: 1 };
+        const automation = SessionInitialTriggerV1Schema.parse({
+            target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+            trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
+            onComplete: { kind: 'originating_session' },
+        });
         const preset = ProfileRecordV1Schema.parse({
             v: 1,
             id: 'my-work',
@@ -121,6 +127,7 @@ describe('Session start from a Preset', () => {
                 startsAs: { kind: 'role', roleId: 'assistant' },
                 placement: { kind: 'managed' },
                 toolCalls: 'hidden',
+                automations: [automation],
                 codingPromptBehaviorOverrides: { planStepsGuidance: false },
                 preferredAgentTargetKey: key,
                 preferredModelSelection: modelSelection,
@@ -214,6 +221,7 @@ describe('Session start from a Preset', () => {
             initialToolCalls: 'hidden',
             codingPromptBehaviorOverrides: { planStepsGuidance: false },
         });
+        expect(launch.initialTriggers).toEqual([automation]);
         expect(launch.admittedInput).not.toHaveProperty('admittedPresetSecretBindingsV1');
         expect(launch.context).toMatchObject({
             admittedPresetSecretBindingsV1: {

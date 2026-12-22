@@ -24544,6 +24544,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         workDepthExceeded: '这会超过你的委派深度上限。请在此会话中完成，或前往设置 › 委派提高上限。',
         definitionExceedsAuthority: '代理无法保存能力超出其自身可启动范围的工作流。',
         sourceUnavailable: '此工作流不可用，因此其触发器无法运行。',
+        placementCannotReadPrivateSessionPreset: '请选择能够打开此工作流所用私有会话预设的机器。',
         placementRequiresSessionMachine: '请为读取会话内容的步骤选择该会话所在的机器。',
         legacyConversionUnsupported: '暂时无法在这里更改此工作流。它会继续按原样运行。',
         nativeGoalOwner: '此会话中的代理已经在自主推进目标。',

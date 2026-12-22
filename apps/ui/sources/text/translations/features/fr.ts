@@ -24748,6 +24748,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         workDepthExceeded: 'Cela dépasserait ta limite de délégation. Fais-le dans cette session ou augmente la limite dans Réglages › Délégation.',
         definitionExceedsAuthority: 'L’agent ne peut pas enregistrer un flux de travail qui pourrait faire plus que ce qu’il peut lui-même démarrer.',
         sourceUnavailable: 'Ce flux de travail n’est pas disponible, donc ses déclencheurs ne peuvent pas s’exécuter.',
+        placementCannotReadPrivateSessionPreset: 'Choisis une machine qui peut ouvrir le préréglage de session privé utilisé dans ce flux de travail.',
         placementRequiresSessionMachine: 'Choisis la machine de la session pour les étapes qui lisent son contenu.',
         legacyConversionUnsupported: 'Ce workflow ne peut pas encore être modifié ici. Il continue de fonctionner tel quel.',
         nativeGoalOwner: 'L’agent continue déjà à travailler vers les objectifs de façon autonome dans cette session.',

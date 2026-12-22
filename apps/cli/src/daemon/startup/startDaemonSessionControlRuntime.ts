@@ -7612,6 +7612,7 @@ export async function startDaemonSessionControlRuntime(
               credentials: requester?.bootstrap.credentials ?? params.credentials,
               directory,
               signal: birthSignal,
+              initialTriggerDrafts: prepared.prepared.initialTriggerDrafts,
               accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
               onCommitted: birth => { committedBirth = birth; },
               startingMachineId: requester && !requester.bootstrap.allowNativeAccountCredentials ? null : params.machineId,
@@ -7619,6 +7620,7 @@ export async function startDaemonSessionControlRuntime(
               agentModeUpdatedAt,
               options: {
                 ...birthOptions,
+                ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
                 directory,
                 machineId: params.machineId,
                 backendTarget: request.backendTarget,

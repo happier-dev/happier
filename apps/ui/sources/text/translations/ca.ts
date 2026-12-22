@@ -8566,6 +8566,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 	        sessionStarted: 'Sessió iniciada',
         sessionStartedMessage: 'La sessió s\'ha iniciat correctament.',
         failedToStart: 'No s\'ha pogut iniciar la sessió. Torna-ho a provar o revisa la màquina i la configuració de la sessió seleccionades.',
+        automationsUnsupportedOnRestrictedMachine: "No pots afegir automatitzacions quan inicies una sessió en una màquina amb accés restringit. Tria una altra màquina o treu les automatitzacions de la configuració.",
         guestReconnectedBeforeSessionConfirmed:
           'La màquina s’ha tornat a connectar abans que Happier pogués confirmar la creació de la sessió. Pots tornar a provar d’iniciar-la.',
         checkoutUnavailableBody: "El checkout seleccionat no està disponible en aquesta màquina. Tria un checkout o una carpeta disponible i torna a iniciar la sessió.",

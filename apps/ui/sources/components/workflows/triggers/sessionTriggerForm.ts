@@ -45,7 +45,7 @@ export const SESSION_LIFECYCLE_AUTHORING_KINDS = (
 /** The session kinds, in 07 S16's order. */
 export const SESSION_TRIGGER_WHEN_KINDS = [
     ...SESSION_LIFECYCLE_AUTHORING_KINDS,
-    ...projectFollowEventConditionPickerV1({ usage: 'habit' }).flatMap(({ condition }) =>
+    ...projectFollowEventConditionPickerV1({ usage: 'automation' }).flatMap(({ condition }) =>
         condition.kind === 'schedule' || condition.kind === 'prComment' || condition.kind === 'ciFailed' ? [condition.kind] : []),
 ];
 export type SessionTriggerWhenKind = (typeof SESSION_TRIGGER_WHEN_KINDS)[number] | 'pluginEvent';

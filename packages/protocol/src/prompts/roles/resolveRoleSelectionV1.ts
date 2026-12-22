@@ -73,7 +73,7 @@ export function resolveRoleDefinitionV1(input: ResolveRoleSelectionV1Input): Res
   const apply = (value: Partial<RoleArtifactV1> & { instructionsOverride?: RoleInstructionsV1 }, layer: RoleResolutionLayerV1) => {
     // Undefined means fall through, not erase. An engine is one role field: its
     // model and effort must never be silently borrowed from a different target.
-    for (const field of ['name', 'instructions', 'engine', 'runsAs', 'workspaceWrites', 'secondOpinion', 'canDelegateToOtherRoles', 'enabled'] as const) {
+    for (const field of ['name', 'instructions', 'automations', 'engine', 'runsAs', 'workspaceWrites', 'secondOpinion', 'canDelegateToOtherRoles', 'enabled'] as const) {
       if (value[field] !== undefined) {
         selection = { ...selection, [field]: value[field] };
         changedAt = layer;

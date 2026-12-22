@@ -1737,6 +1737,17 @@ Deleting or disabling a Workflow stops future admission; a Run admitted
 before that change keeps its frozen recipe and assignments and continues
 through the normal Run lifecycle.
 
+## Automations on Roles and presets
+
+In 0.3 development, a [Role](/agents/roles#automations-on-a-role) or
+[Session preset](/agents/profiles) can give new Sessions repeatable work, such
+as a review after every turn. A trigger shared by the Role and preset attaches
+once. Open **Session Info** and choose **Automations** to see what attached.
+
+A start on a Restricted Machine that would attach an Automation is refused
+before it creates a Session. Choose another Machine or use a setup without
+Automations.
+
 ## Related
 
 - [Start a Workflow from CI](/extras/workflows-ci) — run a repository definition through authenticated Actions.

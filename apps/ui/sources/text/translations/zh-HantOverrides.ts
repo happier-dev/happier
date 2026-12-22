@@ -7442,6 +7442,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   newSession: {
     wizardSection: { startAs: "啟動身分" },
     recipeComposerNoEligibleAgents: '沒有符合條件的代理程式可在這台機器上執行。',
+    automationsUnsupportedOnRestrictedMachine: "在限制存取的機器上啟動工作階段時無法附加自動化。請選擇其他機器，或從此設定中移除自動化。",
     composerAgentAndModel: '代理程式和模型',
     composerSessionType: '工作階段類型',
     composerRunWorkflow: '執行工作流程',

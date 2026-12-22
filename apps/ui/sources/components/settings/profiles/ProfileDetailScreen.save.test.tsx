@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { z } from 'zod/mini';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -14,6 +15,8 @@ import type { AlertButton } from '@/modal/types';
 import { HeaderHeightContext } from 'expo-router/build/react-navigation/elements/index';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { t } from '@/text';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), back: vi.fn(), dispatch: vi.fn(), dirty: false,
     beforeRemove: null as ((event: { data: { action: unknown } }) => void) | null,
@@ -267,6 +270,45 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => { save.acknowledge(); });
         await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${save.writtenId()}`));
         expect(alerts).not.toHaveBeenCalled();
+    });
+
+    it('saves one Automation through the Preset draft and reopens it after the Home acknowledgement', async () => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep' };
+        const target = { kind: 'profile', profileId: source.id } as const;
+        const save = await setupAcknowledgedSave({ initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+        } });
+        const screen = await renderScreen(<ProfileDetailScreen target={target} />);
+        const openAutomation = 'settings.presets.detail.automations.open';
+        expect(screen.findHostByTestId(openAutomation)).not.toBeNull();
+        await screen.pressByTestIdAsync(openAutomation);
+        const prompt = 'Summarize what changed';
+        await act(async () => { screen.tree.changeTextByTestId('new-session-automation-then', prompt); });
+        await screen.pressByTestIdAsync('new-session-automation-add');
+        expect(save.writtenRecord()).toBeNull();
+
+        await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
+        await vi.waitFor(() => expect(save.writtenRecord()?.definition).toMatchObject({
+            kind: 'inline', profile: { automations: [{
+                trigger: { kind: 'sessionLifecycle', enabled: true },
+                target: { kind: 'inline' },
+            }] },
+        }));
+        const savedBody = save.writtenRecord()?.definition;
+        if (savedBody?.kind !== 'inline') throw new Error('Expected the saved inline Preset');
+        const automations = 'automations' in savedBody.profile ? savedBody.profile.automations : undefined;
+        const savedTriggers = z.array(SessionInitialTriggerV1Schema).parse(automations);
+        const savedTrigger = savedTriggers[0]!.trigger;
+        expect(JSON.stringify(savedTriggers)).toContain(prompt);
+        expect(save.writtenId()).toBe(source.id);
+        await act(async () => { save.acknowledge(); });
+        await vi.waitFor(() => expect(save.catalog()?.data?.find(row => row.record.id === source.id)).toMatchObject({ revision: 2 }));
+        await screen.unmount();
+
+        const reopened = await renderScreen(<ProfileDetailScreen target={target} />);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(formatTriggerSetSummary([savedTrigger])));
+        expect(save.writtenId()).toBe(source.id);
     });
 
     it('acknowledges the edited Profile while its display catalog HTTP refresh remains held', async () => {

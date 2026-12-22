@@ -24654,6 +24654,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         workDepthExceeded: 'Isto ultrapassaria o teu limite de delegação. Faz o trabalho nesta sessão ou aumenta o limite em Definições › Delegação.',
         definitionExceedsAuthority: 'O agente não pode guardar um fluxo de trabalho que possa fazer mais do que o próprio agente pode iniciar.',
         sourceUnavailable: 'Este fluxo de trabalho está indisponível, pelo que os seus acionadores não podem ser executados.',
+        placementCannotReadPrivateSessionPreset: 'Escolhe uma máquina que possa abrir a predefinição privada de sessão usada neste fluxo de trabalho.',
         placementRequiresSessionMachine: 'Escolha a máquina da sessão para os passos que leem o conteúdo dela.',
         legacyConversionUnsupported: 'Este fluxo de trabalho ainda não pode ser alterado aqui. Continua a funcionar como está.',
         nativeGoalOwner: 'O agente já continua a trabalhar para atingir os objetivos por si próprio nesta sessão.',

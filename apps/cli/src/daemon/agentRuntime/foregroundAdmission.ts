@@ -23,6 +23,7 @@ import type {
   RunnerAgentInvocationContext,
 } from '@/daemon/types';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
+import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import type { AgentCliSessionCommandBuildInputV1, AgentSessionConnectedAccountSelection } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ProviderSessionRuntimePreferences } from '@/agent/catalog/types';
@@ -43,6 +44,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   startRecipe?: Omit<import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionCreationRecipeInputV1,
     'execution' | 'organization'>;
   initialSessionRolesV1?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').SessionRolesV1;
+  initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
   workspaceWrites?: 'deny';
   /** Team slot bindings admitted for the daemon’s Session birth. */
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;

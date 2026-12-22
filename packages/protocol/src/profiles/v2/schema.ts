@@ -1,6 +1,7 @@
 export { projectLaunchProfileAuthoringPreferencesV1, type LaunchProfileAuthoringPreferencesV1 } from './authoringPreferences.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 
 import {
@@ -48,6 +49,7 @@ export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSet
   checkout: z.optional(LaunchProfileCheckoutPreferenceV1Schema),
   codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
   toolCalls: z.optional(TranscriptToolCallsSchema),
+  automations: z.optional(z.array(SessionInitialTriggerV1Schema)),
   createdAt: z.number().check(z.nonnegative()),
   updatedAt: z.number().check(z.nonnegative()),
 }).check(z.superRefine((profile, ctx) => {

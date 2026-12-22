@@ -101,7 +101,7 @@ function useNewSessionProfileIntentId(): string | null {
 }
 
 /**
- * Session Info › Habits "Review my changes" (lab `session-habit`): Off · Each turn over the one Session trigger
+ * Session Info › Automations "Review my changes" (lab `session-habit`): Off · Each turn over the one Session trigger
  * that runs the built-in review. A saved habit switches through the trigger editor's own writer; the first
  * Each turn asks who reviews, then writes the trigger.
  */

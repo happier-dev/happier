@@ -223,6 +223,8 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
 
 function presentSessionCreationRefusal(code: string): string | null {
     switch (code) {
+        case SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE:
+            return t('newSession.automationsUnsupportedOnRestrictedMachine');
         case 'session_team_credential_binding_rejected':
             return t('session.startFailure.cause.teamCredential');
         // The account a member picked for a start on another person's Machine (the export owner's refusals).

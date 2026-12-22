@@ -8957,6 +8957,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     sessionStartedMessage: "La session a bien démarré.",
     failedToStart:
       "Impossible de démarrer la session. Réessaie ou vérifie la machine sélectionnée et les réglages de session.",
+    automationsUnsupportedOnRestrictedMachine: "Les automatisations ne peuvent pas être ajoutées au démarrage d’une session sur une machine à accès restreint. Choisissez une autre machine ou retirez les automatisations de cette configuration.",
     guestReconnectedBeforeSessionConfirmed:
       'La machine s’est reconnectée avant que Happier puisse confirmer la création de ta session. Tu peux réessayer de la démarrer.',
     checkoutUnavailableBody: "Le checkout sélectionné n’est pas disponible sur cette machine. Choisis un checkout ou un dossier disponible, puis relance la session.",

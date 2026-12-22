@@ -121,6 +121,10 @@ export function projectPortableWorkflowDefinitionV1(definition: WorkflowDefiniti
   return projectPortableDefinition(definition, ref => ref)!;
 }
 
+export function isStandalonePortableWorkflowDefinitionV1(definition: WorkflowDefinitionV1): boolean {
+  return sameStrictJsonValue(projectPortableDefinition(definition, () => undefined), definition, { omitUndefinedObjectMembers: true });
+}
+
 const StoreWorkflowMemberV1Schema = lazyZodSchema(() => z.strictObject({
   key: RegistryCopyMemberKeyV1Schema,
   title: name,

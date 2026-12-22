@@ -9086,6 +9086,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         startingSession: 'Session wird gestartet…',
         startNewSessionInFolder: 'Neue Session hier',
         failedToStart: 'Die Session ließ sich nicht starten. Versuch es noch einmal oder prüf den gewählten Rechner und die Session-Einstellungen.',
+        automationsUnsupportedOnRestrictedMachine: "Beim Start einer Sitzung auf einem Computer mit eingeschränktem Zugriff lassen sich keine Automatisierungen hinzufügen. Wähle einen anderen Computer oder entferne die Automatisierungen aus dieser Einrichtung.",
         guestReconnectedBeforeSessionConfirmed:
           'Der Rechner hat sich wieder verbunden, bevor Happier bestätigen konnte, dass die Session erstellt wurde. Du kannst erneut versuchen, die Session zu starten.',
         checkoutUnavailableBody: "Der ausgewählte Checkout ist auf dieser Maschine nicht verfügbar. Wähle einen verfügbaren Checkout oder Ordner und starte die Session erneut.",

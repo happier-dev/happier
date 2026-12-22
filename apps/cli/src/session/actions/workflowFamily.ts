@@ -146,7 +146,14 @@ export type CliWorkflowFamilyHost = Readonly<{
   normalizeStringValue: (value: unknown) => string | null;
   readExecutionRunTransportMachineId: (transport: ResolvedSessionTransport) => string | null;
 }>;
+type PrepareInitialTriggers = NonNullable<ReturnType<typeof createCliWorkflowTriggerActions>['prepareSessionInitialTriggers']>;
+export type PrepareSessionInitialAutomations = (input: Parameters<PrepareInitialTriggers>[0]) => Promise<Readonly<{
+  initialTriggers: Awaited<ReturnType<PrepareInitialTriggers>>;
+  releaseUnusedCustody?: () => Promise<void>;
+}>>;
+
 export type CliWorkflowFamily = Readonly<{
+  prepareSessionInitialAutomations: PrepareSessionInitialAutomations;
   actionAutomationChecks: WorkflowActionAutomationChecksV1 | null;
   workflowTriggers: ReturnType<typeof createCliWorkflowTriggerActions> | null;
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
@@ -370,6 +377,22 @@ export function createCliWorkflowFamily(
       },
     })
     : null;
+
+  const prepareSessionInitialAutomations: PrepareSessionInitialAutomations = async input => {
+    if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    const initialTriggers = await workflowTriggers.prepareSessionInitialTriggers(input);
+    const custody = params.sessionSpawnBirthContext?.workflowRequesterCustody ?? params.workflowRequesterCustody;
+    const retained = await custody?.retainInitialTriggers?.(initialTriggers);
+    return { initialTriggers, ...(retained ? { releaseUnusedCustody: async () => {
+      try {
+        await retained.cleanupOnFailure();
+      } catch (error) {
+        const { logger } = await import('@/ui/logger');
+        logger.warnLocalFile('[Session creation] Initial-trigger custody cleanup failed',
+          projectActionFailureCauseV1(error, 'session.initial_trigger_custody_cleanup'));
+      }
+    } } : {}) };
+  };
 
   const resolveWorkflowIngressContext = async (
     context: ActionExecutorContext,
@@ -1093,6 +1116,6 @@ export function createCliWorkflowFamily(
         await owner.cancelAutomaticCheck(args);
       },
     } : null;
-  return { actionAutomationChecks, workflowTriggers, prepareNativeGoalOwner, resolveWorkflowMaterializer, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
+  return { actionAutomationChecks, workflowTriggers, prepareSessionInitialAutomations, prepareNativeGoalOwner, resolveWorkflowMaterializer, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
     startCombinedWorkflow, waitForCombinedWorkflow, readCombinedWorkflowInvocations };
 }

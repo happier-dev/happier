@@ -1,13 +1,42 @@
 import { projectReusableSessionConfigurationV1 } from '../profiles/v2/authoringPreferences.js';
+import { isStandalonePortableWorkflowDefinitionV1 } from '../registries/registryWorkflowPublicationV1.js';
+import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
+import type { SessionInitialTriggerV1 } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { LaunchProfileV2 } from '../profiles/v2/schema.js';
 import type { RoleArtifactV1 } from '../prompts/roles/roleArtifactV1.js';
 
 export const PortableStartOmissionV1Schema = lazyZodSchema(() => z.enum([
-  'placement', 'model', 'environment', 'accounts', 'approval', 'instructions', 'secrets', 'tools',
+  'placement', 'model', 'environment', 'accounts', 'approval', 'instructions', 'secrets', 'tools', 'automations',
 ]));
 export type PortableStartOmissionV1 = z.infer<typeof PortableStartOmissionV1Schema>;
+
+/** Keep an already portable Automation intact. Scoped selectors and private bindings
+ * cannot be removed individually without changing what the Automation matches or runs. */
+function isPortableStartAutomation({
+  target, trigger, display: _display, executionTarget: _executionTarget, onComplete: _onComplete,
+  approvalProfileId, inputs, ...context
+}: SessionInitialTriggerV1): boolean {
+  if (approvalProfileId || Object.keys(inputs ?? {}).length > 0) return false;
+  if (Object.values(context).some(value => value !== undefined)) return false;
+  if (trigger.kind !== 'schedule' && (trigger.kind !== 'sessionLifecycle' || trigger.filter !== undefined)) return false;
+  if (target.kind === 'inline') return isStandalonePortableWorkflowDefinitionV1(target.definition);
+  const ref = parseWorkflowDefinitionRefV1(target.ref);
+  return ref?.kind === 'builtin' || ref?.kind === 'plugin';
+}
+
+function projectPortableStartAutomations(
+  start: Pick<LaunchProfileV2, 'automations'>,
+  removed: PortableStartOmissionV1[],
+) {
+  const { automations } = start;
+  if (!automations?.length) return;
+  const portable = automations.filter(isPortableStartAutomation);
+  if (portable.length === automations.length) return;
+  start.automations = portable;
+  removed.push('automations');
+}
 
 export function projectPortablePresetV1(source: LaunchProfileV2) {
   const preset = { ...source };
@@ -54,6 +83,7 @@ export function projectPortablePresetV1(source: LaunchProfileV2) {
       : undefined;
     removed.push('tools');
   }
+  projectPortableStartAutomations(preset, removed);
   return { preset, removed };
 }
 
@@ -69,5 +99,6 @@ export function projectPortableRoleV1(source: RoleArtifactV1) {
     role.instructions = role.instructions.filter(instruction => instruction.kind === 'inline');
     removed.push('instructions');
   }
+  projectPortableStartAutomations(role, removed);
   return { role, removed };
 }

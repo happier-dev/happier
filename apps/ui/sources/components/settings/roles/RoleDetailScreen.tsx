@@ -43,6 +43,7 @@ import {
 } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
+import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -81,6 +82,7 @@ type RolePatch = Partial<
     RoleArtifactV1,
     | 'name'
     | 'instructions'
+    | 'automations'
     | 'engine'
     | 'runsAs'
     | 'workspaceWrites'
@@ -518,6 +520,15 @@ const RoleDetail = React.memo(function RoleDetail(
           />
         ) : null}
       </ItemGroup>
+      {role.runsAs.kind === 'session' ? (
+        <ReusableAutomationsSection
+          testID="settings.roles.detail.automations"
+          automations={role.automations}
+          onChange={async (automations) => {
+            if (!(await commit({ automations }))) return false;
+          }}
+        />
+      ) : null}
       <ItemGroup title={t('roles.settings.advancedTitle')}>
         <RolePreviewDisclosure entry={entry} />
       </ItemGroup>

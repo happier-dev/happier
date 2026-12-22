@@ -11,5 +11,6 @@ export function portableSetupOmissionLabel(field: PortableStartOmissionV1): stri
         case 'instructions': return t('botTemplates.instructions');
         case 'secrets': return t('settings.secrets');
         case 'tools': return t('capabilities.session.sheet.title');
+        case 'automations': return t('workflows.triggers.section.title');
     }
 }

@@ -314,9 +314,9 @@ export type FollowEventConditionChoiceV1 = Readonly<{
   personalEvents?: readonly SessionPersonalEventKindV1[];
 }>;
 
-/** Shared Follow/Custom/rule/Habit choices, filtered by the actual caller/source. */
+/** Shared Follow and Automation choices, filtered by the actual caller. */
 export function projectFollowEventConditionPickerV1(input: Readonly<{
-  usage: 'follow' | 'habit';
+  usage: 'follow' | 'automation';
   supportedFollowEvents?: readonly FollowEventKindV1[];
   supportedTriggerKinds?: readonly AutomationTriggerDefinition['kind'][];
 }>): readonly FollowEventConditionChoiceV1[] {
@@ -328,7 +328,7 @@ export function projectFollowEventConditionPickerV1(input: Readonly<{
   const follows = FOLLOW_EVENT_KINDS_V1.filter(kind => !input.supportedFollowEvents || input.supportedFollowEvents.includes(kind))
     .flatMap((kind): FollowEventConditionChoiceV1[] => {
       const events = lifecycle[kind];
-      if (input.usage === 'habit' && (!events || input.supportedTriggerKinds && !input.supportedTriggerKinds.includes('sessionLifecycle'))) return [];
+      if (input.usage === 'automation' && (!events || input.supportedTriggerKinds && !input.supportedTriggerKinds.includes('sessionLifecycle'))) return [];
       const personalEvents = SessionPersonalEventKindV1Schema.options.filter(event => resolveSessionPersonalFollowEventV1(event)?.kind === kind);
       return [{ condition: { kind }, followEligible: true, ...(events ? { lifecycleEvents: events } : {}),
         ...(personalEvents.length ? { personalEvents } : {}) }];

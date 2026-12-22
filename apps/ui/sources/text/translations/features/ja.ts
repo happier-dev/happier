@@ -24604,6 +24604,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workDepthExceeded: '委任の上限を超えます。このセッションで行うか、設定 › 委任で上限を引き上げてください。',
         definitionExceedsAuthority: 'エージェント自身が開始できる範囲を超えるワークフローは保存できません。',
         sourceUnavailable: 'このワークフローは利用できないため、トリガーを実行できません。',
+        placementCannotReadPrivateSessionPreset: 'このワークフローで使う非公開のセッションプリセットを開けるマシンを選んでください。',
         placementRequiresSessionMachine: 'セッションの内容を読み取るステップには、そのセッションのマシンを選んでください。',
         legacyConversionUnsupported: 'このワークフローはまだここでは変更できません。現在のまま動作し続けます。',
         nativeGoalOwner: 'このセッションのエージェントは、すでに自律的に目標に向けて作業を続けています。',

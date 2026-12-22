@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { RoleInstructionsV1Schema } from './roleInstructionsV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { ExecutionRunIntentSchema } from '../../execution/runs/runPrimitives.js';
@@ -133,6 +134,7 @@ export function resolveRoleRunsAsKindV1(kind: RoleRunsAsV1['kind'], current?: Ro
 export const RoleArtifactV1Schema = lazyZodSchema(() => z.strictObject({
   name: z.string().check(z.minLength(1)),
   instructions: RoleInstructionsV1Schema,
+  automations: z.optional(z.array(SessionInitialTriggerV1Schema)),
   engine: z.optional(RoleEngineV1Schema),
   runsAs: RoleRunsAsV1Schema,
   workspaceWrites: z.enum(['allow', 'deny']),

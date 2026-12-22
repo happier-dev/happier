@@ -16,6 +16,7 @@ import type { createActionSettingsProvider, createSnapshotActionSettingsProvider
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -535,6 +536,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
     get connectedServices() { return invocationStorage.getStore()?.birthContext.connectedServices; },
     get sessionPlacement() { return invocationStorage.getStore()?.birthContext.sessionPlacement; },
     get projectFiles() { return invocationStorage.getStore()?.birthContext.projectFiles; },
+    get workflowRequesterCustody() { return invocationStorage.getStore()?.birthContext.workflowRequesterCustody; },
     projectCreationFailure: error => {
       const handler = invocationStorage.getStore()?.birthContext.projectCreationFailure;
       if (handler) return handler(error);
@@ -889,6 +891,10 @@ export async function runObservedWorkflowSessionStartup(
                 executor: harness.executor,
               });
             }
+            const requester = host.rpcContext.requesterSessionBootstrap;
+            const workflowRequesterCustody = requester && actionInput.initialTriggers?.length
+              ? (await import('./requesterCustody')).createWorkflowSessionRequesterCustody(configuration.happyHomeDir, requester)
+              : undefined;
             const binding: WorkflowSessionStartupInvocationBinding = {
               operationId,
               operationSignal: operation.signal,
@@ -898,6 +904,7 @@ export async function runObservedWorkflowSessionStartup(
                 resumeOnly: input.request.resumeOnly,
                 initialSessionRolesV1: input.request.initialSessionRolesV1,
                 runtimeDescriptorV1: input.request.runtimeDescriptorV1,
+                ...(workflowRequesterCustody ? { workflowRequesterCustody } : {}),
                 ...(input.actionAdmission.connectedServices === null ? { connectedServices: null } : {}),
                 ...(input.actionAdmission.sessionPlacement ? { sessionPlacement: input.actionAdmission.sessionPlacement } : {}),
                 ...(input.actionAdmission.projectFiles ? { projectFiles: input.actionAdmission.projectFiles } : {}),

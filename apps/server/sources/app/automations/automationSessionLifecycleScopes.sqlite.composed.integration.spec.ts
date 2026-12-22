@@ -55,6 +55,10 @@ import { commitDaemonLaunchSession } from '../../../../cli/src/daemon/spawn/comm
 import { resolveSpawnLaunchProfileDefaults } from '../../../../cli/src/daemon/spawn/resolveSpawnLaunchProfileDefaults';
 import { readProfilesFromAccountSettings } from '../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { RoleInstructionsOverrideV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { bindRawSpawnStartCorrespondence } from '../../../../cli/src/session/shared/sessionCreationCorrespondence';
 import { readSessionLaunchHeaderV1, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -83,7 +87,7 @@ describe('Session lifecycle scoped admission', () => {
         return { accountId: account.id, machineId: machine.id };
     }
 
-    async function habit(current: Awaited<ReturnType<typeof owner>>, definition: AutomationSessionLifecycleTrigger,
+    async function createScopedAutomation(current: Awaited<ReturnType<typeof owner>>, definition: AutomationSessionLifecycleTrigger,
         options: Readonly<{ enabled?: boolean; assigned?: boolean; legacy?: boolean }> = {}) {
         const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({ v: 1, templateVersion: 1,
             template: { t: 'plain', v: { v: 1, prompt: 'React to the Session fact' } }, triggerEvidence: null,
@@ -92,7 +96,7 @@ describe('Session lifecycle scoped admission', () => {
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
         });
         if (recipe.kind !== 'available') throw new Error(recipe.kind);
-        const automation = await db.automation.create({ data: { accountId: current.accountId, name: 'Session habit',
+        const automation = await db.automation.create({ data: { accountId: current.accountId, name: 'Session automation',
             enabled: options.enabled ?? true, targetType: 'new_session', templateCiphertext: recipe.serialized, templateVersion: 1 } });
         if (options.assigned !== false) await db.automationAssignment.create({ data: {
             automationId: automation.id, machineId: current.machineId, enabled: true,
@@ -119,9 +123,10 @@ describe('Session lifecycle scoped admission', () => {
         return inTx(tx => createOrRejoinLayout1SessionByTagInTx(tx, prepared.prepared, authentication));
     }
 
-    it('admits a matching Preset automation exactly once from the first daemon birth POST', async () => {
+    it('admits the matching and attached Preset Automations exactly once from raw daemon birth', async () => {
         harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const current = await owner();
+        const custodian = await owner();
         const presetId = 'matching-preset';
         const installation = await readOrCreateInstallationIdentity();
         await db.machine.update({ where: { id: current.machineId }, data: {
@@ -131,7 +136,7 @@ describe('Session lifecycle scoped admission', () => {
                 happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });
-        const startHabit = (id: string) => habit(current, { kind: 'sessionLifecycle', events: ['sessionStarted'],
+        const startHabit = (id: string) => createScopedAutomation(current, { kind: 'sessionLifecycle', events: ['sessionStarted'],
             policy: { kind: 'everyMatch' }, filter: { v: 1, all: [{ op: 'eq', field: '/launchProfileId', value: id }] } });
         const matching = await startHabit(presetId);
         const other = await startHabit('other-preset');
@@ -140,9 +145,16 @@ describe('Session lifecycle scoped admission', () => {
         }), encryption: null };
         const directory = harness.baseDir;
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const definition = getWorkflowStarterExamplesV1().find(example => example.key === 'memory-upkeep-in-session')!.definition;
+        const afterTurn = SessionInitialTriggerV1Schema.parse({ target: { kind: 'inline', definition },
+            executionTarget: { kind: 'session' },
+            trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+        });
+        const role = RoleInstructionsOverrideV1Schema.parse({ roleId: 'assistant', automations: [afterTurn] });
         const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, secretBindings: {},
             definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId,
-                name: 'Matching Preset', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
+                name: 'Matching Preset', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget),
+                startsAs: { kind: 'role', roleId: 'assistant' }, automations: [afterTurn] } },
         });
         const profileCatalog = { status: 'ready', source: 'destination', authority: 'active', control: null,
             controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
@@ -150,6 +162,7 @@ describe('Session lifecycle scoped admission', () => {
         const admitted = await resolveSpawnLaunchProfileDefaults({
             options: { directory, profileId: presetId, machineId: current.machineId },
             rawSettings: {}, profileCatalog,
+            readRole: async roleId => resolveRoleSelectionV1({ roleId, settingsOverrides: { assistant: role } }),
             profilesSnapshot: readProfilesFromAccountSettings({}, undefined, undefined, profileCatalog),
         });
         if (!admitted.ok || !admitted.startRecipe) throw new Error('Expected the daemon to admit the selected Preset');
@@ -171,10 +184,21 @@ describe('Session lifecycle scoped admission', () => {
         }, async app => {
             const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
             const api = await ApiClient.create(credentials);
-            const create = () => runWithServerHttpBaseUrl(serverUrl, () => commitDaemonLaunchSession({
-                api, credentials, directory, accountSettings: {}, localBirthMachineId: current.machineId,
-                options: { ...admitted.options, sessionCreationCorrespondence: correspondence, sessionCreationTag: correspondence.sessionCreationTag },
+            const custodianCredentials = { token: await createAccountTokenForTests(custodian.accountId, {
+                kind: 'account', authority: 'present_user',
+            }), encryption: null };
+            const custodianApi = await ApiClient.create(custodianCredentials);
+            const create = (birthCredentials = credentials, birthApi = api) => runWithServerHttpBaseUrl(serverUrl, () => commitDaemonLaunchSession({
+                api: birthApi, credentials: birthCredentials, directory, accountSettings: {}, localBirthMachineId: current.machineId,
+                initialTriggerDrafts: admitted.initialTriggerDrafts,
+                options: { ...admitted.options, sessionCreationCorrespondence: correspondence, sessionCreationTag: correspondence.sessionCreationTag,
+                    requesterWorkAttributionV1: { serverId, accountId: current.accountId, machineId: current.machineId,
+                        installationId: installation.installationId } },
             }));
+            await expect(create(custodianCredentials, custodianApi)).resolves.toMatchObject({ ok: false,
+                result: { type: 'error', errorDetail: { code: 'requester_session_custody_unavailable' } },
+            });
+            expect(posts).toHaveLength(0);
             const first = await create();
             expect(first, JSON.stringify(first)).toMatchObject({ ok: true, session: { created: true } });
             if (!first.ok) throw new Error('Session birth did not commit');
@@ -186,13 +210,19 @@ describe('Session lifecycle scoped admission', () => {
                 t: 'plain', v: { workspace: { profileId: presetId } },
             });
             expect.soft(await runs()).toEqual([{ triggerId: matching.trigger.id }]);
+            const attached = () => db.automation.findMany({ where: { accountId: current.accountId, scopeSessionId: sourceSessionId } });
+            const original = await attached();
+            expect(original).toHaveLength(1);
+            expect(await db.automation.count({ where: { accountId: custodian.accountId } })).toBe(0);
+            expect(await db.automationRun.count({ where: { automationId: original[0]!.id } })).toBe(0);
             expect(await create()).toMatchObject({ ok: true, session: { created: false, sessionId: sourceSessionId } });
             expect(posts).toHaveLength(2);
+            expect(await attached()).toEqual(original);
             expect(await runs()).toEqual([{ triggerId: matching.trigger.id }]);
         }, { authentication: 'real' });
     });
 
-    it('includes Account habits once as inherited context without exposing another Account habits', async () => {
+    it('includes Account automations once as inherited context without exposing another Account automations', async () => {
         const current = await owner();
         const stranger = await owner();
         const sourceId = randomUUID();
@@ -200,9 +230,9 @@ describe('Session lifecycle scoped admission', () => {
         const broad: AutomationSessionLifecycleTrigger = {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
         };
-        const inherited = await habit(current, broad);
-        const direct = await habit(current, { ...broad, subject });
-        await habit(stranger, broad);
+        const inherited = await createScopedAutomation(current, broad);
+        const direct = await createScopedAutomation(current, { ...broad, subject });
+        await createScopedAutomation(stranger, broad);
         const page = await listAutomationAttachedTriggers({ accountId: current.accountId, subject,
             contextSubjects: [subject] });
         expect(page.attached.map(row => ({ triggerId: row.triggerId, relation: row.relation })))
@@ -213,13 +243,13 @@ describe('Session lifecycle scoped admission', () => {
         expect(page.attached).toHaveLength(2);
     });
 
-    it('keeps unrelated Account habits out of the lifecycle candidate batch', async () => {
+    it('keeps unrelated Account automations out of the lifecycle candidate batch', async () => {
         const current = await owner();
         const definition: AutomationSessionLifecycleTrigger = {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
         };
-        const related = await habit(current, definition);
-        for (let index = 0; index < 24; index++) await habit(await owner(), definition);
+        const related = await createScopedAutomation(current, definition);
+        for (let index = 0; index < 24; index++) await createScopedAutomation(await owner(), definition);
         const { readAutomationSessionLifecycleCandidatesInTx } = await import('./automationSessionLifecycleSubjects');
         const source = await db.session.create({ data: { accountId: current.accountId, tag: randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
@@ -227,7 +257,7 @@ describe('Session lifecycle scoped admission', () => {
         expect(candidates.rows.map(row => row.id)).toEqual([related.trigger.id]);
     });
 
-    it('filters Account habits before admission and bounded consumption using one published turn fact', async () => {
+    it('filters Account automations before admission and bounded consumption using one published turn fact', async () => {
         const current = await owner();
         const definition: AutomationSessionLifecycleTrigger = {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'firstMatch' },
@@ -236,8 +266,8 @@ describe('Session lifecycle scoped admission', () => {
                 { field: '/changedFiles', op: 'eq', value: true },
             ] },
         };
-        const selected = await habit(current, definition);
-        const other = await habit(current, { ...definition, filter: { v: 1, all: [
+        const selected = await createScopedAutomation(current, definition);
+        const other = await createScopedAutomation(current, { ...definition, filter: { v: 1, all: [
             { field: '/launchProfileId', op: 'eq', value: 'profile-other' },
             { field: '/changedFiles', op: 'eq', value: true },
         ] } });
@@ -273,9 +303,9 @@ describe('Session lifecycle scoped admission', () => {
         expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: other.trigger.id } })).remainingOccurrences).toBe(1);
     });
 
-    it('applies one Account habit once to each matching changed Session and never to clean or other-profile turns', async () => {
+    it('applies one Account automation once to each matching changed Session and never to clean or other-profile turns', async () => {
         const current = await owner();
-        const selected = await habit(current, {
+        const selected = await createScopedAutomation(current, {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
             filter: { v: 1, all: [
                 { field: '/launchProfileId', op: 'eq', value: 'selected-profile' },
@@ -315,7 +345,7 @@ describe('Session lifecycle scoped admission', () => {
         expect(runs.map(run => run.causeSourceSessionId).sort()).toEqual([first.id, second.id].sort());
     });
 
-    it('shares native changed-work capture across selected Account habits and launch profiles without per-habit SCM reads', async () => {
+    it('shares native changed-work capture across selected Account automations and launch profiles without per-automation SCM reads', async () => {
         const current = await owner();
         const credentials = { token: await createAccountTokenForTests(current.accountId, {
             kind: 'account', authority: 'present_user',
@@ -337,8 +367,8 @@ describe('Session lifecycle scoped admission', () => {
                 { field: '/changedFiles', op: 'eq', value: true },
             ] },
         };
-        const selected = await habit(current, definition);
-        const root = await mkdtemp(join(tmpdir(), 'happier-native-habit-'));
+        const selected = await createScopedAutomation(current, definition);
+        const root = await mkdtemp(join(tmpdir(), 'happier-native-automation-'));
         const git = promisify(execFile);
         const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
         const accountGet = vi.mocked(axios.get).getMockImplementation();
@@ -353,7 +383,7 @@ describe('Session lifecycle scoped admission', () => {
             .filter(Boolean).map(line => JSON.parse(line) as { event: string })
             .filter(event => event.event === 'start').length;
         try {
-            process.env.HAPPIER_SERVER_URL = 'http://habit-home.test';
+            process.env.HAPPIER_SERVER_URL = 'http://automation-home.test';
             process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
             reloadConfiguration();
             const accountSnapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials) };
@@ -366,18 +396,18 @@ describe('Session lifecycle scoped admission', () => {
             await git('git', ['commit', '-m', 'initial'], { cwd: root });
             const sourceSessions: string[] = [];
             const matchingTurnGitCommands: number[] = [];
-            let second: Awaited<ReturnType<typeof habit>> | undefined;
+            let second: Awaited<ReturnType<typeof createScopedAutomation>> | undefined;
             for (const [index, scenario] of [
                 { profileId: 'profile-one', changed: false, runs: 0 },
                 { profileId: 'profile-one', changed: true, runs: 1 },
                 { profileId: 'other-profile', changed: true, runs: 1 },
                 { profileId: 'profile-two', changed: true, runs: 2 },
             ].entries()) {
-                // The first changed turn establishes real SCM work for one habit;
-                // the second selected profile has two habits consuming its one fact.
-                if (index === 3) second = await habit(current, definition);
+                // The first changed turn establishes real SCM work for one automation;
+                // the second selected profile has two automations consuming its one fact.
+                if (index === 3) second = await createScopedAutomation(current, definition);
                 await writeFile(join(root, 'tracked.txt'), 'initial\n');
-                tracePath = join(root, '.git', `habit-processes-${index}.jsonl`);
+                tracePath = join(root, '.git', `automation-processes-${index}.jsonl`);
                 await writeFile(tracePath, '');
                 process.env.GIT_TRACE2_EVENT = tracePath;
                 const source = await db.session.create({ data: { accountId: current.accountId,
@@ -429,7 +459,7 @@ describe('Session lifecycle scoped admission', () => {
                     for (const listener of listeners) listener(parsed);
                 };
                 // The vendor fixture supplies runtime events; the host derives both
-                // lifecycle facts, then the real Server admits the Account habit.
+                // lifecycle facts, then the real Server admits the Account automation.
                 const provider: AgentSessionRuntime = {
                     async send(request) {
                         const turnId = request.delivery.turnId;
@@ -537,7 +567,7 @@ describe('Session lifecycle scoped admission', () => {
         }
     });
 
-    it.each([undefined, null, false])('retires a currentTurn habit when its terminal changed-files fact is %s', async (changedFiles) => {
+    it.each([undefined, null, false])('retires a currentTurn automation when its terminal changed-files fact is %s', async (changedFiles) => {
         const current = await owner();
         const session = await db.session.create({ data: { accountId: current.accountId,
             tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
@@ -546,7 +576,7 @@ describe('Session lifecycle scoped admission', () => {
             v: 1, action: 'begin', sessionId: session.id, turnId, mutationId: randomUUID(), observedAt: Date.now(),
             initiator: 'user',
         } });
-        const selected = await habit(current, {
+        const selected = await createScopedAutomation(current, {
             kind: 'sessionLifecycle', subject: { kind: 'session', serverId, sessionId: session.id },
             events: ['parentTurnCompleted'], policy: { kind: 'currentTurn', sourceTurnId: turnId },
             filter: { v: 1, all: [{ field: '/changedFiles', op: 'eq', value: true }] },
@@ -559,13 +589,13 @@ describe('Session lifecycle scoped admission', () => {
         expect((await db.automationTrigger.findUniqueOrThrow({ where: { id: selected.trigger.id } })).remainingOccurrences).toBe(0);
     });
 
-    it('admits an ordinary NEW Session once and lets unrelated unavailable habits leave birth intact', async () => {
+    it('admits an ordinary NEW Session once and lets unrelated unavailable automations leave birth intact', async () => {
         const current = await owner();
         const definition: AutomationSessionLifecycleTrigger = { kind: 'sessionLifecycle', events: ['sessionStarted'], policy: { kind: 'everyMatch' } };
-        const active = await habit(current, definition);
-        await habit(current, definition, { enabled: false });
-        await habit(current, definition, { assigned: false });
-        await habit(current, definition, { legacy: true });
+        const active = await createScopedAutomation(current, definition);
+        await createScopedAutomation(current, definition, { enabled: false });
+        await createScopedAutomation(current, definition, { assigned: false });
+        await createScopedAutomation(current, definition, { legacy: true });
         const created = await birth(current.accountId, randomUUID());
         expect(created.kind).toBe('created');
         if (created.kind !== 'created') throw new Error(created.kind);
@@ -589,11 +619,11 @@ describe('Session lifecycle scoped admission', () => {
             { kind: 'machine' as const, serverId, machineId: current.machineId },
         ];
         const expected: string[] = [];
-        for (const subject of subjects) expected.push((await habit(current, { kind: 'sessionLifecycle',
+        for (const subject of subjects) expected.push((await createScopedAutomation(current, { kind: 'sessionLifecycle',
             ...(subject ? { subject } : {}), events: ['sessionArchived'], policy: { kind: 'everyMatch' } })).trigger.id);
-        await habit(current, { kind: 'sessionLifecycle', subject: { kind: 'session', serverId, sessionId: randomUUID() },
+        await createScopedAutomation(current, { kind: 'sessionLifecycle', subject: { kind: 'session', serverId, sessionId: randomUUID() },
             events: ['sessionArchived'], policy: { kind: 'everyMatch' } });
-        await habit(current, { kind: 'sessionLifecycle', subject: { kind: 'project', serverId: 'other-home', projectKey: source.projectKey! },
+        await createScopedAutomation(current, { kind: 'sessionLifecycle', subject: { kind: 'project', serverId: 'other-home', projectKey: source.projectKey! },
             events: ['sessionArchived'], policy: { kind: 'everyMatch' } });
         await inTx(tx => admitSessionLifecycleAutomationRunsTx({ tx, accountId: current.accountId, sourceSession: source,
             recipientAccountIds: [current.accountId], occurrence: { v: 1, kind: 'sessionLifecycle', event: 'sessionArchived',
@@ -611,7 +641,7 @@ describe('Session lifecycle scoped admission', () => {
             v: 1, sessionId: source.id, mutationId: randomUUID(), action: 'begin', turnId,
             observedAt: Date.now(), initiator: 'user', workDepth: 0,
         } });
-        const active = await habit(current, { kind: 'sessionLifecycle', events: ['userActionRequired'], policy: { kind: 'nextMatches', count: 2 } });
+        const active = await createScopedAutomation(current, { kind: 'sessionLifecycle', events: ['userActionRequired'], policy: { kind: 'nextMatches', count: 2 } });
         let probes = 0;
         const stop = observeSqliteRequests({ before: request => {
             if (request.model === 'AutomationTrigger' && request.action === 'findMany') {
@@ -639,8 +669,8 @@ describe('Session lifecycle scoped admission', () => {
         const current = await owner();
         const source = await db.session.create({ data: { accountId: current.accountId, tag: randomUUID(),
             encryptionMode: 'plain', metadata: '{}', projectKey: 'budget-project', archivedAt: new Date() } });
-        const first = await habit(current, { kind: 'sessionLifecycle', events: ['sessionArchived'], policy: { kind: 'firstMatch' } });
-        const every = await habit(current, { kind: 'sessionLifecycle', events: ['sessionArchived'], policy: { kind: 'everyMatch' } });
+        const first = await createScopedAutomation(current, { kind: 'sessionLifecycle', events: ['sessionArchived'], policy: { kind: 'firstMatch' } });
+        const every = await createScopedAutomation(current, { kind: 'sessionLifecycle', events: ['sessionArchived'], policy: { kind: 'everyMatch' } });
         const originalLevel = logger.level;
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
         logger.level = 'debug';
@@ -694,7 +724,7 @@ describe('Session lifecycle scoped admission', () => {
             recipients.push(recipient.accountId);
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
                 accountId: recipient.accountId, createdByAccountId: current.accountId, accessLevel: 'view' } });
-            for (let trigger = 0; trigger < 2; trigger += 1) triggerIds.add((await habit(recipient, {
+            for (let trigger = 0; trigger < 2; trigger += 1) triggerIds.add((await createScopedAutomation(recipient, {
                 kind: 'sessionLifecycle', events: ['sessionArchived'], policy: { kind: 'everyMatch' },
             }, { enabled: false })).trigger.id);
         }
@@ -754,8 +784,8 @@ describe('Session lifecycle scoped admission', () => {
             accountId: allowed.accountId, createdByAccountId: current.accountId, accessLevel: 'view' } });
         const definition: AutomationSessionLifecycleTrigger = { kind: 'sessionLifecycle', events: ['sessionArchived'],
             policy: { kind: 'everyMatch' }, subject: { kind: 'session', serverId, sessionId: source.id } };
-        const accepted = await habit(allowed, definition);
-        const refused = await habit(denied, definition);
+        const accepted = await createScopedAutomation(allowed, definition);
+        const refused = await createScopedAutomation(denied, definition);
         const reads = new Map<string, number>();
         const stop = observeSqliteRequests({ after(request) {
             if (request.model === 'Session' && request.action === 'findUnique') {

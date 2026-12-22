@@ -27,6 +27,7 @@ import axios from 'axios';
 import { SessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { SessionInitialTriggerAdmissionV1Schema, snapshotSessionRolesAtSpawnV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -97,6 +98,16 @@ function plainSessionRow(id: string, metadata: Record<string, unknown>) {
     dataEncryptionKey: null,
   };
 }
+
+const admittedReviewAutomation = () => [SessionInitialTriggerAdmissionV1Schema.parse({
+    automationId: 'automation-initial', name: 'Prepare workspace', enabled: true,
+    workflowDefinitionId: 'builtin:review-and-converge',
+    assignments: [{ machineId: 'machine-1', enabled: true }],
+    executionRecipe: { v: 2, templateVersion: 0, triggerEvidence: null,
+      workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } } },
+    triggers: [{ triggerId: 'trigger-initial', trigger: { kind: 'sessionLifecycle', enabled: true,
+      events: ['sessionStarted'], policy: { kind: 'firstMatch' } } }],
+  })];
 
 describe('commitDaemonLaunchSession', () => {
   it.each(['Restricted bearer', 'Full Team installation'] as const)(
@@ -183,12 +194,14 @@ describe('commitDaemonLaunchSession', () => {
   it.each([
     { mode: 'plain', fixture: 'exact grant', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'withdrawn selection', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'admitted Automation', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'Preset Automation draft', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'pending content root', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'connected grant', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'unsigned Full' },
     { mode: 'e2ee', fixture: 'unsigned Before selection', machine: 'signed Restricted' },
-  ] as const)('reads $fixture after the $mode birth receipt on a $machine Machine', async ({ fixture, mode, machine }) => {
+  ] as const)('handles $fixture during the $mode Restricted start ($machine)', async ({ fixture, mode, machine }) => {
       const unsignedFull = machine === 'unsigned Full';
       await withRestrictedMachineStartupClient(async installed => {
         const sessionId = 'installed-session';
@@ -319,9 +332,15 @@ describe('commitDaemonLaunchSession', () => {
           return { status: 200, data: { session: bornSession, accessKey: { machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
         });
         try {
+          const rejectsAutomations = fixture === 'admitted Automation' || fixture === 'Preset Automation draft';
           const launch = commitDaemonLaunchSession({
             api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
             credentials: { token, encryption: null }, directory: '/repo',
+            ...(fixture === 'Preset Automation draft' ? { initialTriggerDrafts: [SessionInitialTriggerV1Schema.parse({
+              target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+              trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } },
+              onComplete: { kind: 'originating_session' },
+            })] } : {}),
             onCommitted: () => { order.push('receipt'); },
             onRestrictedBirthReadiness: (id, listener) => {
               expect(id).toBe(sessionId);
@@ -330,14 +349,23 @@ describe('commitDaemonLaunchSession', () => {
             },
             options: { directory: '/repo',
               projectSetupOperation: {
-                remainingStartupMs: () => fixture === 'unsigned Before selection' ? 0 : 10_000,
+                remainingStartupMs: () => fixture === 'unsigned Before selection' || rejectsAutomations ? 0 : 10_000,
               } as NonNullable<SpawnSessionOptions['projectSetupOperation']>,
               spawnActionContext: { externalActionExecutionAuthorization: authorization },
+              ...(fixture === 'admitted Automation' ? { initialTriggers: admittedReviewAutomation() } : {}),
               secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } },
               ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
                 'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'member-work' } } } } : {}),
             },
           });
+          if (rejectsAutomations) {
+            const result = await launch;
+            expect(order).toEqual([]);
+            expect(result).toMatchObject({ ok: false, result: { errorDetail: {
+              kind: 'session_creation_initial_trigger_refused', code: 'automations_unsupported_on_restricted_machine',
+            } } });
+            return;
+          }
           if (fixture === 'unsigned Before selection') {
             expect(await launch).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
             expect(order).toEqual([]);
@@ -730,15 +758,7 @@ describe('commitDaemonLaunchSession', () => {
   });
 
   it.each([true, false])('commits the profile before the runner attaches (with triggers: %s)', async withTriggers => {
-    const initialTriggers = [SessionInitialTriggerAdmissionV1Schema.parse({
-      automationId: 'automation-initial', name: 'Prepare workspace', enabled: true,
-      workflowDefinitionId: 'builtin:review-and-converge',
-      assignments: [{ machineId: 'machine-1', enabled: true }],
-      executionRecipe: { v: 2, templateVersion: 0, triggerEvidence: null,
-        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } } },
-      triggers: [{ triggerId: 'trigger-initial', trigger: { kind: 'sessionLifecycle', enabled: true,
-        events: ['sessionStarted'], policy: { kind: 'firstMatch' } } }],
-    })];
+    const initialTriggers = admittedReviewAutomation();
     const identity = { bot: { kind: 'bot' as const }, createdAsBot: true as const };
     const options = { directory: '/repo', ...(withTriggers ? { initialTriggers, identity, memoryEnabled: false } : {}), approvalProfileId: 'builtin:read-propose' };
     const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({

@@ -8838,6 +8838,7 @@ export const zhHans: TranslationStructure = {
     startingSession: "正在启动会话...",
     startNewSessionInFolder: "在此文件夹中启动新会话",
     failedToStart: "无法启动会话。请重试，或检查所选机器和会话设置。",
+    automationsUnsupportedOnRestrictedMachine: "在受限访问的机器上启动会话时无法附加自动化。请选择其他机器，或从此设置中移除自动化。",
     guestReconnectedBeforeSessionConfirmed:
       "在 Happier 确认会话已创建前，电脑重新连接了。你可以重试启动会话。",
     checkoutUnavailableBody: "所选检出目录在此机器上不可用。请选择可用的检出目录或文件夹，然后重新启动会话。",

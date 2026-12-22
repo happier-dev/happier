@@ -67,6 +67,8 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     account: { target: facts.accountTarget },
     routingFor: facts.routingFor,
     deferredRouting: facts.deferredRouting,
+    initialTriggers: input.initialTriggers,
+    suppressInheritedAutomations: input.discussionParticipant !== undefined,
     projectContext: input.projectContext,
     secretReferences: input.secretReferenceOverlay,
     connectedServiceOverrides: input,
@@ -107,6 +109,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       directory: fields.directory,
       sessionPlacement: fields.sessionPlacement ?? input.sessionPlacement,
       initialToolCalls: input.initialToolCalls ?? fields.initialToolCalls,
+      ...(fields.initialTriggers !== undefined ? { initialTriggers: fields.initialTriggers } : {}),
       codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides ?? fields.codingPromptBehaviorOverrides ?? {},
       ...(connected.bindings ? { connectedServices: connected.bindings } : {}),
       ...(connected.intents.length ? { teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({

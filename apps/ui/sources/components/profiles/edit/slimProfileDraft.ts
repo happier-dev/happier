@@ -16,6 +16,7 @@ export type SlimProfileEditableDraft = Readonly<{
     preferredModelSelection?: LaunchProfileV2['preferredModelSelection'];
     codingPromptBehaviorOverrides?: LaunchProfileV2['codingPromptBehaviorOverrides'];
     toolCalls?: LaunchProfileV2['toolCalls'];
+    automations?: LaunchProfileV2['automations'];
     startsAs?: LaunchProfileV2['startsAs'] | null;
     /**
      * Where a Session authored from this profile should run, and how it should
@@ -75,6 +76,7 @@ export function buildSlimProfileSave(
             : { preferredModelSelection: undefined }),
         codingPromptBehaviorOverrides: draft.codingPromptBehaviorOverrides,
         toolCalls: draft.toolCalls,
+        automations: draft.automations ?? profile.automations,
         startsAs: draft.startsAs === undefined ? profile.startsAs : draft.startsAs ?? undefined,
         placement: draft.placement,
         checkout: draft.checkout,

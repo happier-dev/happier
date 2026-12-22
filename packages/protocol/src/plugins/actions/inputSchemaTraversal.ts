@@ -1,9 +1,9 @@
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
 
-function resolveLocalJsonSchemaReference(
-  root: PluginJsonSchemaV2,
+function resolveLocalJsonSchemaReference<Schema extends object>(
+  root: Schema,
   pointer: string,
-): PluginJsonSchemaV2 | null {
+): Schema | null {
   if (pointer === '#') return root;
   if (!pointer.startsWith('#/')) return null;
   let current: unknown = root;
@@ -12,16 +12,18 @@ function resolveLocalJsonSchemaReference(
     current = Reflect.get(current, segment.replace(/~1/g, '/').replace(/~0/g, '~'));
   }
   if (!current || typeof current !== 'object' || Array.isArray(current)) return null;
-  return current as PluginJsonSchemaV2;
+  return current as Schema;
 }
 
-function dereferenceSchemaNode(
-  schema: PluginJsonSchemaV2,
-  root: PluginJsonSchemaV2,
-  seen: Set<PluginJsonSchemaV2> = new Set(),
-): PluginJsonSchemaV2 {
+export function dereferenceSchemaNode<Schema extends object>(
+  schema: Schema,
+  root: Schema,
+  policy: 'all' | 'bare' = 'all',
+): Schema {
   let current = schema;
-  while (typeof current.$ref === 'string') {
+  const seen = new Set<Schema>();
+  while ('$ref' in current && typeof current.$ref === 'string') {
+    if (policy === 'bare' && Object.keys(current).length !== 1) return current;
     if (seen.has(current)) return current;
     seen.add(current);
     const target = resolveLocalJsonSchemaReference(root, current.$ref);

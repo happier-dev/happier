@@ -1371,7 +1371,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
           configuration: start.fields.configuration ?? null, initialToolCalls: start.fields.initialToolCalls,
           codingPromptBehaviorOverrides: start.fields.codingPromptBehaviorOverrides ?? {},
           ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
-        }, ...(start.role ? projectSessionBirthRole(start.role) : {}) } : {}),
+        }, initialTriggerDrafts: start.fields.initialTriggers,
+          ...(start.role ? projectSessionBirthRole(start.role) : {}) } : {}),
         ...(dependencies.requesterSessionRuntimeContext
           ? { requesterSessionRuntimeContext: dependencies.requesterSessionRuntimeContext } : {}),
         authorization: bridge.authorization,

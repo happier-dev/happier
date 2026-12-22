@@ -343,7 +343,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         providerBadge: resolvedProviderBadge,
     });
     // The rail carries Work, Terminal, Browser, People and Computer; while it is not on screen they are
-    // reached from ⋯ (calm-shell R2-1). Activity lives in the title strip, Automations in ⋯ and Habits.
+    // reached from ⋯ (calm-shell R2-1). Activity lives in the title strip. Automations are in ⋯ and Session Info.
     const destinationsInMenu = input.actionRailVisible !== true;
     const resolvedFoldedHeaderItems = resolveSessionViewHeaderActionItems({
         destinationsInMenu,

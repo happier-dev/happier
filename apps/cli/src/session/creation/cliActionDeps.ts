@@ -50,7 +50,7 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { readMachineOperationProtocolCapabilitiesV1 } from '@/api/machine/machineOperationProtocolCapabilities';
 import { SessionInitialAccessUpdateRequiredError } from '@/api/session/sessionCreationInitialAccess';
-import type { createCliWorkflowTriggerActions } from '../actions/workflowTriggers';
+import type { PrepareSessionInitialAutomations } from '../actions/workflowFamily';
 import { applyBotMemoryUpkeepDefaultV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { type RoleSourceReader } from '@/session/roles/roleSources';
 import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
@@ -106,7 +106,7 @@ type SpawnIsolationContext = ActionExecutorContext & Readonly<{
 
 export function createCliSpawnActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, workflowTriggers }: Readonly<{
+  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, prepareSessionInitialAutomations }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isSameActionHomeId: (serverId: string) => boolean;
     machineReferenceServerUrl: string;
@@ -127,7 +127,7 @@ export function createCliSpawnActionDeps(
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     roleSettingsProvider: RuntimeActionSettingsProvider;
     spawnConnectedServicesList: NonNullable<ActionExecutorDeps['spawnConnectedServicesList']>;
-    workflowTriggers: ReturnType<typeof createCliWorkflowTriggerActions> | null;
+    prepareSessionInitialAutomations: PrepareSessionInitialAutomations;
   }>,
 ): SpawnActionDeps {
 
@@ -1286,8 +1286,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
               preparedDrafts = applyBotMemoryUpkeepDefaultV1(preparedDrafts, settings.memoryUpkeepInNewBots);
             }
             if (preparedDrafts.length === 0) return [];
-            if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-            const prepared = await workflowTriggers.prepareSessionInitialTriggers({
+            const prepared = await prepareSessionInitialAutomations({
               preparedFinalSessionId,
               project: { machineId: executionTarget.machineId, directory: normalizedDirectory },
               initialTriggers: preparedDrafts,
@@ -1299,9 +1298,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                 ...(signal ? { signal } : {}),
               },
             });
-            const retained = await params.workflowRequesterCustody?.retainInitialTriggers?.(prepared);
-            cleanupInitialTriggerCustody = retained?.cleanupOnFailure;
-            return prepared;
+            cleanupInitialTriggerCustody = prepared.releaseUnusedCustody;
+            return prepared.initialTriggers;
           } catch (error) {
             initialTriggerPreparationState.failure = error;
             throw error;
@@ -1783,12 +1781,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, spawnResponse.errorDetail]
           .map(normalizeSpawnSessionErrorDetail);
         if (spawnErrorDetails.some(detail => SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).success)) {
-          try {
-            await cleanupInitialTriggerCustody?.();
-          } catch (cleanupError) {
-            logger.warnLocalFile('[Session creation] Initial-trigger custody cleanup failed',
-              projectActionFailureCauseV1(cleanupError, 'session.initial_trigger_custody_cleanup'));
-          }
+          await cleanupInitialTriggerCustody?.();
         }
         const initialTriggerRefusal = spawnErrorDetails.find(
           (detail) => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
@@ -1796,7 +1789,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // This typed witness proves no Session was born, even when caller
         // cancellation arrives with the response. Unknown outcomes retain checkout custody.
         if (initialTriggerRefusal?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED) {
-          return { type: 'error', code: initialTriggerRefusal.code === 'feature_disabled' ? 'target_unavailable' : initialTriggerRefusal.code, retryable: false };
+          const restrictedAutomations = initialTriggerRefusal.code === SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE;
+          return { type: 'error', code: initialTriggerRefusal.code === 'feature_disabled' ? 'target_unavailable' : initialTriggerRefusal.code,
+            retryable: false, ...(restrictedAutomations ? { effectAttempted: false } : {}) };
         }
         const busy = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY);
         if (busy) {

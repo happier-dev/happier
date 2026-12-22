@@ -1292,6 +1292,7 @@ export const en = {
         workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation.',
         definitionExceedsAuthority: 'The agent cannot save a workflow that could do more than the agent itself can start.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
+        placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
         placementRequiresSessionMachine: 'Choose the Session’s Machine for steps that read its content.',
         legacyConversionUnsupported: 'This workflow cannot be changed here yet. It keeps running as it is.',
         nativeGoalOwner: 'The agent already keeps going toward goals on its own in this session.',

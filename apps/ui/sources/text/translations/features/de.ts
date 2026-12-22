@@ -24180,6 +24180,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         workDepthExceeded: 'Das würde dein Delegationslimit überschreiten. Erledige es in dieser Sitzung oder erhöhe das Limit unter Einstellungen › Delegation.',
         definitionExceedsAuthority: 'Der Agent kann keinen Workflow speichern, der mehr tun könnte, als der Agent selbst starten darf.',
         sourceUnavailable: 'Dieser Workflow ist nicht verfügbar, deshalb können seine Trigger nicht ausgeführt werden.',
+        placementCannotReadPrivateSessionPreset: 'Wähle einen Rechner, der die private Sitzungsvorlage dieses Workflows öffnen kann.',
         placementRequiresSessionMachine: 'Wähle den Rechner der Sitzung für Schritte, die deren Inhalt lesen.',
         legacyConversionUnsupported: 'Dieser Workflow kann hier noch nicht geändert werden. Er läuft unverändert weiter.',
         nativeGoalOwner: 'Der Agent arbeitet in dieser Sitzung bereits selbstständig weiter an Zielen.',

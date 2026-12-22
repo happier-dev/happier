@@ -12,6 +12,20 @@ import { seedInputByFieldHints } from '../inputs/inputFieldRuntime.js';
 import { resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 
 describe('schema-derived Action input hints', () => {
+  it('keeps typed controls when Automations introduce local schema references', () => {
+    function widgets(actionId: Parameters<typeof getActionSpec>[0], paths: readonly string[]) {
+      return Object.fromEntries(resolveEffectiveActionInputFields(getActionSpec(actionId), {})
+        .filter(field => paths.includes(field.path))
+        .map(({ path, widget }) => [path, widget]));
+    }
+
+    expect(widgets('launch_profiles.save', ['id', 'profile'])).toEqual({ id: 'text', profile: 'json' });
+    expect(widgets('roles.override.set', ['canDelegateToOtherRoles', 'automations']))
+      .toEqual({ canDelegateToOtherRoles: 'boolean', automations: 'json' });
+    expect(widgets('secrets.shared.promote', ['resourceId', 'kind', 'accountGrants', 'expectedSettingsVersion']))
+      .toEqual({ resourceId: 'text', kind: 'select', accountGrants: 'text_list', expectedSettingsVersion: 'integer' });
+  });
+
   it('lets recipients supply their own local values for catalogue Action inputs', () => {
     const blocks: Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'action' }>[] = [];
     for (const spec of listActionSpecs()) {

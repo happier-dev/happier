@@ -196,7 +196,7 @@ type TriggerPopoverBaseProps = Readonly<{
      */
     onSaveAsWorkflow?: (target: TriggerTargetV1) => void;
     /** Writes the trigger through its owner; a rejection keeps the popover and its edits. */
-    onDelete?: () => Promise<void>;
+    onDelete?: () => Promise<void | false>;
     /**
      * The popover frame the editor opens in. Defaults to a popover hanging from the launching row;
      * a host with its own popover owner (the composer's chip pickers) passes that owner's shell.
@@ -259,7 +259,7 @@ export type TriggerPopoverProps = TriggerPopoverBaseProps & (
     | Readonly<{ creatingSession?: false;
         onSubmit: (value: ExecutableTriggerFormValue, write: TriggerPopoverWrite<ReturnType<typeof buildTriggerDefinition>>, context?: ActionExecutorContext) => Promise<void | false> }>
     | Readonly<{ creatingSession: true; sessionId: null;
-        onSubmit: (value: ExecutableTriggerFormValue, write: TriggerPopoverWrite<ReturnType<typeof buildInitialTriggerDefinition>>, context?: ActionExecutorContext) => Promise<void> }>
+        onSubmit: (value: ExecutableTriggerFormValue, write: TriggerPopoverWrite<ReturnType<typeof buildInitialTriggerDefinition>>, context?: ActionExecutorContext) => Promise<void | false> }>
 );
 
 /** The popover is exactly as wide as its content, so no empty band sits beside the rows (lab T1). */

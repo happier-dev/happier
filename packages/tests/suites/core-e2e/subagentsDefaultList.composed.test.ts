@@ -132,9 +132,9 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     ]);
   });
 
-  it.fails('attaches a shared Role and Preset automation just once at birth (PC-SPINE U7 and U1, F10)', async () => {
+  it('attaches a shared Role and Preset Automation just once at birth (F10)', async () => {
     const created = await owner.executeReviewed('roles.create', { role: {
-      ...BUILT_IN_ROLES_V1.builder, name: 'Release Builder', habits: [reviewAfterTurn],
+      ...BUILT_IN_ROLES_V1.builder, name: 'Release Builder', automations: [reviewAfterTurn],
     } });
     if (!created.ok) throw new Error(`Role with Automations could not be saved: ${created.errorCode}`);
     const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(created.result);
@@ -142,7 +142,7 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     const now = Date.now();
     expect(await owner.executeReviewed('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
       v: 3, id: presetId, name: 'Build and review', createdAt: now, updatedAt: now,
-      startsAs: { kind: 'role', roleId }, habits: [structuredClone(reviewAfterTurn)],
+      startsAs: { kind: 'role', roleId }, automations: [structuredClone(reviewAfterTurn)],
     } })).toMatchObject({ ok: true, result: { status: 'updated' } });
 
     fixture.takeRequestObservations();

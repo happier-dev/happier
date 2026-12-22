@@ -371,6 +371,8 @@ export type CliActionDepsParams = Readonly<{
       sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
       /** Effective private preset choice frozen by the accepted Workflow. */
       projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+      /** The original startup operation's admitted requester owns attached Automation credentials. */
+      workflowRequesterCustody?: CliActionDepsParams['workflowRequesterCustody'];
       /** The original startup owner retains exact launch-retirement evidence. */
       projectCreationFailure?: (error: unknown) => import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1;
     }>;

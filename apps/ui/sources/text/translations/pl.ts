@@ -8978,6 +8978,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     sessionStartedMessage: "Sesja została pomyślnie rozpoczęta.",
     failedToStart:
       "Nie udało się uruchomić sesji. Spróbuj ponownie lub sprawdź wybraną maszynę i ustawienia sesji.",
+    automationsUnsupportedOnRestrictedMachine: "Przy uruchamianiu sesji na maszynie z ograniczonym dostępem nie można dodać automatyzacji. Wybierz inną maszynę albo usuń automatyzacje z tej konfiguracji.",
     guestReconnectedBeforeSessionConfirmed:
       "Komputer połączył się ponownie, zanim Happier mógł potwierdzić utworzenie sesji. Możesz ponowić próbę.",
     checkoutUnavailableBody: "Wybrany checkout jest niedostępny na tej maszynie. Wybierz dostępny checkout lub folder i uruchom sesję ponownie.",

@@ -192,7 +192,8 @@ export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() =>
   }),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED),
-    code: z.enum(['invalid_input', 'target_unavailable', 'feature_disabled']),
+    code: z.enum(['invalid_input', 'target_unavailable', 'feature_disabled',
+      SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE]),
   }),
   zMini.extend(OperationUpdateRequiredV1Schema, {
     operation: z.literal('session.spawn_new'),

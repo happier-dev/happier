@@ -7,6 +7,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
+import { projectAutomationSubjectStructuralV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -25,6 +26,8 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkflowSessionAuthoringSelectionSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -4282,13 +4285,19 @@ describe('workflow Session step executor', () => {
       sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ organization: organizationPlacement }) }) })]);
   });
 
-  it('launches the Workflow step with its admitted Preset after that Preset is edited (Presets F7/F17, PC-SPINE U1/U2/U5)', async () => {
+  it('launches the Workflow step with its admitted Preset and Automation after edits (Presets F7/F10/F17)', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'memory-upkeep-in-session');
+    if (!starter) throw new Error('Memory upkeep Workflow is unavailable');
+    const afterTurn = SessionInitialTriggerV1Schema.parse({ target: { kind: 'inline', definition: starter.definition },
+      executionTarget: { kind: 'session' },
+      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+    });
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-review', name: 'Release review',
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
-      createdAt: 1, updatedAt: 1 });
+      automations: [afterTurn], createdAt: 1, updatedAt: 1 });
     installWorkflowLaunchProfileAccount(credentials, profile);
     const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
     const materializationFor = createCredentialedWorkflowMaterializationHostV1({
@@ -4310,7 +4319,7 @@ describe('workflow Session step executor', () => {
     if (!accepted.ok) throw new Error(`Workflow acceptance refused: ${JSON.stringify(accepted.error)}`);
     expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
 
-    installWorkflowLaunchProfileAccount(credentials, LaunchProfileV2Schema.parse({ ...profile, updatedAt: 2,
+    installWorkflowLaunchProfileAccount(credentials, LaunchProfileV2Schema.parse({ ...profile, updatedAt: 2, automations: [],
       defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'default' },
     }));
     readiness.get.mockClear();
@@ -4323,10 +4332,17 @@ describe('workflow Session step executor', () => {
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
       machineId: workspace.machineId, workDepth: 0, originRunId: 'run-preset', machineAdmissionTransport: vi.fn() });
     await expect(create({ selection: selected.selection, workspace,
-      admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1,
+      admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1, initialTriggers: selected.initialTriggers,
       startupAuthorization: replay.snapshot.authorization,
       creationKey: 'workflow:run-preset:release-review' })).resolves.toMatchObject({ sessionId: 'new-session' });
-    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+    const sessionId = launches[0]?.preparedFinalSessionId;
+    if (!sessionId) throw new Error('Workflow launch lost its prepared Session identity');
+    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only',
+      initialTriggers: [expect.objectContaining({ triggers: [expect.objectContaining({
+        trigger: expect.objectContaining({ kind: 'sessionLifecycle',
+          ...projectAutomationSubjectStructuralV1({ kind: 'session', serverId: 'server-1', sessionId }) }),
+      })] })],
+    })]);
     expect(readiness.get.mock.calls.filter(([url]) => url.endsWith(PROFILE_ROWS_ROUTE_V1))).toHaveLength(0);
   });
 

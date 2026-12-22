@@ -1,3 +1,4 @@
+import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
@@ -25,6 +26,37 @@ const draft = () => BotTemplateArtifactV1Schema.parse({ v: 1, state: 'draft',
 const metadata = { version: '1.0.0', releasedAtMs: 100, changelog: 'First release' };
 
 describe('Bot template release boundary', () => {
+  it('keeps recipient-safe Automations and reports those bound to the author', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    const trigger = SessionInitialTriggerV1Schema.parse({
+      target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+      trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+      executionTarget: { kind: 'session' },
+      inputs: {},
+      onComplete: { kind: 'originating_session' },
+    });
+    const authorWorkflow = '2a5c5a16-f35d-44c9-94b6-d8fd20baa3de';
+    source.content.startsAs.preset.automations = [
+      { ...trigger, target: { kind: 'workflow', ref: authorWorkflow } },
+      { ...trigger, inputs: { targetSession: 'author-private-session' } },
+      trigger,
+    ];
+    source.content.startsAs.role.automations = [{ ...trigger, visibleTeamId: 'private-team' }, trigger];
+    const envelope = { v: 1 as const, state: 'released' as const, release: projectBotTemplateReleaseV1(source, metadata) };
+    const frozen = freezeWave2StoreArtifactContentV1('botTemplate', {
+      header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope),
+    });
+    expect(frozen?.removed).toEqual(['automations']);
+    if (!frozen) throw new Error('portable publication was refused');
+    expect(frozen.body.includes(authorWorkflow) || frozen.body.includes('private-team')).toBe(false);
+    expect(frozen.body.includes('author-private-session')).toBe(false);
+    const released = readBotTemplateArtifactV1(frozen);
+    if (released?.state !== 'released') throw new Error('portable publication did not produce a release');
+    expect(released.release.content.startsAs.preset.automations).toEqual([trigger]);
+    expect(released.release.content.startsAs.role.automations).toEqual([trigger]);
+  });
+
   it('reports the private setup omitted from an already released Bot when publishing to the Store', () => {
     const source = draft();
     if (source.state !== 'draft') throw new Error('fixture must be a draft');

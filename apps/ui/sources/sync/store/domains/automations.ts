@@ -744,7 +744,7 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     changedWindowKeys.add(queryKey);
                 }
                 // A committed new set is also part of an already-open Account census. Its body
-                // remains shared, so Session Habits and Scheduled work see the same ACK.
+                // remains shared, so Session Automations and Scheduled work see the same ACK.
                 if (windows.account_all && !windows.account_all.includes(written.automationId)) {
                     windows = { ...windows, account_all: [...windows.account_all, written.automationId] };
                     changedWindowKeys.add('account_all');

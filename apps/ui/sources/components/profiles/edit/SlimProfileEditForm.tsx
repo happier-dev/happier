@@ -12,6 +12,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
 
 import { buildSlimProfileSave } from './slimProfileDraft';
 import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/catalog/catalog';
@@ -79,6 +80,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const [codingPromptBehaviorOverrides, setCodingPromptBehaviorOverrides] = React.useState(
         props.profile.codingPromptBehaviorOverrides,
     );
+    const [automations, setAutomations] = React.useState(props.profile.automations);
     const [toolCalls, setToolCalls] = React.useState(props.profile.toolCalls);
     const [startsAs, setStartsAs] = React.useState(props.profile.startsAs ?? null);
     const [roleMenuOpen, setRoleMenuOpen] = React.useState(false);
@@ -96,6 +98,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         checkout: props.profile.checkout,
         codingPromptBehaviorOverrides: props.profile.codingPromptBehaviorOverrides,
         toolCalls: props.profile.toolCalls,
+        automations: props.profile.automations,
         startsAs: props.profile.startsAs ?? null,
         selectedSkillIds: props.profile.capabilitySelection?.skills?.forceIncludeSkillIds ?? [],
     }));
@@ -125,6 +128,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             checkout,
             codingPromptBehaviorOverrides,
             toolCalls,
+            automations,
             startsAs,
             selectedSkillIds,
         }) !== initialSnapshot.current || JSON.stringify({
@@ -146,6 +150,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         requirements.derivedEnvVarRequirements,
         requirements.profileSecretBindings,
         toolCalls,
+        automations,
         startsAs,
         selectedSkillIds,
     ]);
@@ -171,6 +176,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 checkout,
                 codingPromptBehaviorOverrides,
                 toolCalls,
+                automations,
                 startsAs,
                 selectedSkillIds,
             },
@@ -202,6 +208,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         initialProfile,
         reservedEnvironmentVariableNames,
         toolCalls,
+        automations,
         startsAs,
         selectedSkillIds,
         requirements.derivedEnvVarRequirements,
@@ -299,6 +306,14 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             />
 
             <ProfileSkillSeedsSection seeds={selectedSkillIds} library={skillsLibrary} onChange={setSelectedSkillIds} />
+
+            <ReusableAutomationsSection
+                testID="settings.presets.detail.automations"
+                automations={automations}
+                onChange={setAutomations}
+                machineId={props.machineId}
+                serverId={serverId}
+            />
 
             {props.header ? null : (
                 <ProfileEditActions saveAs={false} onSave={handleSave} onCancel={props.onCancel} />

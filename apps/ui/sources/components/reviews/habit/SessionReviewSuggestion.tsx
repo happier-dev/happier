@@ -154,7 +154,7 @@ function ChangedSessionSuggestion(
       }),
     });
   }, [lifetime, openRunDraft, sessionId]);
-  // The habit asks who reviews before it is saved, so it opens where it lives: Session Info › Habits.
+  // Session Info › Automations opens the reviewer choice before saving.
   const reviewEachTurn = React.useCallback(() => {
     router.push({
       pathname: '/session/[id]/triggers',

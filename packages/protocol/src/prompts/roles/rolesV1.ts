@@ -13,7 +13,10 @@ export const RoleOverrideV1Schema = lazyZodSchema(() => z.strictObject({
   canDelegateToOtherRoles: z.optional(z.boolean()),
 }));
 export type RoleOverrideV1 = z.infer<typeof RoleOverrideV1Schema>;
-export const RoleInstructionsOverrideV1Schema = lazyZodSchema(() => z.extend(RoleOverrideV1Schema, { instructionsOverride: z.optional(RoleInstructionsV1Schema) }));
+export const RoleInstructionsOverrideV1Schema = lazyZodSchema(() => z.extend(RoleOverrideV1Schema, {
+  instructionsOverride: z.optional(RoleInstructionsV1Schema),
+  automations: RoleArtifactV1Schema.shape.automations,
+}));
 export type RoleInstructionsOverrideV1 = z.infer<typeof RoleInstructionsOverrideV1Schema>;
 
 const InlineWorkflowRoleV1Schema = lazyZodSchema(() => z.extend(RoleOverrideV1Schema, { name: z.string().check(z.minLength(1)), instructions: RoleInstructionsV1Schema, runsAs: RoleRunsAsV1Schema }));

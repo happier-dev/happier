@@ -2734,7 +2734,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
           ...host,
-          ...(restricted ? { sessionContentPlacement: 'unavailable' as const } : {}),
+          ...(restricted ? { sessionContentPlacement: 'restricted' as const } : {}),
           roleOverrides: storedDefinition.data.roleOverrides,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(eventOccurrence ? { eventOccurrence } : {}) },

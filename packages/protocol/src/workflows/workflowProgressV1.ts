@@ -1116,6 +1116,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   'invalid_input', 'currentness_conflict', 'workflow_http_error',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
   'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
+  'placement_cannot_read_private_session_preset',
 ] as const;
 export const WorkflowOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_OPERATION_ERROR_CODES_V1));
 export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationErrorCodeV1Schema>;
@@ -1166,6 +1167,8 @@ const workflowProblemCopy = {
   placementRequiresSessionMachine: { key: 'workflows.problem.placementRequiresSessionMachine', text: "Choose the Session’s Machine for steps that read its content." },
   pullRequestHeadUnavailable: { key: 'workflows.problem.pullRequestHeadUnavailable',
     text: 'This event has no recorded pull request head commit. Trigger the workflow again from a pull request lifecycle event.' },
+  placementCannotReadPrivateSessionPreset: { key: 'workflows.problem.placementCannotReadPrivateSessionPreset',
+    text: 'Choose a Machine that can open the private Session preset used in this Workflow.' },
   sourceUnavailable: { key: 'workflows.problem.sourceUnavailable', text: "This workflow is unavailable, so its triggers cannot run." },
   changeUnavailable: { key: 'workflows.triggers.legacy.changeUnavailable', text: "This saved Workflow must be converted before it can be changed." },
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },
@@ -1242,6 +1245,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   storage_unavailable: workflowProblemCopy.storageBody,
   source_unavailable: workflowProblemCopy.sourceUnavailable,
   placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
+  placement_cannot_read_private_session_preset: workflowProblemCopy.placementCannotReadPrivateSessionPreset,
   legacy_conversion_unsupported: workflowProblemCopy.changeUnavailable,
   native_goal_owner: workflowProblemCopy.nativeGoalOwner,
   session_already_started: workflowProblemCopy.sessionAlreadyStarted,
@@ -1291,10 +1295,14 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;
 
-const WorkflowSessionContentPlacementRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+const WorkflowContentNeedsSessionMachineV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_requires_session_machine'), blockId: WorkflowBlockIdSchema,
 }));
-export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowSessionContentPlacementRefusalV1Schema>;
+const WorkflowPrivatePresetUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('placement_cannot_read_private_session_preset'), blockId: WorkflowBlockIdSchema,
+}));
+export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowContentNeedsSessionMachineV1Schema>
+  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>;
 
 /** Closed semantic failure returned by the Workflow Action family dependency. */
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
@@ -1342,8 +1350,12 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.optional(z.union([WorkflowTargetUnavailableDetailsV1Schema, AgentStartRefusalV1Schema])),
   }),
   z.extend(envelope, {
-    errorCode: z.literal('placement_requires_session_machine'),
-    details: z.optional(WorkflowSessionContentPlacementRefusalV1Schema),
+    errorCode: WorkflowContentNeedsSessionMachineV1Schema.shape.code,
+    details: z.optional(WorkflowContentNeedsSessionMachineV1Schema),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowPrivatePresetUnavailableV1Schema.shape.code,
+    details: z.optional(WorkflowPrivatePresetUnavailableV1Schema),
   }),
   z.extend(envelope, {
     errorCode: z.literal('invalid_input'),

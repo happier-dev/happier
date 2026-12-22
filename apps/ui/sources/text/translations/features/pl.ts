@@ -24696,6 +24696,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         workDepthExceeded: 'To przekroczyłoby Twój limit delegowania. Zrób to w tej sesji lub zwiększ limit w Ustawienia › Delegowanie.',
         definitionExceedsAuthority: 'Agent nie może zapisać przepływu pracy, który mógłby zrobić więcej, niż sam agent może rozpocząć.',
         sourceUnavailable: 'Ten przepływ pracy jest niedostępny, więc jego wyzwalacze nie mogą się uruchomić.',
+        placementCannotReadPrivateSessionPreset: 'Wybierz maszynę, która może otworzyć prywatne ustawienie sesji używane w tym przepływie pracy.',
         placementRequiresSessionMachine: 'Wybierz maszynę sesji dla kroków, które odczytują jej zawartość.',
         legacyConversionUnsupported: 'Tego przepływu pracy nie można jeszcze tutaj zmienić. Nadal działa bez zmian.',
         nativeGoalOwner: 'Agent już samodzielnie kontynuuje pracę nad celami w tej sesji.',

@@ -24564,6 +24564,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         workDepthExceeded: '這會超過你的委派深度上限。請在此工作階段中完成，或前往設定 › 委派提高上限。',
         definitionExceedsAuthority: '代理無法儲存能力超出其自身可啟動範圍的工作流程。',
         sourceUnavailable: '此工作流程無法使用，因此其觸發器無法執行。',
+        placementCannotReadPrivateSessionPreset: '請選擇能開啟此工作流程所用私人工作階段預設的機器。',
         placementRequiresSessionMachine: '請為讀取工作階段內容的步驟選擇該工作階段所在的機器。',
         legacyConversionUnsupported: '暫時無法在這裡變更此工作流程。它會繼續按原樣執行。',
         nativeGoalOwner: '此工作階段中的代理已經在自主推進目標。',

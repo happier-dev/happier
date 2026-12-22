@@ -260,6 +260,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   /** Role projected by the same source-qualified materialized leaf as execution selection. */
   role?: WorkflowMaterializedLeafV1['role'];
   admittedPresetSecretBindingsV1?: WorkflowMaterializedLeafV1['admittedPresetSecretBindingsV1'];
+  initialTriggers?: WorkflowMaterializedLeafV1['initialTriggers'];
   /** The step's visible ordinal (`workflowBlockOrdinalV1`), exactly as its heading and map node show it. */
   stepOrdinal?: string;
   invocation: WorkflowProgressEnvelopeV1;
@@ -316,6 +317,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
   step: WorkflowStep;
   role?: WorkflowMaterializedLeafV1['role'];
   admittedPresetSecretBindingsV1?: WorkflowMaterializedLeafV1['admittedPresetSecretBindingsV1'];
+  initialTriggers?: WorkflowMaterializedLeafV1['initialTriggers'];
   /** The step's visible ordinal (`workflowBlockOrdinalV1`), exactly as its heading and map node show it. */
   stepOrdinal?: string;
   invocation: WorkflowProgressEnvelopeV1;
@@ -570,6 +572,7 @@ function effectiveLeaf(input: Readonly<{
     role: selected.role,
     approvalProfileSource: leaf.approvalProfileSource,
     admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1,
+    initialTriggers: selected.initialTriggers,
     unavailableEngine: selected.unavailableEngine,
     executionTarget: selected.executionTarget, authoredDefinition,
     authoredStep: { ...authoredStep, execution: { ...authoredStep.execution, workspace } } };
@@ -4081,6 +4084,7 @@ async function executeStepBlock(
         step: effectiveStep,
         ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
         ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
+        ...(selectedLeaf.initialTriggers?.length ? { initialTriggers: selectedLeaf.initialTriggers } : {}),
         ...(stepOrdinal === null ? {} : { stepOrdinal }),
         invocation,
         invocationRecordId: admitted.recordId,
@@ -4196,6 +4200,7 @@ async function executeStepBlock(
       step: effectiveStep,
       ...(selectedLeaf.role ? { role: selectedLeaf.role } : {}),
       ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
+      ...(selectedLeaf.initialTriggers?.length ? { initialTriggers: selectedLeaf.initialTriggers } : {}),
       ...(stepOrdinal === null ? {} : { stepOrdinal }),
       invocation,
       invocationRecordId: admitted.recordId,

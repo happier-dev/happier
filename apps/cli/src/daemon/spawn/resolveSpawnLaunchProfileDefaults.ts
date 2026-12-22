@@ -187,6 +187,7 @@ export async function resolveSpawnLaunchProfileDefaults(input: Readonly<{
     // The released Session stays available while its conversion completes.
     preset: { ...preset, retainedAttachmentsPending: undefined },
     role, managed: {}, account: {}, routingFor, connectedServiceOverrides,
+    suppressInheritedAutomations: true,
   });
   if (!start.ok) {
     return start.refusal.reason === 'profile_unavailable'
