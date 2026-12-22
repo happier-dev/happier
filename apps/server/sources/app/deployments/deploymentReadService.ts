@@ -865,18 +865,17 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             return Boolean(repository && selectedRepository && sameScmHostingRepositoryIdentity(repository, selectedRepository));
         });
     };
-    const readReadableRows = async (where: Prisma.DeploymentEnvironmentWhereInput): Promise<Awaited<ReturnType<typeof readRows>>> => {
+    const readReadableRows = async (where: Prisma.DeploymentEnvironmentWhereInput) => {
         const readable: Awaited<ReturnType<typeof readRows>> = [];
         admittedEnvironmentArtifacts.clear();
         let scannedThrough: string | undefined;
         while (readable.length <= limit) {
             const candidates = await readRows(scannedThrough ? { AND: [where, { id: { lt: scannedThrough } }] } : where);
-            if (!candidates.length) break;
-            readable.push(...await admitRows(candidates));
-            if (candidates.length <= limit) break;
-            scannedThrough = candidates.at(-1)!.id;
+            scannedThrough = candidates.length > limit ? candidates.at(-1)!.id : undefined;
+            if (candidates.length) readable.push(...await admitRows(candidates));
+            if (!scannedThrough) break;
         }
-        return readable.slice(0, limit + 1);
+        return { rows: readable.slice(0, limit + 1), admittedCount: readable.length, scannedThrough };
     };
     // Carry only the existing page window into the next query. The database
     // merges it with that selection chunk in its native collation, preserving
@@ -957,6 +956,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         : portableQueryChunks({ values: [...new Set(input.environmentIds)], bindingsPerValue, fixedBindings });
     const previewChunks = input.previewPullRequestIds === undefined ? [undefined]
         : portableQueryChunks({ values: [...new Set(input.previewPullRequestIds)], bindingsPerValue, fixedBindings });
+    const canReuseTotalPrefix = !cursor && environmentChunks.length === 1 && previewChunks.length === 1 && visibilityScopes.length === 1;
     let hydratedRows: Awaited<ReturnType<typeof readRows>> = [];
     let totalCount = 0;
     let canUseSqlCountForTotal: boolean | undefined;
@@ -1003,12 +1003,13 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                     ...(visibilityScope.where ? { AND: [visibilityScope.where] } : {}),
                 });
                 const where = selectionWhere(cursor);
-                hydratedRows = await readReadableRows(hydratedRows.length ? { OR: [where, { id: { in: hydratedRows.map(row => row.id) } }] } : where);
+                const page = await readReadableRows(hydratedRows.length ? { OR: [where, { id: { in: hydratedRows.map(row => row.id) } }] } : where);
+                hydratedRows = page.rows;
                 if (input.includeTotal) {
                     // A cursorless, exhausted single selection has already admitted
                     // the whole inventory; selected rows are validated during page projection below.
-                    if (!cursor && environmentChunks.length === 1 && previewChunks.length === 1 && visibilityScopes.length === 1 && hydratedRows.length <= limit) {
-                        totalCount += hydratedRows.length;
+                    if (canReuseTotalPrefix && !page.scannedThrough) {
+                        totalCount += page.admittedCount;
                         continue;
                     }
                     // Dialect-neutral SQL COUNT(*) when all rows belong to the actor's own admitted personal Sources.
@@ -1026,7 +1027,10 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                     // Lightweight admission-only count for Team / Link-grant / previewRepository scopes:
                     // no joins, no receipts/Domains/members, and zero Zod header parses.
                     const admittedPageArtifactIds = new Set(hydratedRows.map(row => row.contentArtifactId));
-                    let after: string | undefined;
+                    // Reuse the prefix admitted in this snapshot. The last raw candidate
+                    // can differ from the last visible row or the response cursor.
+                    if (canReuseTotalPrefix) totalCount += page.admittedCount;
+                    let after = canReuseTotalPrefix ? page.scannedThrough : undefined;
                     while (true) {
                         const candidates = await tx.deploymentEnvironment.findMany({
                             where: selectionWhere(after),

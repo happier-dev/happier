@@ -679,6 +679,79 @@ describe('deployment detail admission cost', () => {
         });
     });
 
+    it('reuses the first Team inventory page prefix when counting readable Environments', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Team inventory totals' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: reader.id, role: 'member' },
+        ] });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: randomUUID(), name: 'Team inventory totals',
+            audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const projectSourceId = source.source.id;
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const environmentIds: string[] = [];
+        for (let index = 0; index < 5; index++) {
+            const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+                kind: 'v1:other:deployment-environment.v1',
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Team inventory totals' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            });
+            if (!artifact.ok) throw new Error(artifact.error);
+            const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+                serverId, projectSourceId, requestKey: randomUUID(), protection: 'nonProduction', purpose: 'standard',
+                deployerMode: 'managers', controllerMachineId: machine.id, contentArtifactId: artifact.artifact.id,
+                contentHeaderVersion: 1, contentBodyVersion: 1,
+            }));
+            if (!created.ok) throw new Error(JSON.stringify(created));
+            environmentIds.push(created.environmentId);
+        }
+
+        const shared = await inTx(tx => updateProjectSourceInTx(tx, owner.id, {
+            serverId, sourceId: projectSourceId, expectedRevision: source.source.revision,
+            patch: { audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] },
+        }));
+        if (!shared.ok) throw new Error(shared.error);
+        environmentIds.sort();
+
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const read = async (cursor?: string) => {
+                const query = new URLSearchParams({ serverId, projectSourceId, limit: '1', includeTotal: 'true', ...(cursor ? { cursor } : {}) });
+                const response = await app.inject({ method: 'GET', url: `/v1/deployments/environments?${query}`,
+                    headers: { 'x-test-user-id': reader.id } });
+                expect(response.statusCode).toBe(200);
+                const page = DeploymentEnvironmentListResultV1Schema.parse(response.json());
+                if (!page.ok) throw new Error(page.error);
+                return page;
+            };
+            const selectedRows: number[] = [];
+            const stop = observeSqliteRequests({ after({ model, action, args }, result) {
+                if (model !== 'DeploymentEnvironment' || action !== 'findMany' || !Array.isArray(result)) return;
+                const where: unknown = args && typeof args === 'object' && 'where' in args ? args.where : undefined;
+                if (where && typeof where === 'object' && 'projectSourceId' in where && where.projectSourceId === projectSourceId) {
+                    selectedRows.push(result.length);
+                }
+            } });
+            const page = await read().finally(stop);
+            expect(page.totalCount).toBe(5);
+            expect(page.items.map(row => row.id)).toEqual([environmentIds.at(-1)]);
+            expect(page.nextCursor).not.toBeNull();
+            const next = await read(page.nextCursor!);
+            expect(next.totalCount).toBe(5);
+            expect(next.items.map(row => row.id)).toEqual([environmentIds.at(-2)]);
+            expect(selectedRows).toEqual([2, 3]);
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('opens Account-owned Environment and Link content for a Team Source audience in %s mode', async mode => {
         const ownerKey = nacl.box.keyPair();
         const memberKey = nacl.box.keyPair();
