@@ -197,7 +197,10 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
         settleTargetActionApprovalReplayInputs(request, decidedRequest.data.status).input)) {
       return { status: 'unavailable', code: 'plugin_action_current_intent_mismatch', mismatch: { field: 'fingerprint_source' } };
     }
-    if (result.decision !== 'approve') {
+    if (result.decision === 'canceled') {
+      return { status: 'rejected', code: 'approval_canceled' };
+    }
+    if (result.decision === 'reject') {
       return { status: 'rejected', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE };
     }
     // A recorded approval decision is history once its effect has settled.
