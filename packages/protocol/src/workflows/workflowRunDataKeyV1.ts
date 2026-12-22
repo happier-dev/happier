@@ -24,6 +24,73 @@ export type WorkflowRunEncryptionV1 = Readonly<{
   runCrypto: WorkflowRunDataKeyV1;
 }>;
 
+export type WorkflowRunOwnerKeyOpenerV1 = (
+  envelope: Uint8Array,
+  snapshot: AccountScopedCryptoMaterialSnapshotV1,
+) => Promise<Uint8Array | null>;
+
+/** Reuse one derived X-Wing recipient/KEM and legacy key across a single page decode, zeroing all secrets in finally. */
+export async function withWorkflowRunOwnerKeyOpenerV1<T>(
+  encryption: WorkflowRunReadEncryptionV1 | null | undefined,
+  run: (openOwnerKey: WorkflowRunOwnerKeyOpenerV1) => Promise<T>,
+): Promise<T> {
+  const snapshot = encryption && encryption.witness.mode === 'e2ee' && 'material' in encryption
+    ? encryption.material
+    : null;
+  let legacySecret: Uint8Array | null = null;
+  let xwingSeed: Uint8Array | null = null;
+  let xwingRecipient: Awaited<ReturnType<typeof createXWingDraft11Recipient>> | null = null;
+  let xwingStatePromise: Promise<Readonly<{
+    recipient: Awaited<ReturnType<typeof createXWingDraft11Recipient>>;
+    kem: Awaited<ReturnType<typeof loadXWingDraft11>>;
+  }>> | undefined;
+  let disposed = false;
+
+  const openOwnerKey: WorkflowRunOwnerKeyOpenerV1 = async (envelope, currentSnapshot) => {
+    if (disposed || currentSnapshot !== snapshot || !snapshot) {
+      return openWorkflowRunOwnerKey(envelope, currentSnapshot);
+    }
+    const parsed = parseEncryptedDataKeyEnvelopeV1(envelope);
+    if (parsed?.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+      if (snapshot.material.type === 'contentRoot') return null;
+      legacySecret ??= resolveAccountContentSecretKey(snapshot.material);
+      return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: legacySecret });
+    }
+    if (parsed?.tag !== ENCRYPTED_DATA_KEY_OTHER_TAG || !snapshot.material.contentRoot) return null;
+    if (!xwingStatePromise) {
+      const contentRoot = snapshot.material.contentRoot;
+      xwingStatePromise = (async () => {
+        const seed = deriveAccountXWingSeedV1(contentRoot);
+        xwingSeed = seed;
+        const [recipient, kem] = await Promise.all([
+          createXWingDraft11Recipient(seed),
+          loadXWingDraft11(),
+        ]);
+        xwingRecipient = recipient;
+        return { recipient, kem };
+      })();
+    }
+    const state = await xwingStatePromise;
+    if (disposed) return null;
+    return openEncryptedDataKeyEnvelopeV1({
+      envelope,
+      recipient: state.recipient,
+      purpose: 'workflow-run',
+      kem: state.kem,
+    });
+  };
+
+  try {
+    return await run(openOwnerKey);
+  } finally {
+    disposed = true;
+    await xwingStatePromise?.catch(() => undefined);
+    xwingRecipient?.secretKey.fill(0);
+    xwingSeed?.fill(0);
+    legacySecret?.fill(0);
+  }
+}
+
 async function openWorkflowRunOwnerKey(envelope: Uint8Array, snapshot: AccountScopedCryptoMaterialSnapshotV1): Promise<Uint8Array | null> {
   const parsed = parseEncryptedDataKeyEnvelopeV1(envelope);
   if (parsed?.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
@@ -113,6 +180,7 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
 export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   encryption: WorkflowRunReadEncryptionV1;
   census: WorkflowRunRecipientCensusResponseV1;
+  openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
 }>): Promise<Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
   | Readonly<{ kind: 'unavailable'; reason: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys' }>> {
   const { census } = params;
@@ -127,7 +195,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   if (!census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'waiting_for_keys' };
   try {
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(census.callerDataEncryptionKey);
-    const runDataKey = envelope && await openWorkflowRunOwnerKey(envelope, params.encryption.material);
+    const opener = params.openOwnerKey ?? openWorkflowRunOwnerKey;
+    const runDataKey = envelope && await opener(envelope, params.encryption.material);
     if (runDataKey) return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness,
       runCrypto: { mode: 'e2ee', runDataKey } } };
   } catch { /* Malformed or unavailable recipient material stays locked. */ }

@@ -60,7 +60,7 @@ import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitio
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
+import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
@@ -1114,15 +1114,25 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       translateStorageError(error);
     }
   };
-  const resolveCensusHome = async (census: WorkflowRunRecipientCensusResponseV1 | undefined, signal?: AbortSignal) =>
+  const resolveCensusHome = async (
+    census: WorkflowRunRecipientCensusResponseV1 | undefined,
+    signal?: AbortSignal,
+    readSubjectServerId?: () => Promise<string | undefined>,
+  ) =>
     census?.recipients.some(recipient => recipient.recipientAccountId !== census.ownerAccountId
       && recipient.signedXWingRecipient)
-      ? await deps.resolveSubjectServerId?.(signal) ?? undefined
+      ? await (readSubjectServerId ? readSubjectServerId() : deps.resolveSubjectServerId?.(signal)) ?? undefined
       : undefined;
-  const prepareRunRecipients = async (runId: string, enc: WorkflowRunEncryptionV1, census: WorkflowRunRecipientCensusResponseV1, signal?: AbortSignal) =>
+  const prepareRunRecipients = async (
+    runId: string,
+    enc: WorkflowRunEncryptionV1,
+    census: WorkflowRunRecipientCensusResponseV1,
+    signal?: AbortSignal,
+    readSubjectServerId?: () => Promise<string | undefined>,
+  ) =>
     await runWorkflowRecipientKeyPreparationV1({ runId, runCrypto: enc.runCrypto,
       openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: deps.randomBytes,
-      homeId: await resolveCensusHome(census, signal),
+      homeId: await resolveCensusHome(census, signal, readSubjectServerId),
       // The authorized snapshot/page already carries this census. Re-reading it
       // serially for every row gates the whole list on N redundant round trips.
       // The commit rechecks live access, the owner key and recipient bindings.
@@ -3887,12 +3897,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const callerAccessByRunId: Record<string, ReturnType<typeof projectRunCallerAccess>> = {};
           const invocationProvenance: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance']> = [];
           const activeWaits: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits']> = [];
-          const runs: WorkflowRunSummaryV1[] = [];
-          for (const run of page.runs) {
+          let pageSubjectServerIdPromise: Promise<string | undefined> | undefined;
+          const readPageSubjectServerId = () => (
+            pageSubjectServerIdPromise ??= Promise.resolve(deps.resolveSubjectServerId?.(args.context.signal)).then(id => id ?? undefined)
+          );
+          const projectedRows = await withWorkflowRunOwnerKeyOpenerV1(readEncryption, async (openOwnerKey) =>
+            await Promise.all(page.runs.map(async (run) => {
             if (activity && !Object.hasOwn(keyCensusByRunId, run.id)) {
-              runs.push(run);
-              continue;
+              return { kind: 'passthrough' as const, run };
             }
+            let callerAccess: ReturnType<typeof projectRunCallerAccess> | undefined;
+            let supportsAnotherRound: boolean | undefined;
+            const rowInvocationProvenance: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance']> = [];
+            const rowActiveWaits: NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits']> = [];
             let origin = run.origin;
             let matchesResource = !(target?.kind === 'machine' && target.project);
             let matchesDestination = args.input.targetSessionId === undefined;
@@ -3912,14 +3929,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             try {
               const census = WorkflowRunRecipientCensusResponseV1Schema.parse(keyCensusByRunId[run.id]);
               // Control access is admitted by the Home even before the Machine seals the snapshot.
-              callerAccessByRunId[run.id] = projectRunCallerAccess(census);
+              callerAccess = projectRunCallerAccess(census);
               if (!hasContentSlot(run.id)) {
                 projected = null;
               } else {
                 if (!readEncryption) throw workflowError('content_unavailable');
-                const resolved = await resolveWorkflowRunDataKeyV1({ encryption: readEncryption, census });
+                const resolved = await resolveWorkflowRunDataKeyV1({ encryption: readEncryption, census, openOwnerKey });
                 if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-                await prepareRunRecipients(run.id, resolved.encryption, census, args.context.signal);
+                await prepareRunRecipients(run.id, resolved.encryption, census, args.context.signal, readPageSubjectServerId);
                 ({ stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns } = openRootProgress(run.id,
                   rootProgressByRunId[run.id], resolved.encryption, census.ownerAccountId));
                 const rawEnvelope = acceptedEnvelopesByRunId[run.id];
@@ -3931,8 +3948,26 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                     () => summarizedStepContext(undefined, { blockId: '$root', scope: [] }));
                   if (hold?.invocationId === workflowAdmissionReviewIdV1(run.id)) {
                     assertRunResourceRestriction(args.context, { machineId: run.machineId }, deps.normalizeAbsolutePath);
-                    if (matchesDestination && matchesUnder) runs.push(activity ? run : { ...run, heldStep: hold });
-                    continue;
+                    if (matchesDestination && matchesUnder) {
+                      return {
+                        kind: 'row' as const,
+                        runId: run.id,
+                        callerAccess,
+                        supportsAnotherRound,
+                        projected: null,
+                        rowInvocationProvenance,
+                        rowActiveWaits,
+                        row: activity ? run : { ...run, heldStep: hold },
+                      };
+                    }
+                    return {
+                      kind: 'filtered' as const,
+                      runId: run.id,
+                      callerAccess,
+                      supportsAnotherRound,
+                      rowInvocationProvenance,
+                      rowActiveWaits,
+                    };
                   }
                 }
                 const acceptedOpen = envelope ? { ...openMode(resolved.encryption), envelope,
@@ -3965,7 +4000,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                   return program = opened.content;
                 };
                 origin = projectAcceptedOrigin(accepted.origin, run.origin) ?? run.origin;
-                supportsAnotherRoundByRunId[run.id] = supportsWorkflowAnotherRoundV1(accepted.authoredDefinition);
+                supportsAnotherRound = supportsWorkflowAnotherRoundV1(accepted.authoredDefinition);
                 assertRunResourceRestriction(args.context, { machineId: accepted.machineId,
                   project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
                 matchesResource = true;
@@ -3992,12 +4027,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                       envelope: typeof fact.contentEnvelope === 'string' ? parseWorkflowStoredContentEnvelopeV1(fact.contentEnvelope) : null });
                     if (progress.kind !== 'available') continue;
                     if (isActiveReview && progress.content.blockKind === 'wait') {
-                      activeWaits.push({ index, progress: progress.content, parentRevision: run.revision });
+                      rowActiveWaits.push({ index, progress: progress.content, parentRevision: run.revision });
                     }
                     if (!isRequested) continue;
                     const { definition } = authoredStepContext(openProgram(), progress.content.invocationPath);
                     const stepOrdinal = definition ? workflowBlockOrdinalV1(definition.blocks, progress.content.invocationPath.blockId) : null;
-                    if (stepOrdinal) invocationProvenance.push({ index, stepOrdinal,
+                    if (stepOrdinal) rowInvocationProvenance.push({ index, stepOrdinal,
                       ...(resultProvenance?.[index.id] ? { notificationCondition: resultProvenance[index.id]!.notificationCondition } : {}) });
                   }
                 }
@@ -4028,14 +4063,37 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               const reason = WorkflowOperationErrorCodeV1Schema.safeParse(code);
               projected = { kind: 'unavailable', reason: reason.success ? reason.data : 'content_unavailable' };
             }
-            if (!matchesResource || !matchesDestination || !matchesUnder) continue;
+            if (!matchesResource || !matchesDestination || !matchesUnder) return { kind: 'filtered' as const, runId: run.id, callerAccess, supportsAnotherRound, rowInvocationProvenance, rowActiveWaits };
             // Storage/control rows cannot author private accepted-source or observed-turn facts.
             const { observedAgentTurns: _unopenedTurns, ...activityRun } = run;
             const { sourceSavedBy: _unopenedSavedBy, ...publicRun } = activityRun;
-            runs.push(activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, startWaitReason, heldStep,
-              ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
-              ...(sourceSavedBy ? { sourceSavedBy } : {}) });
-            if (projected) metadataByRunId[run.id] = projected;
+            return {
+              kind: 'row' as const,
+              runId: run.id,
+              callerAccess,
+              supportsAnotherRound,
+              projected,
+              rowInvocationProvenance,
+              rowActiveWaits,
+              row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, startWaitReason, heldStep,
+                ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
+                ...(sourceSavedBy ? { sourceSavedBy } : {}) },
+            };
+          }))
+          );
+          const runs: WorkflowRunSummaryV1[] = [];
+          for (const entry of projectedRows) {
+            if (entry.kind === 'passthrough') {
+              runs.push(entry.run);
+              continue;
+            }
+            if (entry.callerAccess !== undefined) callerAccessByRunId[entry.runId] = entry.callerAccess;
+            if (entry.supportsAnotherRound !== undefined) supportsAnotherRoundByRunId[entry.runId] = entry.supportsAnotherRound;
+            if (entry.rowActiveWaits.length > 0) activeWaits.push(...entry.rowActiveWaits);
+            if (entry.rowInvocationProvenance.length > 0) invocationProvenance.push(...entry.rowInvocationProvenance);
+            if (entry.kind === 'filtered') continue;
+            if (entry.projected) metadataByRunId[entry.runId] = entry.projected;
+            runs.push(entry.row);
           }
           const visibleRunIds = new Set(runs.map(run => run.id));
           return WorkflowActionOutputSchemasV1[args.actionId].parse({
