@@ -410,6 +410,15 @@ function normalizeExecutionRunStartFailureDetails(
     );
 }
 
+function normalizeExecutionRunFailureDetails(
+    value: unknown,
+    isStart: boolean,
+): ExecutionRunServiceFailure['details'] {
+    return isStart || (isRecord(value) && value.executionRunStart !== undefined)
+        ? normalizeExecutionRunStartFailureDetails(value)
+        : normalizeExecutionRunFeatureBlockerDetails(value);
+}
+
 function projectExecutionRunStartRpcRefusal(failure: ActionExecuteFailure): ExecutionRunServiceFailure {
     const { errorCode: code, error: message, details, requestId, failureCause, effectAttempted } = failure;
     return {
@@ -454,9 +463,7 @@ export function normalizeExecutionRunRpcPayload<T>(
                   : null;
 
         if (topLevelError || topLevelErrorCode) {
-            const details = options.executionRunStart === true
-                ? normalizeExecutionRunStartFailureDetails(payload.details)
-                : normalizeExecutionRunFeatureBlockerDetails(payload.details);
+            const details = normalizeExecutionRunFailureDetails(payload.details, options.executionRunStart === true);
             return {
                 ok: false,
                 code: topLevelErrorCode ?? 'execution_run_failed',
@@ -472,9 +479,7 @@ export function normalizeExecutionRunRpcPayload<T>(
     }
 
     if (payload.ok === false) {
-        const details = options.executionRunStart === true
-            ? normalizeExecutionRunStartFailureDetails(payload.details)
-            : normalizeExecutionRunFeatureBlockerDetails(payload.details);
+        const details = normalizeExecutionRunFailureDetails(payload.details, options.executionRunStart === true);
         // The runner's typed refusal passes through unchanged, as a confirmed forbidden reply does above.
         const failureCause = ActionFailureCauseV1Schema.safeParse(payload.failureCause);
         return {
@@ -566,6 +571,9 @@ async function callExecutionRunControlRpc(
     try {
         const result = await callExecutionRunRpc(params);
         if (result.ok || !isFallbackSafeExecutionRunServiceError(result)) {
+            return result;
+        }
+        if (result.details && 'executionRunStart' in result.details && result.details.executionRunStart.refusal) {
             return result;
         }
         const code = classifyExecutionRunServiceFallback(result);

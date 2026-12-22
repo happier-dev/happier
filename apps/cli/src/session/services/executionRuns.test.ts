@@ -1656,6 +1656,31 @@ describe('effectful execution-run controls', () => {
         callSessionRpc.mockResolvedValue({ ok: true });
     });
 
+    it('preserves the typed start refusal from a Session run action', async () => {
+        const executionRunStart = {
+            v: 1,
+            runCreation: 'noRunCreated',
+            refusal: { code: 'engine_unavailable', phase: 'agent_start_context' },
+        } as const;
+        callSessionRpc.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'target_unavailable',
+            details: { executionRunStart, ignored: 'unrecognized detail' },
+        });
+
+        await expect(executeExecutionRunAction({
+            token: 'token',
+            sessionId: 'sess-1',
+            mode: 'plain',
+            ctx: null,
+            request: { runId: 'run-1' },
+        })).resolves.toEqual({
+            ok: false,
+            code: 'target_unavailable',
+            details: { executionRunStart },
+        });
+    });
+
     it('preserves the admitted child choice when rowless ensure-or-start refuses to create a run', async () => {
         const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
         const childChoice = projectExecutionRunChildChoiceV1({
