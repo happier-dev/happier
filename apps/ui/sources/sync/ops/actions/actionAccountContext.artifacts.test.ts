@@ -18,6 +18,8 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import type { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import type { Encryption } from '@/sync/encryption/encryption';
+import { resolveArtifactDataKey } from '@/sync/engine/artifacts/syncArtifacts';
 import { createAccountArtifactStoredEnvelope, openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -61,7 +63,8 @@ import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-d
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { x25519 } from '@noble/curves/ed25519';
-import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { setAccountServiceEndpoint, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { executeDiscussionActionInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
 import { createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -72,6 +75,7 @@ import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui'
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
     createLegacyAccountEncryptionCurrentnessFixture,
+    createSealingLegacyAccountEncryptionCurrentnessFixture,
     createPlainAccountEncryptionCurrentnessFixture,
 } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
@@ -120,6 +124,30 @@ function installSessionBatchHttpFixture(accountId: string, route: (url: unknown,
     });
 }
 afterEach(() => { runtimeFetch.mockReset(); vi.restoreAllMocks(); });
+
+async function prepareArtifactActionHome(serverUrl: string, mode: 'plain' | 'e2ee', secret: Uint8Array) {
+    const home = await upsertAndActivateServer({ serverUrl, scope: 'tab' });
+    if (mode === 'plain') return { home, currentness: createPlainAccountEncryptionCurrentnessFixture() };
+    const homeId = `srv_${new URL(serverUrl).hostname}`;
+    const profile = await setServerProfileIdentityForUrl(serverUrl, homeId);
+    if (!profile) throw new Error('Expected the App to save the Artifact fixture Home identity');
+    return { home: profile, currentness: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        accountId: 'artifact-account', homeId, secret,
+    }) };
+}
+
+// The Home checks the expected owner key at write admission and omits it from reads.
+function readArtifactFixtureCreate(init: RequestInit) {
+    const { expectedOwnerContentPublicKeyFingerprint: _expectedFingerprint, ...row } =
+        JSON.parse(String(init.body)) as ArtifactCreateRequest;
+    return row;
+}
+
+async function openArtifactFixtureCipher(artifact: Artifact, encryption: Encryption | null) {
+    const dataKey = await resolveArtifactDataKey({ artifact, encryption, artifactDataKeys: new Map() });
+    if (!dataKey) throw new Error('Expected the captured Account to open the stored Artifact key');
+    return new ArtifactEncryption(dataKey);
+}
 
 describe('scoped Account workflow Artifact operations', () => {
     it('opens and replies to the exact Cloud publication review from a different Home Account', async () => {
@@ -704,11 +732,13 @@ describe('scoped Account workflow Artifact operations', () => {
 
     it.each([{ mode: 'plain', accountMode: 'plain' }, { mode: 'e2ee', accountMode: 'e2ee' },
         { mode: 'plain', accountMode: 'e2ee' }] as const)('applies a reviewed $mode Doc proposal for a $accountMode Account through the existing codec and rejoins authoritative decisions', async ({ mode, accountMode }) => {
-        const home = await upsertAndActivateServer({ serverUrl: `https://doc-decision-${mode}-${accountMode}.test`, scope: 'tab' });
+        const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome(`https://doc-decision-${mode}-${accountMode}.test`, accountMode, secret);
+        const serverId = home.serverIdentityId ?? home.id;
         await upsertAndActivateServer({ serverUrl: `https://doc-decision-other-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(accountMode === 'plain' ? { token }
-            : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+            : { token, secret: encodeBase64(secret, 'base64url') });
         let stored: Artifact | undefined;
         let thread: DiscussionSummaryV1 | undefined;
         let message: DiscussionMessageV1 | undefined;
@@ -718,7 +748,7 @@ describe('scoped Account workflow Artifact operations', () => {
         const countWrites: string[] = [];
         let countThreads: DiscussionSummaryV1[] = [];
         let countingDoc = false;
-        let proposalRef = { kind: 'discussion' as const, discussion: { serverId: home.id, discussionId: 'review' }, messageId: 'proposal' };
+        let proposalRef = { kind: 'discussion' as const, discussion: { serverId, discussionId: 'review' }, messageId: 'proposal' };
         runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
             const target = new URL(String(url));
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
@@ -730,9 +760,10 @@ describe('scoped Account workflow Artifact operations', () => {
             if (countingDoc && target.pathname.startsWith('/v1/discussions')) countQueries.push(target);
             if (countingDoc && init?.method && init.method !== 'GET') countWrites.push(target.pathname);
             if (target.pathname === '/v1/account/encryption') return json({ mode: accountMode, updatedAt: 0 });
+            if (target.pathname === '/v1/account/encryption/currentness') return json(currentness);
             if (target.pathname === '/v2/account/settings') return json({ content: null, version: 0 });
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-                const write = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const write = readArtifactFixtureCreate(init);
                 stored = { ...write, ...projectArtifactStoredKind(write.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode,
                     seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1 };
                 return json(stored);
@@ -771,7 +802,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 if (message.docEditProposalDispositionV1?.state === 'open') {
                     if (accepting) {
                         if (!acceptInput?.preparation) return json({ error: 'doc_edit_proposal_preparation_required' }, 409);
-                        expect(acceptInput.preparation.doc).toEqual({ ref: { kind: 'doc', serverId: home.id, artifactId: stored.id },
+                        expect(acceptInput.preparation.doc).toEqual({ ref: { kind: 'doc', serverId, artifactId: stored.id },
                             revision: { headerVersion: 1, bodyVersion: 1 } });
                         stored = { ...stored, body: acceptInput.preparation.body, bodyVersion: 2 };
                         message = { ...message, docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { headerVersion: 1, bodyVersion: 2 },
@@ -796,11 +827,17 @@ describe('scoped Account workflow Artifact operations', () => {
                 created = { artifactId: stored.id, revision: { headerVersion: 1, bodyVersion: 1 } };
             }
             const { encryption } = await account.resolveAccountEncryption();
-            const key = await createResourceDataKey({ mode: accountMode, ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'artifact' }) } : {}) });
+            const recipient = encryption ? await readAccountResourceSealRecipient({
+                request: account.request, homeId: account.serverIdentityId, accountId: account.accountId,
+                readLocalXWingPublicKey: () => encryption.readOwnAccountXWingPublicKey(), assertCurrent: account.assertCurrent,
+            }) : null;
+            const discussionKeyInput = recipient ? { mode: 'e2ee' as const, sealToAccount: { recipient, purpose: 'discussion' as const } }
+                : { mode: 'plain' as const };
+            const key = await createResourceDataKey(discussionKeyInput);
             if (!key) throw new Error('Expected canonical Discussion key');
             const title = await sealSessionStoredContent(resourceStoredContentContext(key), { v: 1, title: 'Review' });
             const proposalContent = { kind: 'doc_edit_proposal', proposal: {
-                target: { ref: { kind: 'doc', serverId: home.id, artifactId: created.artifactId }, revision: created.revision,
+                target: { ref: { kind: 'doc', serverId, artifactId: created.artifactId }, revision: created.revision,
                     range: { start: 7, end: 21 }, quote: 'secret passage' }, baseRevision: created.revision,
                 before: 'secret passage', after: 'reviewed replacement', reason: 'Clarify' } };
             const content = await sealSessionStoredContent(resourceStoredContentContext(key), proposalContent);
@@ -808,18 +845,17 @@ describe('scoped Account workflow Artifact operations', () => {
             message = DiscussionMessageV1Schema.parse({ id: 'proposal', discussionId: 'review', localId: 'proposal-local', seq: 1,
                 authorAccountId: 'artifact-account', accountActor: { v: 1, accountId: 'artifact-account', profile: null }, producerV1: null,
                 content: content.content, mentionedAccountIds: [], replyTarget: { kind: 'doc_passage', doc: {
-                    ref: { kind: 'doc', serverId: home.id, artifactId: created.artifactId }, revision: created.revision } },
+                    ref: { kind: 'doc', serverId, artifactId: created.artifactId }, revision: created.revision } },
                 docEditProposalDispositionV1: { state: 'open' }, createdAt: 1 });
             thread = DiscussionSummaryV1Schema.parse({ id: 'review', ownerAccountId: 'artifact-account', encryptionMode: accountMode,
-                anchor: { kind: 'doc', doc: { ref: { kind: 'doc', serverId: home.id, artifactId: created.artifactId }, revision: created.revision } },
+                anchor: { kind: 'doc', doc: { ref: { kind: 'doc', serverId, artifactId: created.artifactId }, revision: created.revision } },
                 access: 'owner', keyReadiness: true, dataEncryptionKey: key.dataEncryptionKey, creationLocalId: 'review-create', titleContent: title.content,
                 latestMessage: { id: message.id, localId: message.localId, seq: 1, authorAccountId: message.authorAccountId,
                     accountActor: message.accountActor, producerV1: null, createdAt: 1 }, messageSeq: 1, lastReadSeq: 0,
                 unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: ['artifact-account'], archivedAt: null,
                 capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true,
                     sendToSession: true, manageAccess: true, leave: false } });
-            const secondKey = await createResourceDataKey({ mode: accountMode,
-                ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'artifact' }) } : {}) });
+            const secondKey = await createResourceDataKey(discussionKeyInput);
             if (!secondKey) throw new Error('Expected independent second Discussion key');
             const secondContent = await sealSessionStoredContent(resourceStoredContentContext(secondKey), proposalContent);
             const secondTitle = await sealSessionStoredContent(resourceStoredContentContext(secondKey), { v: 1, title: 'Another review' });
@@ -833,10 +869,10 @@ describe('scoped Account workflow Artifact operations', () => {
             const artifactAction = createUiArtifactAction(account);
             const execute = createFrontDoorActionExecute(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({ artifactAction,
                 discussionAction: args => executeDiscussionActionInAccountContext(account, 'available', args) }), 'artifact-account'));
-            const caller = { surface: 'ui' as const, serverId: home.id, expectedAccountId: 'artifact-account',
+            const caller = { surface: 'ui' as const, serverId, expectedAccountId: 'artifact-account',
                 authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
             countingDoc = true;
-            expect(await execute('doc.read', { ref: { kind: 'doc', serverId: home.id, artifactId: created.artifactId } }, caller))
+            expect(await execute('doc.read', { ref: { kind: 'doc', serverId, artifactId: created.artifactId } }, caller))
                 .toMatchObject({ ok: true, result: { openCommentCount: 2 } });
             countingDoc = false;
             expect(countQueries.map(query => query.pathname)).toEqual(['/v1/discussions', '/v1/discussions']);
@@ -847,12 +883,12 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { proposalRef,
                 docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { headerVersion: 1, bodyVersion: 2 } } } });
             if (!stored) throw new Error('Expected committed Doc');
-            const dataKey = mode === 'e2ee' && encryption ? await encryption.decryptEncryptionKey(stored.dataEncryptionKey, { dataKeyPurpose: undefined }) : null;
-            const opened = mode === 'plain' ? decodePlainArtifactStoredContent(stored.body!) : await new ArtifactEncryption(dataKey!).decryptBody(stored.body!);
+            const opened = mode === 'plain' ? decodePlainArtifactStoredContent(stored.body!)
+                : await (await openArtifactFixtureCipher(stored, encryption)).decryptBody(stored.body!);
             expect(opened).toEqual({ body: 'Before reviewed replacement after' });
             expect(recipientRequests).toEqual([]);
             if (mode === 'e2ee') expect(JSON.stringify(decisionBodies)).not.toContain('reviewed replacement');
-            const client = createArtifactActionsClient({ serverId: home.id, accountId: 'artifact-account' }, execute);
+            const client = createArtifactActionsClient({ serverId, accountId: 'artifact-account' }, execute);
             const confirmed = { confirmed: true } as const;
             expect(await client.acceptEdit({ proposalRef, expectedRevision: created.revision }, confirmed)).toEqual({ ok: true, value: accepted.ok ? accepted.result : null });
             expect(await client.declineEdit({ proposalRef }, confirmed)).toEqual({ ok: true, value: accepted.ok ? accepted.result : null });
