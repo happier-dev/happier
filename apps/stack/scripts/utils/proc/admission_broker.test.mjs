@@ -7806,6 +7806,41 @@ test('an aged source bundle keeps its achievable memory pledge while overrun slo
   assert.equal((await requestAdmissionSample(root)).activeCount, 3, 'the source bundle starts beside the two long holders');
 });
 
+test('a parked focused offer wakes when the first matching peak fits, without waking an unrelated wrapper', linux, async t => {
+  const gib = 1024 * 1024;
+  let availableMemoryKiB = 10 * gib;
+  let peakKiB = 9 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 16 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const identity = { className: 'validation', resourceClass: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', projects: ['.'] };
+  const wrapper = await (await acquire(root, 9 * gib, t, { ...identity, entry: 'wrapper' })).admit();
+  await wrapper.report({ kind: 'slot-completed', status: 0 });
+  await wrapper.release();
+  while ((await requestAdmissionSample(root)).activeCount) t.signal.throwIfAborted();
+  peakKiB = 3 * gib;
+  const active = await (await acquire(root, 6 * gib, t, identity)).admit();
+  availableMemoryKiB = 6 * gib;
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const offer = entry => acquire(root, 9 * gib, t, {
+    ...identity, entry, noWait: true, capacityWatchId, capacityOfferId: entry,
+  });
+  for (const entry of ['vitest', 'wrapper']) {
+    assert.equal((await (await offer(entry)).next()).capacityWatchArmed, true);
+  }
+  await active.report({ kind: 'slot-completed', status: 0 });
+  await active.release();
+  while ((await requestAdmissionSample(root)).activeCount) t.signal.throwIfAborted();
+  watch.socket.write(JSON.stringify({ kind: 'sample' }) + '\n');
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['vitest']);
+  const granted = await (await acquire(root, 9 * gib, t, identity)).admit();
+  assert.equal(granted.reserved.floorKiB, 3 * gib);
+  await granted.release();
+});
+
 test('an already queued compilation uses its class history as soon as the first related sample arrives', linux, async t => {
   const gib = 1024 * 1024;
   let availableMemoryKiB = 42 * gib;

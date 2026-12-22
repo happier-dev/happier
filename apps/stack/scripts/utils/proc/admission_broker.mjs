@@ -698,8 +698,14 @@ export function createAdmissionBroker({ root,
     writeFileSync(`${target}.tmp`, JSON.stringify(persisted), { mode: 0o600 });
     renameSync(`${target}.tmp`, target);
     // A retained waiter can gain its first class, family or exact sample while queued.
-    for (const item of waiting) {
+    const refresh = item => {
       if (!item.slot && (item.resourceClass ?? item.className) === resourceClass) sizeWaitingItem(item);
+    };
+    for (const item of waiting) refresh(item);
+    // A parked offer must use the same price as its next acquire. Otherwise
+    // the old cold floor can suppress the very edge that would wake it.
+    for (const watch of capacityWatches.values()) {
+      for (const { offer } of watch.bounds.values()) if (offer) refresh(offer);
     }
   }
 
@@ -1204,7 +1210,10 @@ export function createAdmissionBroker({ root,
       workerCeiling, durationClass, p99DurationMs, identityDuration, requiredAdditionalBytes, cacheBaseDir: Boolean(cacheBaseDir) };
     const arrival = queueOrder ?? arrivalOrder;
     return { capacityReason, key: offerKey ?? JSON.stringify([capacityReason, arrival, inputs]),
-      offer: { ...inputs, arrivalOrder, writeDevices: item.writeDevices },
+      offer: { ...inputs, arrivalOrder, writeDevices: item.writeDevices,
+        component: item.component, entry: item.entry, exactPreparationScope: item.exactPreparationScope,
+        requestedFloorKiB: item.requestedFloorKiB, requestedFloorOptions: item.requestedFloorOptions,
+        cpuCost: item.cpuCost, requestedCpuCores: item.requestedCpuCores },
       capacityOfferId, blockingOfferSlotId };
   }
   function dropCapacityHead(watch, id) {
@@ -1962,6 +1971,7 @@ export function createAdmissionBroker({ root,
           || (considerFocused && freshFocused(head, eligibilityTime)))) continue;
         watch.bounds.delete(head.capacityHeadBound.key);
         head.capacityHeadBound = undefined;
+        sizeWaitingItem(head);
         waiting.push(head);
       }
     }

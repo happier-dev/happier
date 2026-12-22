@@ -1683,6 +1683,8 @@ Generic, CLI and UI focused validation use the largest successful kernel peak fo
 same component and command identity once available. Until then they keep the
 class estimate. This separates package checks from multi-process end-to-end
 tests without lowering the estimate for an unmeasured command.
+When a completion changes the estimate, the broker updates both queued jobs
+and parked offers before deciding which callers to wake.
 Full commit type comparisons reuse kernel peaks only for the same project set,
 regardless of order. A smaller comparison cannot size a larger one.
 Until a matching kernel reading exists, the existing reservation applies.
