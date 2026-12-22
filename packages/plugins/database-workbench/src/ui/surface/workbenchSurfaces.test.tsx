@@ -5684,6 +5684,103 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
+  it.each([
+    { editable: false, switchRows: false, scenario: 'read-only' },
+    { editable: true, switchRows: false, scenario: 'editable' },
+    { editable: true, switchRows: true, scenario: 'switch rows while editing' },
+  ])('keeps large assembled text out of Row Detail before opening it ($scenario)', async ({ editable, switchRows }) => {
+    const makeValue = (label: string) => label + ' start ' + 'x'.repeat(1024 * 1024) + ' ' + label + ' end';
+    const complete = makeValue('Description');
+    const partial = makeValue('Comments');
+    const fullComments = partial + ' complete';
+    const next = switchRows ? makeValue('Next description') : '';
+    const nextKey = [{ column: 'id', value: { type: 'integer', value: '48213' } }];
+    const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
+    const readCell = vi.fn(async (_input: unknown) => projectNativeJsonValueForTransport({
+      ok: true, operation: 'cell.read', value: { type: 'text', value: fullComments },
+      completeness: { complete: true },
+    }));
+    const target = { ...descriptor, access: { canRead: true, canWrite: editable } };
+    const execute = daemonAnswers([target], editable);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'wide-row-detail', mountNonce: 'wide-row-detail' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: target }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(switchRows ? { detailsPane: { available: true } } : undefined),
+      handlers: {
+        ...connectionResourceHandlers(target),
+        async executeAction(request) {
+          if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) return readCell(request.input);
+          if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
+          return projectNativeJsonValueForTransport({
+            ok: true,
+            operation: 'rows.read',
+            result: {
+              columns: [
+                { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
+                { name: 'description', nativeType: 'text', semanticType: 'text', nullable: false },
+                { name: 'comments', nativeType: 'text', semanticType: 'text', nullable: false },
+              ],
+              rows: [{ identity: { key }, cells: [
+                { type: 'integer', value: '48212' },
+                { type: 'text', value: complete },
+                { type: 'partial', valueType: 'text', value: partial, encoding: 'utf8',
+                  range: { offset: 0, length: partial.length, total: fullComments.length, unit: 'utf8_bytes' } },
+              ] }, ...(switchRows ? [{ identity: { key: nextKey }, cells: [
+                { type: 'integer', value: '48213' },
+                { type: 'text', value: next },
+                { type: 'text', value: 'Second comments' },
+              ] }] : [])],
+              completeness: { complete: true },
+            },
+          });
+        },
+      },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: '48212' }));
+      const openComments = await fixture.findByRole('button', { name: 'Show full value for comments' });
+      const hasDetailsText = (marker: string) => {
+        const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+          if (node.textContent?.includes(marker) && !node.parentElement?.closest('[data-testid^="database-data-row:"]')) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const editor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="description"]');
+      expect(editor()).toBeNull();
+      expect(hasDetailsText('Description end')).toBe(false);
+      expect(hasDetailsText('Comments end')).toBe(false);
+      expect(readCell).not.toHaveBeenCalled();
+
+      await fixture.press(await fixture.getByRole('button', { name: 'Show full value for description' }));
+      if (editable) expect(editor()?.value === complete).toBe(true);
+      else expect(hasDetailsText('Description end')).toBe(true);
+      expect(readCell).not.toHaveBeenCalled();
+      expect(hasDetailsText('Comments end')).toBe(false);
+
+      if (switchRows) {
+        await fixture.press(await fixture.getByRole('button', { name: '48213' }));
+        expect(await fixture.getByRole('heading', { name: 'id 48213' })).toBeTruthy();
+        expect(editor() === null, 'The next row must start with its own closed editor').toBe(true);
+        await fixture.press(await fixture.getByRole('button', { name: 'Show full value for description' }));
+        expect(editor()?.value === next).toBe(true);
+        expect(readCell).not.toHaveBeenCalled();
+        return;
+      }
+
+      await fixture.press(openComments);
+      await vi.waitFor(() => expect(hasDetailsText('Comments end complete')).toBe(true));
+      expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'comments' }));
+    } finally { await fixture.dispose(); }
+  });
   it.each([false, true])('shows compact row previews and reads only the explicitly opened cell with identity (%s)', async identified => {
     const payload = 'x'.repeat(1_000);
     const notesPreview = 'y'.repeat(120);

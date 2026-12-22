@@ -112,6 +112,14 @@ export function presentCell(
   }
 }
 
+/** Slice only the resting display. Keep the underlying value, including any continuation, unchanged. */
+export function previewCellText(text: string, characters: number): string {
+  if (text.length <= characters) return text;
+  const last = text.charCodeAt(characters - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? characters - 1 : characters;
+  return text.slice(0, end) + '…';
+}
+
 export function CellText(
   props: Readonly<{
     cell: DatabaseCellV1 | undefined;

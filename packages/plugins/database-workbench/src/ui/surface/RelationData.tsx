@@ -61,7 +61,7 @@ import {
 import { parameterInput, readColumnValue } from '../consoleParameters.js';
 import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
-import { CellText, presentCell } from './cells.js';
+import { CellText, presentCell, previewCellText } from './cells.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
 import { NewRow } from './NewRow.js';
@@ -329,11 +329,32 @@ type ValueTools = Readonly<{
 type CellInspection = Awaited<ReturnType<NonNullable<ReturnType<typeof useRelationPage>['inspectCell']>>>;
 
 /** A partial cell keeps its Browse preview until the person opens this value. */
+// The measured Chromium control laid out six 1,024-character values in 3 ms. Keep that much
+// text in each resting field. Disclosure and editing still use the full value.
+const ROW_DETAIL_PREVIEW_CHARACTERS = 1024;
+
+function FullValueDisclosure(props: Readonly<{
+  column: string;
+  translate: PluginTranslate;
+  open: boolean;
+  onPress: () => void;
+}>) {
+  const theme = usePluginTheme();
+  return <HappierDisclosureToggle
+    label={props.open ? props.translate('plugins.database.row.hideFullValue', 'Hide full value for {column}', { column: props.column })
+      : props.translate('plugins.database.row.showFullValue', 'Show full value for {column}', { column: props.column })}
+    open={props.open}
+    caret={<HappierChevron direction={props.open ? 'up' : 'down'} color={theme.colors.secondaryText} />}
+    onPress={props.onPress}
+  />;
+}
+
 function InspectedValue(
   props: Readonly<{
     rowKey: string;
     column: string;
     loaded: string;
+    preview?: string;
     tools: ValueTools;
     translate: PluginTranslate;
     json: boolean;
@@ -342,11 +363,11 @@ function InspectedValue(
   }>,
 ) {
   const { inspectCell } = props.tools;
-  const theme = usePluginTheme();
   const [open, setOpen] = React.useState(false);
   const [shown, setShown] = React.useState<CellInspection | null>(null);
   const partial = props.range !== undefined;
-  const inspect = props.canInspect && (!partial || open);
+  const disclosed = partial || props.preview !== undefined;
+  const inspect = props.canInspect && (partial || props.json) && (!disclosed || open);
   React.useEffect(() => {
     if (!inspect) return;
     let live = true;
@@ -364,22 +385,19 @@ function InspectedValue(
         ? props.translate('plugins.database.row.jsonIncomplete', 'The whole value couldn’t be read, so it isn’t formatted.')
         : props.translate('plugins.database.row.valueIncomplete', 'The whole value couldn’t be read.');
   const total = props.range?.total;
+  const previewOnly = !complete && (partial || (!open && props.preview !== undefined));
+  const code = complete?.formatted ?? (previewOnly ? props.preview ?? props.loaded : props.loaded);
   return (
     <Stack gap="xsmall">
       {partial && !complete ? <Text tone="secondary" variant="meta" value={total !== undefined
         ? props.translate('plugins.database.row.partialSize', 'Partial · {size}', { size: formatHappierDataBytes(total, { kind: 'memory' }) })
         : props.translate('plugins.database.row.partial', 'Partial')} /> : null}
-      {partial && props.canInspect ? <HappierDisclosureToggle
-        label={open ? props.translate('plugins.database.row.hideFullValue', 'Hide full value for {column}', { column: props.column })
-          : props.translate('plugins.database.row.showFullValue', 'Show full value for {column}', { column: props.column })}
-        open={open}
-        caret={<HappierChevron direction={open ? 'up' : 'down'} color={theme.colors.secondaryText} />}
-        onPress={() => { setShown(null); setOpen(!open); }}
-      /> : null}
-      {partial && !props.canInspect ? <Text value={props.loaded} /> : <CodeBlock
-        code={complete?.formatted ?? props.loaded}
-        {...(props.json && (!partial || complete) ? { language: 'json' } : {})}
-        copyLabel={partial && !complete ? props.translate('plugins.database.row.copyPreview', 'Copy preview')
+      {disclosed && props.canInspect ? <FullValueDisclosure column={props.column} translate={props.translate}
+        open={open} onPress={() => { setShown(null); setOpen(!open); }} /> : null}
+      {partial && !props.canInspect ? <Text value={code} /> : <CodeBlock
+        code={code}
+        {...(props.json && !previewOnly ? { language: 'json' } : {})}
+        copyLabel={previewOnly ? props.translate('plugins.database.row.copyPreview', 'Copy preview')
           : props.translate('plugins.database.row.copyValue', 'Copy value')}
       />}
       {partial && open && shown === null ? <Text tone="secondary" variant="meta"
@@ -454,12 +472,15 @@ function rowIdentity(
   translate: PluginTranslate,
 ): Readonly<{ title: string; subtitle: string; reviewLabel: string }> {
   // A key names its row: digits ungrouped, as the table shows it.
-  const key = row.identity?.key.map((cell) => `${cell.column} ${presentCell(cell.value, translate, { identifier: true }).text}`).join(' · ');
+  const name = (cell: DatabaseCellV1 | undefined, identifier?: boolean) => previewCellText(
+    presentCell(cell, translate, { identifier: identifier === true }).text, ROW_DETAIL_PREVIEW_CHARACTERS,
+  );
+  const key = row.identity?.key.map((cell) => `${cell.column} ${name(cell.value, true)}`).join(' · ');
   const naming = namingColumnIndex(columns, uniqueColumns);
   const named = naming >= 0 && row.cells[naming]?.type === 'text' ? naming : -1;
   // A table with no key has no name for its rows: its first value stands in, never the page's internal row position.
-  const unkeyed = key ?? presentCell(row.cells[0], translate, { identifier: columns[0] ? isIdentifierColumn(columns[0]) : false }).text;
-  const title = named >= 0 ? presentCell(row.cells[named], translate).text : unkeyed;
+  const unkeyed = key ?? name(row.cells[0], columns[0] ? isIdentifierColumn(columns[0]) : false);
+  const title = named >= 0 ? name(row.cells[named]) : unkeyed;
   return { title, subtitle: [relation.name, named >= 0 ? key : null].filter(Boolean).join(' · '),
     reviewLabel: [unkeyed, named >= 0 ? title : null].filter(Boolean).join(' · ') };
 }
@@ -500,16 +521,25 @@ const RowField = React.memo(function RowField(
   const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.rowKey, props.column.name);
   /** The last text left in the field did not read as the column's type; nothing was staged for it. */
   const [refused, setRefused] = React.useState(false);
+  const [editorDisclosure, setEditorDisclosure] = React.useState<Readonly<{
+    request: CollectionTableCell | null;
+    open: boolean;
+  }>>();
   const shown = presentCell(props.cell, props.translate, { identifier: isIdentifierColumn(props.column) });
-  const editable = props.editable && isEditableCell(props.column, props.cell);
-  const focusTarget = usePluginUiFocusTarget();
-  React.useLayoutEffect(() => {
-    if (editable && props.editRequest !== null) focusTarget.focus();
-  }, [focusTarget, props.editRequest, editable]);
+  const editable = props.editable && !props.column.primaryKey && isEditableCell(props.column, props.cell);
   // The field stands for what is staged, else what was loaded. NULL and empty text stay two values: NULL shows as the
   // field's NULL cue, empty text as an empty field, and each is staged by name, never inferred from a blank field.
   const current = state.kind === 'edited' && staged?.kind === 'value' ? staged.cell : props.cell;
   const isNull = current?.type === 'null';
+  const display = editable ? current?.type === 'text' && !props.column.allowedValues ? current.value : '' : shown.text;
+  const preview = display.length > ROW_DETAIL_PREVIEW_CHARACTERS
+    ? previewCellText(display, ROW_DETAIL_PREVIEW_CHARACTERS) : undefined;
+  const editorOpen = editorDisclosure?.request === props.editRequest ? editorDisclosure.open : props.editRequest !== null;
+  const editorHidden = editable && preview !== undefined && !editorOpen;
+  const focusTarget = usePluginUiFocusTarget();
+  React.useLayoutEffect(() => {
+    if (editable && !editorHidden && props.editRequest !== null) focusTarget.focus();
+  }, [focusTarget, props.editRequest, editable, editorHidden]);
   const stage = (next: DatabaseValueV1) =>
     props.onStage(props.column.name, sameValue(next, props.cell) ? null : next);
   // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
@@ -521,19 +551,21 @@ const RowField = React.memo(function RowField(
     // In a row that can be edited, a value that can't says so.
     props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
-  const text = shown.incomplete ? `${shown.text}…` : shown.text;
+  const text = shown.incomplete ? `${preview ?? shown.text}${preview === undefined ? '…' : ''}` : preview ?? shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
   const multiline = text.includes('\n');
   const long = text.length > INLINE_VALUE_MAX_CHARACTERS || multiline;
-  if (!editable || props.column.primaryKey) {
+  if (!editable) {
     const json = props.column.kind === 'json' && props.cell?.type !== 'null';
     const range = props.cell?.type === 'partial' ? props.cell.range : undefined;
-    const inspectedValue = range || json ? <InspectedValue key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
-      loaded={text} tools={props.tools} translate={props.translate} json={json}
+    const inspectedValue = range || json || preview !== undefined ? <InspectedValue
+      key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
+      loaded={preview === undefined ? text : shown.text} {...(preview === undefined ? {} : { preview })}
+      tools={props.tools} translate={props.translate} json={json}
       {...(range ? { range } : {})} canInspect={!range || props.hasIdentity} /> : null;
     if (reference) {
       return (
-        <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={range !== undefined}>
+        <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={range !== undefined || preview !== undefined}>
           <Button
             variant="plain"
             size="small"
@@ -545,14 +577,14 @@ const RowField = React.memo(function RowField(
               <Icon name="external" size="small" tone="info" />
             </Row>
           </Button>
-          {range ? inspectedValue : null}
+          {range || preview !== undefined ? inspectedValue : null}
         </PropertyListRow>
       );
     }
     const singleLineTemporal = props.column.kind === 'time' && props.cell?.type === 'temporal' && !multiline;
     const beneath = inspectedValue !== null || (long && !singleLineTemporal);
-    const length = !range && props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS
-      ? props.translate('plugins.database.row.characters', '{count} characters', { count: String(text.length) })
+    const length = !range && props.column.kind === 'text' && shown.text.length > LONG_TEXT_CHARACTERS
+      ? props.translate('plugins.database.row.characters', '{count} characters', { count: String(shown.text.length) })
       : undefined;
     return (
       <PropertyListRow label={props.column.name} typeLabel={typeLine} valueBelow={beneath}
@@ -582,10 +614,11 @@ const RowField = React.memo(function RowField(
       detail={state.kind === 'edited' ? <Text variant="meta" tone="attention"
         value={props.translate('plugins.database.cell.edited', 'Edited')} /> : null}>
       <Stack gap="small" grow>
-        {/* One field edits every value in place and stages on leaving it (Tab, a click elsewhere) or on
-            submit. A long value is read whole (lab dbBrowse/longValue): the field grows and Return is a new line.
-            The stored text is kept exactly, its spaces included. */}
-        {props.column.kind === 'bool' ? (
+        {preview !== undefined ? <FullValueDisclosure column={props.column.name} translate={props.translate}
+          open={editorOpen} onPress={() => setEditorDisclosure({ request: props.editRequest, open: !editorOpen })} /> : null}
+        {/* One field edits every value in place and stages on leaving it or on submit. Large text opens this
+            same editor on intent, so the complete value and its spaces remain editable. */}
+        {editorHidden ? <Text value={preview} /> : props.column.kind === 'bool' ? (
           <Select
             presentation="segmented"
             label={props.column.name}
@@ -1022,6 +1055,7 @@ export function RelationData(
         open ? (
           <WorkbenchProvider instance={instance}>
             <RowDetail
+              key={open.rowKey}
               row={open}
               columns={page.columns}
               relation={props.relation}
