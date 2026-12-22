@@ -18,6 +18,7 @@ const { values } = parseArgs({ options: {
     'selected-stop-resume': { type: 'boolean' }, 'workflow-stop-resume': { type: 'boolean' },
     'passive-ask': { type: 'boolean' }, 'scoped-about-command': { type: 'boolean' },
     'cover-and-warming': { type: 'boolean' }, 'read-failed-retry': { type: 'boolean' },
+    'cold-encrypted-reopen': { type: 'boolean' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -319,7 +320,9 @@ const passiveAsk = values['passive-ask'];
 const scopedAbout = values['scoped-about-command'];
 const coverAndWarming = values['cover-and-warming'];
 const readFailedRetry = values['read-failed-retry'];
-assert([scopedAbout, selectedStop, partial, passiveAsk, coverAndWarming, readFailedRetry, values['background-cdp-url']]
+const coldReopen = values['cold-encrypted-reopen']
+    ? await import('./fixtures/session-encrypted-cold-open.mjs') : null;
+assert([scopedAbout, selectedStop, partial, passiveAsk, coverAndWarming, readFailedRetry, coldReopen, values['background-cdp-url']]
     .filter(Boolean).length <= 1, 'Choose one Resources replay mode');
 const warmingSelection = coverAndWarming ? join(testDir, 'warming-procfs') : null;
 const readFailure = readFailedRetry ? join(testDir, 'fail-procfs') : null;
@@ -342,13 +345,17 @@ const cli = (label, args, stdin) => runCliJson({
 let daemon;
 let browser;
 let auth;
+// An Account whose erasure fails can still be retired after this process ends.
+const erasureAuthFile = join(testDir, 'erasure-auth.json');
 let failure;
 const cleanupFailures = [];
 try {
     auth = await createTestAuth(home.origin);
+    await writeFile(erasureAuthFile, JSON.stringify(auth, (_key, value) => value instanceof Uint8Array ? [...value] : value), { mode: 0o600 });
     const accountId = readAccountIdFromToken(auth.token);
     assert.match(accountId, /^[0-9a-f-]{36}$/u);
     console.info('Disposable Account provisioned', { accountId, serverId });
+    if (coldReopen) await coldReopen.seedPredecessorSessions({ home: home.origin, auth, path: testDir });
     ({ auth } = await createPqEnrolledTestAccount(home.origin, serverId, auth));
     const login = await cli('pair', ['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
         JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
@@ -389,7 +396,8 @@ try {
     } else {
         browser = await chromium.launch();
     }
-    for (const phone of backgroundCdpUrl || partial || selectedStop || passiveAsk || scopedAbout || nativeReadingFixture ? [false] : [false, true]) {
+    for (const phone of backgroundCdpUrl || partial || selectedStop || passiveAsk || scopedAbout || nativeReadingFixture || coldReopen
+        ? [false] : [false, true]) {
         const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
         const context = backgroundCdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
         const page = backgroundCdpUrl ? context.pages()[0] : await context.newPage();
@@ -401,6 +409,11 @@ try {
         const authSnapshot = buildAuthBootstrapStorageSnapshot({ serverUrl: home.origin,
             serverIdentityId: serverId, mode: 'dataKey', auth, storageScope: '' });
         await installAuthBootstrapStorageSnapshot(page, authSnapshot);
+        if (coldReopen) {
+            await coldReopen.reopenEncryptedSessionFromLibrary({ page, app, serverId, sessionId, message, expect });
+            await context.close();
+            continue;
+        }
         const calls = observeBrowserMachineRpcCalls(page);
         if (warmingSelection || readFailure) {
             if (warmingSelection) await checkCoverAndWarming({ page, cli, sessionId, machineId, warmingSelection, calls, viewport });
@@ -468,11 +481,20 @@ try {
             const authorization = token => ({ authorization: `Bearer ${token}` });
             const erase = token => fetch(new URL('/v1/auth/account/delete', home), { method: 'POST',
                 headers: { ...authorization(token), 'content-type': 'application/json' }, body: JSON.stringify({ confirmation: 'DELETE' }) });
-            let erased = await erase(auth.token);
-            if (erased.status === 403) erased = await erase((await createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65')).token);
+            let { token } = auth;
+            let erased = await erase(token);
+            if (erased.status === 403) {
+                ({ token } = await createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65'));
+                erased = await erase(token);
+            }
+            for (let retry = 0; erased.status === 503 && retry < 4; retry += 1) {
+                await sleep(15_000);
+                erased = await erase(token);
+            }
             const former = await fetch(new URL('/v1/account/profile', home), { headers: authorization(auth.token) });
-            assert.equal(erased.status, 200);
+            assert.equal(erased.status, 200, `Account erasure answered ${erased.status}: ${await erased.text()}`);
             assert.equal(former.status, 401);
+            await unlink(erasureAuthFile);
             console.info('Disposable Account erased and former credential refused');
         }, () => browser?.close(),
     ]) {
