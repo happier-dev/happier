@@ -997,6 +997,36 @@ export class Encryption {
             openedDataEncryptionKey: key, accountScopedMaterial: this.accountScopedCryptoMaterial }) ? key : null;
     }
 
+    /** Decode exact owned legacy Machine rows without publishing a replacement. */
+    beginLegacyMachineStoredContentRead(scope: EncryptionScopeInput = {}) {
+        const rotatedFingerprint = this.rotatedContentKeyFingerprint;
+        const history = createRecoverySelectedResealHistoryReader(rotatedFingerprint
+            ? () => this.readAdmittedAccountResealHistory(rotatedFingerprint, scope.signal, scope.recoveryHistory)
+            : undefined);
+        const stillCurrent = () => this.isAccountMaterialCurrent() && scope.shouldContinue?.() !== false && !scope.signal?.aborted;
+        return {
+            read: async (ciphertext: string): Promise<unknown> => {
+                if (!stillCurrent()) return null;
+                const bytes = decodeBase64(ciphertext);
+                const decrypt = async (codec: Decryptor) =>
+                    (await codec.decrypt([bytes], { signal: scope.signal }))[0] ?? null;
+                if (this.fallbackEncryption) {
+                    const value = await decrypt(this.fallbackEncryption);
+                    if (!stillCurrent()) return null;
+                    if (value !== null) return value;
+                }
+                const predecessor = await history.read();
+                if (!predecessor || !stillCurrent()) return null;
+                const aesValue = await decrypt(new AES256Encryption(predecessor.legacyContentKey));
+                if (!stillCurrent()) return null;
+                if (aesValue !== null || !predecessor.legacySecretboxKey) return aesValue;
+                const secretboxValue = await decrypt(new SecretBoxEncryption(predecessor.legacySecretboxKey));
+                return stillCurrent() ? secretboxValue : null;
+            },
+            dispose: history.dispose,
+        };
+    }
+
     /** Thin crypto adapter to the same C40 lifecycle used by ApiClient. */
     async prepareMachineContentKey(params: Readonly<{
         machineId: string;
@@ -1014,28 +1044,12 @@ export class Encryption {
         type Opened = Readonly<{ row: MachinePublishedRowV1; encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array; legacy?: boolean }>;
         const scope = { accountId: params.custodianAccountId, signal: params.signal, shouldContinue: params.isCurrent };
         const rotatedFingerprint = this.rotatedContentKeyFingerprint;
-        const history = createRecoverySelectedResealHistoryReader(rotatedFingerprint
-            ? () => this.readAdmittedAccountResealHistory(rotatedFingerprint, params.signal)
-            : undefined);
-        const stillCurrent = () => this.isAccountMaterialCurrent() && params.isCurrent() && !params.signal?.aborted;
+        const legacyReader = this.beginLegacyMachineStoredContentRead(scope);
         const decodeStored = async (opened: Opened, ciphertext: string): Promise<unknown> => {
             if (opened.encryptionMode === 'plain') return decodePlainMachineStoredContent(ciphertext);
-            const bytes = decodeBase64(ciphertext);
-            const decrypt = async (codec: AES256Encryption | SecretBoxEncryption) =>
-                (await codec.decrypt([bytes], { signal: params.signal }))[0] ?? null;
-            if (!opened.legacy || opened.encryptionKey) {
-                const codec = await this.openEncryption(opened.legacy ? null : opened.encryptionKey ?? null, scope);
-                const [value] = await codec.decrypt([bytes], { signal: params.signal });
-                if (value !== null || !opened.legacy) return value;
-            }
-            // Only exact owner rows with no published envelope may use the predecessor Account bytes.
-            const predecessor = await history.read();
-            if (!predecessor || !stillCurrent()) return null;
-            const aesValue = await decrypt(new AES256Encryption(predecessor.legacyContentKey));
-            if (!stillCurrent()) return null;
-            if (aesValue !== null || !predecessor.legacySecretboxKey) return aesValue;
-            const secretboxValue = await decrypt(new SecretBoxEncryption(predecessor.legacySecretboxKey));
-            return stillCurrent() ? secretboxValue : null;
+            if (opened.legacy) return legacyReader.read(ciphertext);
+            const codec = await this.openEncryption(opened.encryptionKey ?? null, scope);
+            return (await codec.decrypt([decodeBase64(ciphertext)], { signal: params.signal }))[0] ?? null;
         };
         const targetMode = await params.readAccountMode();
         // The shared producer seals a current-format owner proposal from the admitted content root.
@@ -1079,7 +1093,7 @@ export class Encryption {
                 encodeStored: async (key, value) => encodeBase64((await new AES256Encryption(key).encrypt([value]))[0]!),
             });
         } finally {
-            history.dispose();
+            legacyReader.dispose();
             contentRoot?.fill(0);
         }
     }

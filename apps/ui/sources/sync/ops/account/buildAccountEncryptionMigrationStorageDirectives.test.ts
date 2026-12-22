@@ -3,7 +3,7 @@ import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIX
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { HappyError } from '@/utils/errors/errors';
 import { createHash, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
@@ -55,7 +55,7 @@ import {
 import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
-import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { AES256Encryption, SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, buildReviewCommentEventRequestBindingV1, buildReviewCommentEventSensitivePayloadV1, bindReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { ReviewCommentV1, ReviewCommentEventV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -512,7 +512,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(decodePlainMachineStoredContent(plain.machines.items[0]!.daemonState!)).toEqual(daemonState);
     });
 
-    it('converts an enrolled Machine after the Account has moved to current-only custody', async () => {
+    it.each(['current', 'predecessor'] as const)('converts an enrolled Machine with a %s recipient wrapper', async custody => {
         const homeId = 'srv_synthetic_machine_home';
         const accountId = 'account-a';
         const recoverySecret = new Uint8Array(32).fill(44);
@@ -521,7 +521,15 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const machineKey = new Uint8Array(32).fill(23);
         const holderKey = x25519.getPublicKey(machineKey);
         const writer = await Encryption.createFromContentKeyPair({ publicKey: holderKey, machineKey, contentRoot });
-        const currentReader = Encryption.createForRotatedAccount({ readContentRoot: async () => contentRoot.slice() });
+        const readerRoot = custody === 'current' ? contentRoot : deriveAccountContentRootV2(new Uint8Array(32).fill(45));
+        const readContent = vi.fn(async () => ({
+            legacyContentKey: machineKey.slice(),
+            predecessorContentRoots: [contentRoot.slice()],
+        }));
+        const currentReader = Encryption.createForRotatedAccount({
+            readContentRoot: async () => readerRoot.slice(),
+            readHistory: { readContent },
+        });
         const metadata = { host: 'synthetic-host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/synthetic',
             happyHomeDir: '/home/synthetic/.happier', privateFixture: ['keep this field'] };
         const daemonState = { status: 'running', pid: 42, privateFixture: { counter: 1 } };
@@ -539,18 +547,54 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 }, isCurrent: () => true,
             });
             expect(readEncryptedDataKeyEnvelopeV1Base64Tag(row.dataEncryptionKey ?? '')).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
-            const conversion = buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
+            const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
                 fromMode: 'e2ee', toMode: 'plain', sourceEncryption: currentReader, targetEncryption: null, machines: [row],
                 todos: [], artifacts: [], sessions: [], sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: tokenOnlyCredentials,
-            });
-            await expect(conversion).resolves.toMatchObject({ machines: { action: 'migrate', items: [{ expectedDataEncryptionKey: row.dataEncryptionKey }] } });
-            const converted = await conversion;
+            }).catch(error => ({ machines: null, failure: error instanceof Error ? error.message : String(error) }));
+            expect(converted).toMatchObject({ machines: { action: 'migrate', items: [{ expectedDataEncryptionKey: row.dataEncryptionKey }] } });
+            expect(readContent).toHaveBeenCalledTimes(custody === 'current' ? 0 : 1);
+            if (converted.machines === null) throw new Error('Missing Machine directive');
             if (converted.machines.action !== 'migrate') throw new Error('Missing Machine conversion');
             expect(decodePlainMachineStoredContent(converted.machines.items[0]!.metadata)).toEqual(metadata);
             expect(decodePlainMachineStoredContent(converted.machines.items[0]!.daemonState!)).toEqual(daemonState);
         } finally {
             currentReader.retireAccountMaterial();
             writer.retireAccountMaterial();
+        }
+    });
+
+    it('converts a retained Machine registered by the released legacy Account writer without a wrapper', async () => {
+        const predecessorSecret = new Uint8Array(32).fill(28);
+        const replacementRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(29));
+        const readContent = async () => ({ legacyContentKey: new Uint8Array(32).fill(31), predecessorContentRoots: [] });
+        const readSelected = vi.fn(async () => ({
+            ...await readContent(),
+            legacySecretboxKey: predecessorSecret.slice(),
+        }));
+        const reader = Encryption.createForRotatedAccount({
+            contentKeyFingerprint: 'verified-rotation-fingerprint',
+            readContentRoot: async () => replacementRoot.slice(),
+            readHistory: { readContent, readSelected },
+        });
+        const metadata = { host: 'retained-host', platform: 'linux', happyCliVersion: '0.2.27', homeDir: '/home/fixture',
+            happyHomeDir: '/home/fixture/.happier', privateFixture: 'retained metadata' };
+        const daemonState = { status: 'running', pid: 31, privateFixture: 'retained daemon state' };
+        // The released legacy registration path writes SecretBox documents with no data-key field.
+        const [encodedMetadata, encodedState] = await new SecretBoxEncryption(predecessorSecret).encrypt([metadata, daemonState]);
+        try {
+            const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
+                fromMode: 'e2ee', toMode: 'plain', sourceEncryption: reader, targetEncryption: null,
+                machines: [{ id: 'legacy', metadata: Buffer.from(encodedMetadata!).toString('base64'), metadataVersion: 3,
+                    daemonState: Buffer.from(encodedState!).toString('base64'), daemonStateVersion: 4, dataEncryptionKey: null }],
+                todos: [], artifacts: [], sessions: [], sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: tokenOnlyCredentials,
+            }).catch(error => ({ machines: null, failure: error instanceof Error ? error.message : String(error) }));
+            expect(converted).toMatchObject({ machines: { action: 'migrate', items: [{ expectedDataEncryptionKey: null }] } });
+            if (converted.machines?.action !== 'migrate') throw new Error('Missing Machine directive');
+            expect(decodePlainMachineStoredContent(converted.machines.items[0]!.metadata)).toEqual(metadata);
+            expect(decodePlainMachineStoredContent(converted.machines.items[0]!.daemonState!)).toEqual(daemonState);
+            expect(readSelected).toHaveBeenCalledTimes(1);
+        } finally {
+            reader.retireAccountMaterial();
         }
     });
 

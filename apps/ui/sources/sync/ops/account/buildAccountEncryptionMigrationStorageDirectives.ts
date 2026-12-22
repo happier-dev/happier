@@ -192,66 +192,45 @@ function requireMachineDaemonState(value: unknown, machineId: string): Record<st
 async function openMachineRows(params: Readonly<{
     rows: readonly AccountEncryptionMigrationMachineRow[];
     sourceEncryption: Encryption | null;
+    scope: AccountEncryptionMigrationScope;
 }>): Promise<Array<Readonly<{
     row: AccountEncryptionMigrationMachineRow;
     metadata: Record<string, unknown>;
     daemonState: unknown | null;
 }>>> {
-    const encryptedRows = params.rows.filter(
-        (row) => !isPlainMachineDataKeyMarker(row.dataEncryptionKey),
-    );
-    if (encryptedRows.length > 0) {
-        const encryption = requireEncryption(
-            params.sourceEncryption,
-            'encrypted Machine storage',
-        );
-        const keys = new Map<string, Uint8Array | null>();
-        const contexts = new Map(encryptedRows.map((row) => [row.id, encryption.captureMachineEncryptionContext(row.id, {
-            dataEncryptionKey: row.dataEncryptionKey ?? null,
-            expectedDataEncryptionKey: row.dataEncryptionKey ?? null,
-        })] as const));
-        for (const row of encryptedRows) {
-            const key = row.dataEncryptionKey
-                ? await encryption.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: 'machine' })
-                : null;
-            if (row.dataEncryptionKey && !key) {
-                throw new AccountEncryptionMachineKeyUnavailableError(row.id);
-            }
-            keys.set(row.id, key);
+    const readScope = { ...params.scope.scope, shouldContinue: params.scope.isCurrent };
+    const recoveryHistory = params.sourceEncryption?.beginSessionRecoveryHistoryRead();
+    let legacyReader: ReturnType<Encryption['beginLegacyMachineStoredContentRead']> | undefined;
+    const openRowReader = async (row: AccountEncryptionMigrationMachineRow) => {
+        if (isPlainMachineDataKeyMarker(row.dataEncryptionKey)) return decodePlainMachineStoredContent;
+        const encryption = requireEncryption(params.sourceEncryption, 'encrypted Machine storage');
+        if (!row.dataEncryptionKey) {
+            legacyReader ??= encryption.beginLegacyMachineStoredContentRead({ ...readScope, recoveryHistory });
+            return legacyReader.read;
         }
-        await encryption.initializeMachines(keys, undefined, { isMachineCurrent: (machineId) => contexts.get(machineId)?.isCurrent() === true });
-    }
-
-    const opened = [];
-    for (const row of params.rows) {
-        if (row.metadata === null) throw new Error(`Invalid Machine metadata (${row.id})`);
-        if (isPlainMachineDataKeyMarker(row.dataEncryptionKey)) {
+        const key = await encryption.decryptEncryptionKey(row.dataEncryptionKey, {
+            ...readScope, recoveryHistory, dataKeyPurpose: 'machine', workClass: 'interactive',
+        });
+        if (!key) throw new AccountEncryptionMachineKeyUnavailableError(row.id);
+        const codec = await encryption.openEncryption(key, readScope);
+        return async (ciphertext: string): Promise<unknown> => (await codec.decrypt([decodeBase64(ciphertext)]))[0] ?? null;
+    };
+    try {
+        const opened = [];
+        for (const row of params.rows) {
+            if (row.metadata === null) throw new Error(`Invalid Machine metadata (${row.id})`);
+            const read = await openRowReader(row);
             opened.push({
                 row,
-                metadata: requireMachineMetadata(
-                    decodePlainMachineStoredContent(row.metadata),
-                    row.id,
-                ),
-                daemonState: row.daemonState
-                    ? requireMachineDaemonState(decodePlainMachineStoredContent(row.daemonState), row.id)
-                    : null,
+                metadata: requireMachineMetadata(await read(row.metadata), row.id),
+                daemonState: row.daemonState ? requireMachineDaemonState(await read(row.daemonState), row.id) : null,
             });
-            continue;
         }
-        const machineEncryption = requireEncryption(
-            params.sourceEncryption,
-            'encrypted Machine storage',
-        ).getMachineEncryption(row.id);
-        if (!machineEncryption) {
-            throw new Error(`Machine encryption is unavailable (${row.id})`);
-        }
-        const metadata = requireMachineMetadata(await machineEncryption.decryptRaw(row.metadata), row.id);
-        const daemonState = row.daemonState
-            ? requireMachineDaemonState(await machineEncryption.decryptRaw(row.daemonState), row.id)
-            : null;
-        opened.push({ row, metadata, daemonState });
+        return opened;
+    } finally {
+        legacyReader?.dispose();
+        recoveryHistory?.dispose();
     }
-    return opened;
 }
 
 async function buildMachineDirective(params: Readonly<{
@@ -259,12 +238,10 @@ async function buildMachineDirective(params: Readonly<{
     rows: readonly AccountEncryptionMigrationMachineRow[];
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
+    scope: AccountEncryptionMigrationScope;
 }>): Promise<AccountEncryptionMigrateMachinesDirective> {
     if (params.rows.length === 0) return { action: 'assert_empty' };
-    const opened = await openMachineRows({
-        rows: params.rows,
-        sourceEncryption: params.sourceEncryption,
-    });
+    const opened = await openMachineRows(params);
     if (params.toMode === 'plain') {
         return {
             action: 'migrate',
@@ -808,6 +785,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         rows: params.machines,
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
+        scope: params.scope,
     });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const hasReviewComments = params.reviewCommentsInventory.items.length > 0;

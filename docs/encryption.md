@@ -7232,7 +7232,10 @@ without an installation key requires re-pairing.
   After recovery-key rotation, an owner using current Account custody can open
   an envelope-less E2EE Machine with the authenticated recovery history for that
   Home and Account. The conversion releases the borrowed history before returning
-  the independently wrapped Machine key.
+  the independently wrapped Machine key. Account mode conversion uses the
+  same scoped reader for exact owned Machine rows before transforming the
+  retained metadata and daemon state. It preserves the observed wrapper
+  and revisions for the conversion’s compare-and-swap.
   Foreign Manage holders cannot convert custodian content; they use their current
   delivered key tuple. Preparation refetches the
   current worklist after conversion, and checks the exact owner fingerprint, caller
