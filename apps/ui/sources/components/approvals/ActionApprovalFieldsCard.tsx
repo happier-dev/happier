@@ -640,7 +640,7 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
         || isSessionAccessActionId(actionId) || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1);
     if (row.entries) {
         // Structured entries read their references without the page's exact read, as Protocol lays them out.
-        return { kind: 'entries', key: row.path, label: row.title, entries: readableApprovalEntries(row.entries).map((entry): HappierApprovalFieldEntry<ApprovalValueSource> => {
+        return { kind: 'entries', key: row.path, label: readApprovalFieldLabel(row.title), entries: readableApprovalEntries(row.entries).map((entry): HappierApprovalFieldEntry<ApprovalValueSource> => {
             const declaration = entry.homeSetting && homeSettingsRegistry?.get(entry.homeSetting.key);
             return {
                 label: declaration ? homeSettingTitle(declaration) : entry.homeSetting ? homeServerSettingTitle(entry.homeSetting.key)

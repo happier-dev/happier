@@ -1348,6 +1348,17 @@ it.each([
     await screen.unmount();
 });
 
+it('labels a grouped value by its declared words, never its translation key (VC p73)', async () => {
+    const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a"
+        presentation={describeApprovalActionFields({ actionId: 'projects.organization.update', actionArgs: {
+            projectRef: { serverId: 'home-a', projectKey: 'field-guide' }, expectedRevision: 'absent',
+            sessionDefaults: { expectedRevision: 2, defaults: { approvalProfileId: null } } } })} />);
+    const text = screen.getTextContent();
+    expect(text).toContain(t('projects.pages.defaults'));
+    expect(text).not.toMatch(/projects\.(pages|sessionDefaults)\./);
+    await screen.unmount();
+});
+
 it('leads a folded card that cannot be approved with only the reason why (VC p342, p347)', async () => {
     // A new Session request without the Agent it runs: the field cannot be shown, so Approve stays off.
     const presentation = describeApprovalActionFields({ actionId: 'session.spawn_new', actionArgs: {
