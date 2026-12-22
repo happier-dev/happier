@@ -1490,11 +1490,13 @@ export const createAdmissionBroker = options => {
           assert.equal(front, capacitySubscriber, 'withdrawal must use the active broker watch');
           appendWire({ kind: 'broker-head-dropped', worker: name, capacityHeadId: request.capacityHeadId });
         }
-        if (request.kind === 'acquire') {
+        if (request.kind === 'acquire' || request.kind === 'watch-memory') {
+          const observing = request.kind === 'watch-memory';
+          if (observing) assert.equal(front, capacitySubscriber);
           arrivedAt = request.arrivedAt;
           const forwardAcquire = () => {
             assert.ok(back.writable, `expected the held ${name} acquisition socket`);
-            appendWire({ kind: 'broker-acquire', worker: name, arrivedAt, diskScratch: request.diskScratch,
+            appendWire({ kind: observing ? 'broker-memory' : 'broker-acquire', worker: name, arrivedAt, diskScratch: request.diskScratch,
               capacityWatchId: request.capacityWatchId, capacityHeadId: request.capacityHeadId,
               capacityOfferId: request.capacityOfferId });
             // A retained worker ignores the optional offer ID before choosing a wake.
@@ -1528,6 +1530,11 @@ export const createAdmissionBroker = options => {
           appendWire({ kind: 'broker-watch-baseline', worker: name,
             capacityWatchId: result.capacityWatchId, capacityWatchSequence: result.capacityWatchSequence,
             capacityChanged: result.capacityChanged });
+          if (mixedOffersOnly && name === 'nl1') {
+            delete result.capacityMemorySupported;
+            front.write(JSON.stringify(result) + '\n');
+            return;
+          }
         }
         if (capacitySubscriber === front && (result.capacityChanged || result.retiredOfferSlotId)) {
           appendWire({ kind: 'broker-capacity-event', worker: name, capacityReason: result.capacityReason,
@@ -1956,7 +1963,7 @@ ${diagnostics.join('\n')}`);
     const records = await readWire();
     const smallRefusal = records.find(row => row.kind === 'offer' && row.arrivedAt === arrival + 1 && row.worker === 'nl3');
     assert.deepEqual(olderEdge.capacityOfferIds, [smallRefusal.attemptId]);
-    const smallAcquire = records.find(row => row.kind === 'broker-acquire' && row.arrivedAt === arrival + 1
+    const smallAcquire = records.find(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.arrivedAt === arrival + 1
       && row.worker === 'nl3');
     assert.equal(smallAcquire.capacityOfferId, smallRefusal.attemptId);
     if (holder) {
@@ -2013,6 +2020,10 @@ ${diagnostics.join('\n')}`);
     const refusals = rows.filter(row => refused(row) && attempts.some(offer => offer.attemptId === row.attemptId));
     assert.equal(refusals.length, 2);
     assert.deepEqual(refusals.filter(row => row.capacityHeadHeld).map(row => row.worker), ['nl3']);
+    const smallWork = rows.filter(row => attempts.some(offer => offer.attemptId === row.attemptId));
+    assert.deepEqual(smallWork.filter(row => row.kind === 'worker-child').map(row => row.worker), ['nl1'],
+      'only the old broker requires a child for a known memory shortfall');
+    assert.equal(workCounts(rows).transfers, 0);
     await waitForParked(2);
     await checkManagedWait(smaller, 'after both native refusals');
     await exerciseAlternateWake(smaller, 'GREEN\n', holder);
@@ -2450,7 +2461,7 @@ await Promise.all(lifetimes);
       if (alternate) {
         const refused = (await older.beforeExit(waitForWire(rows =>
           rows.slice(from).filter(row => row.kind === 'settled').length === 2, scenario.signal), 'both refusals')).slice(from);
-        const offers = refused.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === olderArrival);
+        const offers = refused.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.arrivedAt === olderArrival);
         assert.equal(offers.length, 2);
         assert.ok(offers[0].capacityHeadId, 'one broker is nominated on the first ordinary offer');
         assert.equal(offers[1].capacityHeadId, undefined, 'the second compatible broker cannot take the same nomination');
@@ -2463,14 +2474,18 @@ await Promise.all(lifetimes);
         const granted = (await waitForWire(rows => rows.slice(from).some(row => row.kind === 'broker-head-dropped' &&
           row.capacityHeadId === offers[0].capacityHeadId && row.worker === offers[0].worker), scenario.signal)).slice(from);
         assert.deepEqual(granted.filter(row => row.kind === 'broker-grant').map(row => row.worker), [offers[1].worker]);
-        assert.deepEqual(granted.filter(row => row.kind === 'broker-acquire' && row.arrivedAt === olderArrival)
+        assert.deepEqual(granted.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.arrivedAt === olderArrival)
           .map(({ worker, capacityHeadId }) => [worker, capacityHeadId]),
         [[offers[0].worker, offers[0].capacityHeadId], [offers[1].worker, undefined], [offers[1].worker, undefined]]);
         assert.equal(workCounts(granted).transfers, 1);
         socket.end();
         assert.deepEqual(await older.closed, [0, null], older.output.join(''));
-        for (const release of occupied) release();
+        // Release publishes the last memory sample before the scopes close.
+        // Set the blocked cohort's real budget before that observation.
         await setAvailable(workers[0], blockedWorkerBudgetKiB, partiallyRecoveredHostKiB);
+        await setAvailable(worker, 768 * 1024);
+        for (const release of occupied) release();
+        await Promise.all(workers.map(candidate => waitForWorkerSlotCount(candidate, 0, scenario.signal)));
         await waitForWire(rows => rows.slice(from).filter(row => row.kind === 'scope-closed').length === 2, scenario.signal);
         return;
       }
@@ -2537,8 +2552,8 @@ await Promise.all(lifetimes);
   }
 
   clients.length = 0;
-  await setAvailable(worker, 768 * 1024);
-  await worker.native.brokerStatus();
+  for (const candidate of workers) assert.ok((await candidate.native.brokerStatus()).unreservedMemoryKiB < gib,
+    'each worker has observed the memory shortage before the parked cohort arrives');
   await rm(diskInitiallyRoomy, { force: true });
   await Promise.all([wireTrace, endpointTrace, selectorTrace, payloadRuns].map(file => writeFile(file, '')));
 
@@ -2557,7 +2572,9 @@ await Promise.all(lifetimes);
   const parked = await readWire();
   assert.equal(parked.filter(refused).length, initialOfferCount);
   const unusedRoots = new Set(parked.filter(row => row.kind === 'broker-acquire').map(row => row.diskScratch));
-  assert.equal(unusedRoots.size, initialOfferCount);
+  // The queued priority pair and the Go probe still need native custody.
+  const nativeOffers = parked.filter(row => row.kind === 'offer' && row.queueFirst);
+  assert.equal(unusedRoots.size, nativeOffers.length);
   for (const root of unusedRoots) {
     assert.ok(root, 'the disk reservation needs its private scratch path before admission');
     assert.equal(existsSync(root), false, 'a refused attempt must release its reserved empty root');
@@ -2570,14 +2587,15 @@ await Promise.all(lifetimes);
   assert.equal(parked.filter(row => row.kind === 'scratch-census' && unusedRoots.has(row.path)).length, 0,
     'an unlaunched exact attempt should not scan all worker processes to release empty scratch');
   assert.deepEqual(workCounts(parked), { offers: initialOfferCount,
-    brokerAcquires: initialOfferCount, workerChildren: initialOfferCount,
+    brokerAcquires: nativeOffers.length, workerChildren: nativeOffers.length,
     transfers: 0, brokerGrants: 0, scopeGrants: 0, newScopeSshStarts: workers.length });
   const attempts = kind => parked.filter(row => row.kind === kind).map(row => `${row.worker}:${row.attemptId}`).sort();
-  assert.deepEqual(attempts('worker-child'), attempts('offer'));
+  assert.deepEqual(attempts('worker-child'), nativeOffers.map(row => `${row.worker}:${row.attemptId}`).sort());
+  assert.equal(parked.filter(row => row.kind === 'broker-memory').length, initialOfferCount - nativeOffers.length);
   const offersByArrival = new Map();
   const forwarded = new Set();
-  const nominations = new Set(parked.filter(row => row.kind === 'broker-acquire' && row.capacityHeadId)
-    .map(row => row.attemptId));
+  const nominations = new Set(parked.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind) && row.capacityHeadId)
+    .map(row => row.capacityOfferId));
   const retained = new Set(parked.filter(row => row.kind === 'settled' && row.capacityHeadHeld)
     .map(row => row.attemptId));
   for (const row of parked) {
@@ -2755,7 +2773,7 @@ await Promise.all(lifetimes);
     assert.deepEqual(reboundOffers.map(row => [row.worker, row.arrivedAt]),
       [...expectedOrder, youngerArrival].map(arrivedAt => [blockedWorker.name, arrivedAt]));
   });
-  assert.ok(rebound.filter(row => row.kind === 'broker-acquire')
+  assert.ok(rebound.filter(row => ['broker-memory', 'broker-acquire'].includes(row.kind))
     .every(row => row.capacityWatchId === newBaseline.capacityWatchId));
   assert.ok(rebound.every(row => row.kind !== 'broker-wake-emitted'),
     'reconnect baseline and partial recovery below the focused reservation emit no named edge');
@@ -2763,8 +2781,8 @@ await Promise.all(lifetimes);
   const isYounger = row => row.attemptId === youngerAttemptId || row.arrivedAt === youngerArrival;
   const youngerWork = workCounts(rebound.filter(isYounger));
   const orderedRebindWork = workCounts(rebound.filter(row => !isYounger(row)));
-  assert.deepEqual(youngerWork, { ...fallingWork, offers: 1, brokerAcquires: 1, workerChildren: 1 });
-  assert.deepEqual(orderedRebindWork, { ...fallingWork, offers: count, brokerAcquires: count, workerChildren: count });
+  assert.deepEqual(youngerWork, { ...fallingWork, offers: 1 });
+  assert.deepEqual(orderedRebindWork, { ...fallingWork, offers: count, brokerAcquires: 2, workerChildren: 2 });
   t.diagnostic(JSON.stringify({ kind: 'exact-ordered-broker-rebind', worker: blockedWorker.name,
     reboundMilliseconds: Math.round(performance.now() - reboundStartedAt),
     partialRecovery, rebound: orderedRebindWork, newCaller: youngerWork }));
@@ -2831,8 +2849,8 @@ await Promise.all(lifetimes);
   const recoveryWork = workCounts(recoveredRows);
   // A younger offer can still be spawning when the first payload connects.
   // Compare only a snapshot with a terminal outcome for each visible offer.
-  assert.equal(recoveryWork.brokerAcquires, recoveryWork.offers);
-  assert.equal(recoveryWork.workerChildren, recoveryWork.offers);
+  assert.equal(recoveryWork.brokerAcquires, 1);
+  assert.equal(recoveryWork.workerChildren, 1);
   assert.equal(recoveryWork.brokerGrants, 1);
   assert.equal(recoveryWork.scopeGrants, 1);
   assert.equal(recoveryWork.transfers, 1);

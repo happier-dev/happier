@@ -26,6 +26,10 @@ async function observeCapacity(signal, watch) {
     const { root } = await resolveNativeHostAdmissionContext(process.env, signal);
     for await (const sample of watchAdmissionSamples(root, { signal, capacity: true, placement: true,
       onCapacityHeadDrop: drop => { watch.dropCapacityHead = drop; },
+      onCapacityMemoryOffer: offer => {
+        watch.offerMemory = offer;
+        if (!offer) watch.disconnect();
+      },
     })) {
       const { capacityWatchId, capacityWatchSequence, capacityReason, retiredOfferSlotId, capacityOfferIds } = sample;
       if (sample.kind === 'watch-disconnected') {
@@ -43,12 +47,17 @@ async function observeCapacity(signal, watch) {
         advertisedHeadSupport = supportsHead;
         watch.id = capacityWatchId;
         const nextServiceClass = readAdmissionNextServiceClass(sample.nextServiceClass);
+        watch.memorySupported = sample.capacityMemorySupported === true;
+        watch.placement = sample.placement;
         sendCapacity({ kind: 'baseline', capacityWatchId, capacityWatchSequence, placement: sample.placement,
           ...(nextServiceClass && { nextServiceClass }),
           ...(supportsHead ? { offerVersion: 2 } : {}) });
         watch.started.resolve(true);
       } else if (sample.placement && watch.id && capacityWatchId === watch.id) {
+        watch.placement = sample.placement;
         send({ kind: 'placement', capacityWatchId, capacityWatchSequence, placement: sample.placement });
+      } else if (sample.memoryOfferId && capacityWatchId === watch.id) {
+        watch.memoryResult(sample);
       } else if (!watch.id) {
         send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
         return;
@@ -238,8 +247,33 @@ async function runScope(cliHomeDir, worker) {
   process.stdout.once('close', stop);
   input.once('close', stop);
   const active = new Map();
-  const watch = { id: undefined, started: Promise.withResolvers() };
   let watchEnded = false;
+  const launch = frame => {
+    const attempt = startAttempt(frame, cliHomeDir, worker);
+    active.set(frame.attemptId, attempt);
+    void attempt.completion.then(() => {
+      active.delete(frame.attemptId);
+      if (watchEnded && !active.size) input.close();
+    });
+  };
+  const watch = {
+    id: undefined, started: Promise.withResolvers(),
+    disconnect() {
+      for (const [attemptId, attempt] of active) {
+        if (!attempt.pending) continue;
+        active.delete(attemptId);
+        send({ kind: 'settled', attemptId, status: 75, code: 'worker-admission-broker-disconnected' });
+      }
+    },
+    memoryResult({ memoryOfferId: attemptId, capacityWatchArmed, capacityWatchSequence, capacityHeadHeld, capacityReason, code, preGrant }) {
+      const frame = active.get(attemptId)?.pending;
+      if (!frame) return;
+      if (!capacityWatchArmed) return launch(frame);
+      active.delete(attemptId);
+      sendCapacity({ kind: 'settled', attemptId, status: 75, code, preGrant,
+        capacityWatchArmed, capacityWatchSequence, capacityHeadHeld, capacityReason });
+    },
+  };
   const observing = observeCapacity(cancellation.signal, watch).then(() => {
     watchEnded = true;
     if (!active.size) input.close();
@@ -260,21 +294,19 @@ async function runScope(cliHomeDir, worker) {
           send({ kind: 'settled', attemptId, status: 75, code: 'HSTACK_INVALID_ADMISSION' });
           continue;
         }
-        const attempt = startAttempt(frame, cliHomeDir, worker);
-        active.set(attemptId, attempt);
-        void attempt.completion.then(() => {
-          active.delete(attemptId);
-          // A terminal watch cannot take another offer. Keep the stream open
-          // until any already accepted attempts have sent their own verdicts.
-          if (watchEnded && !active.size) input.close();
-        });
+        if (watch.memorySupported && watch.offerMemory?.(frame, watch.placement)) {
+          active.set(attemptId, { pending: frame, cancel() {
+            active.delete(attemptId);
+            send({ kind: 'settled', attemptId, status: 130 });
+          } });
+        } else launch(frame);
       } else if (frame.kind === 'drop-capacity-head') {
         if (watch.id && watch.id === frame.capacityWatchId && typeof frame.capacityHeadId === 'string' && frame.capacityHeadId) {
           watch.dropCapacityHead?.(frame.capacityHeadId);
         }
       } else if (frame.kind === 'cancel') active.get(attemptId)?.cancel();
-      else if (frame.kind === 'output-written') active.get(attemptId)?.outputWritten(frame.stream);
-      else if (frame.kind === 'payload') active.get(attemptId)?.payload(frame.launch);
+      else if (frame.kind === 'output-written') active.get(attemptId)?.outputWritten?.(frame.stream);
+      else if (frame.kind === 'payload') active.get(attemptId)?.payload?.(frame.launch);
     }
   } finally {
     stop();

@@ -46,11 +46,15 @@ export async function hasPublishedBasisInstall({ identity, scratchRoot }) {
     && await isRevisionInstallComplete(revisionInstallDir(scratchRoot, identity), identity);
 }
 
-export async function estimateBasisInstallDisk(identities, env) {
+export function basisInstallDiskDemand(identities, env) {
   const abi = process.versions.modules;
   const keys = identities?.nodeAbi === abi ? identities : identities?.byNodeAbi?.[abi];
   const candidate = keys?.[process.arch];
   const identity = typeof candidate === 'string' ? candidate : undefined;
-  const install = { ...revisionInstallDiskDemand(basisTreesRoot(env), env), identity };
+  return { ...revisionInstallDiskDemand(basisTreesRoot(env), env), identity };
+}
+
+export async function estimateBasisInstallDisk(identities, env) {
+  const install = basisInstallDiskDemand(identities, env);
   return await hasPublishedBasisInstall(install) ? undefined : install;
 }

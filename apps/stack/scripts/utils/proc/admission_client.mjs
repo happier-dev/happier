@@ -212,7 +212,9 @@ export function readAdmissionNextServiceClass(value) {
 
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
-export async function* watchAdmissionSamples(root, { signal, capacity = false, placement = false, onCapacityHeadDrop } = {}) {
+export async function* watchAdmissionSamples(root, { signal, capacity = false, placement = false, onCapacityHeadDrop,
+  onCapacityMemoryOffer } = {}) {
+  const { basisInstallDiskDemand } = onCapacityMemoryOffer ? await import('../../build/source_revision_install_disk.mjs') : {};
   const address = brokerAddress(root);
   let established = false;
   while (!signal?.aborted) {
@@ -224,6 +226,13 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, p
     try {
       if (capacity) onCapacityHeadDrop?.(capacityHeadId => {
         if (socket.writable) socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId }) + '\n');
+      });
+      if (capacity) onCapacityMemoryOffer?.((frame, placement) => {
+        if (!socket.writable) return false;
+        const offer = exactMemoryOffer(frame, placement, basisInstallDiskDemand);
+        if (!offer) return false;
+        socket.write(JSON.stringify({ ...offer, kind: 'watch-memory' }) + '\n');
+        return true;
       });
       for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}),
         ...(placement ? { placement: true } : {}) }, signal)) {
@@ -245,6 +254,7 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, p
       }
     } finally {
       if (capacity) onCapacityHeadDrop?.(undefined);
+      if (capacity) onCapacityMemoryOffer?.(undefined);
       signal?.removeEventListener('abort', abort);
       socket.destroy();
     }
@@ -582,7 +592,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
     const dispatchScope = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
       ? workerCompilerScope(measurementKiB) : null;
-    const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
+    const diskFloor = admissionDiskFloor(env);
     const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
     // A caller naming a separate staging root can write outside command
@@ -615,7 +625,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(queueFirst ? { queueFirst: true } : {}),
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
-      ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
+      ...(diskFloor !== undefined ? { minimumFreeBytes: diskFloor } : {}),
       ...(requiredAdditionalBytes !== undefined ? { requiredAdditionalBytes } : {}),
       ...(diskScratch ? { diskScratch } : {}),
       ...(outputRoot ? { outputRoot } : {}),
@@ -1219,8 +1229,39 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
     finiteDirectVitest: isFiniteDirectVitestPayload(admissionPayloadArgv(command)) };
 }
 
-function readExactAdmission(encoded, { className, requiredTools, failureId, capacityWatchId }) {
-  const facts = JSON.parse(encoded);
+function admissionDiskFloor(env) {
+  const value = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
+  return value === undefined ? undefined : /^\d+$/u.test(value) ? Number(value) : null;
+}
+
+// The catalog floor is only a hint to ask. The broker owns learned
+// identity prices and arms a named wait before we report a refusal.
+function exactMemoryOffer(frame, placement, basisInstallDiskDemand) {
+  const { admission, attemptId, arrivedAt, capacityHeadId, capacityOfferId, capacityWatchId } = frame;
+  const { className: resourceClass } = admission;
+  if (!basisInstallDiskDemand || !process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP
+    || capacityOfferId !== attemptId || frame.queueFirst || admission.requiredTools || admission.measureCompilerMemory
+    || !FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) return;
+  const floorKiB = resolveHeavyweightMemoryFloorKiB(resourceClass);
+  if (!(placement?.unreservedMemoryKiB < floorKiB)) return;
+  let facts;
+  try {
+    facts = readExactAdmission(admission, { className: resourceClass, failureId: attemptId, capacityWatchId });
+  } catch {
+    // Let the launcher return its normal invalid-envelope verdict.
+    return;
+  }
+  const { component, entry, projects, cpuCost, exactPreparationScope, judgment, focusedWorktree } = facts;
+  return { capacityWatchId, capacityHeadId, capacityOfferId, arrivedAt, resourceClass,
+    className: resolveAdmissionDiskClass(resourceClass), floorKiB, cpuCost, component, entry, projects,
+    exactPreparationScope, focusedWorktree, judgment, repoDir: process.cwd(), cacheBaseDir: process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR,
+    // The carrier and its attempts use sibling command scratch on this device.
+    diskScratch: process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP,
+    revisionInstall: basisInstallDiskDemand(facts.revisionInstall, process.env),
+    minimumFreeBytes: frame.hostDiskFloorBytes ?? admissionDiskFloor(process.env) };
+}
+
+function readExactAdmission(facts, { className, requiredTools, failureId, capacityWatchId }) {
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
     exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
@@ -1611,7 +1652,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
       || value('judged-trees') !== undefined || measureFullCoherenceMemory || measureCompilerMemory) {
       throw new Error('Invalid exact admission invocation');
     }
-    exactAdmission = readExactAdmission(exactEnvelope, { className: value('class'), requiredTools: value('required-tools'),
+    exactAdmission = readExactAdmission(JSON.parse(exactEnvelope), { className: value('class'), requiredTools: value('required-tools'),
       failureId, capacityWatchId });
   }
   process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation, requirePreparedSetup,

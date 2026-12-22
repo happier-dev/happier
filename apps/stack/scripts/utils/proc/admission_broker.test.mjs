@@ -21,6 +21,7 @@ import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-com
 import { admitWorkerDiskBudget, inspectWorkerDiskBudget, workerDiskAdditionalBytes } from '../dev_targets/worker_disk_budget.mjs';
 import { HEAVYWEIGHT_COMMAND_RESOURCES, resolveAdmissionCpuCost, resolveColdAdmissionCpuCost } from '../dev_targets/command_resources.mjs';
 import { createLoadSentinel } from '../../perf/load-sentinel.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { buildNativeAdmissionFixtureEnv } from '../../testkit/core/native_admission_fixture.mjs';
 import { postBoardEntry } from '../../../../../scripts/board/postBoardEntry.mjs';
 
@@ -3813,6 +3814,71 @@ test('a routed command is identified by its own argv, not the remote wrapper scr
   assert.equal(process.exitCode, 0);
   process.exitCode = previous;
   assert.equal(Number(await readFile(floorFile, 'utf8')), 1.5 * gib, 'the run reserves its own recorded identity peak');
+});
+
+test('a memory watch respects the inherited disk floor and leaves capacity intact on an observation error', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: gib / 2, totalMemoryKiB: 8 * gib }),
+    checkDisk: request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'fixture', totalBytes: 32 * gib * 1024, availableBytes: 16 * gib * 1024 }) }) });
+  withPatchedProcessEnv(t, { HAPPIER_STACK_PM_CACHE_BASE_DIR: root, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
+    HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(32 * gib * 1024) });
+  const admission = await projectExactAdmission({ repoDir: root, phase: 'GREEN', request: {
+    green: 'a'.repeat(40), command: ['node', '--test', 'test.mjs'], tests: [], component: '.', resourceClass: 'focused-validation' } });
+  let send;
+  const watch = watchAdmissionSamples(root, { signal: t.signal, capacity: true, placement: true,
+    onCapacityMemoryOffer: offer => { send = offer; } });
+  t.after(() => watch.return());
+  const { capacityWatchId, placement } = (await watch.next()).value;
+  const offer = async (attemptId, hostDiskFloorBytes) => {
+    assert.ok(send({ admission, attemptId, arrivedAt: Date.now(), capacityOfferId: attemptId, capacityWatchId,
+      hostDiskFloorBytes }, placement));
+    return (await watch.next()).value;
+  };
+  assert.equal((await offer('inherited')).capacityWatchArmed, undefined);
+  assert.equal((await offer('override', 0)).capacityWatchArmed, true);
+  await writeFile(join(root, 'host-disk-floor-bytes'), 'invalid');
+  assert.equal((await offer('unknown', 0)).capacityWatchArmed, undefined);
+  assert.equal((await requestAdmissionSample(root)).unreservedMemoryKiB, placement.unreservedMemoryKiB);
+});
+
+test('a memory watch uses learned identity prices and releases an aged nomination on withdrawal', linux, async t => {
+  const gib = 1024 * 1024;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'fixture', totalBytes: 32 * gib * 1024, availableBytes: 16 * gib * 1024 }) });
+  const { root } = await fixture(t, { checkDisk: inspectDisk, admitDisk: inspectDisk, readMemory: () => ({ availableMemoryKiB: 4 * gib,
+    totalMemoryKiB: 4 * gib }), readCpuPressure: () => 0 });
+  const resourceClass = 'focused-validation-ui';
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
+    [JSON.stringify([resourceClass, 'apps/ui', 'vitest', ['.']])]: [gib / 2],
+    [JSON.stringify([resourceClass, 'apps/ui', 'node big.mjs', ['.']])]: [2 * gib],
+  }));
+  const holder = await (await acquire(root, 3 * gib, t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true, placement: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const offer = (entry, id, minimumFreeBytes) => {
+    watch.socket.write(JSON.stringify({ kind: 'watch-memory', capacityWatchId, capacityHeadId: id, capacityOfferId: id,
+      className: 'validation', resourceClass, entry, component: 'apps/ui', projects: ['.'], cpuCost: 1, floorKiB: 3 * gib,
+      arrivedAt: Date.now() - 2 * headReservationDelayMs, repoDir: root, cacheBaseDir: root, diskScratch: root, minimumFreeBytes }) + '\n');
+    return watch.next();
+  };
+  assert.equal((await offer('vitest', 'fits')).capacityWatchArmed, undefined);
+  const minimumFreeBytes = 32 * gib * 1024;
+  assert.equal((await offer('node big.mjs', 'both', minimumFreeBytes)).capacityWatchArmed, undefined,
+    'an impossible disk floor must reach the native refusal even when memory is short');
+  const native = await acquire(root, 3 * gib, t, { resourceClass, component: 'apps/ui', entry: 'node big.mjs',
+    projects: ['.'], noWait: true, cpuCost: 1, minimumFreeBytes, diskScratch: root });
+  assert.equal((await native.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 0);
+  assert.equal((await offer('node big.mjs', 'heavy')).capacityHeadHeld, true);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  watch.socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId: 'heavy' }) + '\n');
+  await offer('vitest', 'after-drop');
+  const status = await requestAdmissionSample(root);
+  assert.equal(status.waitingCount, 0);
+  assert.equal(status.activeCount, 1);
+  await holder.release();
 });
 
 // P03-SPLIT-AUDIT-A P1-4: placement sized commands by the class floor while the

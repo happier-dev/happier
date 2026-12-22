@@ -1247,6 +1247,45 @@ export function createAdmissionBroker({ root,
     return { capacityWatchArmed: true, capacityReason: bound.capacityReason, capacityWatchSequence: watch.sequence,
       ...(holdsHead ? { capacityHeadHeld: true } : {}) };
   }
+  // Price a named, tool-free checkout on the existing watch. Only a
+  // transient memory shortage can settle here. All other outcomes require
+  // the native client with its own PID, scratch, disk and READY handshake.
+  async function watchMemoryOffer(watch, request) {
+    const { capacityWatchId, capacityHeadId, capacityOfferId, resourceClass, className, floorKiB, cpuCost,
+      projects, component, entry, exactPreparationScope, arrivedAt, focusedWorktree,
+      repoDir, cacheBaseDir, minimumFreeBytes, diskScratch, revisionInstall } = request;
+    if (!watch || capacityWatchId !== watch.id || !FOCUSED_TEST_CLASSES.has(resourceClass)
+      || typeof capacityOfferId !== 'string' || !capacityOfferId || !validQueuePosition(request) || arrivedAt === undefined
+      || typeof repoDir !== 'string' || typeof cacheBaseDir !== 'string' || typeof diskScratch !== 'string' || !isAbsolute(diskScratch)
+      || (minimumFreeBytes !== undefined && (!Number.isSafeInteger(minimumFreeBytes) || minimumFreeBytes < 0))
+      || (capacityHeadId !== undefined && (typeof capacityHeadId !== 'string' || !capacityHeadId || watch.heads.has(capacityHeadId)))
+      || !Number.isSafeInteger(floorKiB) || floorKiB <= 0 || !validCpuRequest(request)
+      || typeof component !== 'string' || typeof entry !== 'string' || typeof className !== 'string'
+      || !Array.isArray(projects) || !projects.every(project => typeof project === 'string')) return;
+    const rank = headPriorityRank(request);
+    const offer = { capacityWatchId, capacityHeadId, capacityOfferId, resourceClass, className,
+      floorKiB, requestedFloorKiB: floorKiB, cpuCost, projects, component, entry, exactPreparationScope,
+      arrivedAt, arrivalOrder: ++arrivalOrder, focusedWorktree: focusedWorktree === true, queueFirst: false,
+      headPriority: rank, ownPriority: rank, repoDir, cacheBaseDir, minimumFreeBytes, diskScratch, revisionInstall,
+      judgment: queueJudgment(request.judgment), locks: [], waitingForMemory: true };
+    sizeWaitingItem(offer);
+    const { unreservedMemoryKiB } = slotResourceBudget();
+    if (minimumFloor(offer) <= unreservedMemoryKiB || !memoryCapacityFits(offer)
+      || minimumCpuCores(offer) > totalCpuCores || uiLoadBlocked(offer) || diskIoWait(offer)) return;
+    offer.waitReason = memoryWaitReason('memory-budget', minimumFloor(offer), unreservedMemoryKiB);
+    // Let the native path correlate a provisional slot with its retirement.
+    if (headWaitDetail(offer, cpu, { requireProvisionalNoWait: true })?.blockingSlot) return;
+    // Mirror the initial disk inspection before memory. Live reservations
+    // are charged later at grant. Only the native client can reclaim space.
+    const disk = await diskOffer(offer);
+    if (!disk.admitted) return;
+    offer.writeDevices = disk.filesystems?.map(({ device }) => device);
+    offer.identityKey = identityKey(offer);
+    offer.identityDuration = recordedIdentityDuration(offer.identityKey);
+    offer.observation = createWorkspaceBuildResourceObservation({ locks: offer.locks });
+    const bound = armCapacityWatch(offer);
+    if (bound) return { ...bound, code: 'HSTACK_MEMORY_BUSY', preGrant: true };
+  }
   function capacityEdge(watch, capacityReason, { retiredOfferSlotId, capacityOfferIds } = {}) {
     if (capacityOfferIds) {
       for (const id of capacityOfferIds) watch.bounds.delete(capacityOfferKey(id));
@@ -2652,6 +2691,15 @@ export function createAdmissionBroker({ root,
         } finally { socket.end(); }
         return;
       }
+      if (request.kind === 'watch-memory') {
+        const watch = capacityWatches.get(subscribers.get(socket)?.id);
+        let bound;
+        try { bound = await watchMemoryOffer(watch, request); }
+        catch (error) { recordFailure(error); }
+        // A failed observation still releases the scope to the native attempt.
+        send(socket, { kind: 'sample', capacityWatchId: watch?.id, memoryOfferId: request.capacityOfferId, ...bound }, {});
+        return;
+      }
       if (request.kind === 'drop-capacity-head') {
         const watch = capacityWatches.get(subscribers.get(socket)?.id);
         if (dropCapacityHead(watch, request.capacityHeadId)) await drain();
@@ -2676,7 +2724,8 @@ export function createAdmissionBroker({ root,
           }
           send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: 0,
             capacityChanged: false, capacityHeadSupported: true, placement: subscriber.placement,
-            nextServiceClass: nextServiceClass() }, {});
+            nextServiceClass: nextServiceClass(),
+            ...(subscriber.placement && { capacityMemorySupported: true }) }, {});
         }
         refreshResourceCatchUp();
         return;
