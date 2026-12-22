@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
 import { createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution.ts';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '../../protocol/src/actions/externalActionApi.ts';
+import { projectSessionSummaryV1 } from '../../protocol/src/sessions/control/listResult.ts';
 
 const sdkDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const token = 'hap_v1_123e4567-e89b-42d3-a456-426614174000_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -106,7 +107,13 @@ export async function validateBrowserConsumer({ loadOnly = false } = {}) {
   requestHandler = (url, options) => {
     const actionId = new URL(url).pathname.split('/').at(-1);
     if (actionId === 'session.status.get') return new Response(JSON.stringify({
-      v: 1, actionId, execution: { ok: true, result: { session: { active: false } } },
+      v: 1,
+      actionId,
+      execution: { ok: true, result: { session: projectSessionSummaryV1({
+        row: { id: 'session-1', active: false, createdAt: 0, updatedAt: 0, activeAt: 0 },
+        metadata: null,
+        encryption: null,
+      }) } },
     }));
     if (actionId === 'transcript.follow') return new Response(JSON.stringify({
       v: 1, actionId, execution: { ok: true, result: {
