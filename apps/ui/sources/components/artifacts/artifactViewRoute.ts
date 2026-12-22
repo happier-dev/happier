@@ -14,8 +14,7 @@ export function artifactViewRoute(artifactId: string, anchor?: ArtifactViewAncho
 }
 
 /**
- * A Review's view: the same Artifact reader, under the Reviews destination, so the bar, the tab and the rail keep
- * Reviews while one is open (J5 P2). `thread` opens it at that finding.
+ * A Review's view, under the Reviews destination. `thread` opens it at that finding.
  */
 export function reviewViewRoute(reviewId: string, anchor?: ArtifactViewAnchor): `/reviews/${string}` {
     return withAnchor(`/reviews/${encodeURIComponent(reviewId)}` as const, anchor);

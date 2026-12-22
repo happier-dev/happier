@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
@@ -14,9 +15,10 @@ import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const navigator = vi.hoisted(() => ({ params: {} as Record<string, string> }));
 vi.mock('expo-router', async () => {
@@ -27,14 +29,16 @@ vi.mock('expo-router', async () => {
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+const { ReviewDetailRoute } = await import('@/app/(app)/reviews/[id]');
 
 afterEach(async () => { await homes.reset(); });
 
 const detailPath = '/v1/reviews/get';
 
-async function addReviewHome(reviewId: string, accountId: string, summary: string, active: boolean) {
+async function addReviewHome(reviewId: string, accountId: string, summary: string, active: boolean, bundledRead?: Promise<void>) {
     const serverUrl = `https://${accountId}.review-detail.test`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
     const serverId = await homes.addHome({ name: accountId, serverUrl, accountId, credentials: { token }, active });
@@ -48,7 +52,8 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     // The addressed Artifact route opens the header and body on its bound Home.
     const contentArtifact = projectArtifactBoundaryReadRow(artifact);
     homes.answer(serverId, `GET /v1/artifacts/${reviewId}`, { body: contentArtifact });
-    homes.answer(serverId, `POST ${detailPath}`, { body: {
+    homes.answer(serverId, `POST ${detailPath}`, { respondAfter: bundledRead, body: {
+        ...(bundledRead ? { contentArtifact } : {}),
         review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
             state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
             counts: { total: 0, needsDecision: 0 } },
@@ -56,7 +61,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
             needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
     } });
-    homes.answer(serverId, 'POST /v1/reviews/comments', { body: { items: [], cursor: null } });
+    homes.answer(serverId, 'GET /v1/reviews/comments', { body: { items: [], cursor: null } });
     return { serverId, serverUrl, accountId, summary, token, artifact };
 }
 
@@ -105,6 +110,40 @@ it('recovers the addressed Home from a device credential read failure and keeps 
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:facts')?.children).toContain(active.summary));
     } finally {
         reader.mockRestore();
+        await screen.unmount();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});
+
+
+it('opens a cold Review link in its named Home with one bundled detail and a parallel comments read', async () => {
+    const id = 'cold-review-link';
+    const active = await addReviewHome(id, 'alice', 'Current Home round', true);
+    const finishDetail = createDeferred<void>();
+    const addressed = await addReviewHome(id, 'bea', 'Linked Home round', false, finishDetail.promise);
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: active.serverId, accountId: active.accountId } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    // This is the external URL's route parameter, read via the navigation boundary.
+    const url = new URL(reviewViewRoute(id, { serverId: addressed.serverId }), 'https://app.test');
+    navigator.params = { id: decodeURIComponent(url.pathname.split('/').at(-1)!), ...Object.fromEntries(url.searchParams) };
+    const screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+    const getReads = () => homes.requests.filter(request => request.path.split('?')[0] === detailPath);
+    const bodyReads = () => [...homes.requestsFor(`/v1/artifacts/${id}`), ...homes.requestsFor('/v1/artifacts/read')];
+    const commentReads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/comments');
+    try {
+        await waitForHomeGovernance(() => expect([...getReads(), ...bodyReads()]).not.toHaveLength(0));
+        expect(bodyReads()).toEqual([]);
+        expect(getReads()).toMatchObject([{ method: 'POST', path: `${detailPath}?includeContentArtifact=true`,
+            serverId: addressed.serverId, token: addressed.token, input: { reviewId: id } }]);
+        await waitForHomeGovernance(() => expect(commentReads()).toMatchObject([{ serverId: addressed.serverId, token: addressed.token }]));
+        finishDetail.resolve();
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:facts')?.children).toContain(addressed.summary));
+        expect(bodyReads()).toEqual([]);
+        expect(getReads()).toHaveLength(1);
+        expect(commentReads()).toHaveLength(1);
+    } finally {
+        finishDetail.resolve();
         await screen.unmount();
         storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
     }
