@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./happier-plugin-ui/panel-native": "./ui/panel.native.tsx"
+    "./happier-plugin-ui/panel-native": "./ui/panel.tsx"
   },
   "description": "Installed React Native Happier plugin example.",
   "happier": {

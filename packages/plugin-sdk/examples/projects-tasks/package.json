@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./happier-plugin-ui/projects-tasks-native": "./ui/panel.native.tsx"
+    "./happier-plugin-ui/projects-tasks-native": "./ui/panel.tsx"
   },
   "description": "Public-only Projects and Tasks Account Collection plugin example.",
   "happier": {

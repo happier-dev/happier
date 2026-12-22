@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./happier-plugin-ui/panel-native-dev": "./ui/panel.native.tsx"
+    "./happier-plugin-ui/panel-native-dev": "./ui/panel.tsx"
   },
   "description": "React Native development-reload Happier plugin example.",
   "happier": {
