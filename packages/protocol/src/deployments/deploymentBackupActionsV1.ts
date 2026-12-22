@@ -130,6 +130,11 @@ export const DeploymentBackupConfigurationV1Schema = lazyZodSchema(() => z.stric
   ownership: z.strictObject({ environmentId: id, prefix: z.string() }), retention: DeploymentBackupRetentionV1Schema,
 }));
 export type DeploymentBackupConfigurationV1 = z.infer<typeof DeploymentBackupConfigurationV1Schema>;
+
+export const DeploymentEnvironmentBackupV1Schema = lazyZodSchema(() => z.union([
+    DeploymentBackupConfigurationV1Schema, z.strictObject({ notNeeded: z.literal(true) }),
+]));
+export type DeploymentEnvironmentBackupV1 = z.infer<typeof DeploymentEnvironmentBackupV1Schema>;
 /** Standing backup intent excludes only the freshness revision resolved per occurrence. */
 export const DeploymentBackupPolicyV1Schema = lazyZodSchema(() => z.omit(DeploymentBackupConfigurationV1Schema, { configRevision: true }));
 export type DeploymentBackupPolicyV1 = z.infer<typeof DeploymentBackupPolicyV1Schema>;

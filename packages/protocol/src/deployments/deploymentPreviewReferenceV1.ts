@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
-import { DeploymentTextV1Schema } from './storedAppInputV1.js';
+import { DeploymentTextV1Schema } from './deploymentTextV1.js';
 
 /** The four-part live preview key fits its portable storage index boundary. */
 export const DeploymentPreviewPullRequestIdV1Schema = lazyZodSchema(() => DeploymentIdentifierV1Schema.check(

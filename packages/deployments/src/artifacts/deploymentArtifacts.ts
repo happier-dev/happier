@@ -1,11 +1,13 @@
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import type { AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentArtifactContentReferenceV1Schema, readDeploymentArtifactHeaderV1, readDeploymentArtifactContentV1,
+import { DeploymentArtifactContentReferenceV1Schema, readDeploymentArtifactHeaderV1,
     deploymentArtifactReadFailureV1, type DeploymentArtifactReadFailureV1,
-    type DeploymentArtifactDocumentV1, type DeploymentArtifactHeaderV1, type DeploymentArtifactReadResultV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+    type DeploymentArtifactDocumentV1, type DeploymentArtifactHeaderV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DeploymentEnvironmentContentStoredReadV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
+export { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArtifactV1 }
+    from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 export { readDeploymentDomainArtifactV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DeploymentStepV1Schema, type DeploymentStepV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { DeploymentContentV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
@@ -25,19 +27,11 @@ export type { DeploymentArtifactDocumentV1, DeploymentArtifactHeaderV1, Deployme
 type ContentReference = z.infer<typeof DeploymentArtifactContentReferenceV1Schema>;
 type ReadFailure = DeploymentArtifactReadFailureV1;
 
-export function readDeploymentEnvironmentArtifactHeaderV1(reference: ContentReference, artifact: DeploymentArtifactHeaderV1 | null): { ok: true; title: string } | ReadFailure {
-    return readDeploymentArtifactHeaderV1(reference, artifact, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1);
-}
-
 export function readDeploymentReceiptArtifactHeaderV1(reference: ContentReference, artifact: DeploymentArtifactHeaderV1 | null): { ok: true; title: string; steps: DeploymentStepV1[] | null } | ReadFailure {
     const header = readDeploymentArtifactHeaderV1(reference, artifact, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1);
     if (!header.ok) return header;
     const steps = DeploymentReceiptArtifactHeaderV1Schema.shape.steps.safeParse(artifact?.header.steps);
     return steps.success ? { ...header, steps: steps.data ?? null } : deploymentArtifactReadFailureV1('steps');
-}
-
-export function readDeploymentEnvironmentArtifactV1(reference: ContentReference, artifact: DeploymentArtifactDocumentV1 | null): DeploymentArtifactReadResultV1<z.infer<typeof DeploymentEnvironmentContentStoredReadV1Schema>> {
-    return readDeploymentArtifactContentV1(reference, artifact, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DeploymentEnvironmentContentStoredReadV1Schema);
 }
 
 /** Enriches a presentation after Deployment admission and the viewer's Account open. */

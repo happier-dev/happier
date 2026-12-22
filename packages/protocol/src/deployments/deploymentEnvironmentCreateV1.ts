@@ -1,8 +1,9 @@
 import { z } from '../zodRuntimePolicy.js';
-import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
-import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { DeploymentEnvironmentIntendedPlatformV1Schema } from './storedAppInputV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentTargetLinkMachineV1Schema } from './deploymentTargetLinkHeaderV1.js';
+export { DeploymentTargetLinkMachineV1Schema };
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema } from './deploymentBindingPatchV1.js';
 import { DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, DeploymentTargetManagedRetentionV1Schema, DeploymentTextV1Schema } from './storedAppInputV1.js';
@@ -75,7 +76,7 @@ export const DeploymentHostedEnvironmentCreateInputV1Schema = lazyZodSchema(() =
   name: DeploymentTextV1Schema,
   definition: z.strictObject({ from: z.literal('repository'), ref: DeploymentTextV1Schema }),
   retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
-  intendedPlatform: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+  intendedPlatform: DeploymentEnvironmentIntendedPlatformV1Schema,
 }).check(
   z.refine(input => hasOneDeploymentProjectV1(input.projectSourceId, input.newProject),
     { message: 'Select an existing or reviewed new Project.' }),
@@ -97,9 +98,6 @@ export const DeploymentEnvironmentCreateInputV1Schema = lazyZodSchema(() => z.ex
   z.refine(input => (input.copyFrom === undefined) === (input.copyPlan === undefined)
     && (input.copyFrom === undefined) === (input.copyIntentCommitment === undefined),
     { message: 'Prepared copies retain their exact selected binding plan and retry identity.' })));
-export const DeploymentTargetLinkMachineV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: DeploymentIdentifierV1Schema, installationId: DeploymentIdentifierV1Schema,
-}));
 export const DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1 = 'deployments.targets.machines.available';
 export const DeploymentTargetMachinesV1Schema = lazyZodSchema(() => z.array(DeploymentTargetLinkMachineV1Schema).check(
   z.refine(machines => new Set(machines.map(machine => machine.machineId)).size === machines.length,

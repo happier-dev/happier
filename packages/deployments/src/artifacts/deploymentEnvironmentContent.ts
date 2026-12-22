@@ -1,24 +1,16 @@
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
-import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { DeploymentEnvironmentCapabilitiesV1Schema, DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentOwnerV1Schema, DeploymentIngressV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentComposeSelectorsV1Schema, DeploymentStoredDefinitionV1Schema, EnvironmentSecretBindingV1Schema, EnvironmentSecretBindingStoredReadV1Schema, environmentSecretBindingIdentityV1, DeploymentRepositoryDefinitionV1Schema, DeploymentFolderDefinitionV1Schema, DeploymentPendingDeployV1Schema, OwnServerEnvironmentConfigurationV1Schema, type OwnServerEnvironmentConfigurationV1, parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import { DeploymentRetainPreviousDeploymentsV1Schema } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
-import { hasCompleteDeploymentPreviewRelationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentCapabilitiesV1Schema, DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentOwnerV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { environmentSecretBindingIdentityV1, OwnServerEnvironmentConfigurationV1Schema, type OwnServerEnvironmentConfigurationV1, parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
-import { DeploymentTextV1Schema as text } from './deploymentIdentity.js';
-import { deploymentStoredContentV1Schema } from './storedDeploymentContent.js';
-import { DeploymentEnvironmentTemplateProvenanceV1Schema } from '../templates/deploymentTemplateProvenance.js';
-import { DeploymentPreviewProvenanceV1Schema, DeploymentPreviewTemplateV1Schema } from '../projection/deploymentPreviewSchemas.js';
-import { DeploymentEnvironmentBackupV1Schema } from '../backups/deploymentBackupContracts.js';
-import { DeploymentEventsPublicKeyV1Schema, DeploymentSavedHealthWatcherPinV1Schema, DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema,
-    DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentEnvironmentContentStoredReadV1Schema, type DeploymentEnvironmentContentV1,
+    type DeploymentEnvironmentDefinitionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
+export { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentContentStoredReadV1Schema, DeploymentEnvironmentDefinitionV1Schema,
+    type DeploymentEnvironmentContentV1, type DeploymentEnvironmentDefinitionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/protocol';
 import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { isManagedDeploymentDataRoleBindingV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 
 export { DeploymentComposeSelectorsV1Schema, DeploymentStoredDefinitionV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentVariableBindingSourceV1Schema, DeploymentNonSecretVariableBindingSourceV1Schema, EnvironmentVariableBindingV1Schema, EnvironmentVariableBindingInputV1Schema, EnvironmentVariableBindingGrantReferenceV1Schema, StoredAppPresetInputV1Schema, DeploymentTemplateRefV1Schema, StoredAppPresetBindingV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 export type { EnvironmentVariableBindingV1, EnvironmentVariableBindingInputV1, EnvironmentVariableBindingGrantReferenceV1, StoredAppPresetInputV1 } from '@happier-dev/protocol';
@@ -31,13 +23,6 @@ export type { DeploymentCreationDefaultsV1, ProjectDeploymentDefaultsV1, Project
     ProjectDeploymentDefaultsContentV1, ResolvedDeploymentCreationDefaultsV1, DeploymentCreationDefaultSourceV1 } from '@happier-dev/protocol';
 export type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 export { DeploymentRepositoryComposeV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
-export const DeploymentEnvironmentDefinitionV1Schema = z.discriminatedUnion('kind', [
-    DeploymentRepositoryDefinitionV1Schema,
-    DeploymentStoredDefinitionV1Schema,
-    DeploymentFolderDefinitionV1Schema,
-]);
-export type DeploymentEnvironmentDefinitionV1 = z.infer<typeof DeploymentEnvironmentDefinitionV1Schema>;
-
 /** Definition revisions describe document/selectors, not unrelated Environment edits.
  * Repository definitions cannot become stored content through an ordinary update.
  * The source owner independently validates the document's digest before native use. */
@@ -86,43 +71,6 @@ export function applyOwnServerEnvironmentConfigurationPatchV1(current: OwnServer
     if (next && patch.migration === null) delete next.migration;
     return next;
 }
-
-const environmentContentShape = {
-    name: text, retainPreviousDeployments: DeploymentRetainPreviousDeploymentsV1Schema,
-    definition: DeploymentEnvironmentDefinitionV1Schema, bindings: z.array(EnvironmentSecretBindingV1Schema),
-    /** Presentation of a saved draft, until a runtime Link records the actual target. */
-    intendedPlatform: DeploymentEnvironmentCreateIntentInputV1Schema.shape.intendedPlatform,
-    ownServer: z.optional(OwnServerEnvironmentConfigurationV1Schema),
-    ingress: z.optional(DeploymentIngressV1Schema),
-    /** Vendor-acknowledged creation of the Environment's shared tunnel. */
-    cloudflareTunnels: z.optional(z.array(z.strictObject({ accountId: text, tunnelId: text }))),
-    backup: z.optional(DeploymentEnvironmentBackupV1Schema),
-    telemetry: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
-    telemetryFunnel: z.optional(DeploymentTelemetryFunnelV1Schema),
-    eventsPublicKey: z.optional(DeploymentEventsPublicKeyV1Schema),
-    /** The selected collector's installation key, pinned by the telemetry writer so readers need not trust Home for it. */
-    telemetryCollector: z.optional(DeploymentTelemetryCollectorPinV1Schema),
-    savedHealthWatcherPins: z.optional(z.array(DeploymentSavedHealthWatcherPinV1Schema)),
-    template: z.optional(DeploymentEnvironmentTemplateProvenanceV1Schema),
-    previewTemplate: z.optional(DeploymentPreviewTemplateV1Schema),
-    previewProvenance: z.optional(DeploymentPreviewProvenanceV1Schema),
-    /** The fork Create's admitted Event source, retained with its exact head for approval replay. */
-    previewSourceEnrollment: z.optional(AutomationEventAdmitDefinitionSelectorV1Schema),
-    /** Existing Workflow custody locates the authenticated branch-create captures on PR close. */
-    previewCreationRunId: z.optional(WorkflowRunIdV1Schema),
-};
-const uniqueBindings = z.refine<{ bindings: readonly EnvironmentSecretBindingV1[] }>((content) =>
-    new Set(content.bindings.map(environmentSecretBindingIdentityV1)).size === content.bindings.length,
-    { message: 'Binding purpose identities must be unique.' });
-const uniqueGrantRefs = z.refine<{ bindings: readonly EnvironmentSecretBindingV1[] }>((content) => {
-    const refs = content.bindings.flatMap(binding => binding.purpose === 'variable' && binding.grantRef ? [binding.grantRef] : []);
-    return new Set(refs).size === refs.length;
-}, { message: 'Variable Machine-grant references must be unique.' });
-export const DeploymentEnvironmentContentV1Schema = z.strictObject(environmentContentShape).check(uniqueBindings, uniqueGrantRefs);
-/** The stored read boundary preserves legacy bindings; a new content write still requires opaque references. */
-export const DeploymentEnvironmentContentStoredReadV1Schema = z.strictObject({ ...environmentContentShape,
-    bindings: z.array(EnvironmentSecretBindingStoredReadV1Schema) }).check(uniqueBindings, uniqueGrantRefs);
-export type DeploymentEnvironmentContentV1 = z.infer<typeof DeploymentEnvironmentContentStoredReadV1Schema>;
 
 /** The credential writer also authors backup and data-role references. Combined definition
  * updates preserve them, alongside the other operational owners' rows. */
@@ -210,19 +158,10 @@ export function isDeploymentEnvironmentBindingsOnlyUpdateV1(
     const telemetry = writer === 'telemetry' ? { telemetry: undefined, telemetryCollector: undefined, eventsPublicKey: undefined } : {};
     return sameStrictJsonValue({ ...previous, bindings: [], ...telemetry }, { ...candidate, bindings: [], ...telemetry });
 }
-export const DeploymentEnvironmentStoredContentV1Schema = deploymentStoredContentV1Schema(DeploymentEnvironmentContentStoredReadV1Schema);
-export type DeploymentEnvironmentStoredContentV1 = z.infer<typeof DeploymentEnvironmentStoredContentV1Schema>;
-
+export { DeploymentEnvironmentStoredContentV1Schema, DeploymentEnvironmentV1Schema,
+    type DeploymentEnvironmentStoredContentV1, type DeploymentEnvironmentV1 }
+    from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 export { DeploymentEnvironmentCapabilitiesV1Schema, DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentOwnerV1Schema };
 export type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol';
-const { contentArtifactId: _contentArtifactId, contentHeaderVersion: _contentHeaderVersion,
-    contentBodyVersion: _contentBodyVersion, ...deploymentEnvironmentMetadataShape } = DeploymentEnvironmentHeaderV1Schema.shape;
-export const DeploymentEnvironmentV1Schema = z.strictObject({
-    ...deploymentEnvironmentMetadataShape,
-    content: DeploymentEnvironmentStoredContentV1Schema,
-    pendingDeploy: z.optional(DeploymentPendingDeployV1Schema),
-}).check(z.refine(hasCompleteDeploymentPreviewRelationV1,
-{ message: 'Preview relationships are complete and absent on standard Environments.' }));
-export type DeploymentEnvironmentV1 = z.infer<typeof DeploymentEnvironmentV1Schema>;
 export { DeploymentEnvironmentListResultV1Schema };
 export type DeploymentEnvironmentListResultV1 = z.infer<typeof DeploymentEnvironmentListResultV1Schema>;

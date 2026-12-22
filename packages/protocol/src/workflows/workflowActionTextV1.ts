@@ -15,7 +15,7 @@ import {
   formatInlineReferenceTokenV1,
   scanInlineReferenceTokensV1,
 } from '../runtime/input/inlineReferenceTokenV1.js';
-import { readWorkflowStepInputIndexV1 } from './workflowComposerDocumentV1.js';
+import { readWorkflowStepInputIndexV1 } from './workflowReferenceV1.js';
 import type {
   WorkflowActionFieldBindingV1,
   WorkflowActionValueReferenceV1,

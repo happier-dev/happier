@@ -7,7 +7,7 @@ import { resolveVitestWorkers } from '../../scripts/testing/vitestWorkers';
 const packageRoot = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
     root: packageRoot,
-    plugins: [createWorkspacePackageSourcesPlugin(['deployments', 'deployment-protocol', 'protocol'].map(name => ({
+    plugins: [createWorkspacePackageSourcesPlugin(['deployments', 'deployment-protocol', 'plugin-sdk', 'protocol'].map(name => ({
         packageName: `@happier-dev/${name}`,
         packageSourceRoot: resolve(packageRoot, '..', name, 'src'),
     })))],

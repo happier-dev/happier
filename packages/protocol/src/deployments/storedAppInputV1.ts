@@ -6,6 +6,7 @@ import { DeploymentDigestV1Schema, DeploymentIdentifierV1Schema as id, Deploymen
 import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { CanonicalHttpOriginSchema } from '../http/canonicalHttpOrigin.js';
 import { RegistryContentRefV1Schema, RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '../plugins/ui/runtimeOccurrenceV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
@@ -17,7 +18,7 @@ import { AutomationOccurrenceKeyV1Schema } from '../automations/automationOccurr
 import { ProjectSourceOwnerV1Schema, projectSourceCreateFieldsV1 } from '../projects/sources/projectSourceIdentityV1.js';
 import { WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
 import { DeploymentFolderReviewRevisionV1Schema } from './deploymentFolderReviewRevisionV1.js';
-import { CloudflareTunnelConnectorsPerMachineV1Schema } from './cloudflareTunnelConnectorsV1.js';
+import { DeploymentTextV1Schema } from './deploymentTextV1.js';
 
 /** Source syntax only; native Compose remains the effective model and merge owner. */
 export async function parseDeploymentComposeSourceV1(document: string): Promise<Record<string, unknown>> {
@@ -38,10 +39,13 @@ export async function parseDeploymentComposeSourceV1(document: string): Promise<
     return value as Record<string, unknown>;
 }
 
+export { DeploymentTextV1Schema } from './deploymentTextV1.js';
+export { DeploymentIngressV1Schema, type DeploymentIngressV1 } from './deploymentIngressV1.js';
 export { DeploymentDigestV1Schema } from './deploymentIdentifiersV1.js';
 
-/** Shared serialized leaf: feature-owned Environment records compose the same definition. */
-export const DeploymentTextV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+/** The reviewed draft's intended platform before a Target Link records actual placement. */
+export const DeploymentEnvironmentIntendedPlatformV1Schema = z.optional(asProtocolZod(PluginContributionIdentityV1Schema));
+
 /** Release preferences shared by private Environment records and reviewed update operands. */
 export const OwnServerEnvironmentReleasePolicyV1Schema = z.strictObject({
     rollout: z.enum(['recreate', 'startFirst']), autoRestorePreviousRelease: z.boolean(),
@@ -87,12 +91,6 @@ export const OwnServerEnvironmentConfigurationV1Schema = z.strictObject({
 });
 export type OwnServerEnvironmentConfigurationV1 = z.infer<typeof OwnServerEnvironmentConfigurationV1Schema>;
 
-/** Environment ingress intent. Source/placement admission validates the referenced edge and serving topology. */
-export const DeploymentIngressV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('cloudflareTunnel'), connectorsPerMachine: z.optional(CloudflareTunnelConnectorsPerMachineV1Schema) }),
-    z.strictObject({ kind: z.literal('edgeCaddy'), edgeMachineId: id }),
-]));
-export type DeploymentIngressV1 = z.infer<typeof DeploymentIngressV1Schema>;
 /** Target enablement may offer retention without changing the allocation silently. */
 export const DeploymentTargetManagedRetentionV1Schema = lazyZodSchema(() => z.enum(['keep', 'until-delete']));
 export const DeploymentComposeSelectorsV1Schema = lazyZodSchema(() => z.strictObject({

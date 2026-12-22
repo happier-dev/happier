@@ -9,7 +9,7 @@ import { DatabaseAgentLevelV1Schema, DeploymentEnvironmentDataEditorModeV1Schema
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentPreviewPullRequestIdV1Schema } from './deploymentPreviewReferenceV1.js';
 import { DeploymentReceiptOperationV1Schema, DeploymentStateV1Schema } from './deploymentStateV1.js';
-import { DeploymentIngressV1Schema } from './storedAppInputV1.js';
+import { DeploymentIngressV1Schema } from './deploymentIngressV1.js';
 
 export const DeploymentEnvironmentOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('account'), accountId: DeploymentIdentifierV1Schema }),

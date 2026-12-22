@@ -2,7 +2,10 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { containsPriceTextV1, ProviderAmountV1Schema } from '../../common/providerAmountV1.js';
 import { deploymentTargetFitFieldsV1 } from '../../deployments/deployShapeV1.js';
-import { WorkflowActionFieldBindingV1Schema } from '../../workflows/workflowLeafV1.js';
+import { DeploymentDataParentBranchRefV1Schema } from '../../deployments/deploymentDataParentBranchReferenceV1.js';
+export { DeploymentDataParentBranchRefV1Schema, DeploymentDataParentBranchRefV1ProtocolSchema,
+    type DeploymentDataParentBranchRefV1 } from '../../deployments/deploymentDataParentBranchReferenceV1.js';
+import { WorkflowActionFieldBindingV1Schema } from '../../workflows/workflowActionFieldBindingV1.js';
 import { InputPathSchema, InputPrimitiveSchema } from '../../inputs/inputPredicates.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
 import { embedProtocolJsonSchema, normalizePluginJsonSchema, pluginJsonValuesEqual } from '../actions/protocolComposableSchema.js';
@@ -45,13 +48,6 @@ export function createDeploymentTargetRuntimeActionsV1Schema<TSchema extends z.Z
         logs: z.optional(z.strictObject({ build: z.optional(action), runtime: z.optional(action) })),
     });
 }
-
-/** Provider-returned identity within the selected data link; not a display name or grant. */
-export const DeploymentDataParentBranchRefV1Schema = lazyZodSchema(() => z.strictObject({
-    providerProjectId: z.string(), branchId: z.string(),
-}));
-export type DeploymentDataParentBranchRefV1 = z.infer<typeof DeploymentDataParentBranchRefV1Schema>;
-export const DeploymentDataParentBranchRefV1ProtocolSchema = projectZodProtocolSchema(DeploymentDataParentBranchRefV1Schema);
 
 /** Name-only choices on the selected link's exact parent. */
 export const DeploymentDataPreviewParentV1Schema = lazyZodSchema(() => z.strictObject({

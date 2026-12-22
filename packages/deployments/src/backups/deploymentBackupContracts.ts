@@ -31,10 +31,8 @@ export { DeploymentBackupSourceV1Schema, DeploymentBackupRetentionV1Schema, Depl
 /** Native import refused an extension already present in the PostgreSQL archive. */
 export const DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1 = 'postgresql_amcheck_create_denied';
 
-export const DeploymentEnvironmentBackupV1Schema = lazyZodSchema(() => z.union([
-    DeploymentBackupConfigurationV1Schema, z.strictObject({ notNeeded: z.literal(true) }),
-]));
-export type DeploymentEnvironmentBackupV1 = z.infer<typeof DeploymentEnvironmentBackupV1Schema>;
+export { DeploymentEnvironmentBackupV1Schema, type DeploymentEnvironmentBackupV1 }
+    from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 
 /** Configure's private metadata write retains the existing Artifact CAS, without a generic patch. */
 export const DeploymentEnvironmentBackupSetInputV1Schema = lazyZodSchema(() => z.omit(DeploymentEnvironmentUpdateInputV1BaseSchema, {

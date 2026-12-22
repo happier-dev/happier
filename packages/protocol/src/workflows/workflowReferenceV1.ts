@@ -4,6 +4,7 @@ import { AutomationActionPhaseV1Schema } from '../automations/automationActionId
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '../runtime/input/mentionRefV1.js';
 import { ManagedSessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
@@ -50,6 +51,14 @@ export const WorkflowReferenceScopeSchema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ kind: z.literal('outer'), levels: z.number().check(z.int(), z.positive(), z.int()) }),
 ]));
 export type WorkflowReferenceScope = z.infer<typeof WorkflowReferenceScopeSchema>;
+
+/** The token's binding address, shared by validation, editing and materialization. */
+export function readWorkflowStepInputIndexV1(ref: string): number | null {
+  const opaque = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.workflowInput, ref);
+  if (opaque === null || !/^\d+$/.test(opaque)) return null;
+  const index = Number(opaque);
+  return Number.isSafeInteger(index) ? index : null;
+}
 
 /** Lexical block lists, rooted at the enclosing Workflow frame. */
 export type WorkflowLexicalScope = Readonly<{

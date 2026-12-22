@@ -252,7 +252,13 @@ export {
     ProtocolDeploymentCorrelationV1Schema,
     ProtocolDeploymentVariableBindingV1Schema,
     ProtocolDeploymentSecretBindingSourceV1Schema,
+    ProtocolDeploymentEnvironmentContentStoredReadV1Schema,
+    ProtocolDeploymentEnvironmentV1Schema,
+    ProtocolDeploymentV1Schema,
     readDeploymentArtifactJsonBodyV1,
+    readDeploymentDomainArtifactV1,
+    readDeploymentEnvironmentArtifactHeaderV1,
+    readDeploymentEnvironmentArtifactV1,
     readDeploymentReceiptArtifactV1,
     readDeploymentTargetLinkArtifactV1,
     readDeploymentDomainServingUrlV1,
@@ -260,12 +266,17 @@ export {
     type DeploymentAppMachineAssociationV1,
     type PublicTelemetryCollectorDomainInputV1,
     type PublicTelemetryCollectorDomainResultV1,
+    DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
 } from './deployment.js';
 export type {
     DeploymentPreviewProvenanceV1,
     DeploymentContentV1,
+    DeploymentDomainContentV1,
+    DeploymentEnvironmentContentV1,
+    DeploymentEnvironmentV1,
+    DeploymentV1,
     DeploymentReceiptFailureV1,
     AcceptedDeploymentObservationFailureDispositionV1,
     AcceptedDeploymentObservationFailureInputV1,
@@ -278,8 +289,13 @@ export type {
     DeploymentArtifactReadFailureV1,
     OpenedDeploymentArtifactV1,
 } from './deployment.js';
-export { ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema, ProtocolDeploymentReceiptHeaderV1Schema } from './deploymentHeaders.js';
-export type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from './deploymentHeaders.js';
+export { ProtocolDeploymentDomainHeaderV1Schema, ProtocolDeploymentEnvironmentCapabilitiesV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema,
+    ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentReceiptHeaderV1Schema, ProtocolDeploymentStateV1Schema,
+    ProtocolDeploymentTargetLinkHeaderV1Schema } from './deploymentHeaders.js';
+export type { DeploymentDomainHeaderV1, DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1,
+    DeploymentStateV1, DeploymentTargetLinkHeaderV1 } from './deploymentHeaders.js';
+export { ProtocolDeploymentTargetLinkV1Schema, ProtocolDeploymentTargetV1Schema,
+    type DeploymentTargetLinkV1, type DeploymentTargetV1 } from './deploymentTargetContracts.js';
 export type { ProtocolNoticeArtifactV1, ProtocolOwnedNoticeV1 } from './accountNotice.js';
 export { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedAccountNoticeHeaderV1, readOwnedNoticeArtifactV1 } from './accountNotice.js';
 export { ProtocolServiceHealthNoticeSourceV1Schema, ProtocolServiceHealthNoticePageV1Schema } from './accountNotice.js';

@@ -4,7 +4,8 @@ import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js
 import { ActionOperationAddressV1Schema } from '../actions/operations/addressV1.js';
 import { MachineElevatedNotAppliedResultV1Schema, MachineElevationFailureV1Schema } from '../machines/adminAccessV1.js';
 import { ExternalActionAuthorizationRefusalPhaseSchema } from '../actions/externalActionAuthorizationRefusalPhase.js';
-import { deploymentDomainIdInUseV1, DeploymentFailureRecoveryV1Schema } from './deploymentFailureRecoveryV1.js';
+import { deploymentDomainIdInUseV1 } from './deploymentFailureRecoveryV1.js';
+import { DeploymentDomainNativeRequiredFactV1Schema } from './deploymentDomainRequiredFactV1.js';
 
 export const DeploymentDomainCloudflareRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('adopt'), tunnelId: id,
@@ -30,16 +31,11 @@ const deploymentDomainServiceFailureDetailsV1Schema = lazyZodSchema(() => z.stri
     remedy: z.optional(z.string().check(z.trim(), z.minLength(1))),
     operation: z.optional(ActionOperationAddressV1Schema),
 }).check(z.refine(value => deploymentDomainFailureFactsV1[value.step] === value.requiredFact)));
-import { deploymentDomainCaddyRequiredFactsV1, DeploymentDomainCaddyFailureV1Schema } from './deploymentDomainCaddyFailureV1.js';
+import { DeploymentDomainCaddyFailureV1Schema } from './deploymentDomainCaddyFailureV1.js';
 export { deploymentDomainCaddyRequiredFactsV1, DeploymentDomainCaddyFailureV1Schema, DeploymentDomainCaddyFailureDetailsV1Schema,
     type DeploymentDomainCaddyRequiredFactV1, type DeploymentDomainCaddyFailureV1,
     type DeploymentDomainCaddyFailureDetailsV1 } from './deploymentDomainCaddyFailureV1.js';
-export const DeploymentDomainNativeRequiredFactV1Schema = lazyZodSchema(() => z.union([z.enum([
-    'nativeExecutionResult', 'networkExposure',
-    'reachabilityPosture', 'cloudflarePreparation', 'activeDomainMembers', 'domainIngress',
-    'memberCaddyObservation', 'privateCaddyListener', 'sharedTunnelOrigin',
-    'edgeCaddyMachine', 'publicCaddyObservation', 'publicCaddyListener', ...deploymentDomainCaddyRequiredFactsV1,
-]), DeploymentFailureRecoveryV1Schema.shape.requiredFact]));
+export { DeploymentDomainNativeRequiredFactV1Schema } from './deploymentDomainRequiredFactV1.js';
 const DeploymentDomainIdInUseDetailsV1Schema = lazyZodSchema(() => z.strictObject({
     // These address the submitted Action, never the Environment holding the ID.
     environmentId: id, domainId: id,

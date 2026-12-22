@@ -178,7 +178,7 @@ describe('protocol-authoring public browser entrypoint', () => {
     it('keeps Deployment header schemas out of runtime mutation and crypto', async () => {
         const deployment = resolve(import.meta.dirname, './protocol/deploymentHeaders.ts');
         const { moduleIds } = await bundleProtocolAuthoring([
-            `export { ProtocolDeploymentEnvironmentHeaderV1Schema, ProtocolDeploymentReceiptHeaderV1Schema, ProtocolDeploymentReceiptOperationV1Schema } from ${JSON.stringify(deployment)};`,
+            `export { ProtocolDeploymentDomainHeaderV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema, ProtocolDeploymentReceiptHeaderV1Schema, ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentTargetLinkHeaderV1Schema } from ${JSON.stringify(deployment)};`,
         ]);
         expect(moduleIds.filter((id) => (
             id.endsWith('/deployments/deploymentActionsV1.ts')
@@ -186,5 +186,17 @@ describe('protocol-authoring public browser entrypoint', () => {
             || id.endsWith('/machines/identity/installationIdentity.ts')
             || id.endsWith('/crypto/accountScopedCipher.ts')
         ))).toEqual([]);
+    }, 60_000);
+
+    it('bundles deployment readers and Target schemas without native mutation', async () => {
+        const deployment = resolve(import.meta.dirname, './protocol/deployment.ts');
+        const targets = resolve(import.meta.dirname, './protocol/deploymentTargetContracts.ts');
+        const { moduleIds } = await bundleProtocolAuthoring([
+            `export { readDeploymentDomainArtifactV1, readDeploymentEnvironmentArtifactV1 } from ${JSON.stringify(deployment)};`,
+            `export { ProtocolDeploymentTargetV1Schema, ProtocolDeploymentTargetLinkV1Schema } from ${JSON.stringify(targets)};`,
+        ]);
+        expect(moduleIds.filter(id => id.endsWith('/deployments/deploymentActionsV1.ts')
+            || id.endsWith('/deployments/deploymentDomainV1.ts')
+            || id.endsWith('/machines/identity/installationIdentity.ts'))).toEqual([]);
     }, 60_000);
 });
