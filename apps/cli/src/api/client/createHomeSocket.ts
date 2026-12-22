@@ -11,9 +11,10 @@ export function createHomeSocket(
     ...params, resolveSocketTransport: signal => resolveHomeSocketTransport(params.endpoint, readEnv(), signal, params.token),
   });
   // A Home that names itself can still refuse the socket, for example while it restarts.
-  connection.socket.on('connect_error', () => forgetSavedHttpHomeAnswer(params.endpoint));
-  connection.socket.on('disconnect', reason => {
-    if (reason !== 'io client disconnect') forgetSavedHttpHomeAnswer(params.endpoint);
-  });
-  return connection;
+  const forgetAnswer = () => forgetSavedHttpHomeAnswer(params.endpoint);
+  connection.socket.on('connect_error', forgetAnswer);
+  // Also when this process closes it, for example on a new network where another machine has the address.
+  connection.socket.on('disconnect', forgetAnswer);
+  // Disposal removes the listeners before it closes the socket.
+  return { ...connection, transport: { ...connection.transport, destroy: async () => { forgetAnswer(); await connection.transport.destroy(); } } };
 }

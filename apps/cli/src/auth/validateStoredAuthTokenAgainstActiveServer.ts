@@ -3,8 +3,8 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
-import { HOME_IDENTITY_MISMATCH_FAILURE_CODE, probeSavedHttpHome } from '@/api/connection/createLoopbackReadinessProbe';
-import { configuration } from '@/configuration';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
+import { HOME_IDENTITY_MISMATCH_FAILURE_CODE } from '@/api/connection/createLoopbackReadinessProbe';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -68,6 +68,8 @@ function readAccountProfileLabel(body: unknown): string | null {
 }
 
 function readRequestFailureReason(error: unknown): StoredTokenValidationReason {
+  if (error instanceof SavedHttpHomeUnavailableError && error.readiness.status === 'server_unreachable'
+    && error.readiness.failure?.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE) return 'identity_mismatch';
   return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError') ? 'timeout' : 'request_error';
 }
 
@@ -148,17 +150,9 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   const target = await resolveCurrentCliHomeTarget().catch(() => null);
   signal?.throwIfAborted();
   if (!target?.descriptor) {
-    const baseUrl = resolveServerHttpBaseUrl();
-    const answering = await probeSavedHttpHome({ serverId: configuration.activeServerId, serverUrl: baseUrl, signal });
-    signal?.throwIfAborted();
-    if (answering.status !== 'ready') {
-      return { state: 'unknown', httpStatus: null,
-        reasonCode: answering.status === 'server_unreachable' && answering.failure?.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE
-          ? 'identity_mismatch' : 'request_error' };
-    }
     return validateStoredAuthTokenAgainstServer({
       token,
-      baseUrl,
+      baseUrl: resolveServerHttpBaseUrl(),
       ...(signal ? { signal } : {}),
     });
   }

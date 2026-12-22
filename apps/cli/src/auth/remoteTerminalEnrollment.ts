@@ -22,7 +22,7 @@ import {
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
   persistTerminalEnrollmentCredential,
@@ -310,7 +310,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       }
       const httpHomeIdentityId = params.target.descriptor ? undefined : claimedIdentity;
       // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
-      if (httpHomeIdentityId) recordSavedHttpHomeAnswer(acquired.runtime.runtimeOrigin, { status: 'ready' });
+      if (httpHomeIdentityId) acceptSignInHome(acquired.runtime.runtimeOrigin);
       const token = typeof claimData.token === 'string' ? claimData.token : '';
       const responseB64 = typeof claimData.response === 'string' ? claimData.response : '';
       if (!token || !responseB64 || responseB64.length > MAX_PROVISIONING_RESPONSE_B64_CHARS) {

@@ -9,7 +9,7 @@ import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
-import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { decodeBase64 } from '@/api/encryption';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { configuration } from '@/configuration';
@@ -330,7 +330,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
       }
       const httpHomeIdentityId = target.descriptor ? undefined : claimedServerIdentityId;
       // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
-      if (httpHomeIdentityId) recordSavedHttpHomeAnswer(acquired.runtime.runtimeOrigin, { status: 'ready' });
+      if (httpHomeIdentityId) acceptSignInHome(acquired.runtime.runtimeOrigin);
       const token = String(claimData.token ?? '');
       const responseB64 = String(claimData.response ?? '');
       if (!token || !responseB64 || responseB64.length > MAX_PROVISIONING_RESPONSE_B64_CHARS) {

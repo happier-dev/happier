@@ -17,7 +17,6 @@ import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHom
 import {
   createLoopbackHomeIdentityProbe,
   createLoopbackReadinessProbe,
-  probeSavedHttpHome,
 } from '@/api/connection/createLoopbackReadinessProbe';
 import { readProtectedHomeReadinessFailure } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
@@ -25,7 +24,7 @@ import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
-import { readSavedHttpHomeIdentityIds } from '@/api/client/savedHttpHomeAnswer';
+import { assertSavedHttpHomeAnswering, forgetSavedHttpHomeAnswer, readSavedHttpHomeIdentityIds, SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { assertDaemonHomeCertificateProcessAccess, fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
   getServerProfile,
@@ -346,13 +345,18 @@ async function prepareDaemonHomeIrohTransportOnce(
   if (!descriptor) {
     if (input.token) {
       const serverUrl = resolveServerProfileApiUrl(profile);
-      const answering = profile.id
-        ? await probeSavedHttpHome({ serverId: profile.id, serverUrl, signal: input.signal })
-        : { status: 'ready' as const };
-      if (answering.status === 'ready') await observeHomeBinding(serverUrl, input.token);
+      // Every start and reconnect is a new connection.
+      forgetSavedHttpHomeAnswer(serverUrl);
+      // The observation reads any failure as an unreadable Home, so ask the gate for the reason first.
+      const away = await assertSavedHttpHomeAnswering(serverUrl, { signal: input.signal, serverId: profile.id, token: input.token })
+        .then(() => null, (error: unknown) => {
+          if (error instanceof SavedHttpHomeUnavailableError) return error.readiness;
+          throw error;
+        });
+      if (!away) await observeHomeBinding(serverUrl, input.token);
       // Local control stays available while this Home is away. A connection to it still needs the right answer.
-      else if (options.superviseReadiness) input.observeUnavailable?.(answering);
-      else throw new DaemonHomeReadinessError(answering);
+      else if (options.superviseReadiness) input.observeUnavailable?.(away);
+      else throw new DaemonHomeReadinessError(away);
     }
     return {
       carrier: 'standard',

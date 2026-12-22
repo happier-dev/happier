@@ -1757,7 +1757,7 @@ does not acquire exact authority. Startup then resolves its pinned profile again
 downstream owners consume the established Home binding. Ordinary networking remains
 available when an older Home has no authenticated descriptor projection. For a plain
 `http://` address, that exchange saves the Home's identity through
-`persistence.ts#saveHttpHomeIdentityId`. `createLoopbackReadinessProbe.ts#probeSavedHttpHome`
+`persistence.ts#saveHttpHomeIdentityId`. `savedHttpHomeAnswer.ts#assertSavedHttpHomeAnswering`
 compares it before the daemon's Home transport sends the sign-in; the Machine, Session
 and registration readiness probes make the same comparison. Startup does not wait for
 that Home, so local control stays available. When several entries save one address,

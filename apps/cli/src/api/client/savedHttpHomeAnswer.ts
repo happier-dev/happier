@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { configuration } from '@/configuration';
@@ -31,9 +32,14 @@ function readAddress(url: string): string {
 }
 
 /** Every comparison settles this answer, so a reconnect probe closes or reopens the way for all signed requests. */
-export function recordSavedHttpHomeAnswer(serverUrl: string, readiness: ReadinessProbeResult, identityId?: string): void {
-  if (readiness.status === 'ready') answered.set(readAddress(serverUrl), identityId ?? null);
+export function recordSavedHttpHomeAnswer(serverUrl: string, answeringIdentityId: string | undefined): void {
+  if (answeringIdentityId) answered.set(readAddress(serverUrl), answeringIdentityId);
   else forgetSavedHttpHomeAnswer(serverUrl);
+}
+
+/** The person signs in to the Home that just identified itself at this address, so nothing saved is compared there on this connection. */
+export function acceptSignInHome(serverUrl: string): void {
+  answered.set(readAddress(serverUrl), null);
 }
 
 /** A lost connection may come back to another machine, so the next signed request asks again. */
@@ -106,9 +112,8 @@ type SignIn = Readonly<{ serverId?: string; token?: string | null }>;
 
 /** Entries that expect different Homes at one address are told apart by the sign-in itself. */
 async function selectIdentityIdsForSignIn(address: string, entries: readonly SavedEntry[], signIn: SignIn): Promise<readonly string[]> {
-  if (entries.length === 1) return selectIdentityIds(entries, entries[0]!.serverId);
-  const identityIds = selectIdentityIds(entries, undefined);
-  if (identityIds.length < 2 && !entries.some(entry => entry.descriptorIdentityId)) return identityIds;
+  const expected = entries.map(entry => selectIdentityIds(entries, entry.serverId));
+  if (expected.every(identityIds => isDeepStrictEqual(identityIds, expected[0]))) return expected[0] ?? [];
   if (signIn.serverId) return selectIdentityIds(entries, signIn.serverId);
   for (const { serverId } of signIn.token ? entries : []) {
     const stored = await readStoredCredentialsForServerId(serverId).catch(() => null);

@@ -26,7 +26,7 @@ import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type S
 import { createHttpStatusError, isAuthenticationStatus, readHomeRefusalCode, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
-import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
@@ -190,11 +190,6 @@ function assertStillCaptured(captured: CapturedNativeAttempt): void {
       'The selected Home changed during sign-in. Credentials were not changed; run the command again for the intended Home.',
     );
   }
-}
-
-/** The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it. */
-function acceptSignInHome(serverApiUrl: string): void {
-  recordSavedHttpHomeAnswer(serverApiUrl, { status: 'ready' });
 }
 
 /** Signing in here is the person's choice of Home for this address, including a reinstalled one. */

@@ -299,6 +299,39 @@ it('compares a Home mounted under a path at its own address, not at the address 
   });
 });
 
+it.each(['disconnect', 'destroy'] as const)('asks again after this process ended its own connection (%s)', async end => {
+  await withTempDir('happier-saved-http-home-gate-own-close-', async homeDir => {
+    const right = await listen(SAVED, []);
+    const { token } = await saveHome(homeDir, right.serverUrl);
+    const { transport } = (await import('@/api/session/sockets')).createUserScopedSocketConnection({ token, connectTimeoutMs: 5_000 });
+    await transport.connect();
+    await transport[end]();
+    await right.stop();
+    const wrong = await listen('srv_wrong', [token], right.port);
+    // The first request can still meet the closed keep-alive connection.
+    await vi.waitFor(async () => { await sendSigned(wrong.serverUrl, token); expect(wrong.paths.length).toBeGreaterThan(0); });
+    expect(wrong.credentials()).toBe(0);
+    expect(new Set(wrong.paths)).toEqual(new Set(['/v1/features']));
+  });
+});
+
+it('reads no stored sign-in to tell entries apart when they all expect the same Home', async () => {
+  await withTempDir('happier-saved-http-home-gate-same-', async homeDir => {
+    const right = await listen(SAVED, []);
+    const { token } = await saveHome(homeDir, right.serverUrl);
+    const { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } = await import('@/server/serverProfiles');
+    await setServerProfileEndpointsById({ id: 'described', serverUrl: right.serverUrl, webappUrl: right.serverUrl });
+    await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'described', observation: 'exact', descriptor: { v: 1,
+      homeServerIdentityId: SAVED, canonicalServerUrl: right.serverUrl, revision: 1, endpoints: [{ kind: 'https', url: right.serverUrl }] } });
+    const reads = vi.spyOn(await import('@/persistence'), 'readStoredCredentialsForServerId');
+    const { assertSavedHttpHomeAnswering } = await import('./savedHttpHomeAnswer');
+    for (let request = 0; request < 3; request += 1) await assertSavedHttpHomeAnswering(`${right.serverUrl}/v1/anything`, { token });
+    expect(reads).not.toHaveBeenCalled();
+    expect(right.paths).toEqual(['/v1/features']);
+    reads.mockRestore();
+  });
+});
+
 it('compares with an entry saved while the process runs once its connection is lost', async () => {
   await withTempDir('happier-saved-http-home-gate-added-', async homeDir => {
     const first = await listen(SAVED, []);
@@ -360,7 +393,7 @@ it('closes again when a reconnect finds another Home, and reopens when the saved
     const answer = await import('./savedHttpHomeAnswer');
     const get = () => axios.get(`${right.serverUrl}/v1/anything`, { headers: { Authorization: `Bearer ${token}` }, validateStatus: () => true });
     await get();
-    answer.recordSavedHttpHomeAnswer(right.serverUrl, { status: 'server_unreachable' });
+    answer.recordSavedHttpHomeAnswer(right.serverUrl, undefined);
     await get();
     expect(right.paths.filter(path => path === '/v1/features')).toHaveLength(2);
   });

@@ -137,21 +137,9 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
   if (saved.length === 0) return probe;
   return async () => {
     const readiness = await probe();
-    recordSavedHttpHomeAnswer(serverUrl, readiness, answeringIdentityId);
+    recordSavedHttpHomeAnswer(serverUrl, readiness.status === 'ready' ? answeringIdentityId : undefined);
     return readiness;
   };
-}
-
-/** Asks who answers at a saved plain http address before a sign-in is sent there; ready when no Home is saved for it. */
-export async function probeSavedHttpHome(params: Readonly<{
-  serverId: string;
-  serverUrl: string;
-  signal?: AbortSignal;
-}>): Promise<ReadinessProbeResult> {
-  const savedServerIdentityIds = readSavedHttpHomeIdentityIds(params.serverId, params.serverUrl);
-  return savedServerIdentityIds.length > 0
-    ? await createLoopbackHomeIdentityProbe({ serverUrl: params.serverUrl, savedServerIdentityIds, signal: params.signal })()
-    : { status: 'ready' };
 }
 
 export type InstalledAccountAuthRefusal = Readonly<{

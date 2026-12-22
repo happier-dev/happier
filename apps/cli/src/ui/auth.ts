@@ -48,7 +48,7 @@ import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTrans
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { ApiClient } from '@/api/api';
-import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -284,7 +284,7 @@ export async function doAuth(options: Readonly<{
     }
     const serverIdentityId = verifiedRuntime.homeServerIdentityId;
     // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
-    if (!target.descriptor) recordSavedHttpHomeAnswer(authRuntimeOrigin, { status: 'ready' });
+    if (!target.descriptor) acceptSignInHome(authRuntimeOrigin);
 
     // Handle authentication based on selected method
     const authenticatedExactDescriptorObservation: {
