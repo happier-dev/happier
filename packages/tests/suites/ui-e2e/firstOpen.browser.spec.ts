@@ -1316,7 +1316,8 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                 await joining.bringToFront();
                 await test.step('authorizing the phone from the link form', async () => {
                     stage = 'opening the phone’s Home enrollment link form';
-                    await openApp(joining, '/restore?entryIntent=enter_home');
+                    await gotoCommittedWithRetries(joining, homeAppUrl('/').href);
+                    await joining.getByTestId('welcome-scan-existing-home').click();
                     const openPaste = joining.getByTestId('restore-enter-pairing-link');
                     await expectTerminal(openPaste).toBeEnabled();
                     await openPaste.click();

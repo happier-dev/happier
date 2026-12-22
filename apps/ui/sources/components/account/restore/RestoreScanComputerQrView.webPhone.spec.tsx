@@ -315,6 +315,21 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await screen.pressByTestIdAsync('restore-enter-pairing-link');
         expect(onOpenPairingLinkEntry).toHaveBeenCalledOnce();
     });
+
+    it('offers pairing-link entry when Welcome hosts the phone scanner actions', async () => {
+        const onOpenPairingLinkEntry = vi.fn();
+        const screen = await mount({
+            entryIntent: 'enter_home',
+            embedded: true,
+            onOpenPairingLinkEntry,
+            renderAdditionalSignInWays: (_onLeave, ways) => <>{ways}</>,
+        });
+
+        expect(screen.findByType('CameraView')).toBeTruthy();
+        expect(screen.findByTestId('restore-enter-pairing-link')).not.toBeNull();
+        await screen.pressByTestIdAsync('restore-enter-pairing-link');
+        expect(onOpenPairingLinkEntry).toHaveBeenCalledOnce();
+    });
     it('does not let focused Home A disable scanning a feature-enabled Home B invite', async () => {
         // Home A's real default feature catalog disables QR pairing.
         const screen = await mount();

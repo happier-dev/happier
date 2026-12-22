@@ -1595,14 +1595,14 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 iconName="key"
                 onPress={openSecretKeyLogin}
             />
-        </>;
-        const ownWays = <>
-            {leading}
             {props.onOpenPairingLinkEntry ? (
                 <StepRowWayButton testID="restore-enter-pairing-link" iconName="link"
                     accessibilityLabel={t('connect.pairingLinkPlaceholder')} tooltip={t('connect.pairingLinkPlaceholder')}
                     onPress={props.onOpenPairingLinkEntry} />
             ) : null}
+        </>;
+        const ownWays = <>
+            {leading}
             {props.onShowQrInstead ? (
                 <StepRowWayButton testID="restore-show-qr-instead" iconName="qr-code"
                     accessibilityLabel={t('connect.signInShowQr')} tooltip={t('connect.signInShowQr')}
