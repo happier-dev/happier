@@ -1218,6 +1218,26 @@ test('QA browser exits when its SSH forward dies during a pending CDP health req
 
 // A forward is transport, not the browser's cancellation authority. The
 // 20:47Z owner continuation requires the same browser to survive its loss.
+test('a queued worker retired before CDP ends the original session without opening a replacement', async () => {
+  let workers = 0;
+  const session = runQaBrowserSession({
+    stackName: 'agent-qa-browser', stackBaseDir: '/fixture',
+    sessionName: 'pending-cut', url: 'http://127.0.0.1:19364/',
+    target: { name: 'remote', platform: 'posix', ssh: 'remote', repoDir: '/mirror', cliHomeDir: '/fixture' },
+    onReady: () => assert.fail('a retired worker cannot deliver a browser'),
+  }, {
+    capture: async (command, args) => captureDevTargetSyncFixture(command, args)
+      ?? { ok: true, exitCode: 0, out: '', err: '' },
+    spawnProcess: () => {
+      workers++;
+      return { stdin: new PassThrough(), completion: Promise.resolve({ code: 0 }) };
+    },
+  });
+  await assert.rejects(session, { code: 'qa-browser-worker-exited', stackName: 'agent-qa-browser',
+    sessionName: 'pending-cut', target: 'remote' });
+  assert.equal(workers, 1);
+});
+
 for (const ended of [{ code: 0 }, { code: null, signal: 'SIGTERM' }]) {
 test(`QA browser retains its worker and restores clean/signaled forward loss (${ended.signal ?? ended.code})`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

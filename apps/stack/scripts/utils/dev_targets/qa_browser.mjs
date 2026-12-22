@@ -634,10 +634,10 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
     if (result.code !== 0) throw new Error(`[dev-targets] remote QA browser worker failed (${result.code ?? result.signal})`);
     await readyTask;
     if (failure) throw failure;
-    if (!cancelled && !readiness) throw new Error('[dev-targets] QA browser exited before CDP readiness');
     if (!cancelled) {
-      throw Object.assign(new Error('[dev-targets] remote QA browser worker exited unexpectedly (0); browser session ended; acquire a new browser'),
-        { code: 'qa-browser-worker-exited' });
+      const reason = readiness ? 'remote QA browser worker exited unexpectedly (0)' : 'QA browser exited before CDP readiness';
+      throw Object.assign(new Error(`[dev-targets] ${reason} stack=${stackName} target=${target.name} session=${sessionName}; browser session ended; acquire a new browser`),
+        { code: 'qa-browser-worker-exited', stackName, target: target.name, sessionName });
     }
   } finally {
     lifecycleFinished = true;
