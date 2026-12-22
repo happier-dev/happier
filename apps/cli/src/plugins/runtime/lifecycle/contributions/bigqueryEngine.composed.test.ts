@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import * as engine from '../../../../../../../packages/plugins/database-bigquery/src/index';
-import { withReopenedWorkbenchEngineQuery } from './installedWorkbenchEngine.testkit';
+import { withReopenedWorkbenchEngineQuery } from './installedWorkbenchEngine.test-support';
 
 it('takes a priced pinned range through the registered Workbench Action and bounds only the quoted run', async () => {
     const sql = 'SELECT ? + ? AS value';

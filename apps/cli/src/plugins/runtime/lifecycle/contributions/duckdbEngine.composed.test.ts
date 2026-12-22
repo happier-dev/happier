@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type * as DuckDbPlugin from '../../../../../../../packages/plugins/database-duckdb/src/index';
 import { seedDuckDbFixture } from '../../../../../../../packages/plugins/database-duckdb/test-support/nativeFixture';
-import { withReopenedWorkbenchEngineQuery } from './installedWorkbenchEngine.testkit';
+import { withReopenedWorkbenchEngineQuery } from './installedWorkbenchEngine.test-support';
 
 it('reopens a pinned DuckDB draft against the real read-only file and follows its Action continuation', async () => {
     const candidates = import.meta.glob<typeof DuckDbPlugin>(

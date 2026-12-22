@@ -450,7 +450,7 @@ it.each([
   { name: 'a reclaimed Run settles the original paid Action when Usage delivery resumes', mode: { mode: 'unlimited' },
     settlementUnavailable: true, billed: [undefined] },
 ] as const)('uses the enrolled requester’s automatic SQL setting at scheduled first start: $name', async scenario => {
-  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.testkit');
+  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support');
   const engine = 'clickhouse' in scenario
     ? await import('../../../../../packages/plugins/database-clickhouse/src/index')
     : await import('../../../../../packages/plugins/database-bigquery/src/index');
@@ -956,7 +956,7 @@ it('settles an available Board bill while another source still needs provider me
 });
 
 it('preserves both View failure causes and keeps the accepted BigQuery bill only for scheduled Workflow', async () => {
-  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.testkit');
+  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support');
   const engine = await import('../../../../../packages/plugins/database-bigquery/src/index');
   const { plugin: views } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
   const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
