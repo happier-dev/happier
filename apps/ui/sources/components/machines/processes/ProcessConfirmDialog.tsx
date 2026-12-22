@@ -211,14 +211,15 @@ export function showProcessConfirmDialog(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The card draws no body inset; its content stands on the header's text edge (as the card's footer does).
+  // The card draws no body inset: the content stands on the header's text edge and its buttons keep the card footer's
+  // room below them.
   body: {
     gap: theme.space.s12,
     paddingHorizontal: theme.space.s16,
-    paddingBottom: theme.space.s4,
+    paddingBottom: theme.space.s12,
   },
   paragraph: {
-    ...Typography.default(),
+    ...Typography.variant('reading'),
     color: theme.colors.text.secondary,
   },
   mono: {
@@ -234,7 +235,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s2,
   },
   evidenceTitle: {
-    ...Typography.default('medium'),
+    ...Typography.variant('reading', 'medium'),
     color: theme.colors.text.primary,
   },
   footer: {
