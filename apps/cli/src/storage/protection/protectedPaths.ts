@@ -9,6 +9,7 @@ import { physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowing
   realStoragePathWithAbsentSuffix as realpathWithAbsentSuffix, storageAbsolutePath, storagePathToFs,
   storagePathComparisonBytes, storagePathDirname, storagePathLeaf, storagePathContains } from '../storagePath';
 import { createStoragePathComparator, createStoragePathIndex, type StoragePathComparator } from '../storagePath';
+import { isPermissionError } from '../categories/filesystem';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { readOwnServerDeploymentStorageRootForPathForHost, type OwnServerDeploymentStoragePaths } from '@/deployments/targets/ownServer/paths';
 
@@ -232,6 +233,7 @@ function classifyAgainstRules(path: string, facts: StorageProtectionFacts, rules
   const managed = facts.managedItemPath && equal(normalized, facts.managedItemPath);
   const exemptAncestorCwd = (cwdExemptKeys ?? new Set((facts.cwdExemptWorktreePaths ?? []).map(key))).has(normalized);
   const matches: StoragePathClassification[] = [];
+  let inUse = false;
   for (const rule of rules) {
     const ancestor = inside(normalized, rule.path) && !equal(normalized, rule.path);
     const descendant = rule.tree && inside(rule.path, normalized);
@@ -240,6 +242,7 @@ function classifyAgainstRules(path: string, facts: StorageProtectionFacts, rules
     if (rule.except && inside(rule.except, normalized)) continue;
     if (rule.code === 'happier_data' && !facts.trashRoots?.some(root => inside(root, normalized))
       && facts.dataHomes?.some(root => equal(root, rule.path)) && managed && !equal(normalized, rule.path) && !ancestor) continue;
+    if (rule.code === 'in_use') inUse = true;
     const detail = { path: rule.path, ...(rule.sessionId ? { sessionId: rule.sessionId } : {}) };
     const reason: StorageReasonV1 = ancestor
       ? { code: rule.tier === 'forbidden' ? 'contains_forbidden' : rule.tier === 'keep' ? 'contains' : rule.code,
@@ -250,8 +253,6 @@ function classifyAgainstRules(path: string, facts: StorageProtectionFacts, rules
   }
   const match = matches.find(value => value.tier === 'forbidden') ?? matches.find(value => value.tier === 'keep')
     ?? matches.find(value => value.tier === 'caution');
-  // Keep the holder fact even when a stronger protection determines the verdict.
-  const inUse = matches.some(value => value.loses?.some(reason => reason.code === 'in_use'));
   if (match?.tier === 'forbidden') return inUse ? { ...match, inUse: true } : match;
   const deployment = classifyDeploymentPath(path, facts, key);
   if (deployment) return inUse ? { ...deployment, inUse: true } : deployment;
@@ -318,6 +319,16 @@ export function createStoragePathClassifier(facts: StorageProtectionFacts) {
   };
 }
 
+async function resolveDeniedDependencyBoundary(deniedParent: string, denial: unknown): Promise<string> {
+  const parent = storagePathDirname(deniedParent);
+  if (parent === deniedParent) throw denial;
+  try { return await realpathWithAbsentSuffix(parent); }
+  catch (error) {
+    if (!isPermissionError(error)) throw error;
+    return resolveDeniedDependencyBoundary(parent, error);
+  }
+}
+
 async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
   const platform = facts.platform ?? process.platform;
   const env = { ...(facts.env ?? process.env), HOME: facts.homeDir, USERPROFILE: facts.homeDir };
@@ -327,9 +338,18 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
     if (!absolute) throw Object.assign(new Error('Storage path must be absolute'), { code: 'invalid_storage_path' });
     return absolute.path;
   };
-  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => Promise.all(storageProtectionRules(facts).map(async rule => {
+  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => Promise.all(storageProtectionRules(facts).map(async (rule): Promise<Rule[]> => {
     const path = expand(rule.path);
-    const leaf = await physicalPathWithoutFollowingLeaf(path);
+    let leaf: string;
+    try { leaf = await physicalPathWithoutFollowingLeaf(path); }
+    catch (error) {
+      if (rule.code !== 'in_use' || rule.cwd || !isPermissionError(error)) throw error;
+      // Process dependencies can point inside a directory the daemon cannot
+      // traverse. Keep the opaque physical branch out of cleanup and serve the
+      // rest of Storage. Candidate and explicit policy paths still resolve strictly.
+      const boundary = await resolveDeniedDependencyBoundary(storagePathDirname(path), error);
+      return [{ ...rule, path: boundary, tier: 'forbidden' }];
+    }
     let target: string;
     try { target = await realpathWithAbsentSuffix(path); }
     catch (error) {
