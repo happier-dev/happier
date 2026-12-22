@@ -30,7 +30,7 @@ export function initializeMobileOrganizationPolicy(): Promise<void> | undefined 
     const read = native.readManagedOrganizationPolicy.bind(native);
 
     function refresh(): void {
-        const observed: Promise<void> = Promise.resolve().then(read).then(
+        const observed: Promise<void> = Promise.resolve().then(() => read()).then(
             raw => {
                 if (observed !== mobileRead) return mobileRead;
                 if (mobilePolicy && mobilePolicy.raw === raw && (raw !== null || mobilePolicy.result.status === 'absent')) return;

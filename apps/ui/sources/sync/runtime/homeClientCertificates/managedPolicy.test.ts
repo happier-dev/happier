@@ -113,6 +113,20 @@ describe('managed phone Home certificate admission', () => {
         expect(getActiveServerSnapshot().serverUrl).toBe(home);
     });
 
+    it('admits an unmanaged phone when the native policy bridge requires zero arguments', async () => {
+        boundary.readManagedOrganizationPolicy.mockImplementationOnce(async (...args: unknown[]) => {
+            if (args.length !== 0) throw new Error('Expected zero arguments for the native policy read');
+            return null;
+        });
+        const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
+
+        await expect(prepareHomeClientCertificateEndpoint(home, null)).resolves.toBeNull();
+        expect(boundary.prepareBinding).toHaveBeenCalledWith(
+            'https://company.example.test:8443',
+            null,
+        );
+    });
+
     it('surfaces a rejected managed policy read and does not prepare an ordinary binding', async () => {
         boundary.readManagedOrganizationPolicy.mockRejectedValueOnce(new Error('Managed settings provider unavailable'));
         const { prepareHomeClientCertificateEndpoint } = await import('./runtime');
