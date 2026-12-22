@@ -580,6 +580,7 @@ function shouldPreserveSessionListRenderablePendingBlockedCount(
  * than unavailable, and the projection the previous row holds for the same layout is kept.
  */
 export type SessionListRenderableSource = Session & Readonly<{
+    metadataUnavailable?: boolean;
     metadataUndecided?: true;
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
 }>;
@@ -979,7 +980,7 @@ export function buildSessionListRenderableFromSession(
             ? metadataUndecided
                 ? display || preserveMetadata || renderableSourceMetadata != null ? false : undefined
                 : layout1OwnerMetadataUnavailable && !retainsCompactMetadata
-            : undefined,
+            : !metadataUndecided && session.metadataUnavailable === true ? projectedMetadata == null : undefined,
     };
 
     const withPendingProjection = preserveSessionListRenderablePendingFlags(previous, next);

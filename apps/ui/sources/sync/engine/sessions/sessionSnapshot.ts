@@ -434,13 +434,13 @@ export function buildRenderableFromRowAndCache(
             undefined,
             ownerMetadataRead,
         );
-        const renderable = preserveSessionListRenderableStaleFields(
+        return preserveSessionListRenderableStaleFields(
             existingRenderable ?? cachedRenderable,
-            buildSessionListRenderableFromSession(hydratedSession as Session, existingRenderable ?? undefined),
+            buildSessionListRenderableFromSession(
+                hydratedSession,
+                existingRenderable ?? (hydratedSession.metadataUnavailable === true ? cachedRenderable : undefined),
+            ),
         );
-        return hydratedSession.metadataUnavailable === true && renderable.metadata == null
-            ? { ...renderable, metadataUnavailable: true }
-            : renderable;
     }
     // The Session key and shared content stay unopened, while the Account-owned envelope
     // can independently prove visibility. Keep same-layout readable details from the matching
@@ -796,7 +796,7 @@ function buildHydratedSessionRenderablePatch(
     const earlyTupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, session);
     if (!earlyTupleCurrentness.metadataCurrent && !earlyTupleCurrentness.agentStateCurrent) return null;
 
-    const hydratedRenderable = buildSessionListRenderableFromSession(session as Session, currentRenderable);
+    const hydratedRenderable = buildSessionListRenderableFromSession(session, currentRenderable);
     const patch: Partial<Omit<SessionListRenderableSession, 'id'>> = {};
     const tupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, hydratedRenderable);
     const metadataRevisionAdvances = tupleCurrentness.metadataCurrent
@@ -804,30 +804,17 @@ function buildHydratedSessionRenderablePatch(
 
     // An unopened layout-1 summary can already carry owner-only visibility at this same tuple.
     // Settling content replaces that projection with the full readable summary, not just its flag.
-    const shouldPatchMetadata =
-        hydratedRenderable.metadata != null
-        && tupleCurrentness.metadataCurrent
-        && (
+    const shouldPatchMetadata = tupleCurrentness.metadataCurrent && (
+        session.metadataUnavailable === true
+        || (hydratedRenderable.metadata != null && (
             currentRenderable.metadata == null
             || metadataRevisionAdvances
             || !hasCurrentSessionListDisplayMetadata(currentRenderable)
             || (isSessionContentReadable(readSessionContentAvailability(hydratedRenderable))
                 && !isSessionContentReadable(readSessionContentAvailability(currentRenderable)))
-        );
-    if (tupleCurrentness.metadataCurrent && session.metadataUnavailable === true) {
-        if (readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 1) {
-            patch.metadata = hydratedRenderable.metadata;
-            patch.metadataLayoutVersion = hydratedRenderable.metadataLayoutVersion;
-            patch.metadataVersion = hydratedRenderable.metadataVersion;
-            patch.metadataUnavailable = hydratedRenderable.metadataUnavailable ?? true;
-        } else if (currentRenderable.metadata != null) {
-            patch.metadata = currentRenderable.metadata;
-            patch.metadataVersion = currentRenderable.metadataVersion;
-            patch.metadataUnavailable = false;
-        } else {
-            patch.metadataUnavailable = true;
-        }
-    } else if (shouldPatchMetadata) {
+        ))
+    );
+    if (shouldPatchMetadata) {
         patch.metadata = hydratedRenderable.metadata;
         patch.metadataLayoutVersion = hydratedRenderable.metadataLayoutVersion;
         patch.metadataVersion = hydratedRenderable.metadataVersion;
