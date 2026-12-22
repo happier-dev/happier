@@ -59,14 +59,6 @@ export function createCliUsageLimitRecoveryActionDeps(
       );
     }
 
-    // Received work for another person already runs as their Account. Without it, the installed Account cannot stand in.
-    const { resolveReceivedSessionRequester } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
-    if (resolveReceivedSessionRequester(context) === 'unavailable') {
-      const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
-      return normalizeUsageLimitRecoveryOperationResult(
-        { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, { sessionId });
-    }
-
     const effectActionId = operation === 'enable' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable
       : operation === 'cancel' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel
         : operation === 'consumeResetCredit' ? SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit

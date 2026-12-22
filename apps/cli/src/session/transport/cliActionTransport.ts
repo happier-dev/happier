@@ -31,7 +31,7 @@ import { readAuthenticatedServerIdentityIdFromFeaturesSnapshot, type CliServerFe
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 type LifecycleHookSessionContext = Readonly<{
     machineId?: string;
@@ -103,11 +103,17 @@ export function createCliSessionActionTransport(
     withProjectHome: CliProjectAdmission['withProjectHome'];
   }>,
 ): CliSessionActionTransport {
-  const credentialsForRequester = (context?: ActionExecutorContext) =>
-    readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization)?.credentials ?? params.credentials;
+  // Another person's work runs only as their own admitted Account; the installed Account never stands in.
+  const credentialsForRequester = (context?: ActionExecutorContext) => {
+    const requester = readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization);
+    if (requester) return { credentials: requester.credentials, code: 'not_authenticated' } as const;
+    return resolveReceivedSessionRequester(context) === 'unavailable'
+      ? { credentials: null, code: 'target_unavailable' } as const
+      : { credentials: params.credentials ?? null, code: 'not_authenticated' } as const;
+  };
 
   const readTransportSessionOwnerMetadata = (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => {
-    const credentials = credentialsForRequester(context);
+    const { credentials } = credentialsForRequester(context);
     return credentials ? tryDecryptSessionOwnerMetadataView({ credentials,
       accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession }) : null;
   };
@@ -146,9 +152,10 @@ export function createCliSessionActionTransport(
     expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']): Promise<SessionActionTransportResolution> => {
     const signal = operationSignal ?? caller?.context.signal;
     signal?.throwIfAborted();
-    const credentials = credentialsForRequester(caller?.context);
+    const requester = credentialsForRequester(caller?.context);
+    const credentials = requester.credentials;
     if (!credentials) {
-      return { ok: false, code: 'not_authenticated' };
+      return { ok: false, code: requester.code };
     }
 
     const normalized = String(idOrPrefix ?? '').trim();
@@ -275,9 +282,10 @@ export function createCliSessionActionTransport(
     timeoutMs?: number | null,
     authority?: SessionRpcAuthority,
   ): Promise<unknown> => {
-    const credentials = credentialsForRequester(authority?.externalAction?.context);
+    const requester = credentialsForRequester(authority?.externalAction?.context);
+    const credentials = requester.credentials;
     if (!credentials) {
-      return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      return { ok: false, errorCode: requester.code, error: requester.code };
     }
 
     const signal = operationSignal ?? authority?.externalAction?.context.signal;
