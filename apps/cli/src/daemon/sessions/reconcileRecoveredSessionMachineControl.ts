@@ -6,6 +6,9 @@ import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessio
 import type { StoredCredentials } from '@/persistence';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+const RECONCILE_PENDING_CONCURRENCY = 4;
 
 /** Called only for runners adopted through the daemon's local process/marker proof. */
 export async function reconcileRecoveredSessionMachineControl(params: Readonly<{
@@ -74,17 +77,22 @@ export function createRecoveredSessionMachineControlReconciler(params: Readonly<
   };
   const reconcilePending = async (): Promise<void> => {
     if (!params.isMachineReady() || pending.size === 0) return;
-    if (inFlight) {
+    while (inFlight) {
       await inFlight;
       if (!params.isMachineReady() || pending.size === 0) return;
     }
+    const sessionIds = [...pending];
     const live = new Map([...params.getLiveSessions()].flatMap(tracked => {
       const id = tracked.happySessionId?.trim();
       return id ? [[id, tracked] as const] : [];
     }));
-    inFlight = (async () => {
-      for (const sessionId of pending) await reconcileOne(sessionId, live.get(sessionId));
-    })().finally(() => { inFlight = null; });
+    inFlight = mapWithConcurrency(
+      sessionIds,
+      RECONCILE_PENDING_CONCURRENCY,
+      async (sessionId) => {
+        await reconcileOne(sessionId, live.get(sessionId));
+      },
+    ).then(() => undefined).finally(() => { inFlight = null; });
     await inFlight;
   };
   const reconcileSession = async (sessionId: string): Promise<void> => {

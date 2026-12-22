@@ -370,23 +370,33 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
             && previous.throughRequestedAtMs <= requestedAtMs ? previous : undefined;
         const historyById = new Map<string, DeploymentReceiptDetailV1>([[snapshot.receipt.deployment.id, snapshot.receipt]]);
         const liveReferences = createDeploymentLiveReferencesForHost();
-        const readRange = async (requestedAt?: Parameters<NonNullable<typeof host.readBuildHistory>>[0]['requestedAt'],
-            requestedIds?: ReadonlySet<string>) => {
+        const collectRange = async (
+            requestedAt?: Parameters<NonNullable<typeof host.readBuildHistory>>[0]['requestedAt'],
+            requestedIds?: ReadonlySet<string>,
+            skipIds?: ReadonlySet<string>,
+        ) => {
             const live = createDeploymentLiveReferencesForHost();
+            const seen = new Set<string>();
+            const receipts: DeploymentReceiptDetailV1[] = [];
             for await (const receipt of host.readBuildHistory!({ ...historyRequest, requestedAt, liveReferences: live,
                 skip: header => header.environmentId !== environmentId || !lineage.has(header.targetLinkId)
-                    || header.operation === 'teardown' || historyById.has(header.id)
+                    || header.operation === 'teardown' || historyById.has(header.id) || skipIds?.has(header.id) === true || seen.has(header.id)
                     || (requestedIds !== undefined && !requestedIds.has(header.id)) })) {
                 if (receipt.deployment.environmentId === environmentId && lineage.has(receipt.deployment.targetLinkId)) {
-                    historyById.set(receipt.deployment.id, receipt);
+                    seen.add(receipt.deployment.id);
+                    receipts.push(receipt);
                 }
             }
+            return { receipts, live };
+        };
+        const applyRange = ({ receipts, live }: Awaited<ReturnType<typeof collectRange>>) => {
+            for (const receipt of receipts) historyById.set(receipt.deployment.id, receipt);
             for (const id of live.ids) liveReferences.ids.add(id);
             for (const id of live.coveredIds ?? []) liveReferences.coveredIds?.add(id);
             return live.complete;
         };
         // The local record names cleanup obligations. Protection and deletion still require current Home evidence.
-        liveReferences.complete = await readRange(progress && { requestedAtFromMs: progress.throughRequestedAtMs });
+        liveReferences.complete = applyRange(await collectRange(progress && { requestedAtFromMs: progress.throughRequestedAtMs }));
         if (progress) {
             const pendingByTime = new Map<number, Set<string>>();
             for (const item of progress.outstanding) {
@@ -395,8 +405,14 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                 ids.add(item.id);
                 pendingByTime.set(item.requestedAtMs, ids);
             }
-            for (const [ms, ids] of pendingByTime) {
-                if (!await readRange({ requestedAtFromMs: ms, requestedAtToMs: ms + 1 }, ids)) liveReferences.complete = false;
+            const pendingRanges = await mapWithConcurrency(
+                [...pendingByTime],
+                4,
+                ([ms, ids]) => collectRange({ requestedAtFromMs: ms, requestedAtToMs: ms + 1 }, ids),
+                { signal: input.request.context.signal },
+            );
+            for (const range of pendingRanges) {
+                if (!applyRange(range)) liveReferences.complete = false;
             }
         }
         const localArchive = (archive: OwnServerDeploymentImageArchiveV1) => {
@@ -418,13 +434,24 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                     } catch { /* malformed custody is handled during retirement */ }
                 }
             }
-            for (const deploymentId of uncoveredOrigins) {
-                const origin = await host.readReceipt({ ...historyRequest, deploymentId });
-                const ms = origin.deployment.requestedAtMs;
+            const originRanges = await mapWithConcurrency(
+                [...uncoveredOrigins],
+                4,
+                async deploymentId => {
+                    const origin = await host.readReceipt({ ...historyRequest, deploymentId });
+                    const ms = origin.deployment.requestedAtMs;
+                    const range = await collectRange(
+                        { requestedAtFromMs: ms, requestedAtToMs: ms + 1 },
+                        new Set([deploymentId]),
+                        new Set([origin.deployment.id]),
+                    );
+                    return { origin, range };
+                },
+                { signal: input.request.context.signal },
+            );
+            for (const { origin, range } of originRanges) {
                 historyById.set(origin.deployment.id, origin);
-                if (!await readRange({ requestedAtFromMs: ms, requestedAtToMs: ms + 1 }, new Set([deploymentId]))) {
-                    liveReferences.complete = false;
-                }
+                if (!applyRange(range)) liveReferences.complete = false;
             }
         }
         const history = [...historyById.values()];
@@ -500,28 +527,38 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                     const nativeBindSources = sources.length || logs.length
                         ? await createNativeComposeIncumbentBindReader({ projectName: '', run }).bindSources() : [];
                     const keptSources = new Set<OwnServerDeploymentSourceV1>();
-                    for (const source of sources) {
+                    const sourceResults = await mapWithConcurrency(sources, 4, async source => {
                         const result = await pruneOwnServerDeploymentSource({ deploymentRoot: runtime.deploymentRoot,
                             environmentInstanceId, source, nativeBindSources,
                             assertCurrent: runtime.assertCurrent, signal: input.request.context.signal });
-                        if (result.kept.length) {
+                        return { source, keptCount: result.kept.length };
+                    }, { signal: input.request.context.signal });
+                    for (const { source, keptCount } of sourceResults) {
+                        if (keptCount) {
                             keptSources.add(source);
                             logger.infoFile('[Deployment] Runtime data was kept during source retention', {
-                                code: 'deployment_source_data_kept', entries: result.kept.length, remedy: 'use_named_volume' });
+                                code: 'deployment_source_data_kept', entries: keptCount, remedy: 'use_named_volume' });
                         }
                     }
-                    for (const { deploymentId, log } of logs) {
+                    const logResults = await mapWithConcurrency(logs, 4, async ({ deploymentId, log }) => {
                         const placement = { deploymentRoot: runtime.deploymentRoot, environmentInstanceId, deploymentId };
                         try {
                             const physicalRoot = await resolveRetainedDeploymentStageLogRootForHost(placement);
                             const assertRoot = async () => {
+                                input.request.context.signal?.throwIfAborted();
                                 await runtime.assertCurrent();
                                 if (await resolveRetainedDeploymentStageLogRootForHost(placement) !== physicalRoot) refuse('deployment_source_unavailable');
                             };
                             const result = await pruneOperationLog({ physicalRoot, log, nativeBindSources, assertRoot });
                             if (result === 'removed') await pruneEmptySourceDirectory(physicalRoot, nativeBindSources, runtime.assertCurrent);
-                            if (result === 'kept') keptDeploymentIds.add(deploymentId);
-                        } catch (error) { if (!absent(error)) throw error; }
+                            return result === 'kept' ? deploymentId : null;
+                        } catch (error) {
+                            if (!absent(error)) throw error;
+                            return null;
+                        }
+                    }, { signal: input.request.context.signal });
+                    for (const deploymentId of logResults) {
+                        if (deploymentId !== null) keptDeploymentIds.add(deploymentId);
                     }
                     if (uniform && !warnings.size && !networkWarning && liveReferences.complete) {
                         const retiredArchives = new Set(archives);
