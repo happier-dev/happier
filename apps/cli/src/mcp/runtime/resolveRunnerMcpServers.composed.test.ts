@@ -18,7 +18,8 @@ import { prepareSessionEventMessageViaPort } from '@/api/session/client/transcri
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
+import { prepareActiveMcpServerCatalog, refreshActiveMcpServerCatalogAfterChange } from '@/settings/mcp/hydrateMcpServerCatalog';
+import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createDeferred } from '@/testkit/async/deferred';
 import { getActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
@@ -139,6 +140,93 @@ function resolve(input: Readonly<{ snapshot: ActiveAccountSettingsSnapshot | nul
 }
 
 describe('resolveRunnerMcpServers catalog admission', () => {
+  it.each(['same revision', 'new revision', 'another Account'] as const)(
+    'starts a Full-share Guest with the default selection only when its admitted catalog is current (%s)', async outcome => {
+      const guestSession = session();
+      const { serverId, serverUrl } = guestSession.getServerBinding();
+      const guest = persistence.bindRequesterSessionCredentialScope({ token: 'guest-account', encryption: null }, {
+        serverId, serverHttpBaseUrl: serverUrl,
+        requesterSession: { sessionId: guestSession.sessionId, homeServerIdentityId: 'srv_test-home',
+          attribution: { serverId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation-1' },
+          machineAdmission: { custodianAccountId: 'owner', role: 'manage' } },
+      });
+      holdExactHomeProfileAtStorageBoundary();
+      await runWithServerHttpBaseUrl(serverUrl, async () => {
+        const scopeKey = resolveAccountSettingsScopeKeyForToken(guest.token);
+        const account = { ...snapshot(), scopeKey, mcpServerCatalog: undefined };
+        setActiveAccountSettingsSnapshot(account);
+        const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+        const refreshRead = createDeferred<void>();
+        const releaseRefresh = createDeferred<void>();
+        let catalogReads = 0;
+        const home = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+          expect(new AxiosHeaders(config?.headers).get('Authorization')).toBe('Bearer guest-account');
+          switch (new URL(String(url)).pathname) {
+            case '/v1/account/encryption/currentness':
+              return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null,
+                contentKeyFingerprint: null, updatedAt: 1 } };
+            case '/v1/account/entity-rows/mcp': {
+              const refreshing = ++catalogReads > 1;
+              if (refreshing) {
+                refreshRead.resolve();
+                await releaseRefresh.promise;
+              }
+              return { status: 200, data: { status: 'present', revision: refreshing && outcome === 'new revision' ? 1 : 0,
+                content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } } };
+            }
+            default: throw new Error('Unexpected Guest catalog read');
+          }
+        });
+        const captured = { credentials: guest, scopeKey, lifetimeToken };
+        await expect(prepareActiveMcpServerCatalog(captured)).resolves.toMatchObject({ status: 'ready', revision: 0 });
+        const selected = getActiveAccountSettingsSnapshot()!;
+        const operationContext = createInvocationSavedSecretOperationContextV1({
+          credentials: guest, snapshot: selected, readSourceSnapshot: getActiveAccountSettingsSnapshot, serverHttpBaseUrl: serverUrl,
+          isCurrent: async () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey
+            && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken,
+        });
+        let refreshing: ReturnType<typeof refreshActiveMcpServerCatalogAfterChange> | undefined;
+        const request = {
+          session: { ...guestSession, getPluginMcpPort: () => ({ prepare: async () => {
+            // Hold the real Account refresh at the Home HTTP boundary while
+            // this independent daemon IPC preparation hands selection back.
+            refreshing = refreshActiveMcpServerCatalogAfterChange(captured);
+            await refreshRead.promise;
+            setImmediate(() => releaseRefresh.resolve());
+            return { preparationId: '8888511a-7215-4f28-a706-ce09732d4194', items: [],
+              discoverNativeServers: async () => [], materialize: async () => [], dispose: async () => {} };
+          } }) },
+          credentials: guest, accountSettings: selected.settings, accountSettingsSnapshot: selected, operationContext,
+          machineId: 'machine-1', directory: '/tmp/repo', includeHappierMcpServer: false as const,
+        };
+        try {
+          if (outcome === 'another Account') {
+            home.mockClear();
+            const other = persistence.bindRequesterSessionCredentialScope({ token: 'another-account', encryption: null }, {
+              serverId, serverHttpBaseUrl: serverUrl,
+              requesterSession: { sessionId: guestSession.sessionId, homeServerIdentityId: 'srv_test-home',
+                attribution: { serverId, accountId: 'other', machineId: 'machine-1', installationId: 'installation-1' },
+                machineAdmission: { custodianAccountId: 'owner', role: 'manage' } },
+            });
+            await expect(resolveRunnerMcpServersFromHost({ ...request, accountCredentials: other }))
+              .rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'session_requester_unavailable' } });
+            expect(home).not.toHaveBeenCalled();
+          } else if (outcome === 'new revision') {
+            await expect(resolveRunnerMcpServersFromHost(request))
+              .rejects.toMatchObject({ code: 'mcp_catalog_unavailable', reason: 'configuration-changed' });
+          } else {
+            await expect(resolveRunnerMcpServersFromHost(request).then(async profile => {
+              try { return profile.mcpServers; }
+              finally { await profile.happierMcpServer.stop(); }
+            })).resolves.toEqual({});
+          }
+        } finally {
+          releaseRefresh.resolve();
+          await refreshing;
+        }
+      });
+    });
+
   it('prepares selected MCP plugins while the built-in bridge is still reading its catalog', async () => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     const catalogStarted = createDeferred<void>();

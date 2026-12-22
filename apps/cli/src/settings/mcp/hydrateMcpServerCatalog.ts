@@ -5,7 +5,7 @@ import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/serve
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { beginActiveMcpServerCatalogRefresh, commitActiveMcpServerCatalog, getActiveAccountSettingsSnapshot,
-  getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+  getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliMcpServerStore } from './mcpServerStore';
 
 type RefreshInput = Readonly<{ credentials: StoredCredentials; signal?: AbortSignal; maintainSource?: false }>;
@@ -104,6 +104,15 @@ export function refreshActiveMcpServerCatalog(input: RefreshInput): Promise<McpS
 /** Row invalidation reobserves current authority; full hydration resumes retained-source maintenance. */
 export function refreshActiveMcpServerCatalogAfterChange(input: RefreshInput & CapturedAccount): Promise<McpServerCatalogSnapshotV1> {
   return refresh({ credentials: input.credentials, maintainSource: false }, input, true);
+}
+
+/** Join an observation already withdrawing this exact Account catalog. */
+export function readPendingActiveMcpServerCatalogPublication(observed: ActiveAccountSettingsSnapshot): Promise<McpServerCatalogSnapshotV1> | undefined {
+  const { scopeKey, mcpServerCatalog } = observed;
+  if (!scopeKey || mcpServerCatalog?.status !== 'loading') return;
+  const active = getActiveAccountSettingsSnapshot();
+  if (active?.scopeKey !== scopeKey || active.mcpServerCatalog !== mcpServerCatalog) return;
+  return pending.get(`${scopeKey}:${getActiveAccountSettingsSnapshotLifetimeToken()}`)?.completion;
 }
 
 /** Demand waits for admission, not optional source/history maintenance. */
