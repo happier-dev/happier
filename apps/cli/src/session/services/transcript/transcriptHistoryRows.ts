@@ -259,7 +259,12 @@ function normalizeHistoryItem(
       // History row even when other message metadata is omitted.
       const meta = readObject(readObject(row.raw)?.meta);
       const issue = meta?.source === 'runtime' ? SessionRuntimeIssueV1Schema.safeParse(meta.runtimeIssueV1) : null;
-      return issue?.success ? { ...historyRow, runtimeIssueV1: issue.data } : historyRow;
+      if (!issue?.success) return historyRow;
+      return {
+        ...historyRow,
+        ...(format === 'compact' && issue.data.status === 'failed' ? { role: 'event' } : {}),
+        runtimeIssueV1: issue.data,
+      };
     }
   }
 

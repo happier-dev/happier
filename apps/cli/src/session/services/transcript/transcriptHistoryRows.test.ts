@@ -107,7 +107,12 @@ describe('normalizeTranscriptHistoryResult', () => {
       }],
     }, format, { includeMeta: false, includeStructuredPayload: false });
 
-    expect(result.messages).toEqual([expect.objectContaining({ id: 'terminal-row', seq: 42, runtimeIssueV1 })]);
+    expect(result.messages).toEqual([expect.objectContaining({
+      id: 'terminal-row',
+      seq: 42,
+      role: format === 'compact' ? 'event' : 'agent',
+      runtimeIssueV1,
+    })]);
     expect(result.messages[0]).not.toHaveProperty('raw.meta');
   });
 
