@@ -73,6 +73,7 @@ const { ForgeReleaseDraftPublishInputV1Schema } = await import('@happier-dev/tri
 const { createForgeReleaseV1Fixture } = await import('@happier-dev/triage-protocol/releases/testing/v1');
 const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { t } = await import('@/text');
 const { createDirectTriageActionsTransport } = await import('../../../../../../packages/plugins/triage/src/ui/actions/actionsCommand');
 const { TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 } = await import('../../../../../../packages/plugins/triage/src/actions/actionsCatalogProtocol');
 const { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
@@ -657,6 +658,38 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             }
             expect(modalHarness.show).toHaveBeenCalledTimes(2);
         } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('names every declared operand: saved content by its title or a plain reason, and never leaves one out', async () => {
+        const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'draw', undefined, {
+            confirmation: { title: 'Draw again?', inputFields: [
+                { path: 'target', title: 'Design' }, { path: 'engines', title: 'Engines' }, { path: 'cursor', title: 'Position' },
+            ] },
+        });
+        const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
+                providerConnectionId: 'pc-router', modelId } } });
+        const storage = getStorage();
+        const original = storage.getState();
+        try {
+            storage.setState({ profileScope: { serverId: 'home', accountId: 'viewer' }, artifacts: { ...original.artifacts, 'library-home': { id: 'library-home', title: 'Library home', isDecrypted: true } as never } });
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [artifactId, name] of [['library-home', 'Library home'], ['not-shared', t('approvals.referenceNameUnavailable')]] as const) {
+                const pending = adapter.api.admitAction('draw', { target: { ref: { serverId: 'home', artifactId }, revision: { headerVersion: 1, bodyVersion: 1 } },
+                    engines: [engine('flash'), engine('pro')], cursor: { v: 1 } });
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                // `cursor` holds only a schema version: with nothing readable in it, its exact value stays.
+                expect(JSON.stringify(modalHarness.show.mock.calls.at(-1)?.[0])).toContain(
+                    JSON.stringify(`Design: ${name}\nEngines: flash, pro\nPosition: {"v":1}`).slice(1, -1));
+                previous.props.onConfirm();
+                await expect(pending).resolves.toBe(true);
+            }
+        } finally {
+            storage.setState({ profileScope: original.profileScope, artifacts: original.artifacts });
             adapter.dispose();
             host.dispose?.();
         }

@@ -175,4 +175,24 @@ describe('Action arguments read by meaning', () => {
     expect(row('maxUses')).toMatchObject({ value: '50' });
     expect(row('maxUses')?.valueFormat).toBeUndefined();
   });
+
+  it('reads a contributed Action\'s declared engines and design by name, never as JSON', () => {
+    const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude',
+        providerConnectionId: 'pc-router', modelId } } });
+    const target = { ref: { serverId: 'home', artifactId: 'library-home' }, revision: { headerVersion: 1, bodyVersion: 1 },
+      frames: [{ frameId: 'phone', frameRevision: 1 }] };
+    const { rows } = describeApprovalRequestFields({ kind: 'plugin_target_action', input: { brief: 'Calmer', engines: [engine('flash'), engine('pro')], target },
+      secretInputPaths: [],
+      inputFields: [{ path: 'target', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }] });
+    const shown = rows.filter(row => row.kind !== 'value' || !row.technical);
+    expect(shown).toEqual([
+      expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'library-home' } }),
+      expect.objectContaining({ title: 'Brief', value: 'Calmer' }),
+      expect.objectContaining({ title: 'Engines', entries: ['flash', 'pro'].map((id, index) => ({ label: String(index + 1), value: id, depth: 0,
+        reference: { kind: 'providerModel', id, connectionId: 'pc-router', agentTargetKey: 'agent:happier.agent.claude/claude' } })) }),
+    ]);
+    // The exact operands stay one disclosure away.
+    expect(rows).toContainEqual(expect.objectContaining({ path: 'input.engines', technical: true, value: JSON.stringify([engine('flash'), engine('pro')]) }));
+  });
 });

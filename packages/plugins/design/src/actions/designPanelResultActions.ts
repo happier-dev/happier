@@ -115,7 +115,7 @@ function importPanelFrame(html: string) {
 
 export const designPanelResultActions = {
     [DESIGN_ACTION_IDS.panelSaveVariant]: {
-        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, 'Save Design panel variant',
+        ...defineDesignAccountAction(DESIGN_ACTION_IDS.panelSaveVariant, 'Save a design',
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
                     const { source, bestRef, bestRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
@@ -169,7 +169,9 @@ export const designPanelResultActions = {
                     ...(typeof header.projectSourceId === 'string' ? { projectSourceId: header.projectSourceId } : {}),
                 });
                 return { variant: { serverId, artifactId, revision }, frameIds: [frameId], ...(hypothesis ? { hypothesis } : {}) };
-            }, { settings: true, surfaces: ['agent'] }),
+            }, { settings: true, surfaces: ['agent'], confirmation: { title: 'Save this design?',
+                body: 'It is saved to your Home and shown on the session’s Board.', confirmLabel: 'Save',
+                inputFields: [{ path: 'title', title: 'Design' }, { path: 'hypothesis', title: 'Idea' }] } }),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelCandidateSchema, DesignPanelImproveEvaluationSchema])),
     },
     [DESIGN_ACTION_IDS.panelJudgeCandidates]: {

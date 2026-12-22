@@ -45,7 +45,7 @@ import { readWidgetActionSurfaceV1 } from '../widgets/actionsV1.js';
 import { unwrapActionInputSchema } from './actionInputSchemaPath.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
 import {
-  readApprovalAgentReference, readApprovalConnectedAccountTarget, readApprovalDeclaredModelSelection, readApprovalModelReference, readApprovalPurposeBindings, readApprovalSavedSecretReference,
+  readApprovalAgentReference, readApprovalConnectedAccountTarget, readApprovalDeclaredModelSelection, readApprovalEngineReference, readApprovalModelReference, readApprovalArtifactReference, readApprovalPurposeBindings, readApprovalSavedSecretReference,
 } from './actionApprovalValueReferences.js';
 import { ReachPlaceV1Schema } from '../reach/reachPlaceV1.js';
 import { ReachRuleDraftV1Schema } from '../reach/reachRuleV1.js';
@@ -436,7 +436,7 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
   if (leaf === 'modelSelection') return readApprovalModelReference(value);
   // A declared target binding or model selection reads as what it names wherever an Action carries it.
   const declared = readApprovalDeclaredModelSelection(value) ?? readApprovalConnectedAccountTarget(value)?.reference
-    ?? readApprovalPrincipalReference(value);
+    ?? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) ?? readApprovalArtifactReference(value);
   if (declared) return declared;
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const savedSecret = readApprovalSavedSecretReference(actionId, leaf, value, inputType);
@@ -879,7 +879,7 @@ function appendApprovalStructuredEntries(
     appendApprovalStructuredMembers(value, depth + 1, output, widgetStructure, references);
     return;
   }
-  const principal = !widgetStructure ? readApprovalPrincipalReference(value) : undefined;
+  const principal = !widgetStructure ? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) : undefined;
   if (principal) {
     output.push({ label, value: principal.id, depth, reference: principal });
     return;
@@ -1839,8 +1839,11 @@ export function projectTargetActionApprovalOperandRows(
     const choice = values.length === 1 ? formatValue?.(field.path, value) : null;
     const literal = label === undefined ? choice ?? formatApprovalFieldValues(values, { preserveStructuredValues: true }) : resolveText(label);
     const reference = choice == null && values.length === 1 ? describeApprovalOperandReference(field.path, value) : undefined;
+    // A declared operand without a one-line reading reads as its own members; the exact literal stays in Technical details.
+    const entries = label === undefined && choice == null && !reference && values.length === 1 ? describeApprovalStructuredValue([value]) : undefined;
     return literal === null ? [] : [{
-      kind: 'value', path: `input.${field.path}`, title: resolveText(field.title), value: literal, ...(reference ? { reference } : {}),
+      kind: 'value', path: `input.${field.path}`, title: resolveText(field.title), value: literal,
+      ...(reference ? { reference } : {}), ...(entries ? { entries } : {}),
     }];
   });
 }

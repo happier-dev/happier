@@ -20,7 +20,9 @@ import { createAppShellTransientInteractions } from '@/components/appShell/plugi
 import { resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { getPreferredLanguage } from '@/text';
+import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
+import { storage } from '@/sync/domains/state/storageStore';
+import { getPreferredLanguage, t } from '@/text';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
     publishPresentationNotice,
@@ -119,6 +121,25 @@ export type PluginSurfaceFeedbackHandlers = Readonly<{
     dispose: () => void;
 }>;
 
+type ConfirmationOperandRow = ReturnType<typeof projectTargetActionApprovalOperandRows>[number];
+
+/** Saved content reads by its title; every other member by its own value. */
+function readConfirmationMember({ value, reference }: Pick<ConfirmationOperandRow, 'value' | 'reference'>): string {
+    if (reference?.kind !== 'artifact') return value;
+    const state = storage.getState();
+    return readArtifactTitleProjection(state, state.profileScope, reference.id)?.trim() || t('approvals.referenceNameUnavailable');
+}
+
+/**
+ * One declared operand in a plain dialog: a structured value reads by its members. Every declared operand stays in the
+ * dialog; one with nothing readable in it keeps its exact value.
+ */
+function readConfirmationOperand(row: ConfirmationOperandRow): string {
+    const members = row.entries?.flatMap(({ label, value, technical, reference }) => technical || value === null ? []
+        : [`${/^\d+$/.test(label) ? '' : `${label} `}${readConfirmationMember({ value, ...(reference ? { reference } : {}) })}`]);
+    return members?.length ? members.join(', ') : readConfirmationMember(row);
+}
+
 /** One localized disclosure for tap and spoken read-back, from the prepared operands. */
 export async function preparePluginActionConfirmation(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
@@ -158,7 +179,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
     const operands = reviewedInput
         ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText)
-            .map(row => `${row.title}: ${row.value}`)
+            .map(row => `${row.title}: ${readConfirmationOperand(row)}`)
         : [];
     // A title-only confirmation is not repeated above its reviewed fields; with neither, the
     // app-shell confirmation drops a body equal to its title.

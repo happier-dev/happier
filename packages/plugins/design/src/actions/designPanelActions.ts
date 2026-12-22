@@ -167,6 +167,15 @@ export const designPanelStartAction = {
                 executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
             }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) });
         }),
+    confirmVerb: 'Draw',
+    confirmation: {
+        title: 'Draw new designs?', body: 'These engines draw from the brief. The designs appear on the session’s Board.', confirmLabel: 'Draw',
+        inputFields: [{ path: 'target', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }],
+        // Try again, Regenerate, Explore again and Keep improving all go on from an earlier round, with any number of engines.
+        variant: { when: { op: 'truthy' as const, path: 'previous' }, title: 'Draw again?',
+            body: 'These engines draw another round, starting from the last one. The designs appear on the session’s Board.', confirmLabel: 'Draw',
+            inputFields: [{ path: 'target', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }] },
+    },
     description: 'Before starting a panel, use the Session’s Ask the user Action to ask one decision question and wait if the audience, desired feeling, or trade-off is still open and would change the design. Start directly for a clear request, including Styles of the same approach, or for a sent Explore badge.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
 };

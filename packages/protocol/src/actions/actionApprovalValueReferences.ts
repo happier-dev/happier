@@ -59,6 +59,19 @@ export function readApprovalDeclaredModelSelection(
     : undefined;
 }
 
+/** An engine choice (`{ agentTarget, modelSelection }`) reads by its model, or by its Agent when it leaves the model to it. */
+export function readApprovalEngineReference(value: unknown): ApprovalActionReference | undefined {
+  if (!isRecord(value) || value.agentTarget === undefined) return undefined;
+  return readApprovalModelReference(value.modelSelection) ?? readApprovalAgentReference(value.agentTarget);
+}
+
+/** An address of saved content (`{ serverId, artifactId }`), alone or pinned under `ref`, reads by that content's name. */
+export function readApprovalArtifactReference(value: unknown): ApprovalActionReference | undefined {
+  const ref = isRecord(value) && isRecord(value.ref) ? value.ref : value;
+  return isRecord(ref) && typeof ref.serverId === 'string' && typeof ref.artifactId === 'string' && ref.artifactId.trim()
+    ? { kind: 'artifact', id: ref.artifactId } : undefined;
+}
+
 /**
  * The Account or pool a connected-service binding names (`{ kind: 'group', service, groupId }`), read like a
  * Connected Account reference: by its service and account or pool name, never by its plugin, local and group ids.
