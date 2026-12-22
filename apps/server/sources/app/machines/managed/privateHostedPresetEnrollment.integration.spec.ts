@@ -7,6 +7,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -158,9 +159,14 @@ describe('Private hosted preset enrollment', () => {
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
             let cleanupConfirmed = guestState !== 'refused';
             const brokerCalls = vi.fn(async (url: URL, init: RequestInit) => {
-                expect(url.href).toBe(`https://private-broker.test${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
                 expect(new Headers(init.headers).get('authorization')).toBe('Bearer worker-submit-token');
                 const request = JSON.parse(String(init.body));
+                // Account erasure's deployment_access step: the Broker acknowledges the Account close.
+                if (request.operation === 'account.close') {
+                    expect(url.href).toBe(`https://private-broker.test${DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1}`);
+                    return Response.json({ ok: true });
+                }
+                expect(url.href).toBe(`https://private-broker.test${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
                 if (request.operation === 'managed.provision.funding') return Response.json({ resourceTier, maxLeaseSeconds });
                 if (request.operation === 'managed.provision') {
                     if (guestState === 'refused') return Response.json({ ok: false, error: 'provider_unavailable',
@@ -186,7 +192,9 @@ describe('Private hosted preset enrollment', () => {
             } finally {
                 await worker.stop();
             }
-            const readBrokerRequests = () => brokerCalls.mock.calls.map(([, request]) => JSON.parse(String(request.body)));
+            const readAllBrokerRequests = () => brokerCalls.mock.calls.map(([, request]) => JSON.parse(String(request.body)));
+            const readBrokerRequests = () => readAllBrokerRequests().filter(request => request.operation !== 'account.close');
+            const readAccountCloses = () => readAllBrokerRequests().filter(request => request.operation === 'account.close');
             if (guestState === 'refused') {
                 expect(workerErrors).toEqual([expect.objectContaining({ code: 'provider_unavailable' })]);
                 expect(await db.automationRun.findUnique({ where: { id: runId } })).toMatchObject({
@@ -212,6 +220,8 @@ describe('Private hosted preset enrollment', () => {
                 expect(readBrokerRequests().slice(workerRequests.length)).toEqual([
                     expect.objectContaining(exactCleanup), expect.objectContaining(exactCleanup),
                 ]);
+                // Confirmed on the first pass, so the pending erasure retries only cloud_machines.
+                expect(readAccountCloses()).toEqual([{ operation: 'account.close', homeId: expect.any(String), accountId }]);
                 await expect(db.simpleCache.findUnique({ where: { key: `account-erasure.self.v1:${accountId}` } })).resolves.toBeNull();
                 return;
             }
