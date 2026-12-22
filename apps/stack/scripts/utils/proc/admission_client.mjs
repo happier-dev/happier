@@ -1551,7 +1551,7 @@ export async function resolveNativeHostAdmissionContext(env, signal) {
 /** In-process mutation shares the native command's reservation and lifecycle. */
 export async function runHostAdmittedTask({ className, repoDir = process.cwd(), locks = [],
   env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, signal,
-  requireInherited, appSeatUnit, handleProcessSignals } = {}, action) {
+  requireInherited, queueFirst, appSeatUnit, handleProcessSignals } = {}, action) {
   if (process.platform !== 'linux') return await action(env, signal);
   const hostIdentity = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT
     && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
@@ -1559,7 +1559,7 @@ export async function runHostAdmittedTask({ className, repoDir = process.cwd(), 
     machine: env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE } : await resolveNativeHostAdmissionContext(env, signal);
   const floorKiB = resolveHeavyweightMemoryFloorKiB(className);
   return await runAdmittedTask({ ...context, className, floorKiB, repoDir, cacheBaseDir, requiredAdditionalBytes, scratchRoot, outputRoot,
-    locks, env, signal, requireInherited, appSeatUnit, handleProcessSignals }, action);
+    locks, env, signal, requireInherited, queueFirst, appSeatUnit, handleProcessSignals }, action);
 }
 
 export async function runAdmissionClient(argv = process.argv.slice(2)) {

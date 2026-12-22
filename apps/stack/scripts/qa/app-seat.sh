@@ -7,7 +7,7 @@ set -euo pipefail
 main() {
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-  printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--only=home|app] [--home=URL|--app=URL] LABEL" \
+  printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--queue-first] [--only=home|app] [--home=URL|--app=URL] LABEL" \
     "       App-only start accepts --home-stack=STACK to follow that Home's loaded source cut" \
     "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
     "       home also accepts --with-ui and peer origin self" \
@@ -32,13 +32,14 @@ home_ui=false
 home_env=()
 http_origin='https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?'
 orphan_stacks=()
-only=both home_peer= app_peer= home_stack= checkout_action=
+only=both home_peer= app_peer= home_stack= checkout_action= queue_first=
 while (($#)); do
   case "$1" in
     --target=*) target_override=${1#*=} ;;
     --target) shift; [[ $# -gt 0 ]] || fail 'Missing target'; target_override=$1 ;;
     --owner=*) owner=${1#*=} ;;
     --owner) shift; [[ $# -gt 0 ]] || fail 'Missing owner'; owner=$1 ;;
+    --queue-first) [[ $mode == start ]] || fail 'Use --queue-first with start'; queue_first='HAPPIER_QA_SEAT_QUEUE_FIRST=1 ' ;;
     --only=home|--only=app) [[ $mode == start || $mode == placement ]] || fail 'Use --only with start or placement'; only=${1#*=} ;;
     --home=*) [[ $mode == start ]] || fail 'Use --home with start'; home_peer=${1#*=} ;;
     --home-stack=*) [[ $mode == start ]] && valid_label "${1#*=}" || fail 'Pass a named Home Stack with --home-stack'; home_stack=${1#*=} ;;
@@ -78,7 +79,7 @@ remote() {
   if [[ $ssh_config != - ]]; then ssh_args+=(-F "$ssh_config"); fi
   local command arg
   if [[ $1 == start ]]; then
-    command="node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$worker")"
+    command="${queue_first}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$worker")"
     shift
   else
     ssh_args+=(-n)

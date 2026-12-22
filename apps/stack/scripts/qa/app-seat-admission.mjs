@@ -69,6 +69,7 @@ sys.exit(0 if events[3] & (select.POLLERR | select.POLLHUP) else 1)
   try {
     result = await runHostAdmittedTask({
       ...diskRequest, appSeatUnit, env, signal: controller.signal,
+      queueFirst: env.HAPPIER_QA_SEAT_QUEUE_FIRST === '1',
     }, (admittedEnv, signal) => runCommand('bash', ['-c', program, 'app-seat', 'start', targetHome, ...args], {
       env: admittedEnv, signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
     }));

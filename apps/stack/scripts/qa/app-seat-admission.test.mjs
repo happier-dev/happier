@@ -14,7 +14,7 @@ import { requestAdmissionSample } from '../utils/proc/admission_client.mjs';
 const onLinux = { skip: process.platform !== 'linux' };
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 
-async function startWorker(t, payload, { queued = false, stdin = 'ignore' } = {}) {
+async function startWorker(t, payload, { queued = false, stdin = 'ignore', env = {} } = {}) {
   const { root } = await createTempFixture(t, { parentDir: '/tmp', prefix: 'hstack-seat-test-' });
   const broker = createAdmissionBroker({
     root, sampleResources: async () => ({
@@ -29,7 +29,7 @@ async function startWorker(t, payload, { queued = false, stdin = 'ignore' } = {}
   const child = spawn(process.execPath, ['--input-type=module', '-e', entry, '--',
     repo, '0', payload, root, 'lane', 'app', 'test-seat', 'current'], {
     env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root,
-      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture' },
+      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture', ...env },
     stdio: [stdin, 'pipe', 'pipe'],
   });
   const closed = once(child, 'close');
@@ -103,6 +103,18 @@ test('App seat SSH disconnect while queued exits and releases the admission row'
   }
   assert.equal(worker.broker.status().waitingCount, 1, worker.stderr());
   await disconnect(worker);
+});
+
+test('App seat takes the broker priority turn only when its launch requests it', onLinux, async t => {
+  for (const [env, expected] of [[{}, undefined], [{ HAPPIER_QA_SEAT_QUEUE_FIRST: '1' }, true]]) {
+    const worker = await startWorker(t, 'echo unexpected', { queued: true, stdin: 'pipe', env });
+    const signal = AbortSignal.timeout(5000);
+    for await (const line of createInterface({ input: worker.child.stderr, signal })) {
+      if (line.includes('waiting for admission')) break;
+    }
+    assert.equal((await requestAdmissionSample(worker.root, { kind: 'sample', includeQueue: true })).queue.waiting[0].queueFirst, expected);
+    await disconnect(worker);
+  }
 });
 
 test('App seat SSH disconnect after admission stops the owned task group', onLinux, async t => {

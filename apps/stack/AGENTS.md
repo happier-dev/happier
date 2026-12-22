@@ -102,7 +102,8 @@ standalone seat. The default checks a pair. Placement requires live host
 Before selection, the worker disk budget checks the seat's
 measured installed footprint against the target's disk floor on the same
 write filesystems as the startup grant. If every worker refuses, the launcher exits
-with the reasons. It does not queue a seat request. Placement tries eligible
+with the reasons. It does not queue a seat request. For a seat that serves every
+programme, pass `start --queue-first` to take the worker's next priority turn. Placement tries eligible
 dedicated workers before the controller host. Among dedicated workers it
 prefers load below one per CPU, then ranks by room. Use
 `--target=<target>` to pin a seat to an eligible worker or restrict listing and
