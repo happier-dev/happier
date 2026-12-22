@@ -39,7 +39,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
 import { handleAuthCommand } from './auth';
@@ -286,6 +286,8 @@ describe('native email and recovery CLI commands', () => {
           tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey,
         ),
         rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
+        signedXWingRecipient: { binding, possessionSignature },
+        recipientEd25519Pk: binding.ed25519Pk,
       } : {}),
     });
     let readingSettings = false;
@@ -595,6 +597,10 @@ describe('native email and recovery CLI commands', () => {
       })).not.toBeNull();
       return { success: true, token: terminalBearer };
     });
+    // Registering the computer reads the Account's current seal recipient from the Home.
+    const currentness = await createAccountSealCurrentnessFixture(
+      { token: terminalBearer, encryption: { type: 'legacy', secret: recoverySecret } }, 'srv_home');
+    app.get('/v1/account/encryption/currentness', async () => currentness);
     const restore = installNativeAuthTransport(app, 'e2ee', failRegistration);
     // A failed HTTP adapter may carry secrets in its Error text as well as
     // its attached request/response. Keep that boundary shape realistic.
@@ -718,6 +724,10 @@ describe('native email and recovery CLI commands', () => {
       audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
     }));
     app.post('/v1/auth/email/provision', async () => ({ accountId: 'account-1', teamId: null, token: terminalBearer }));
+    // A Home answers a just-created Account like this until its first enrollment.
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
+      mode: 'e2ee', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    }));
     const restore = installNativeAuthTransport(app, 'e2ee');
     const output = captureConsoleText();
     try {

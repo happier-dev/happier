@@ -105,7 +105,10 @@ describe('auth command error presentation', () => {
     expect(chunks.join('')).not.toMatch(/private-response-body|private-token/);
   });
 
-  it.each(['ECONNABORTED', 'ECONNRESET'])('classifies wait transport failure %s as Home unavailable', async code => {
+  it.each([
+    ['ECONNABORTED', 'deadline_elapsed'],
+    ['ECONNRESET', 'network_error'],
+  ])('classifies wait transport failure %s as Home unavailable', async (code, category) => {
     vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(async function* () {
       throw Object.assign(new Error('private-network-detail'), { code });
     });
@@ -119,7 +122,7 @@ describe('auth command error presentation', () => {
     await expect(handleAuthCliCommand({ args: ['auth', 'wait', '--json', '--secrets-json-stdin'],
       rawArgv: [], terminalRuntime: null })).rejects.toThrow('test_exit');
     expect(JSON.parse(chunks.join(''))).toEqual({ v: 1, ok: false, kind: 'auth_wait',
-      error: { code: 'AUTH_WAIT_HOME_UNAVAILABLE', category: 'auth_error' } });
+      error: { code: 'AUTH_WAIT_HOME_UNAVAILABLE', category } });
   });
 
   it.each([undefined, '', 'Unknown error'])('surfaces a safe error code when the message is %s without DEBUG', async (message) => {
