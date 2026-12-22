@@ -13325,6 +13325,7 @@ const machineDetailPageTranslations = { pt: translated({
                 processBody: ({ owner }) => `${owner} o iniciou. Ele termina na hora, sem concluir o que está fazendo. A sessão continua trabalhando e pode iniciá-lo de novo.`,
                 treeTitle: ({ name, count }) => `Encerrar ${name} e seus ${count} ${count === 1 ? 'processo' : 'processos'}?`,
                 treeBody: "Tudo que ela iniciou termina na hora. A conversa é mantida; o que não tinha sido salvo é perdido.",
+                workTreeBody: "Tudo que ele iniciou termina na hora. O que não tinha sido salvo é perdido.",
                 treeGentler: "Parar sessão deixa o agente terminar a etapa, e ela retoma na sua próxima mensagem.",
                 stopInstead: "Parar a sessão em vez disso",
                 likelyBody: ({ owner, platform }) => `O Happier acha que ${owner} o iniciou, mas não consegue comprovar isso no ${platform}. Confira se é o certo.`,
@@ -13388,7 +13389,7 @@ const machineDetailPageTranslations = { pt: translated({
                     group_and_port: "Grupo de processos e porta",
                 },
                 reasons: {
-                    linux_scope: "Roda dentro do scope próprio da sessão",
+                    linux_scope: "Roda dentro do scope que o Happier criou para ele",
                     linux_container: "Roda dentro do contêiner do serviço",
                     windows_job: "Roda dentro do Job do dono",
                     macos_no_fence: "O macOS não consegue isolar o que uma sessão inicia",

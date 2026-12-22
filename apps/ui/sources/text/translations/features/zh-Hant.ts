@@ -13245,6 +13245,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 processBody: ({ owner }) => `${owner} 啟動了它。它會立即結束，不會完成正在做的事。工作階段會繼續，並可以再次啟動它。`,
                 treeTitle: ({ name, count }) => `強制結束 ${name} 及其 ${count} 個程序？`,
                 treeBody: "它啟動的一切都會立即結束。對話會保留；尚未儲存的內容會遺失。",
+                workTreeBody: "它啟動的一切都會立即結束。尚未儲存的內容會遺失。",
                 treeGentler: "「停止工作階段」會讓代理完成目前步驟，並在你傳送下一則訊息時繼續。",
                 stopInstead: "改為停止工作階段",
                 likelyBody: ({ owner, platform }) => `Happier 認為是 ${owner} 啟動了它，但在 ${platform} 上無法證實。請確認這是你要的那個。`,
@@ -13308,7 +13309,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     group_and_port: "程序群組與連接埠",
                 },
                 reasons: {
-                    linux_scope: "它在工作階段自己的 scope 中執行",
+                    linux_scope: "它在 Happier 為它建立的 scope 中執行",
                     linux_container: "它在服務的容器中執行",
                     windows_job: "它在擁有者的工作物件中執行",
                     macos_no_fence: "macOS 無法隔離工作階段啟動的內容",

@@ -13342,6 +13342,7 @@ const machineDetailPageTranslations = { de: translated({
                 processBody: ({ owner }) => `${owner} hat ihn gestartet. Er endet sofort, ohne fertigzumachen, woran er arbeitet. Die Session läuft weiter und kann ihn wieder starten.`,
                 treeTitle: ({ name, count }) => `${name} und ${count} ${count === 1 ? 'Prozess' : 'Prozesse'} abbrechen?`,
                 treeBody: "Alles, was gestartet wurde, endet sofort. Die Unterhaltung bleibt erhalten; was nicht gespeichert war, geht verloren.",
+                workTreeBody: "Alles, was gestartet wurde, endet sofort. Was nicht gespeichert war, geht verloren.",
                 treeGentler: "„Session beenden“ lässt den Agenten seinen Schritt abschließen, und sie geht bei deiner nächsten Nachricht weiter.",
                 stopInstead: "Stattdessen Session beenden",
                 likelyBody: ({ owner, platform }) => `Happier glaubt, dass ${owner} ihn gestartet hat, kann das auf ${platform} aber nicht belegen. Prüfe, dass es der richtige ist.`,
@@ -13405,7 +13406,7 @@ const machineDetailPageTranslations = { de: translated({
                     group_and_port: "Prozessgruppe und Port",
                 },
                 reasons: {
-                    linux_scope: "Läuft im eigenen Scope der Session",
+                    linux_scope: "Läuft im Scope, den Happier dafür angelegt hat",
                     linux_container: "Läuft im Container des Dienstes",
                     windows_job: "Läuft im Job des Besitzers",
                     macos_no_fence: "macOS kann nicht eingrenzen, was eine Session startet",

@@ -13285,6 +13285,7 @@ const machineDetailPageTranslations = { ja: translated({
                 processBody: ({ owner }) => `${owner} が起動しました。作業を終えずにすぐ終了します。セッションは続き、もう一度起動できます。`,
                 treeTitle: ({ name, count }) => `${name} と ${count} 個のプロセスを強制終了しますか？`,
                 treeBody: "起動したものはすべてすぐ終了します。会話は残りますが、保存されていないものは失われます。",
+                workTreeBody: "起動したものはすべてすぐ終了します。保存されていないものは失われます。",
                 treeGentler: "「セッションを停止」ならエージェントは手順を終えてから止まり、次のメッセージで再開します。",
                 stopInstead: "代わりにセッションを停止",
                 likelyBody: ({ owner, platform }) => `Happierは ${owner} が起動したと考えていますが、${platform} では証明できません。対象が正しいか確認してください。`,
@@ -13348,7 +13349,7 @@ const machineDetailPageTranslations = { ja: translated({
                     group_and_port: "プロセスグループとポート",
                 },
                 reasons: {
-                    linux_scope: "セッション専用のスコープ内で動いています",
+                    linux_scope: "Happier が用意したスコープ内で動いています",
                     linux_container: "サービスのコンテナ内で動いています",
                     windows_job: "所有者のジョブ内で動いています",
                     macos_no_fence: "macOSはセッションが起動したものを隔離できません",

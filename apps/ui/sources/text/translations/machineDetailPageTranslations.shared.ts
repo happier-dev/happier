@@ -2440,6 +2440,7 @@ export const english = {
             processBody: ({ owner }: { owner: string }) => `${owner} started it. It ends at once, without finishing what it’s doing. The session keeps working and can start it again.`,
             treeTitle: ({ name, count }: { name: string; count: number }) => `Kill ${name} and its ${count} ${count === 1 ? 'process' : 'processes'}?`,
             treeBody: 'Everything it started ends at once. The conversation is kept; anything they hadn’t saved is lost.',
+            workTreeBody: 'Everything it started ends at once. Anything it hadn’t saved is lost.',
             treeGentler: 'Stop session lets the agent finish its step, and it resumes on your next message.',
             stopInstead: 'Stop session instead',
             likelyBody: ({ owner, platform }: { owner: string; platform: string }) => `Happier thinks ${owner} started it, but can’t prove that on ${platform}. Check it’s the one you mean.`,
@@ -2503,7 +2504,7 @@ export const english = {
                 group_and_port: 'Process group and port',
             },
             reasons: {
-                linux_scope: 'It runs inside the session’s own scope',
+                linux_scope: 'It runs inside the scope Happier made for it',
                 linux_container: 'It runs inside the service’s container',
                 windows_job: 'It runs inside the owner’s Job',
                 macos_no_fence: 'macOS can’t fence what a session starts',

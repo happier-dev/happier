@@ -13365,6 +13365,7 @@ const machineDetailPageTranslations = { pl: translated({
                 processBody: ({ owner }) => `Uruchomiła go sesja ${owner}. Kończy się natychmiast, nie kończąc tego, co robi. Sesja działa dalej i może uruchomić go ponownie.`,
                 treeTitle: ({ name, count }) => `Zabić ${name} i procesy (${count})?`,
                 treeBody: "Wszystko, co uruchomiła, kończy się natychmiast. Rozmowa zostaje; to, czego nie zapisano, przepada.",
+                workTreeBody: "Wszystko, co uruchomił, kończy się natychmiast. To, czego nie zapisano, przepada.",
                 treeGentler: "Zatrzymanie sesji pozwala agentowi dokończyć krok, a sesja wznowi się po twojej następnej wiadomości.",
                 stopInstead: "Zamiast tego zatrzymaj sesję",
                 likelyBody: ({ owner, platform }) => `Happier uważa, że uruchomiła go sesja ${owner}, ale nie może tego potwierdzić w systemie ${platform}. Sprawdź, czy to właściwy proces.`,
@@ -13428,7 +13429,7 @@ const machineDetailPageTranslations = { pl: translated({
                     group_and_port: "Grupa procesów i port",
                 },
                 reasons: {
-                    linux_scope: "Działa we własnym scope sesji",
+                    linux_scope: "Działa w scope utworzonym dla niego przez Happier",
                     linux_container: "Działa w kontenerze usługi",
                     windows_job: "Działa w obiekcie Job właściciela",
                     macos_no_fence: "macOS nie potrafi odizolować tego, co uruchamia sesja",

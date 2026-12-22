@@ -13338,6 +13338,7 @@ const machineDetailPageTranslations = { it: translated({
                 processBody: ({ owner }) => `${owner} lo ha avviato. Termina subito, senza finire ciò che sta facendo. La sessione continua e può riavviarlo.`,
                 treeTitle: ({ name, count }) => `Terminare ${name} e i suoi ${count} ${count === 1 ? 'processo' : 'processi'}?`,
                 treeBody: "Tutto ciò che ha avviato termina subito. La conversazione resta; ciò che non era stato salvato va perso.",
+                workTreeBody: "Tutto ciò che ha avviato termina subito. Ciò che non era stato salvato va perso.",
                 treeGentler: "Ferma la sessione lascia che l’agente finisca il suo passo, e riprende al tuo prossimo messaggio.",
                 stopInstead: "Ferma invece la sessione",
                 likelyBody: ({ owner, platform }) => `Happier pensa che ${owner} lo abbia avviato, ma non può dimostrarlo su ${platform}. Controlla che sia quello giusto.`,
@@ -13401,7 +13402,7 @@ const machineDetailPageTranslations = { it: translated({
                     group_and_port: "Gruppo di processi e porta",
                 },
                 reasons: {
-                    linux_scope: "Gira nello scope proprio della sessione",
+                    linux_scope: "Gira nello scope che Happier ha creato per lui",
                     linux_container: "Gira nel contenitore del servizio",
                     windows_job: "Gira nel Job del proprietario",
                     macos_no_fence: "macOS non può isolare ciò che una sessione avvia",

@@ -13331,6 +13331,7 @@ const machineDetailPageTranslations = { ca: translated({
                 processBody: ({ owner }) => `${owner} l’ha iniciat. Acaba de seguida, sense acabar el que fa. La sessió continua treballant i el pot tornar a iniciar.`,
                 treeTitle: ({ name, count }) => `Vols matar ${name} i els seus ${count} ${count === 1 ? 'procés' : 'processos'}?`,
                 treeBody: "Tot el que ha iniciat acaba de seguida. La conversa es conserva; el que no s’havia desat es perd.",
+                workTreeBody: "Tot el que ha iniciat acaba de seguida. El que no s’havia desat es perd.",
                 treeGentler: "Atura la sessió deixa que l’agent acabi el pas, i es reprèn amb el teu proper missatge.",
                 stopInstead: "Atura la sessió en lloc d’això",
                 likelyBody: ({ owner, platform }) => `Happier creu que ${owner} l’ha iniciat, però no ho pot demostrar a ${platform}. Comprova que és el que vols.`,
@@ -13394,7 +13395,7 @@ const machineDetailPageTranslations = { ca: translated({
                     group_and_port: "Grup de processos i port",
                 },
                 reasons: {
-                    linux_scope: "S’executa dins l’scope propi de la sessió",
+                    linux_scope: "S’executa dins l’scope que Happier li ha creat",
                     linux_container: "S’executa dins del contenidor del servei",
                     windows_job: "S’executa dins el Job del propietari",
                     macos_no_fence: "macOS no pot aïllar el que inicia una sessió",

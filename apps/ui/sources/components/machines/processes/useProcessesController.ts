@@ -645,7 +645,8 @@ export function useProcessesController(
             count: item.processCount,
           }),
           paragraphs: [
-            t('machineProcesses.kill.treeBody'),
+            // Only a Session has a conversation to keep; a terminal, service or sync tree just ends.
+            t(session ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreeBody'),
             ...(item.owner.requester
               ? [
                   t('machineProcesses.kill.guest', {

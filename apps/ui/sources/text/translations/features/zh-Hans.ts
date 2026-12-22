@@ -13225,6 +13225,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 processBody: ({ owner }) => `${owner} 启动了它。它会立即结束，不会完成正在做的事。会话会继续工作，并可以再次启动它。`,
                 treeTitle: ({ name, count }) => `强制结束 ${name} 及其 ${count} 个进程？`,
                 treeBody: "它启动的一切都会立即结束。对话会保留；尚未保存的内容会丢失。",
+                workTreeBody: "它启动的一切都会立即结束。尚未保存的内容会丢失。",
                 treeGentler: "“停止会话”会让智能体完成当前步骤，并在你发送下一条消息时继续。",
                 stopInstead: "改为停止会话",
                 likelyBody: ({ owner, platform }) => `Happier 认为是 ${owner} 启动了它，但在 ${platform} 上无法证实。请确认这是你要的那个。`,
@@ -13288,7 +13289,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     group_and_port: "进程组和端口",
                 },
                 reasons: {
-                    linux_scope: "它在会话自己的 scope 中运行",
+                    linux_scope: "它在 Happier 为它创建的 scope 中运行",
                     linux_container: "它在服务的容器中运行",
                     windows_job: "它在所有者的作业对象中运行",
                     macos_no_fence: "macOS 无法隔离会话启动的内容",

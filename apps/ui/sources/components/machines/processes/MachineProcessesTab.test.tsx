@@ -1207,6 +1207,23 @@ describe('MachineProcessesTab', () => {
     await act(async () => { await vi.waitFor(() => expect(effects).toEqual([RPC_METHODS.MACHINES_PROCESSES_STOP])); });
   });
 
+  it('says a conversation is kept only when the tree it kills belongs to a Session', async () => {
+    // A terminal tree rooted at its shell, as the daemon reports a linked terminal.
+    const answer = terminalPortsAnswer();
+    answer.owners = answer.owners.map(owner => owner.rowId === 'terminal:dev'
+      ? { ...owner, root: { ref: owner.members[0]!.ref, level: owner.members[0]!.level } } : owner);
+    const { screen } = await mount({ answer, askBeforeKill: true });
+    await act(async () => { await vi.waitFor(() => chooseMenuItem(screen, 'o:terminal:dev', 'kill-tree')); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree')).not.toBeNull()); });
+    const terminal = textOf(screen.findByTestId('machine-processes-kill-tree'));
+    expect(terminal).toContain(t('machineProcesses.kill.workTreeBody'));
+    expect(terminal).not.toContain(t('machineProcesses.kill.treeBody'));
+    await act(async () => { screen.pressByTestId('machine-processes-kill-tree-cancel'); });
+    await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree-alternative')).not.toBeNull()); });
+    expect(textOf(screen.findByTestId('machine-processes-kill-tree'))).toContain(t('machineProcesses.kill.treeBody'));
+  });
+
   it.each([
     [true, null],
     [false, null],

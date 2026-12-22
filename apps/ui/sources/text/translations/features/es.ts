@@ -13226,6 +13226,7 @@ const machineDetailPageTranslations = { es: translated({
                 processBody: ({ owner }) => `${owner} lo inició. Termina de inmediato, sin acabar lo que está haciendo. La sesión sigue trabajando y puede iniciarlo de nuevo.`,
                 treeTitle: ({ name, count }) => `¿Matar ${name} y sus ${count} ${count === 1 ? 'proceso' : 'procesos'}?`,
                 treeBody: "Todo lo que inició termina de inmediato. La conversación se conserva; lo que no se había guardado se pierde.",
+                workTreeBody: "Todo lo que inició termina de inmediato. Lo que no se había guardado se pierde.",
                 treeGentler: "Detener sesión deja que el agente termine su paso, y se reanuda con tu próximo mensaje.",
                 stopInstead: "Detener la sesión en su lugar",
                 likelyBody: ({ owner, platform }) => `Happier cree que ${owner} lo inició, pero no puede demostrarlo en ${platform}. Comprueba que es el que quieres.`,
@@ -13289,7 +13290,7 @@ const machineDetailPageTranslations = { es: translated({
                     group_and_port: "Grupo de procesos y puerto",
                 },
                 reasons: {
-                    linux_scope: "Se ejecuta dentro del scope propio de la sesión",
+                    linux_scope: "Se ejecuta dentro del scope que Happier creó para él",
                     linux_container: "Se ejecuta dentro del contenedor del servicio",
                     windows_job: "Se ejecuta dentro del Job del propietario",
                     macos_no_fence: "macOS no puede aislar lo que inicia una sesión",

@@ -13366,6 +13366,7 @@ const machineDetailPageTranslations = { fr: translated({
                 processBody: ({ owner }) => `${owner} l’a lancé. Il s’arrête aussitôt, sans finir ce qu’il fait. La session continue et peut le relancer.`,
                 treeTitle: ({ name, count }) => `Tuer ${name} et ses ${count} ${count === 1 ? 'processus' : 'processus'} ?`,
                 treeBody: "Tout ce qu’elle a lancé s’arrête aussitôt. La conversation est conservée ; ce qui n’était pas enregistré est perdu.",
+                workTreeBody: "Tout ce qu’il a lancé s’arrête aussitôt. Ce qui n’était pas enregistré est perdu.",
                 treeGentler: "Arrêter la session laisse l’agent finir son étape, et elle reprend à ton prochain message.",
                 stopInstead: "Arrêter la session plutôt",
                 likelyBody: ({ owner, platform }) => `Happier pense que ${owner} l’a lancé, mais ne peut pas le prouver sur ${platform}. Vérifie que c’est bien celui-ci.`,
@@ -13429,7 +13430,7 @@ const machineDetailPageTranslations = { fr: translated({
                     group_and_port: "Groupe de processus et port",
                 },
                 reasons: {
-                    linux_scope: "Il tourne dans le scope propre à la session",
+                    linux_scope: "Il tourne dans le scope que Happier lui a créé",
                     linux_container: "Il tourne dans le conteneur du service",
                     windows_job: "Il tourne dans le Job du propriétaire",
                     macos_no_fence: "macOS ne peut pas isoler ce qu’une session lance",
