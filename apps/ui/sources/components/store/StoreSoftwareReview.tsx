@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { StoreBrowserExtensionReview, type StoreBrowserExtensionReviewProps } from './StoreBrowserExtensionReview';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { MachineSetupRecipeItemV1, MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
@@ -19,7 +20,7 @@ import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -129,7 +130,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [machines.targets],
   );
   const [pending, setPending] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | ActionExecuteFailure | null>(null);
   const approval = useActionApprovalContinuation({
     scopeKey: JSON.stringify([
       props.scope.serverId,
@@ -181,12 +182,12 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       setPending(false);
       return;
     }
-    const outcome = classifyHomeActionOutcome(result);
-    if (outcome.kind === 'failed') {
-      setError(homeDomainFailureCode(outcome.failure));
+    if (!result.ok) {
+      setError(result);
       setPending(false);
       return;
     }
+    const outcome = classifyHomeActionOutcome(result);
     if (outcome.kind === 'approval_pending') {
       requestApproval(
         createActionApprovalContinuation({
@@ -195,15 +196,15 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           scope: { serverId, accountId },
           expectedInput: input,
           onSucceeded: opened,
-          onFailed: (code) => {
-            setError(code);
+          onFailed: (code, failure) => {
+            setError(failure ?? code);
             setPending(false);
           },
         }),
       );
       return;
     }
-    opened(outcome.result);
+    if (outcome.kind === 'completed') opened(outcome.result);
   }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, requestApproval, serverId]);
   const changeHost = React.useCallback(async (machineId: string) => {
     if (!prepareOn || replanning) return;
@@ -291,6 +292,8 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [footer, pickingSetupMachine, props.name, props.intent],
   );
   useModalCardChrome(props.setChrome, chrome);
+  const actionFailure = error && typeof error !== 'string' ? error : null;
+  const failurePresentation = actionFailure ? presentActionExecutionFailure(actionFailure, '') : null;
   return (
     <ItemList presentation="grouped" keyboardShouldPersistTaps="handled">
       {waiting ? (
@@ -355,7 +358,10 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           kind="error"
           size="line"
           title={t(props.intent === 'remove' ? 'capabilities.store.softwarePage.removeFailed' : 'capabilities.store.softwarePage.applyFailed')}
-          diagnosticCode={error}
+          reason={failurePresentation?.reason}
+          diagnosticCode={actionFailure?.errorCode ?? (typeof error === 'string' ? error : null)}
+          diagnosticDetail={failurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
+            .map(detail => detail.value).join(' · ')}
         />
       ) : null}
     </ItemList>
