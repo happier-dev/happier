@@ -20,6 +20,7 @@ import { replaySupabaseBackup } from './databaseWorkbench.supabaseBackup.mjs';
 import { prepareSupabaseBackupRestore } from './databaseWorkbench.supabaseBackupRestore.mjs';
 import { replaySupabaseWriterWrite } from './databaseWorkbench.supabaseWriterRebind.mjs';
 import { replaySupabasePairedHistory } from './databaseWorkbench.supabasePairedHistory.mjs';
+import { retireSupabaseFixturePlacements } from './databaseWorkbench.supabaseFixture.mjs';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
 import { assertDatabaseWorkbenchMarker } from './databaseWorkbenchStatementMarker.ts';
@@ -156,20 +157,6 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
     const bind = async (role, source, placement = owned) => action('deployments.bindings.set', { ...address(placement),
         expectedRevision: (await environment(placement)).environment.revision,
         set: [{ purpose: 'dataRole', targetLinkId: placement.linkId, role, source }], remove: [] }, update);
-    const retire = async placement => {
-        if (placement.environmentId) {
-            let current = await environment(placement);
-            const link = current.targetLinks.map(row => row.targetLink ?? row).find(row => row.id === placement.linkId && !row.deletedAtMs);
-            if (link) {
-                await action('deployments.targets.unlink', { ...address(placement), expectedRevision: current.environment.revision,
-                    targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: randomUUID(), detachKeepRunning: true }, update);
-                current = await environment(placement);
-            }
-            await action('deployments.environments.delete', { ...address(placement), expectedRevision: current.environment.revision,
-                requestKey: randomUUID(), detachKeepRunning: true }, updateHome);
-        }
-    };
-
     const linkPlacement = async (placement, placementName, selectedProjectRef) => {
         placements.push(placement);
         const created = await action('deployments.environments.create', { serverId, name: placementName, requestKey: randomUUID(),
@@ -304,17 +291,13 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
         failed = true;
         throw error;
     } finally {
-        const results = await Promise.allSettled(placements.map(retire));
-        if (owned.projectSourceId) results.push(...await Promise.allSettled([(async () => {
-            const scope = { serverId, sourceId: owned.projectSourceId };
-            const { source } = await action('projects.sources.read', scope, homeOnly);
-            assert.equal(source.owner.accountId, accountId);
-            await action('projects.sources.delete', { ...scope, expectedRevision: source.revision }, updateHome);
-        })()]));
-        if (owned.connection) results.push(...await Promise.allSettled([databaseWorkbenchConnectedAccount(resources, supabase, {
+        const retired = await retireSupabaseFixturePlacements({ action, environment,
+            recordSignedRetirementFailure: resources.recordSignedRetirementFailure, serverId, accountId, placements,
+            projectSourceId: owned.projectSourceId });
+        const [revocation] = owned.connection ? await Promise.allSettled([databaseWorkbenchConnectedAccount(resources, supabase, {
             operation: 'revoke', connection: owned.connection,
-        })]));
-        if (results.some(result => result.status === 'rejected')) {
+        })]) : [];
+        if (!retired || revocation?.status === 'rejected') {
             console.error('Owned Supabase link, Environment, Project or Account connection retirement incomplete');
             if (!failed) throw new Error('Disposable Supabase fixture retirement failed');
         }
