@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { accessSync, chmodSync, closeSync, constants as fsConstants, lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync, watch } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants as fsConstants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, watch } from 'node:fs';
 import { createConnection, createServer, Socket } from 'node:net';
 import { constants } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
-// New requests use the resident that presents offers in the worker's service
-// order. Older residents drain their existing requests on their own sockets.
+// New requests use the resident that supports settlement after publication.
+// Older residents drain their existing requests on their own sockets.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v14' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v15' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -544,6 +544,16 @@ async function createExactPendingQueue(onIdle) {
       return call;
     },
     detach,
+    supersede({ requestId, key, tree, commit }) {
+      const call = calls.get(requestId);
+      if (!call) return 'missing';
+      if (typeof key !== 'string' || !exactSupersessionKey.test(key) || call.supersession?.key !== key
+        || typeof tree !== 'string' || call.supersession.tree !== tree) return 'unmatched';
+      // A broker can grant an unanswered offer before the grant reaches this socket.
+      if (call.attempt) return 'active';
+      finish(call, { state: 'superseded', result: { status: 130, code: EXACT_REQUEST_SUPERSEDED, commit } });
+      return 'superseded';
+    },
     acknowledge(call, event) {
       const attempt = call.attempt;
       if (!attempt || event.attemptId !== attempt.id) throw new Error('Unmatched exact attempt');
@@ -642,6 +652,10 @@ async function serve(address) {
       if (attached) throw new Error('Already attached');
       if (request.exact) {
         exactCall = exact.attach(socket, request.exact);
+        return;
+      }
+      if (request.exactSupersession) {
+        socket.end(JSON.stringify({ supersession: exact.supersede(request.exactSupersession) }) + '\n');
         return;
       }
       if (request.status) {
@@ -808,7 +822,7 @@ export async function runScheduledExactPhase({ repo, request, signal, refreshWor
       for await (const line of lines) {
         const event = JSON.parse(line);
         if (!attempt && event.status) return { code: 'worker-controller-exact-unsupported' };
-        if (!attempt && event.state === 'unavailable') return event.result;
+        if (!attempt && (event.state === 'unavailable' || event.state === 'superseded')) return event.result;
         if (event.state === 'pending' && !announced) {
           announced = true;
           onPending?.();
@@ -929,20 +943,49 @@ async function attach(address, request) {
   send(socket, request);
 }
 
-async function readControllerStatus(address, requestId) {
+export const EXACT_REQUEST_SUPERSEDED = 'exact-request-superseded';
+const exactSupersessionKey = /^[a-f0-9]{64}$/u;
+
+export function readExactSupersessionKey(path) {
+  if (!path) throw new Error('Provide HAPPIER_EXACT_SUPERSESSION_KEY_FILE for exact supersession');
+  const file = statSync(path);
+  if (!file.isFile() || (file.mode & 0o077) !== 0) throw new Error('Exact supersession requires a private key file');
+  const key = readFileSync(path, 'utf8').trim();
+  if (!exactSupersessionKey.test(key)) throw new Error('Exact supersession requires a 32-byte key encoded as hex');
+  return key;
+}
+
+async function readControllerReply(address, request) {
   try {
     const socket = await connect(address);
-    send(socket, { status: true, requestId });
+    send(socket, request);
     socket.setEncoding('utf8');
     let response = '';
     for await (const chunk of socket) response += chunk;
-    const { status } = JSON.parse(response);
-    return requestId === undefined ? status : status.exactRequest ?? { state: 'unsupported' };
+    return JSON.parse(response);
   } catch (error) {
     if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
-    return requestId === undefined
-      ? { runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }
-      : { state: 'missing' };
+  }
+}
+
+async function readControllerStatus(address, requestId) {
+  const reply = await readControllerReply(address, { status: true, requestId });
+  if (reply) return requestId === undefined ? reply.status : reply.status.exactRequest ?? { state: 'unsupported' };
+  return requestId === undefined
+    ? { runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }
+    : { state: 'missing' };
+}
+
+function* drainingExactAddresses(address) {
+  const directory = dirname(address);
+  const suffix = basename(address).slice(basename(address).indexOf('-'));
+  let entries;
+  try { entries = readdirSync(directory, { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const entry of entries) {
+    if (!entry.isSocket() || entry.name === basename(address)
+      || !/^v\d+-/u.test(entry.name) || entry.name.slice(entry.name.indexOf('-')) !== suffix) continue;
+    yield join(directory, entry.name);
   }
 }
 
@@ -950,20 +993,26 @@ async function controllerStatus(repo, exact, requestId) {
   const address = controllerAddress(repo, { exact });
   let status = await readControllerStatus(address, requestId);
   if (!exact || requestId === undefined || status.state !== 'missing') return status;
-  // Only inspection follows draining residents. Admission always uses the current address.
-  const directory = dirname(address);
-  const suffix = basename(address).slice(basename(address).indexOf('-'));
-  let entries;
-  try { entries = readdirSync(directory, { withFileTypes: true }); }
-  catch (error) { if (error.code === 'ENOENT') return status; throw error; }
-  for (const entry of entries) {
-    if (!entry.isSocket() || entry.name === basename(address)
-      || !/^v\d+-/u.test(entry.name) || entry.name.slice(entry.name.indexOf('-')) !== suffix) continue;
-    const peer = await readControllerStatus(join(directory, entry.name), requestId);
+  for (const peerAddress of drainingExactAddresses(address)) {
+    const peer = await readControllerStatus(peerAddress, requestId);
     if (peer.state === 'pending' || peer.state === 'granted') return peer;
     if (peer.state === 'unsupported') status = peer;
   }
   return status;
+}
+
+export async function supersedePublishedExactRequest(repo, publication) {
+  const address = controllerAddress(repo, { exact: true });
+  const control = { exactSupersession: publication, status: true, requestId: publication.requestId };
+  let fallback = 'missing';
+  for (const peer of [address, ...drainingExactAddresses(address)]) {
+    const reply = await readControllerReply(peer, control);
+    if (!reply || reply.supersession === 'missing') continue;
+    if (reply.supersession) return reply.supersession;
+    // Older residents reply with read-only status and keep their original work.
+    if (reply.status?.exactRequest?.state !== 'missing') fallback = 'unsupported';
+  }
+  return fallback;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === entry) try {

@@ -407,9 +407,23 @@ function partialOptions([message, list, ...patches]) {
 
 export async function commitFromPrivateIndex({
   cwd = process.cwd(), paths = [], messageFile, patchFile, partial, syncCommit, dry = false, queueFirst = false, laneBase = process.env.P03_CP_PACKET_BASE,
+  supersedeExact = [],
 }) {
   if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
   if (dry && syncCommit) throw new Error('--dry cannot be combined with --sync-commit');
+  let supersession;
+  if (supersedeExact.length) {
+    if (!patchFile || syncCommit || process.platform !== 'linux') {
+      throw new Error('--supersede-exact requires --patch-file on the Linux controller');
+    }
+    if (!supersedeExact.every(id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id))) {
+      throw new Error('--supersede-exact requires an exact request ID');
+    }
+    const { readExactSupersessionKey, supersedePublishedExactRequest } =
+      await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
+    const file = process.env.HAPPIER_EXACT_SUPERSESSION_KEY_FILE;
+    supersession = { key: readExactSupersessionKey(file && path.resolve(cwd, file)), supersedePublishedExactRequest };
+  }
   const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
   const removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
@@ -506,7 +520,7 @@ export async function commitFromPrivateIndex({
       throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });
     }
     if (result.gate) throw new Error(tooling.formatCommitGateRefusal(result.gate));
-    const { commit } = result;
+    const { commit, tree } = result;
     if (partial) tooling.reportCommitGateCandidate(result, dry);
     if (dry) return commit;
     console.error(`Committed ${commit}`);
@@ -522,6 +536,23 @@ export async function commitFromPrivateIndex({
       }
     } catch (error) {
       console.error(`rolling HEAD typecheck kick failed for ${commit}: ${error.message}`);
+    }
+    // Finish local reconciliation even if an optional resident notice stalls.
+    if (supersession) {
+      try {
+        const primary = git('worktree', 'list', '--porcelain', '-z').split('\0', 1)[0].slice('worktree '.length);
+        const { key, supersedePublishedExactRequest } = supersession;
+        for (const requestId of new Set(supersedeExact)) {
+          try {
+            const state = await supersedePublishedExactRequest(primary, { requestId, key, tree, commit });
+            console.error(`[exact-tree] request=${requestId} supersession=${state} commit=${commit}`);
+          } catch (error) {
+            console.error(`ERROR HSTACK_EXACT_SUPERSESSION_UNAVAILABLE ${commit} request=${requestId}: ${error.message}`);
+          }
+        }
+      } catch (error) {
+        console.error(`ERROR HSTACK_EXACT_SUPERSESSION_UNAVAILABLE ${commit}: ${error.message}`);
+      }
     }
     return commit;
   } finally {
@@ -540,18 +571,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const exactPreimage = process.env.P03_CP_EXACT_PREIMAGE === '1';
     await reconcilePublishedCheckout(cwd, env, commit, { exactTree: exactPreimage });
   } else {
-    const options = { paths: [] };
+    const options = { paths: [], supersedeExact: [] };
     const partial = args[0] === '--partial';
     if (partial) process.stdout.on('error', error => { if (error.code !== 'EPIPE') throw error; });
     else for (let i = 0; i < args.length; i += 1) {
       if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
       else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
+      else if (args[i] === '--supersede-exact') options.supersedeExact.push(args[++i]);
       else if (args[i] === '--base') options.laneBase = args[++i];
       else if (args[i] === '--queue-first') options.queueFirst = true;
       else if (args[i] === '--dry' || args[i] === '--dry-run') options.dry = true;
       else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry-run] [--queue-first] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry-run] [--queue-first] (--patch-file PATCH [--supersede-exact REQUEST] | -- <exact files>); recovery: --sync-commit SHA');
     }
     installCommitIndexExitSignals();
     try {

@@ -599,6 +599,11 @@ async function main(argv, signal, focused) {
   if (retry !== undefined) {
     arrivedAt = takeStaleArrival(retry, repo, request);
   }
+  const localExact = focused || replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass);
+  const supersessionKeyFile = process.env.HAPPIER_EXACT_SUPERSESSION_KEY_FILE;
+  if (supersessionKeyFile && (!replaceExactClient || !localExact || request.windowsTarget)) {
+    throw new Error('Exact supersession requires the coalesced Linux controller route');
+  }
   if (request.windowsTarget) {
     const { runExactWindowsTree } = await import('./lib/exactTreeWindows.mjs');
     const { exactOutputError } = await import('./lib/exactTreeOutput.mjs');
@@ -609,7 +614,7 @@ async function main(argv, signal, focused) {
     return;
   }
   const { prepareExactTreeSubmission, runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
-  if (focused || replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass)) {
+  if (localExact) {
     const { reportExactResult } = await import('./lib/exactTreeSubmit.mjs');
     const id = focused?.id ?? randomUUID();
     const input = { repo, request, signal, id, submittedAt, ...focused };
@@ -619,9 +624,16 @@ async function main(argv, signal, focused) {
       const runnerTree = () => git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
       const toolingTree = request.red ? runnerTree() : undefined;
       const submission = replaceExactClient && await prepareExactTreeSubmission({ ...prepared, toolingTree });
-      if (!submission) return await runExactTreeValidation({ ...prepared, toolingTree: toolingTree ?? runnerTree(), replaceExactClient,
-        env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } });
+      if (!submission) {
+        if (supersessionKeyFile) return { code: 'exact-tree-supersession-unsupported-route' };
+        return await runExactTreeValidation({ ...prepared, toolingTree: toolingTree ?? runnerTree(), replaceExactClient,
+          env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } });
+      }
       if (submission.code) return submission;
+      if (supersessionKeyFile) {
+        const { readExactSupersessionKey } = await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
+        submission.supersessionKey = readExactSupersessionKey(supersessionKeyFile);
+      }
       const frame = join(tmpdir(), `exact-tree-${id}.json`);
       const frameData = focused ? { ...submission, route: focused.route,
         auditStackDir: focused.auditStackDir, submittedTick: focused.submittedTick } : submission;

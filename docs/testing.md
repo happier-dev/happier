@@ -2703,6 +2703,28 @@ journalctl "_SYSTEMD_INVOCATION_ID=$invocation" # Invocation printed in the unit
 systemctl --user stop "$unit"                  # Cancel the service and its children
 ```
 
+An owner can opt a coalesced Linux exact request into settlement on publication.
+Create a private file containing a random 32-byte value encoded as hex and pass
+its path as `HAPPIER_EXACT_SUPERSESSION_KEY_FILE` when submitting the validation.
+Keep the `request=` ID from its log. When the tested packet is ready to publish,
+use the same key file with the private patch publisher.
+
+```bash
+HAPPIER_EXACT_SUPERSESSION_KEY_FILE="$owner_key_file" \
+  node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt \
+    --patch-file change.patch --supersede-exact "$obsolete_request"
+```
+
+Repeat `--supersede-exact` for additional requests owned by that key. After a
+successful publication, the request's controller can settle its named initial
+queued phase when the recorded GREEN tree equals the published tree. The unit
+exits 130 and its journal reports `exact-request-superseded`. An outstanding
+offer or grant keeps its turn, and a pair already through RED keeps its GREEN
+phase. An unrelated commit that changes the full tree keeps the queued request
+eligible, even if the patch itself applies cleanly. The publisher reports each
+result alongside the commit. It also reports an older resident without
+settlement support or a request that has yet to attach.
+
 Interactive calls stay synchronous. Put `--foreground` before the exact-tree
 options when a script needs the test's exit status in the calling shell. If you
 start your own one-shot service with `systemd-run --user`, keep
@@ -2801,7 +2823,7 @@ compiler, while its checkout space, memory and CPU reservations remain active
 until the phase exits. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
-New scoped exact requests use the v14 controller on the coordinating checkout.
+New scoped exact requests use the v15 controller on the coordinating checkout.
 It uses the worker broker's offer order when the worker publishes one. Older
 controllers keep their attached requests and older workers keep their existing
 ordering until they load the new broker.
@@ -2810,7 +2832,7 @@ keeps its arrival and waits for a compatible worker to return. Explicit pins
 still apply. A new submission with no eligible worker still fails immediately.
 Established capacity watches reconnect through broker restarts. A terminal
 watch drains its granted work while later calls open a fresh watch.
-The v3 controller groups ordinary commands. The v12 and earlier exact controllers
+The v3 controller groups ordinary commands. Older exact controllers
 finish their attached requests. Each resident exits when its own work finishes.
 All versions use the same worker admission brokers. Linked worktrees using the
 same primary share these residents.

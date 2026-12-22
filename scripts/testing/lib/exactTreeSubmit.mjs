@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { appendFileSync, closeSync, readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exactPlacementVersion, exactWaitTransport, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
+import { EXACT_REQUEST_SUPERSEDED, exactPlacementVersion, exactWaitTransport, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
 import { outputDiagnostic, recordExactOutput } from './exactTreeOutput.mjs';
 import { exactMonotonicMs, exactRouteFields, readFocusedWorkerResult, recordFocusedExactEvent, writeExactSettlement } from './exactTreeTelemetry.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
@@ -61,9 +61,11 @@ export function observePhaseResult(phase, onResult, onError) {
   };
 }
 
-function phaseRequest({ request, id, arrivedAt, selection, phaseRequests }, phase) {
+function phaseRequest({ request, id, arrivedAt, selection, phaseRequests, supersessionKey }, phase) {
+  const supersession = supersessionKey && phase === (request.red ? 'RED' : 'GREEN')
+    ? { key: supersessionKey, tree: request.green } : undefined;
   return { id, phase, arrivedAt, queueFirst: request.queueFirst, placement: selection.placement,
-    workers: selection.workers, admission: phaseRequests[phase] };
+    workers: selection.workers, admission: phaseRequests[phase], supersession };
 }
 
 const phasePrefix = ({ id, request }, phase) => `[exact-tree] request=${id} class=${request.resourceClass} phase=${phase}`;
@@ -191,7 +193,7 @@ export async function runExactSubmission(submission, { signal, counts, resumed }
     const baseline = exactBaselineRequest(request);
     const admission = await projectExactAdmission({ repoDir: submission.repo, request: baseline, phase: 'GREEN' });
     if (admission) {
-      const observed = await runPhase('BASELINE', { ...submission, request: baseline, phaseRequests: { GREEN: admission } }, 'GREEN');
+      const observed = await runPhase('BASELINE', { ...submission, request: baseline, phaseRequests: { GREEN: admission }, supersessionKey: undefined }, 'GREEN');
       if (observed.status !== 0) return observed;
     }
   }
@@ -204,6 +206,9 @@ export async function reportExactResult(submission, run, signal) {
   try {
     const result = await run();
     outcome = result.code ?? result.refusal?.code ?? result.status ?? 'worker-lost';
+    if (outcome === EXACT_REQUEST_SUPERSEDED) {
+      throw Object.assign(new Error(`Exact tree validation superseded by ${result.commit}`), { code: outcome, exitCode: 130 });
+    }
     if (result.status === 255 && !result.code && !result.refusal?.code) {
       throw new Error(`Lost the SSH connection to ${result.worker}`);
     }
@@ -300,7 +305,7 @@ async function main(mode, frame, signal) {
   } catch (error) {
     if (!counts) throw error;
     console.error(`[exact-tree] ${error.message}`);
-    process.exitCode = signal.aborted ? 130 : 1;
+    process.exitCode = signal.aborted ? 130 : error.exitCode ?? 1;
   } finally {
     if (counts) reportPairVerdict(valid, { RED: 0, GREEN: 0, ...counts });
   }
@@ -318,7 +323,7 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
     await main(process.argv[2], process.argv[3], stop.signal);
   } catch (error) {
     console.error(`[exact-tree] ${error.message}`);
-    process.exitCode = stop.signal.aborted ? 130 : 1;
+    process.exitCode = stop.signal.aborted ? 130 : error.exitCode ?? 1;
   } finally {
     process.removeListener('SIGHUP', cancel);
     process.removeListener('SIGINT', cancel);
