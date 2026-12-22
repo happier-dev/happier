@@ -143,6 +143,8 @@ export async function connectAdmissionBroker(root, { queuedSignal } = {}) {
   }
 }
 
+const brokerResponseFailure = Symbol('broker response failure');
+
 async function* brokerResponses(socket, request, signal) {
   const lines = createInterface({ input: socket, signal });
   try {
@@ -151,7 +153,10 @@ async function* brokerResponses(socket, request, signal) {
   } catch (error) {
     // A lost transport has the same meaning as EOF. Malformed replies and
     // explicit broker refusals remain terminal at their existing consumers.
-    if (!brokerDisconnected(error)) throw error;
+    if (!brokerDisconnected(error)) {
+      error[brokerResponseFailure] = true;
+      throw error;
+    }
   } finally { lines.close(); }
 }
 
@@ -196,7 +201,7 @@ export async function setCommitAdmissionDiskIdle(env, idle) {
   const response = await requestAdmissionSample(env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
     { kind: 'slot-disk-phase', address, idle });
   if (response.kind !== 'admitted') {
-    throw new AdmissionRefusal(response.reason, response.cause);
+    throw new AdmissionRefusal(response.reason, response.cause, { fromBroker: true });
   }
 }
 
@@ -229,7 +234,7 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, p
         // Leave the head attached until this watch delivers its capacity edge.
         if (capacity && response.kind === 'capacity-wait' && response.resource === 'disk') continue;
         if (response.kind === 'refused' && typeof response.reason === 'string' && response.reason) {
-          throw new AdmissionRefusal(response.reason, response.cause);
+          throw new AdmissionRefusal(response.reason, response.cause, { fromBroker: true });
         }
         throw Object.assign(new Error('Unexpected admission watch response'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
       }
@@ -242,11 +247,28 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, p
   }
 }
 
-function failure(reason, failureId, cause, { refusal, exact, payloadStarted, className } = {}) {
+function admissionDiagnosticCode(code) {
+  if (typeof code === 'string' && (Object.hasOwn(constants.errno, code)
+    || /^(?:(?:HSTACK|HAPPIER|ERR)_[A-Z0-9_]+|PROTECTED_TURN)$/u.test(code))) return code;
+}
+
+// Parser messages can quote the frame, and filesystem errors can name private
+// inputs. Keep only the client's own source coordinates, never the stack text.
+function admissionErrorSummary(error, phase) {
+  const site = typeof error.stack === 'string'
+    ? error.stack.match(/^\s+at .*[\\/]admission_client\.mjs:(\d+:\d+)\)?$/mu)?.[1] : undefined;
+  const context = error[brokerResponseFailure] ? 'broker-response' : phase;
+  const code = admissionDiagnosticCode(error.code) ?? (error instanceof Error ? error.constructor.name : 'Error');
+  return `(${code}) phase=${context}${site ? ` at admission_client.mjs:${site}` : ''}`;
+}
+
+function failure(code, failureId, cause, { refusal, exact, payloadStarted, className } = {}) {
+  const reason = admissionDiagnosticCode(code) ?? 'unavailable';
   const label = { HSTACK_MEMORY_BUSY: 'BUSY', HSTACK_CPU_BUSY: 'BUSY', HSTACK_WORKSPACE_RESOURCE_BUSY: 'BUSY',
     HSTACK_HOST_MEMORY_FLOOR: 'BUSY',
     HSTACK_MEMORY_CAPACITY: 'CAPACITY', HSTACK_CPU_CAPACITY: 'CAPACITY', HSTACK_DISK_UNAVAILABLE: 'DISK' }[reason] ?? 'UNAVAILABLE';
-  console.error(`[preferred-execution] ${exact ? className : 'heavyweight'} admission refused (${reason}${cause ? `: ${cause}` : ''})`);
+  const detail = refusal?.diagnosticCause ?? admissionDiagnosticCode(cause);
+  console.error(`[preferred-execution] ${exact ? className : 'heavyweight'} admission refused (${reason}${detail ? `: ${detail}` : ''})`);
   if (failureId && exact && !payloadStarted && refusal?.preGrant) {
     const { blockingOfferSlotId } = refusal;
     const blocker = blockingOfferSlotId ? `:blocker=${blockingOfferSlotId}` : '';
@@ -295,15 +317,15 @@ async function limitCompilerMeasurement(scope, measurementKiB, { env, signal }) 
       const { buildSystemdUserRuntimePropertiesArgs } = await import('../../../../../packages/cli-common/src/service/systemd.ts');
       await execFileAsync('systemctl', buildSystemdUserRuntimePropertiesArgs(scope.unit, [`MemoryMax=${bytes}`]),
         { env, signal });
-    } catch (error) {
+    } catch {
       signal.throwIfAborted();
       throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
-        `could not set compiler MemoryMax for ${scope.unit}: ${error.stderr?.trim() || error.message}`);
+        `could not set compiler MemoryMax to ${measurementKiB} KiB`);
     }
   }
   const applied = readOwnJobScopeMemoryMax();
   if (!applied || applied.unit !== scope.unit || applied.bytes !== bytes) {
-    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', `compiler MemoryMax was not applied to ${scope.unit}`);
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', `compiler MemoryMax of ${measurementKiB} KiB was not applied`);
   }
   return applied;
 }
@@ -622,6 +644,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           answered = true;
           if (response.kind === 'refused') {
             throw new AdmissionRefusal(response.reason, response.cause, {
+              fromBroker: true,
               preGrant: noWait && response.preGrant === true,
               blockingOfferSlotId: response.blockingOfferSlotId,
               capacityWatchArmed: response.capacityWatchArmed,
@@ -912,10 +935,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
 
 class AdmissionRefusal extends Error {
   constructor(reason, cause, { preGrant = false, blockingOfferSlotId, capacityWatchArmed, capacityReason, capacityWatchSequence,
-    capacityHeadHeld } = {}) {
+    capacityHeadHeld, fromBroker = false } = {}) {
     super(cause ?? 'Host admission refused the task');
     this.code = reason;
     this.cause = cause;
+    // The disk budget's public refusal carries the required byte count.
+    // Other broker failures can contain backend messages instead of codes.
+    this.diagnosticCause = fromBroker && reason !== 'HSTACK_DISK_UNAVAILABLE' ? admissionDiagnosticCode(cause) : cause;
     this.preGrant = preGrant;
     this.blockingOfferSlotId = preGrant && typeof blockingOfferSlotId === 'string'
       && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(blockingOfferSlotId) ? blockingOfferSlotId : undefined;
@@ -1276,6 +1302,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
   }
   let payloadStarted = false;
   let payloadStartedAt;
+  let phase = 'prepared-validation';
   try {
     const preparedReplica = runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
     const preparedValidation = preparedReplica && runEnv.HAPPIER_PREPARED_VALIDATION
@@ -1285,6 +1312,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       || preparedSetup.some(arg => typeof arg !== 'string'))) {
       throw Object.assign(new Error('Worker validation requires a valid admitted preparation command'), { code: 'HSTACK_INVALID_ADMISSION' });
     }
+    phase = 'admission-request';
     const identity = exactAdmission || options.entry !== undefined ? {} : admissionCommandIdentity({ repoDir: options.repoDir, command, args });
     const commandArgs = authoredArgs ?? commandArgv(command, args);
     const settleStalledPayload = !process.stdout.isTTY && !process.stderr.isTTY
@@ -1309,6 +1337,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {
+      phase = 'payload-preparation';
       let payloadCommand = command;
       let payloadArgs = args;
       // Routed validation has finished checkout, dependency and native setup.
@@ -1328,12 +1357,14 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       }
       payloadStartedAt = Date.now();
       if (waitsForExactLaunch) {
+        phase = 'exact-launch';
         const path = await receiveExactLaunch(options.failureId, env, signal);
         if (!path) return 130;
         if (nativeReentry) payloadArgs = [...args.slice(0, 2), 'bash', path];
         else { payloadCommand = 'bash'; payloadArgs = [path]; }
       }
       payloadStarted = true;
+      phase = 'payload';
       beginStallSettlement?.();
       const boundedArgs = applyWorkerLimitToArgs(payloadCommand, payloadArgs, env);
       const payloadOptions = { env, signal, onProgress, ignoreStdin: waitsForExactLaunch };
@@ -1344,6 +1375,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       return runPayload({ ...payloadOptions, command: payloadCommand, args: boundedArgs });
     };
     const withPreparedReplica = action => preparedReplica ? async (env, signal, ...rest) => {
+      phase = 'dependency-view';
       // The grant brings the replica writer before remounting the pinned install.
       const { withRemoteValidationDependencies } = await import('../dev_targets/remote_validation_dependency_view.mjs');
       const payloadEnv = { ...env };
@@ -1355,6 +1387,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       }, packet => action({ ...packet.env, HAPPIER_ROUTED_VALIDATION_BORROWED: packet.borrowed ? '1' : '0' }, signal, ...rest));
     } : action;
     const prepareAndRun = async (env, signal, onProgress, ...rest) => {
+      phase = 'validation-setup';
       const [command, ...args] = preparedSetup;
       const status = await runPayload({ command, args, env, signal, onProgress });
       return status === 0 ? await runPrepared(env, signal, onProgress, ...rest) : status;
@@ -1367,6 +1400,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const stale = Symbol('stale native custody');
     let priorityPreparation = {};
     const checkAndRun = async (env, signal, ...rest) => {
+      phase = 'native-preparation';
       if (env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1') {
         priorityPreparation = { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
       }
@@ -1380,6 +1414,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       return await runPrepared(env, signal, ...rest);
     };
     const validate = preparedSetup ? prepareAndRun : nativeOptions ? checkAndRun : runPrepared;
+    phase = 'admission';
     let status = await runAdmittedTask(admission, withPreparedReplica(validate));
     if (status === stale) {
       // Release the first reservation before waiting for native-build capacity.
@@ -1391,6 +1426,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         HAPPIER_ADMISSION_PREPARES_CLASS: options.className,
       }, { ...nativeOptions, signal: options.signal });
       console.error('[native-custody] readmitting validation after native preparation');
+      phase = 'readmission';
       status = await runAdmittedTask(admission, withPreparedReplica(runPrepared));
     }
     // The dispatcher's wall clock includes queue wait. Report the admitted run
@@ -1414,16 +1450,15 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       return 1;
     }
     const env = options.env ?? process.env;
-    if (options.requireInherited || env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
-      || env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN) {
-      console.error(error instanceof Error ? error.message : String(error));
-      return 1;
+    const inherited = options.requireInherited || env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
+      || env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
+    if (inherited || !refusal) {
+      const detail = refusal?.diagnosticCause;
+      console.error(`[preferred-execution] admission client failed ${admissionErrorSummary(error, phase)}${detail ? `: ${detail}` : ''}`);
     }
-    if (!refusal) {
-      console.error(`[preferred-execution] admission client failed (${error.code ?? error.name})`);
-    }
+    if (inherited) return 1;
     const preparedFailureCode = requirePreparedSetup || runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA ? error.code : undefined;
-    return failure(refusal?.code ?? preparedFailureCode ?? 'unavailable', options.failureId, error.cause,
+    return failure(refusal?.code ?? preparedFailureCode, options.failureId, error.cause,
       { refusal, exact: Boolean(exactAdmission), payloadStarted, className: options.className });
   }
 }
@@ -1571,7 +1606,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   runAdmissionClient().catch(error => {
-    console.error(`[preferred-execution] admission client unavailable (${error.code ?? error.name})`);
+    console.error(`[preferred-execution] admission client unavailable ${admissionErrorSummary(error, 'client-input')}`);
     process.exitCode = 1;
   });
 }

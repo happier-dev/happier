@@ -102,7 +102,7 @@ test('a waiting client carries its arrival and reports only changed queue positi
           firstArrival();
         } else {
           socket.end(queue(2, 3) + queue(1, 2)
-            + JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY' }) + '\n');
+            + JSON.stringify({ kind: 'refused', reason: 'HSTACK_MEMORY_BUSY', cause: 'denied for private-recipient' }) + '\n');
         }
       });
     });
@@ -121,6 +121,64 @@ test('a waiting client carries its arrival and reports only changed queue positi
     assert.equal(client.stdout(), '');
     const waiting = client.stderr().split('\n').filter(line => line.includes('waiting for admission'));
     assert.deepEqual(waiting.map(line => Number(line.match(/position=(\d+)/u)?.[1])), [2, 1]);
+    assert.match(client.stderr(), /^HSTACK_ADMISSION_BUSY:restart-client$/mu);
+    assert.doesNotMatch(client.stderr(), /private-recipient/u);
+  });
+
+test('malformed broker frames after queue progress identify the parse site without disclosing the reply',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const server = createServer(socket => {
+      const lines = createInterface({ input: socket });
+      lines.once('line', () => {
+        socket.end(JSON.stringify({ kind: 'queued', queuePosition: 2, countAhead: 1, waitingCount: 2 }) + '\n'
+          + 'private-reply-token is not JSON\n');
+      });
+    });
+    server.listen(brokerAddress(fixture.native.admissionRoot));
+    await once(server, 'listening');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const client = fixture.start('process.stdout.write("private-argument");');
+    assert.deepEqual(await client.closed, [75, null]);
+    assert.equal(client.stdout(), '');
+    assert.match(client.stderr(), /waiting for admission .*position=2/u);
+    assert.match(client.stderr(), /SyntaxError.*phase=broker-response.*admission_client\.mjs:\d+:\d+/u);
+    assert.match(client.stderr(), /^HSTACK_ADMISSION_UNAVAILABLE:restart-client$/mu);
+    assert.doesNotMatch(client.stderr(), /private-|hstack-client-restart-|is not JSON/u);
+  });
+
+test('invalid prepared admission keeps its typed failure without exposing the setup or replica',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const client = fixture.start('process.stdout.write("private-argument");', ['--run-prepared-validation'], {
+      env: { HAPPIER_PREPARED_VALIDATION_REPLICA: join(fixture.root, 'private-replica'),
+        HAPPIER_PREPARED_VALIDATION: JSON.stringify({ setup: ['private-command', null] }) },
+    });
+    assert.deepEqual(await client.closed, [75, null]);
+    assert.equal(client.stdout(), '');
+    assert.match(client.stderr(), /HSTACK_INVALID_ADMISSION.*phase=prepared-validation/u);
+    assert.match(client.stderr(), /admission refused \(HSTACK_INVALID_ADMISSION\)/u);
+    assert.match(client.stderr(), /^HSTACK_ADMISSION_UNAVAILABLE:restart-client$/mu);
+    assert.doesNotMatch(client.stderr(), /private-|hstack-client-restart-|valid admitted preparation command/u);
+
+    const inherited = fixture.start('process.stdout.write("private-argument");', ['--require-inherited'], {
+      env: { HAPPIER_PREPARED_VALIDATION_REPLICA: join(fixture.root, 'private-replica'),
+        HAPPIER_PREPARED_VALIDATION: 'private-frame' },
+    });
+    assert.deepEqual(await inherited.closed, [1, null]);
+    assert.match(inherited.stderr(), /SyntaxError.*phase=prepared-validation/u);
+    assert.doesNotMatch(inherited.stderr(), /private-|hstack-client-restart-/u);
+  });
+
+test('admission input read errors expose the OS code without the submitted filename',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const client = fixture.start('process.stdout.write("private-argument");',
+      [`--judged-files-file=${join(fixture.root, 'private-file')}`]);
+    assert.deepEqual(await client.closed, [1, null]);
+    assert.equal(client.stdout(), '');
+    assert.match(client.stderr(), /ENOENT.*phase=client-input/u);
+    assert.doesNotMatch(client.stderr(), /private-|hstack-client-restart-/u);
   });
 
 test('queued admission reconnects survive a full broker listen queue without spinning and remain cancellable',
@@ -241,6 +299,13 @@ test('a finite checkout and an exact phase contend for the same worker filesyste
       await checkout;
     }
     assert.equal(await exact(async () => 'exact phase entered after seat finished'), 'exact phase entered after seat finished');
+
+    const client = fixture.start('process.exit(0)', ['--no-wait'], {
+      env: { ...env, HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '30000000001' },
+    });
+    assert.deepEqual(await client.closed, [75, null], client.stderr());
+    assert.match(client.stderr(), /HSTACK_DISK_UNAVAILABLE.*30000000001 bytes/u);
+    assert.match(client.stderr(), /^HSTACK_ADMISSION_DISK:restart-client$/mu);
   });
 
 test('a routed finite Vitest yields only its own rotational writer through payload exit',
@@ -2524,6 +2589,7 @@ test('worker compiler queues at live emergency and only explicit measurements ca
       name: 'systemctl',
       content: `#!/bin/sh
 [ "$1 $2 $3 $4" = '--user set-property --runtime ${unit}' ] || exit 99
+if [ "$DENY_MEMORY" = 1 ]; then echo "private denial for ${unit}" >&2; exit 1; fi
 printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
 `,
     });
@@ -2713,7 +2779,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
 
     await writeFile(limitFile, 'max');
     hostAvailable = 50 * gib;
-    const cliMeasurementStatus = await runAdmissionCommand({
+    const measureCli = (override = {}) => runAdmissionCommand({
       signal: t.signal, root: fixture.native.admissionRoot,
       className: 'compilation-cli',
       floorKiB: 15 * gib,
@@ -2723,11 +2789,11 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       repoDir: fixture.root,
       cacheBaseDir: fixture.root,
       readJobPeakKiB: () => null,
-      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib), ...override }),
       command: process.execPath,
       args: ['-e', 'process.exit(0)'],
     });
-    assert.equal(cliMeasurementStatus, 0);
+    assert.equal(await measureCli(), 0);
     assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024, 'apply the one-run CLI cap');
     assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, undefined);
     assert.equal(admittedMessages.at(-1)?.floorKiB, 24 * gib, 'reserve the whole budget despite the censored CLI run');
@@ -2769,4 +2835,17 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(await runWarmedCli(), 0);
     assert.equal(admittedMessages.at(-1)?.floorKiB, 21 * gib, 'the larger successful peak reprices the next grant');
     assert.equal(coherenceLimit, 'max', 'coherence admission must not become a kill limit');
+
+    hostTotal = hostAvailable = 128 * gib;
+    await writeFile(limitFile, '1024');
+    const beforeLimit = stderrLines.length;
+    assert.equal(await measureCli(), 75);
+    assert.ok(stderrLines.slice(beforeLimit).some(line => line.includes(`${24 * gib} KiB`)));
+
+    await writeFile(limitFile, 'max');
+    const beforeDenial = stderrLines.length;
+    assert.equal(await measureCli({ DENY_MEMORY: '1' }), 75);
+    const denial = stderrLines.slice(beforeDenial).join('\n');
+    assert.match(denial, /HSTACK_COMPILER_MEMORY_LIMIT.*MemoryMax/u);
+    assert.doesNotMatch(denial, /private denial|happier-jobs-79-fixture/u);
   });
