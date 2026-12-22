@@ -385,6 +385,46 @@ test('reports idle admitted jobs without flagging slow busy jobs or releasing sl
   await idle.release();
 });
 
+test('idle reporting uses a job’s own history without shortening stall settlement', linux, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const minute = 60_000;
+  let cpuUsec = 0;
+  const { root } = await fixture(t, { readSlotCpuUsageUsec: () => cpuUsec });
+  const resourceClass = 'focused-validation';
+  const projects = ['packages/tests'];
+  const entry = 'vitest';
+  const knownIdentity = JSON.stringify([resourceClass, '.', entry, projects]);
+  const unrelatedIdentity = JSON.stringify([resourceClass, '.', entry, ['apps/ui']]);
+  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({
+    [knownIdentity]: [12 * minute, 20 * minute],
+    [unrelatedIdentity]: [24 * 60 * minute],
+  }));
+  const terminalSignals = [];
+  const write = Socket.prototype.write;
+  t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+    if (typeof chunk === 'string' && chunk.includes('"kind":"slot-stalled"')) terminalSignals.push(JSON.parse(chunk));
+    return write.call(this, chunk, ...args);
+  });
+  const known = await (await acquire(root, 1, t, { resourceClass, component: '.', entry, projects, pid: 101 })).start();
+  await known.report({ kind: 'slot-started', canSettleStall: true });
+  const unknown = await (await acquire(root, 1, t, { resourceClass, component: '.', entry, projects: ['apps/cli'], pid: 102 })).start();
+  for (let elapsed = 0; elapsed < 41; elapsed++) {
+    now += minute;
+    cpuUsec += 1_000;
+    t.mock.timers.tick(minute);
+  }
+  const snapshot = await requestAdmissionSample(root);
+  assert.deepEqual(snapshot.stalledJobs.map(({ slotId, learnedMaxMs }) => ({ slotId, learnedMaxMs })), [
+    { slotId: known.admitted.slotId, learnedMaxMs: 20 * minute },
+  ]);
+  assert.equal(snapshot.activeCount, 2);
+  assert.deepEqual(terminalSignals, []);
+  await known.release();
+  await unknown.release();
+});
+
 for (const { className, learnedHistory } of [
   { className: 'validation', learnedHistory: true },
   { className: 'validation', learnedHistory: false },

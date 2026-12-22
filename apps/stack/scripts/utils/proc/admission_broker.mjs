@@ -1100,7 +1100,9 @@ export function createAdmissionBroker({ root,
       const [identityClass, component, entry] = slot.identityKey ? JSON.parse(slot.identityKey) : [];
       const resourceClass = slot.resourceClass ?? identityClass ?? slot.className;
       const className = Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass) ? resourceClass : 'unknown';
-      const learnedMaxMs = maximums.get(className) ?? null;
+      const learnedClassMaxMs = maximums.get(className) ?? null;
+      const identityDurations = identityClass === className ? recordedIdentityDurations().get(slot.identityKey) : undefined;
+      const learnedMaxMs = identityDurations?.length ? Math.max(...identityDurations) : learnedClassMaxMs;
       const ageMs = now - slot.admittedAt;
       const windowCpuUsec = cpuUsec === null || !baseline || baseline.at > windowStart ? null : cpuUsec - baseline.cpuUsec;
       const settleOnIdle = slot.canSettleStall && (isCommitEntry(slot) || windowCpuUsec === 0);
@@ -1121,12 +1123,12 @@ export function createAdmissionBroker({ root,
       }
       slot.idleDiagnostic = diagnostic;
       const idleForMs = now - Math.max(slot.lastCpuProgressAt, slot.lastOutputAt ?? slot.admittedAt);
-      const learnedLimitMs = STALL_LEARNED_MAX_MULTIPLIER * learnedMaxMs;
-      if (slot.canSettleStall && !slot.stallSent && (settleOnIdle || (learnedMaxMs > 0 && idleForMs > learnedLimitMs))
+      const learnedLimitMs = STALL_LEARNED_MAX_MULTIPLIER * learnedClassMaxMs;
+      if (slot.canSettleStall && !slot.stallSent && (settleOnIdle || (learnedClassMaxMs > 0 && idleForMs > learnedLimitMs))
         && idleForMs >= STALL_CPU_WINDOW_MS) {
         slot.stallSent = true;
         slot.peer.write(JSON.stringify({ kind: 'slot-stalled', slotId: slot.slotId,
-          idleForMs, learnedMaxMs, progressPosition: slot.progressPosition ?? 0 }) + '\n');
+          idleForMs, learnedMaxMs: learnedClassMaxMs, progressPosition: slot.progressPosition ?? 0 }) + '\n');
       }
     }
     publishAdmissionStatus();

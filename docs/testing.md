@@ -1702,8 +1702,9 @@ remains diagnostic.
 The broker sample lists `stalledJobs` with PID, resource class, admitted age and
 requester command identity. On its one-minute observation, it uses the last
 30 minutes of attributable Linux job-scope CPU. Below 1% of one core is idle.
-When the class has successful samples, the job must also be older than twice
-the greatest retained duration. A job with missing CPU data needs a fresh full
+When duration history is available, the job must also be older than twice the
+greatest retained duration for its identity. Jobs without identity history use
+the class maximum. A job with missing CPU data needs a fresh full
 window of attributable observations. Every transition into the stalled list
 appends to the private broker root's `stalled-slot-cpu.jsonl`, even with no
 snapshot consumer.
