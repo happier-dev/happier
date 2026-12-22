@@ -3,7 +3,7 @@ import { createPiSessionModelsSource } from '../../../../../../packages/plugins/
 
 import type { Metadata } from '@/api/types';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
-import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { applySessionProviderBindingMetadataV1, readSessionProviderBindingMetadataStateV1, readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import {
@@ -115,15 +115,14 @@ describe('createSessionRuntimeModelsPublisher', () => {
       id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
       options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
     }] };
-    const session = createSession(createTestMetadata({
-      providerBindingV1: {
-        v: 1, connectionId, contributionKey: null, connectionRevision: 1, model,
-        protocol: 'openai-responses', materialization: 'spawnEnv',
-        compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
-        displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
-          connectionRole: 'named', connectionDisplayNameMode: 'custom' },
-      },
+    const session = createSession(applySessionProviderBindingMetadataV1(createTestMetadata({
       sessionModelsV1: { v: 1, agentId: 'pi', updatedAt: 1, currentModelId: model.id, availableModels: [model] },
+    }), {
+      v: 1, connectionId, contributionKey: null, connectionRevision: 1, model,
+      protocol: 'openai-responses', materialization: 'spawnEnv',
+      compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
+      displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
+        connectionRole: 'named', connectionDisplayNameMode: 'custom' },
     }));
     const source = createPiSessionModelsSource({ providerModelId: model.id, providerConnectionId: connectionId,
       readState: async () => ({ model: { provider: 'happier-provider', id: model.id }, thinkingLevel: 'low' }),
@@ -137,7 +136,7 @@ describe('createSessionRuntimeModelsPublisher', () => {
       await source.refresh();
       await publisher.flush();
       expect(readEffort()).toBe('low');
-      expect(session.getMetadataSnapshot().providerBindingV1?.model?.modelOptions?.[0]?.currentValue).toBe('high');
+      expect(readSessionProviderBindingMetadataV1(session.getMetadataSnapshot())?.model?.modelOptions?.[0]?.currentValue).toBe('high');
     } finally { publisher.dispose(); source.dispose(); }
   });
 
@@ -173,16 +172,15 @@ describe('createSessionRuntimeModelsPublisher', () => {
       options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
     }] };
     const unrelated = { id: 'vendor/unverified', name: 'Unverified' };
-    const session = createSession(createTestMetadata({
-      providerBindingV1: {
-        v: 1, connectionId, contributionKey: null, connectionRevision: 1, model,
-        protocol: 'openai-chat', materialization: 'spawnEnv',
-        compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
-        displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
-          connectionRole: 'named', connectionDisplayNameMode: 'custom' },
-      },
+    const session = createSession(applySessionProviderBindingMetadataV1(createTestMetadata({
       ...(hasRetainedRow ? { sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 1,
         currentModelId: model.id, availableModels: [model, unrelated] } } : {}),
+    }), {
+      v: 1, connectionId, contributionKey: null, connectionRevision: 1, model,
+      protocol: 'openai-chat', materialization: 'spawnEnv',
+      compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
+      displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
+        connectionRole: 'named', connectionDisplayNameMode: 'custom' },
     }));
     const source = createSource();
     const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: null,
@@ -198,7 +196,7 @@ describe('createSessionRuntimeModelsPublisher', () => {
       const metadata = session.getMetadataSnapshot();
       expect(projectSessionObservedControlsV1(metadata)?.model).toEqual({ id: model.id, reasoningEffort: 'low' });
       expect(metadata.sessionModelsV1?.availableModels.map(candidate => candidate.id)).toEqual([model.id]);
-      expect(metadata.providerBindingV1?.model?.modelOptions?.[0]?.currentValue).toBe('high');
+      expect(readSessionProviderBindingMetadataV1(metadata)?.model?.modelOptions?.[0]?.currentValue).toBe('high');
     } finally { publisher.dispose(); binding.dispose(); publications.dispose(); }
   });
   it.each([false, true])('keeps catalog readback separate from current-runner proof (prior observation: %s)', async (hasPriorObservation) => {
