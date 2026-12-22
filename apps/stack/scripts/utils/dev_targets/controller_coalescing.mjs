@@ -407,9 +407,9 @@ function createExactPendingQueue(onIdle) {
     let nextPriority = -1;
     for (const call of worker.calls) {
       if (call.attempt || call.declines.has(worker)) continue;
-      // Use the broker's age protection before preferring the measured
-      // focused workload. The worker still decides whether the offer fits.
-      const priority = call.queueFirst ? 3 : isAdmissionOverdue(call, now) ? 2 : call.focusedPair ? 1 : 0;
+      // Reclaim the broker's ready turn before ranking unrelated offers.
+      const priority = call.queueFirst ? 4 : call.capacityHead?.worker === worker ? 3
+        : isAdmissionOverdue(call, now) ? 2 : call.focusedPair ? 1 : 0;
       if (priority > nextPriority || (priority === nextPriority && call.arrivedAt < next.arrivedAt)) {
         next = call;
         nextPriority = priority;

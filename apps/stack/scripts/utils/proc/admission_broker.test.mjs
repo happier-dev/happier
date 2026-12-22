@@ -4964,7 +4964,8 @@ test('named watch retains an actual no-wait refusal behind a protected ordinary 
   const { capacityWatchId } = await watch.next();
   let earlyEdge = false;
   const edge = watch.next().then(value => { earlyEdge = true; return value; });
-  const attempt = () => acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true, capacityWatchId });
+  const attempt = () => acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true, capacityWatchId,
+    className: 'validation', resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'vitest' });
   const initial = await requestAdmissionSample(root);
   assert.equal(initial.availableMemoryKiB, 100);
   const refusal = await (await attempt()).next();

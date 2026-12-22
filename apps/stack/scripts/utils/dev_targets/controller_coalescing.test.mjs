@@ -648,13 +648,14 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   const arrivals = Date.now();
   const selectedArgs = selected.flatMap(file => ['--test', file]);
   const results = [];
+  const transfers = [];
   async function submit(id, arrivedAt, args, queueFirst = false) {
     const request = prepareExactTreeInput(fixture.root, ['--base', 'HEAD', '--component', component, '--red', ...args]);
     const admission = await projectExactAdmission({ repoDir: fixture.root, request, phase: 'RED' });
     const pending = Promise.withResolvers();
     const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal, onPending: pending.resolve,
       request: { id, phase: 'RED', arrivedAt, queueFirst, workers: [worker], admission },
-      preparePayload: () => assert.fail('an offer alone cannot stage a payload'),
+      preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
     });
     void result.catch(() => {});
     results.push(result);
@@ -677,19 +678,43 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   send({ kind: 'baseline', offerVersion: 2, capacityWatchId: 'live', capacityWatchSequence: 0 });
 
   const offers = [];
-  while (offers.length < results.length) {
+  let parked;
+  const grants = new Set();
+  let settled = 0;
+  while (settled < results.length) {
     const { value, done } = await messages.next();
     assert.equal(done, false, 'carrier closed before offering each queued phase');
-    const { kind, attemptId, arrivedAt } = JSON.parse(value);
+    const frame = JSON.parse(value);
+    const { kind, attemptId, arrivedAt } = frame;
+    if (kind === 'payload') {
+      assert.ok(grants.delete(attemptId));
+      assert.equal(frame.launch, 'exit 0');
+      send({ kind: 'settled', attemptId, status: 0 });
+      settled++;
+      continue;
+    }
     if (kind === 'drop-capacity-head') continue;
     assert.equal(kind, 'offer');
     offers.push(arrivedAt);
-    // End the attempt at its worker boundary. No grant or transfer is needed
-    // to see which request the controller selected for the available turn.
-    send({ kind: 'settled', attemptId, status: 1, code: 'fixture-ended-at-offer' });
+    if (arrivedAt === pair && !parked) {
+      parked = attemptId;
+      send({ kind: 'settled', attemptId, status: 75, code: 'HSTACK_MEMORY_BUSY', preGrant: true,
+        capacityHeadHeld: true, capacityWatchArmed: true, capacityWatchSequence: 0, capacityReason: 'memory' });
+      continue;
+    }
+    if (arrivedAt === suite) {
+      // Another old client rejoins while the broker is offering the focused turn.
+      await submit('returning', aged + 1, ['--', 'pnpm', 'exec', 'vitest', 'run']);
+      send({ kind: 'edge', capacityWatchId: 'live', capacityWatchSequence: 1,
+        capacityReason: 'memory', capacityOfferIds: [parked] });
+    }
+    send({ kind: 'grant', attemptId, slotId: attemptId, admittedAt: Date.now() });
+    send({ kind: 'transfer', attemptId });
+    grants.add(attemptId);
   }
-  await Promise.all(results);
-  assert.deepEqual(offers, [first, aged, pair, suite, integration]);
+  for (const result of await Promise.all(results)) assert.deepEqual(result, { worker: 'worker', status: 0 });
+  assert.deepEqual(transfers.sort(), ['aged', 'first', 'focused-pair', 'full-suite', 'integration', 'returning']);
+  assert.deepEqual(offers, [first, aged, pair, suite, pair, aged + 1, integration]);
 });
 
 for (const [scenario, title] of [
