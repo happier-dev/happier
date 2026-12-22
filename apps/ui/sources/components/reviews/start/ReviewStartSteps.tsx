@@ -12,6 +12,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
   DropdownMenu,
   type DropdownMenuItem,
@@ -19,11 +20,13 @@ import {
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ReviewLabel } from '../ReviewLabel';
 
@@ -98,12 +101,14 @@ function withoutIndex(
  */
 export function ReviewStartSteps(props: ReviewStartStepsProps) {
   const { theme } = useUnistyles();
+  const compact = useDeviceType() === 'phone';
   const { steps, onStepsChange } = props;
   const [open, setOpen] = React.useState<ReadonlySet<number>>(
     () => new Set([0]),
   );
   const [added, setAdded] =
     React.useState<ReadonlySet<number>>(NO_STEP_INDEXES);
+  const [openFocus, setOpenFocus] = React.useState(NO_STEP_INDEXES);
   const latest = React.useRef(steps);
   latest.current = steps;
   const { onWhoDemandChange } = props;
@@ -128,11 +133,20 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
     },
     [onStepsChange],
   );
+  const toggleFocus = React.useCallback((index: number) => {
+    setOpenFocus((current) => {
+      const next = new Set(current);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }, []);
   const removeStep = React.useCallback(
     (index: number) => {
       onStepsChange(latest.current.filter((_, at) => at !== index));
       setOpen((current) => withoutIndex(current, index));
       setAdded((current) => withoutIndex(current, index));
+      setOpenFocus((current) => withoutIndex(current, index));
     },
     [onStepsChange],
   );
@@ -163,6 +177,9 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
           step={step}
           expanded={open.has(index)}
           isNew={added.has(index)}
+          compact={compact}
+          focusExpanded={openFocus.has(index)}
+          onToggleFocus={toggleFocus}
           onToggle={toggle}
           onUpdate={updateStep}
           onRemove={removeStep}
@@ -193,6 +210,9 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     step: ReviewStepV1;
     expanded: boolean;
     isNew: boolean;
+    compact: boolean;
+    focusExpanded: boolean;
+    onToggleFocus: (index: number) => void;
     onToggle: (index: number, expanded: boolean) => void;
     onUpdate: (
       index: number,
@@ -432,10 +452,19 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       {/* The Who list's menu rows hang their own inset onto the sheet's edge; they are not body-edge rows. */}
       <HappierBodyEdgeContext.Provider value={false}>{props.renderWho(index, step)}</HappierBodyEdgeContext.Provider>
       <View style={styles.field}>
-        <ReviewLabel>
-          {t('reviewWalkthrough.start.focus')}
-        </ReviewLabel>
-        <FieldTextInput
+        {props.compact ? (
+          <RoundButton
+            testID={`${testID}:focus-toggle`}
+            title={t('reviewWalkthrough.start.focus')}
+            size="small"
+            display="secondary"
+            style={styles.focusToggle}
+            expanded={props.focusExpanded}
+            trailing={<DisclosureCaret expanded={props.focusExpanded} density="compact" />}
+            onPress={() => props.onToggleFocus(index)}
+          />
+        ) : <ReviewLabel>{t('reviewWalkthrough.start.focus')}</ReviewLabel>}
+        {(!props.compact || props.focusExpanded) && <FieldTextInput
           testID={`${testID}:focus`}
           value={step.instructions}
           onChangeText={value => { void commands.invoke(`${commandPrefix}.focus`, { value }); }}
@@ -446,7 +475,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
           )}
           accessibilityLabel={t('reviewWalkthrough.start.focus')}
           editable={!props.disabled}
-        />
+        />}
       </View>
       {transcriptReaders.map(({ reviewerIndex, name, enabled }) => {
         const setIncluded = (value: boolean) => {
@@ -475,6 +504,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s16, paddingBottom: theme.space.s8 },
   field: { gap: theme.space.s8 },
+  focusToggle: { alignSelf: 'flex-start' },
   folded: { gap: theme.space.s2 },
   instruction: {
     flexDirection: 'row',
