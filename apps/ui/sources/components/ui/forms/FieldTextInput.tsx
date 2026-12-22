@@ -225,16 +225,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                 </View> : props.trailing}
                 // App callers pass React Native layout styles; the shared box keeps its anatomy under them.
                 style={props.style as HappierFieldTextBoxProps['style']}
-                error={error ? (
-                    <Text
-                        testID={props.testID ? `${props.testID}.error` : undefined}
-                        accessibilityRole="alert"
-                        accessibilityLiveRegion="polite"
-                        style={styles.error}
-                    >
-                        {error}
-                    </Text>
-                ) : undefined}
+                error={error ? <FieldErrorText testID={props.testID ? `${props.testID}.error` : undefined}>{error}</FieldErrorText> : undefined}
             >
                 <TextInput
                     {...{ dataSet: themeSurfaceDataSet('input', 'text', surfaceState) }}
@@ -300,6 +291,15 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
         );
     },
 ));
+
+/** A field's refusal: beneath its box, or (a row's field) beneath the row. One look and one live-region announcement. */
+export function FieldErrorText(props: Readonly<{ testID?: string; children: React.ReactNode }>) {
+    return (
+        <Text testID={props.testID} accessibilityRole="alert" accessibilityLiveRegion="polite" style={stylesheet.error}>
+            {props.children}
+        </Text>
+    );
+}
 
 /** RN-web passes `textOverflow` to the DOM input; React Native's TextStyle has no such field. */
 const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };

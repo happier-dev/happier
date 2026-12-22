@@ -16,7 +16,7 @@ import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
-import { FieldTextInput } from './FieldTextInput';
+import { FieldErrorText, FieldTextInput } from './FieldTextInput';
 
 export type FieldValueKind = HappierFieldValueKind;
 
@@ -117,10 +117,10 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
     // The subtitle sits beside the field, so it is attached for a screen reader focused on the field.
     const description = typeof itemProps.subtitle === 'string' ? itemProps.subtitle : undefined;
     const input = (
-        <FieldValueInputView field={field} inputTestID={fieldTestID} title={title} unit={unit} description={description}
+        <FieldValueInputView field={field} inputTestID={fieldTestID} title={title} unit={unit} description={error || description}
             placeholder={placeholder} kind={kind} signed={signed} monospace={monospace} secureTextEntry={secureTextEntry}
             autoCapitalize={autoCapitalize} autoComplete={autoComplete} accessibilityLabel={fieldAccessibilityLabel}
-            disabled={itemProps.disabled === true} error={error} autoFocus={autoFocus}
+            disabled={itemProps.disabled === true} invalid={Boolean(error)} autoFocus={autoFocus}
             style={[stepper ? { minWidth: 0, width: FIELD_BOX_METRICS.triggerMinWidthPx } : undefined, fieldStyle]} />
     );
     const compact = stepper !== undefined && compactStepper === true;
@@ -146,6 +146,9 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         <Item
             {...itemProps}
             showChevron={false}
+            // The refusal sits beneath the whole row, so the field keeps its place and the row grows below it.
+            bottomElement={error ? <FieldErrorText testID={fieldTestID ? `${fieldTestID}.error` : undefined}>{error}</FieldErrorText> : undefined}
+            bottomElementInset="text"
             // A compact count is a short value: it stays beside its label on a phone too.
             accessoryLayout={compact ? 'inline' : accessoryLayout}
             rightElement={stepper ? <HappierFieldStepper
@@ -177,6 +180,8 @@ type FieldValueInputViewProps = Readonly<{
     accessibilityLabel?: string;
     disabled: boolean;
     error?: string | null;
+    /** The field's refusal is drawn elsewhere (a row's own bottom): the box is only marked invalid. */
+    invalid?: boolean;
     autoFocus?: boolean;
     style?: React.ComponentProps<typeof FieldTextInput>['style'];
 }>;
@@ -201,6 +206,7 @@ function FieldValueInputView(props: FieldValueInputViewProps) {
             autoComplete={props.autoComplete}
             editable={!props.disabled}
             error={props.error}
+            invalid={props.invalid}
             autoFocus={props.autoFocus}
             onBlur={field.commit}
             onSubmitEditing={field.commit}

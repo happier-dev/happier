@@ -55,6 +55,23 @@ function field(screen: Awaited<ReturnType<typeof renderField>>) {
 }
 
 describe('FieldValueItem', () => {
+    it('draws a refusal beneath the whole row, never in the field column that centres beside the label', async () => {
+        const { FieldValueItem } = await import('./FieldValueItem');
+        const screen = await renderScreen(<FieldValueItem title="Budget" value="1" fieldTestID="field" error="Too big" onCommit={() => {}} />);
+        const input = field(screen);
+        const refusal = screen.findByTestId('field.error')!;
+        expect(input.props['aria-invalid']).toBe(true);
+        // The refusal shares an ancestor with the input only at the row itself, which also holds the label: a refusal in
+        // the field's own column grows that column, and the centred field then jumps.
+        const inputAncestors = new Set<unknown>();
+        for (let node = input.parent; node; node = node.parent) inputAncestors.add(node);
+        let shared = refusal.parent;
+        while (shared && !inputAncestors.has(shared)) shared = shared.parent;
+        const text = (node: { children: unknown[] }): string => node.children
+            .map((child) => typeof child === 'string' ? child : text(child as { children: unknown[] })).join('');
+        expect(text(shared as unknown as { children: unknown[] })).toContain('Budget');
+    });
+
     it('shows the acknowledged saved value when asynchronous acceptance follows the server update', async () => {
         let finish!: (accepted: boolean) => void;
         function Host({ value }: Readonly<{ value: string }>) {
