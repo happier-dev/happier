@@ -590,7 +590,7 @@ export const designActions = {
             ref: target, source: ref, ...(title === undefined ? {} : { title }),
         }));
         return { ref: target, ...result };
-    }, { surfaces: [...userAndAgentSurfaces] }),
+    }),
     [ids.copyToAccount]: action(ids.copyToAccount, 'Save Design copy to Happier Home', z.union([
         z.strictObject({ ref: designRepoWorkRef, title: z.string().min(1).optional() }),
         z.strictObject({
@@ -611,7 +611,7 @@ export const designActions = {
         }
         const saved = await createDesignWork(context, contents);
         return { ...saved, ref: { serverId, artifactId: saved.artifactId } };
-    }, { surfaces: [...userAndAgentSurfaces] }),
+    }),
     [ids.read]: {
         ...action(ids.read, 'Read Design work', z.strictObject({
             ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
