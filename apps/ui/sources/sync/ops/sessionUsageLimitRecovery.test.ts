@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createSocketIoAckTimeoutError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 const sessionRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
@@ -26,6 +27,12 @@ vi.mock('@/sync/domains/state/storage', () => ({
         getState: () => storageState.current,
     },
 }));
+
+/** A refresh admits the Home's own presence answer; host-only attribution needs that answer. */
+function refreshedHostMachine() {
+    return createAnsweredMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(),
+        metadata: { ...createMachineFixture().metadata!, host: 'workstation.local' } });
+}
 
 describe('sessionUsageLimitRecovery ops', () => {
     beforeEach(() => {
@@ -202,11 +209,7 @@ describe('sessionUsageLimitRecovery ops', () => {
             storageState.current = {
                 ...storageState.current,
                 machines: {
-                    'machine-1': {
-                        id: 'machine-1',
-                        active: true,
-                        metadata: { host: 'workstation.local' },
-                    },
+                    'machine-1': refreshedHostMachine(),
                 },
             };
         });
@@ -294,11 +297,7 @@ describe('sessionUsageLimitRecovery ops', () => {
             storageState.current = {
                 ...storageState.current,
                 machines: {
-                    'machine-1': {
-                        id: 'machine-1',
-                        active: true,
-                        metadata: { host: 'workstation.local' },
-                    },
+                    'machine-1': refreshedHostMachine(),
                 },
             };
         });
