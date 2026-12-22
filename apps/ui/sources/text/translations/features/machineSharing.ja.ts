@@ -28,6 +28,7 @@ export const machineSharing = createMachineSharingTranslations({
     ownHistory: "ここで開始したセッションは、アクセスが終わった後も Happier であなたのものです。", through: "{audience} 経由",
     leave: 'この共有から退出', inherited: '{audience} 経由のアクセス権が残っています。管理者に変更を依頼してください。', unavailable: '{machine} のアクセス権を確認できませんでした。',
     saveFailed: '{person} の「{draft}」を保存できませんでした。現在も「{current}」のままです。',
+    removeFailed: "{person} のアクセス権を削除できませんでした。{machine} へのアクセス権は残っています。", changeFailed: "アクセスの変更は保存されませんでした。",
     leaveLoss: '退出すると、{machine} で新しい作業を開始できなくなります。受け付け済みのタスクは完了まで実行でき、開いているターミナルは閉じられます。所有者が再び共有した場合にのみ戻れます。',
     effectiveLoss: "{people} は {machine} で新しい作業を開始できなくなります。実行中の作業は完了し、開いているターミナルは今すぐ閉じられます。Happier の履歴は本人のもののままで、すでに取得されたデータは取り消せません。", removalWork: "{person} は現在 {machine} で {work} を実行しています。",
     overlap: 'チーム経由など、別の方法でまだアクセスできます。作業は続きます。', custodianProtected: '元のマシン所有者はここでは削除・変更できません。',

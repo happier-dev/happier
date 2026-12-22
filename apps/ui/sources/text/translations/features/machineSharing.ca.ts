@@ -28,6 +28,7 @@ export const machineSharing = createMachineSharingTranslations({
     ownHistory: "Les sessions que inicies aquí continuen sent teves a Happier, fins i tot quan perds l'accés.", through: "A través de {audience}",
     leave: 'Deixa aquesta compartició', inherited: 'Encara tens accés a través de {audience}. Demana al seu gestor que canviï el teu accés.', unavailable: 'No s’ha pogut comprovar l’accés a {machine}.',
     saveFailed: 'No s’ha pogut desar «{draft}» per a {person}. Encara té «{current}».',
+    removeFailed: "No s’ha pogut treure l’accés de {person}. Encara té accés a {machine}.", changeFailed: "El canvi d’accés no s’ha desat.",
     leaveLoss: 'En sortir, no podràs iniciar feina nova a {machine}. Les tasques ja acceptades poden acabar; els terminals oberts es tanquen. Només hi podràs tornar si el propietari te la torna a compartir.',
     effectiveLoss: "{people} no podrà iniciar feina nova a {machine}. La feina que ja s’executa acabarà; els terminals oberts es tanquen ara. L’historial de Happier continua sent seu; les dades ja obtingudes no es poden retirar.", removalWork: "{person} té {work} a {machine} ara mateix.",
     overlap: 'Encara hi tenen accés d’una altra manera, per exemple a través d’un equip. El seu treball continua.', custodianProtected: 'El propietari original de la màquina no es pot eliminar ni substituir aquí.',

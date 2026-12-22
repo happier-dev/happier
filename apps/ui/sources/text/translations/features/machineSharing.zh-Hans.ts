@@ -28,6 +28,7 @@ export const machineSharing = createMachineSharingTranslations({
     ownHistory: "你在这里启动的会话在 Happier 中仍归你所有，即使访问权限结束。", through: "通过 {audience}",
     leave: '退出此共享', inherited: '你仍通过 {audience} 拥有访问权限。请联系管理员更改权限。', unavailable: '无法检查 {machine} 的访问权限。',
     saveFailed: '无法为 {person} 保存“{draft}”。当前仍为“{current}”。',
+    removeFailed: "无法移除 {person} 的访问权限。其仍可访问 {machine}。", changeFailed: "访问权限更改未保存。",
     leaveLoss: '离开后，你无法在 {machine} 上开始新工作。已接受的任务可以执行完毕；打开的终端会关闭。只有所有者再次与你共享，你才能回来。',
     effectiveLoss: "{people} 无法在 {machine} 上开始新工作。已在运行的工作会执行完毕；打开的终端现在关闭。Happier 历史记录仍归本人所有；已获取的数据无法收回。", removalWork: "{person} 目前在 {machine} 上有 {work}。",
     overlap: '他们仍可通过其他方式访问，例如通过团队。他们的工作会继续运行。', custodianProtected: '无法在这里移除或替换机器的原始所有者。',

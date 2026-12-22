@@ -33,10 +33,10 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
         machineId: (input as Readonly<{ machineId: string }>).machineId,
     });
     if (!areServerProfileIdentifiersEquivalent(target.serverId, params.scope.serverId)) throw new MachineAccessApiError('machine_access_stale_scope');
-    // A Home that is not answering (yet) fails the read before any request is issued. That is the read's
-    // transport failure, the same code a failed request carries, never an unknown failure.
-    const readFailure = (error: unknown) => isRead && error instanceof ServerScopedTransportUnavailableError
-        ? new MachineAccessApiError('machine_access_request_failed') : error;
+    // A Home that is not answering (yet) fails before any request is issued, never as an unknown failure. A read
+    // carries the code of a failed request; a change keeps the transport's own, which proves it was not sent.
+    const transportFailure = (error: unknown) => error instanceof ServerScopedTransportUnavailableError
+        ? new MachineAccessApiError(isRead ? 'machine_access_request_failed' : error.code) : error;
     return runWithServerAccountScopeRequestGuard({
         scope: params.scope, isCurrent: params.isCurrent, signal: params.signal,
         staleError: () => new MachineAccessApiError('machine_access_stale_scope'),
@@ -98,5 +98,5 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
             await prepare(true).catch(() => undefined);
         }
         return value;
-    }).catch((error: unknown) => { throw readFailure(error); });
+    }).catch((error: unknown) => { throw transportFailure(error); });
 }

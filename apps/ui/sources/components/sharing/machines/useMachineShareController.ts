@@ -61,7 +61,8 @@ const levelLabel = (level: MachineAccessLevelV1) => t(level === 'admin' ? 'machi
 export const accessClassLabel = (accessClass: MachineAccessClassV1) => t(accessClass === 'restricted'
     ? 'machines.sharing.accessClass.restricted' : 'machines.sharing.accessClass.full');
 
-function failure(code: string, machine: string, person = t('shareSheet.person'), change?: UnsavedRoleChange): ShareUiError {
+function failure(code: string, machine: string, person = t('shareSheet.person'), change?: UnsavedRoleChange,
+    actionId?: Mutation['actionId']): ShareUiError {
     // Each cause names who can fix it; none clears by retrying until that person acts.
     if (code === 'content_unpublished') return { code, message: t('machines.sharing.unpublished', { machine }), retryable: false };
     if (code === 'custodian_only') return { code, message: t('machines.sharing.custodianOnly', { machine }), retryable: false };
@@ -79,9 +80,13 @@ function failure(code: string, machine: string, person = t('shareSheet.person'),
     // An issued mutation without acknowledgement cannot safely be replayed by a row Retry, and a
     // phone build without its required native crypto worker cannot open the key until it is updated.
     const retryable = !['outcome_unknown', 'machine_access_stale_scope', 'unsupported_action', 'native_crypto_worker_unavailable'].includes(code);
-    return { code, retryable, message: change && retryable
+    // A failed change says the earlier access still holds and keeps its code for support; only a read "could not be checked".
+    const message = change && retryable
         ? t('machines.sharing.saveFailed', { person, draft: levelLabel(change.draft), current: levelLabel(change.current) })
-        : t('machines.sharing.unavailable', { machine }) };
+        : actionId === 'machines.access.grant.remove' ? t('machines.sharing.removeFailed', { person, machine })
+            : actionId === 'machines.access.grant.set' || actionId === 'machines.access.leave' ? t('machines.sharing.changeFailed')
+                : t('machines.sharing.unavailable', { machine });
+    return { code, retryable, message: actionId ? t('errors.errorWithCode', { message, code }) : message };
 }
 function errorCode(value: unknown): string {
     if (value && typeof value === 'object') {
@@ -348,7 +353,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             const row = stateRef.current.response?.grants.find(candidate => sessionAccessSubjectKey(candidate.principal) === key);
             const issue = failure(code, machineName, names.current.get(key) ?? row?.display.name ?? undefined,
                 mutation.actionId === 'machines.access.grant.set' && !('restrictSelf' in mutation) && row && row.level !== mutation.level
-                    ? { draft: mutation.level, current: row.level } : undefined);
+                    ? { draft: mutation.level, current: row.level } : undefined, mutation.actionId);
             // Replace the previous successful mutation's live-region status too.
             announceAccessibilityMessage(issue.message);
             if (isAuthorityLoss(code)) { clearProjection(issue); return; }

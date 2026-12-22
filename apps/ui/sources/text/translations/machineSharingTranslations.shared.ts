@@ -11,6 +11,8 @@ export type MachineSharingCopy = Readonly<{
     saved: string; yourAccess: string;
     /** What a machine is, as the share sheet's identity line names it ("Machine · Linux · End-to-end encrypted"). */
     kind: string; ownHistory: string; through: string; leave: string; inherited: string; unavailable: string; saveFailed: string;
+    /** A refused or unsent change: the access that was there still holds. */
+    removeFailed: string; changeFailed: string;
     unsupportedOperation: string; outcomeUnknown: string;
     effectiveLoss: string; removalWork: string; leaveLoss: string; overlap: string; custodianProtected: string; revoked: string;
     unpublished: string; custodianOnly: string; upgradeRequired: string; unpublishedTag: string; unpublishedMember: string;
@@ -63,6 +65,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         unavailable: machine(copy.unavailable),
         unsupportedOperation: copy.unsupportedOperation, outcomeUnknown: copy.outcomeUnknown,
         saveFailed: (parameters: Readonly<{ person: string; draft: string; current: string }>) => format(copy.saveFailed, parameters),
+        removeFailed: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.removeFailed, parameters), changeFailed: copy.changeFailed,
         effectiveLoss: (parameters: Readonly<{ people: string; machine: string }>) => format(copy.effectiveLoss, parameters),
         removalWork: (parameters: Readonly<{ person: string; work: string; machine: string }>) => format(copy.removalWork, parameters),
         leaveLoss: machine(copy.leaveLoss), overlap: copy.overlap,

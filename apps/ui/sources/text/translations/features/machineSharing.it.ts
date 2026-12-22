@@ -28,6 +28,7 @@ export const machineSharing = createMachineSharingTranslations({
     ownHistory: "Le sessioni che avvii qui restano tue in Happier, anche quando il tuo accesso termina.", through: "Tramite {audience}",
     leave: 'Lascia la condivisione', inherited: 'Hai ancora accesso tramite {audience}. Chiedi al responsabile di modificare il tuo accesso.', unavailable: 'Impossibile verificare l’accesso a {machine}.',
     saveFailed: 'Impossibile salvare «{draft}» per {person}. Ha ancora «{current}».',
+    removeFailed: "Impossibile rimuovere l’accesso di {person}. L’accesso a {machine} è ancora attivo.", changeFailed: "La modifica dell’accesso non è stata salvata.",
     leaveLoss: 'Uscendo, non potrai iniziare nuovi lavori su {machine}. Le attività già accettate possono terminare; i terminali aperti si chiudono. Potrai tornare solo se il proprietario la condivide di nuovo con te.',
     effectiveLoss: "{people} non potrà iniziare nuovi lavori su {machine}. Il lavoro già in corso terminerà; i terminali aperti si chiudono ora. La cronologia Happier resta sua; i dati già ottenuti non possono essere ritirati.", removalWork: "{person} ha {work} su {machine} in questo momento.",
     overlap: 'Hanno ancora accesso in un altro modo, ad esempio tramite un team. Il loro lavoro continua.', custodianProtected: 'Il proprietario originale della macchina non può essere rimosso o sostituito qui.',
