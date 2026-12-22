@@ -1,6 +1,6 @@
 import { completeAccountContentRootUpgradeInTx } from "./completeAccountContentRootUpgrade";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -266,6 +266,29 @@ function accountPqEnrollmentHistoryFilter(): Prisma.AccountWhereInput[] {
     ];
 }
 
+// Same budget and rule as `verifiedBindingsV1`: verification is a pure function of
+// the exact proof and the admitted Home/Account/locator, so only positive results
+// are kept, keyed by a digest of both. A cold E2EE recipient costs about 10 ms of
+// synchronous Ed25519 + ML-DSA-65 work; uncached, a Team write repeated it for every
+// recipient while holding the Team lock. Each entry keeps the proof (~9 KB).
+const verifiedPqCurrentBindings = new LRUTtlMap<string, AccountPqCurrentBindingProof>({
+    maxSize: VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES,
+});
+
+async function verifyAccountPqCurrentBindingOnce(
+    input: AccountPqCurrentBindingProof,
+    expected: Parameters<typeof verifyAccountPqCurrentBinding>[1],
+): Promise<AccountPqCurrentBindingProof | null> {
+    const key = createHash('sha256')
+        .update(JSON.stringify([expected.homeId, expected.accountId, expected.ed25519Pk, input]))
+        .digest('latin1');
+    const cached = verifiedPqCurrentBindings.get(key);
+    if (cached) return cached;
+    const proof = await verifyAccountPqCurrentBinding(input, expected);
+    if (proof) verifiedPqCurrentBindings.set(key, proof);
+    return proof;
+}
+
 async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
     const account = await tx.account.findUnique({
         where: { id: accountId, OR: accountPqEnrollmentHistoryFilter() },
@@ -291,7 +314,7 @@ async function readAccountPqEnrollmentState({ account, homeId, accountId }: Read
         const { binding, possessionSignature } = stored.data;
         if (binding.mlDsa65Pk !== encodeBase64(pqSigningPublicKey, 'base64url')
             || binding.xWingDraft11Pk !== encodeBase64(xWingContentPublicKey, 'base64url')) return null;
-        const proof = await verifyAccountPqCurrentBinding({ binding, possessionSignature }, expected);
+        const proof = await verifyAccountPqCurrentBindingOnce({ binding, possessionSignature }, expected);
         return proof ? { status: "rotated" as const, expected, proof, mode: account.encryptionMode } : null;
     }
     if (pqSigningPublicKey === null && xWingContentPublicKey === null && pqEnrollmentIncumbentSignature === null
@@ -334,7 +357,7 @@ export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string)
 
 async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAccountPqEnrollmentState>>) {
     if (!state || state.status === "unenrolled" || state.status === "incomplete_initial") return null;
-    return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBinding(state.enrollment, state.expected);
+    return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBindingOnce(state.enrollment, state.expected);
 }
 
 /** The caller supplies only Account IDs it has already admitted to the resource audience. */
