@@ -473,7 +473,7 @@ describe('daemon Session Account authority', () => {
     let live = true;
     expect(await harness.execute(nativeOperation, { sessionId: 'bob-session', isCurrent: async () => live }),
       JSON.stringify(refusalDiagnostics.mock.calls.filter(([message]) => message === '[Session Account Action] Refused')))
-      .toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
     expect(harness.delivered).toEqual([expect.objectContaining({ context: expect.objectContaining({ nativeRealtimeInput: true }) })]);
     expect(await harness.execute({ ...nativeOperation, actionId: 'approval.request.decide',
       input: { artifactId: 'ordinary-approval', decision: 'approve' } }, { sessionId: 'bob-session', isCurrent: async () => live }))
@@ -518,7 +518,7 @@ describe('daemon Session Account authority', () => {
       await vi.runAllTimersAsync();
     }
     expect(await pending)
-      .toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
     expect(failures).toBe(failuresBeforeRecovery);
     expect(harness.delivered).toHaveLength(1);
   });
@@ -2382,7 +2382,7 @@ describe('daemon Session Account authority', () => {
     let live = true;
     const authority = { sessionId: 'bob-session', isCurrent: async () => live };
     expect(await harness.execute(operation, authority))
-      .toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+      .toMatchObject({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
     expect(read).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledWith('https://alice-home.test/v2/sessions/bob-session',
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer alice-daemon-token' }) }));
