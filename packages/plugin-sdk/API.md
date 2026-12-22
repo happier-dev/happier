@@ -1588,6 +1588,7 @@
 | `./agents/runtime` | `isRuntimeConfigUpdateOutcomeDeferred` | value | daemon |
 | `./agents/runtime` | `isSessionModeSelectionUnavailable` | value | daemon |
 | `./agents/runtime` | `isSessionPermissionShellToolName` | value | daemon |
+| `./agents/runtime` | `isWindowsSystemEnvKey` | value | daemon |
 | `./agents/runtime` | `listHappierToolAutoApprovedNameSpellingsV1` | value | daemon |
 | `./agents/runtime` | `listHappierToolAutoApprovedNamesV1` | value | daemon |
 | `./agents/runtime` | `matchSessionPermissionToolIdentifier` | value | daemon |
@@ -2345,6 +2346,8 @@
 | `./deployment-targets` | `DeploymentTargetVariableMetadataV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncInputV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncResultV1` | type | any |
+| `./deployment-targets` | `VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1` | value | any |
+| `./deployment-targets` | `VERCEL_DEPLOYMENT_PLUGIN_ID_V1` | value | any |
 | `./errors` | `ActionFailureCauseV1` | type | any |
 | `./errors` | `ActionFailureCauseV1ProtocolSchema` | value | any |
 | `./errors` | `ActionFailureCauseV1Schema` | value | any |
@@ -3709,6 +3712,7 @@
 | `./scm` | `ScmPullRequestErrorResponse` | type | any |
 | `./scm` | `ScmPullRequestGetRequest` | type | any |
 | `./scm` | `ScmPullRequestGetResponse` | type | any |
+| `./scm` | `ScmPullRequestHeadEvidenceV1ProtocolSchema` | value | any |
 | `./scm` | `ScmPullRequestListRequest` | type | any |
 | `./scm` | `ScmPullRequestListResponse` | type | any |
 | `./scm` | `ScmPullRequestOpenComposeRequest` | type | any |
