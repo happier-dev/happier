@@ -1,0 +1,117 @@
+import { randomBytes } from 'node:crypto';
+import axios from '@/api/client/credentialAxios';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { configuration, reloadConfiguration } from '@/configuration';
+import * as persistence from '@/persistence';
+import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import * as uiAuth from '@/ui/auth';
+import * as recoveryKeySignInAllowed from '@/auth/assertRecoveryKeySignInAllowed';
+import { handleAuthEmailNativeCommand } from './nativeEmail';
+
+const originalAdapter = axios.defaults.adapter;
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+const homeId = 'srv_recovery_refused_home';
+const ownerUrl = 'https://saved-home.example.test';
+const token = `e30.${Buffer.from(JSON.stringify({ sub: 'acc-recovery-refused-home' })).toString('base64url')}.sig`;
+let homeDir: string;
+let signInActive = false;
+let output: string[] = [];
+
+beforeEach(async () => {
+  homeDir = await createTempDir('recovery-key-refused-home-');
+  env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://recovery-login.example.test',
+    HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+  reloadConfiguration();
+  signInActive = false;
+  output = [];
+  vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
+  vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, encodingOrCb, cb) => {
+    output.push(String(chunk));
+    (typeof encodingOrCb === 'function' ? encodingOrCb : cb)?.();
+    return true;
+  }) as typeof process.stdout.write);
+});
+
+afterEach(async () => {
+  axios.defaults.adapter = originalAdapter;
+  process.exitCode = undefined;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  env.restore();
+  reloadConfiguration();
+  await removeTempDir(homeDir);
+});
+
+/** One plain Account on a Home that publishes `canonicalServerUrl` and this Iroh endpoint. */
+function serveHome(canonicalServerUrl: string, endpointId: string) {
+  const origin = new URL(configuration.serverUrl).origin;
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => Response.json({
+    features: {},
+    capabilities: { serverIdentity: { serverIdentityId: homeId } },
+    ...(new URL(String(url)).pathname === '/v1/features/authenticated' ? { homeConnectionDescriptor: { v: 1,
+      homeServerIdentityId: homeId, canonicalServerUrl, revision: 2,
+      endpoints: [{ kind: 'https', url: canonicalServerUrl }, { kind: 'iroh', endpointId }] } } : {}),
+  })));
+  axios.defaults.adapter = async config => {
+    const path = new URL(axios.getUri(config)).pathname;
+    const reply = (status: number, data: unknown) => ({ status, statusText: 'OK', headers: {}, config, data });
+    if (path === '/v1/auth/challenge') {
+      return reply(200, { challengeId: 'ch-1', nonce: Buffer.from(randomBytes(32)).toString('base64'),
+        issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        audience: { serverIdentityId: homeId, origin } });
+    }
+    if (path === '/v1/auth') {
+      if ((JSON.parse(String(config.data)) as { proofSuite?: string }).proofSuite === 'ml-dsa-65') {
+        return reply(401, { error: 'Invalid signature' });
+      }
+      signInActive = true;
+      return reply(200, { success: true, token });
+    }
+    if (path === '/v1/account/encryption/currentness') return reply(200, createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    if (path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+      signInActive = false;
+      return reply(200, { status: 'signed_out' });
+    }
+    throw new Error(`Unexpected request: ${config.method} ${path}`);
+  };
+}
+
+async function login() {
+  output = [];
+  await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(randomBytes(32)), '--json']);
+  return JSON.parse(output.join(''));
+}
+
+it('leaves no Machine or sign-in behind when this computer refuses to save the Home', async () => {
+  await setServerProfileEndpointsById({ id: 'owner', serverUrl: ownerUrl, webappUrl: ownerUrl });
+  await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: 'owner', observation: 'exact',
+    descriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: ownerUrl, revision: 1,
+      endpoints: [{ kind: 'https', url: ownerUrl }, { kind: 'iroh', endpointId: 'b'.repeat(64) }] } });
+  serveHome(ownerUrl, 'c'.repeat(64));
+  const register = vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: 'machine-1' });
+
+  const result = await login();
+
+  expect(result).toMatchObject({ ok: false, error: { code: 'identity_mismatch', phase: 'credential_persistence' } });
+  expect(register).not.toHaveBeenCalled();
+  expect(signInActive).toBe(false);
+  expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toBeNull();
+});
+
+it('completes a second login after saving the Home succeeded and registering the Machine failed', async () => {
+  serveHome(new URL(configuration.serverUrl).origin, 'b'.repeat(64));
+  vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime')
+    .mockRejectedValueOnce(new Error('Machine registration unavailable'))
+    .mockResolvedValue({ machineId: 'machine-1' });
+
+  expect(await login()).toMatchObject({ ok: false, error: { phase: 'machine_registration' } });
+  expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toBeNull();
+
+  expect(await login()).toMatchObject({ ok: true, data: { machineId: 'machine-1' } });
+  expect((await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId))?.token === token).toBe(true);
+});

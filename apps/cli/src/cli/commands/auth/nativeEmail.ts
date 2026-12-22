@@ -1183,6 +1183,24 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const encryption = legacyContentKey && contentRoot ? { type: 'dataKey' as const, machineKey: legacyContentKey, contentRoot,
           publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey } : null;
         const credentials = { token, encryption };
+        // Save the Home first: a refusal here still signs out, and leaves no Machine this computer can't use.
+        phase = 'credential_persistence';
+        if (observation.kind === 'available') {
+          const { adoptServerProfileHomeConnectionDescriptor, ServerProfileDescriptorRevisionError } = await import('@/server/serverProfiles');
+          const adopted = await adoptServerProfileHomeConnectionDescriptor({
+            descriptor: observation.descriptor,
+            expectedProfileId: serverId,
+            createIfMissing: !addressChanged,
+            webappUrl: configuration.webappUrl,
+            observation: 'exact',
+          });
+          if (addressChanged && adopted.outcome === 'stale') {
+            throw new ServerProfileDescriptorRevisionError('stale_home_descriptor',
+              adopted.profile.homeConnectionDescriptor!.revision, observation.descriptor.revision);
+          }
+          signal?.throwIfAborted();
+          assertStillCaptured(captured);
+        }
         phase = 'machine_registration';
         if (rePair && !plain && parsed.locator) {
           const { signOwnInstallationBinding } = await import('@/daemon/machineIdentity/pairedInstallationBinding');
@@ -1202,22 +1220,6 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
-        if (observation.kind === 'available') {
-          const { adoptServerProfileHomeConnectionDescriptor, ServerProfileDescriptorRevisionError } = await import('@/server/serverProfiles');
-          const adopted = await adoptServerProfileHomeConnectionDescriptor({
-            descriptor: observation.descriptor,
-            expectedProfileId: serverId,
-            createIfMissing: !addressChanged,
-            webappUrl: configuration.webappUrl,
-            observation: 'exact',
-          });
-          if (addressChanged && adopted.outcome === 'stale') {
-            throw new ServerProfileDescriptorRevisionError('stale_home_descriptor',
-              adopted.profile.homeConnectionDescriptor!.revision, observation.descriptor.revision);
-          }
-          signal?.throwIfAborted();
-          assertStillCaptured(captured);
-        }
         if (encryption) {
           await writeCredentialsDataKey({ token, ...encryption });
         } else {
