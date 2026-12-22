@@ -368,6 +368,7 @@ export function createAdmissionBroker({ root,
   legacyRoot = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_ROOT : undefined,
   oldLockPath, oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
   readCpuPressure, readIoFullPressure, readRotationalDisk, readHostMemory = readLinuxHostMemory,
+  readAdmittedCpuCores = createJobScopeCpuObserver({ windowMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS }),
   readHostLoad = () => loadavg()[0],
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   readSlotMemoryPeakBytes = readProcessJobScopeMemoryPeakBytes,
@@ -401,7 +402,6 @@ export function createAdmissionBroker({ root,
   let totalCpuCores;
   let rotationalDisk;
   let cpu = { pressure: 0, slotCharges: new Map() };
-  const readAdmittedCpuCores = createJobScopeCpuObserver({ windowMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
   let sampleCount = 0;
   let arrivalOrder = 0;
   let headPledge;
@@ -1239,6 +1239,9 @@ export function createAdmissionBroker({ root,
     let observeFilesystem;
     for (const watch of capacityWatches.values()) {
       if (watch.socket.destroyed) continue;
+      // One connection carries many different disk budgets. Only legacy
+      // offers without an id need the whole connection to retry.
+      const capacityOfferIds = new Set();
       for (const bound of watch.bounds.values()) {
         if (!bound.disk) continue;
         if (!diskByRequest.has(bound.diskKey)) {
@@ -1250,9 +1253,14 @@ export function createAdmissionBroker({ root,
           diskByRequest.set(bound.diskKey, fits);
         }
         if (!diskByRequest.get(bound.diskKey)) continue;
-        capacityEdge(watch, 'disk');
-        break;
+        if (bound.capacityOfferId === undefined) {
+          capacityOfferIds.clear();
+          capacityEdge(watch, 'disk');
+          break;
+        }
+        capacityOfferIds.add(bound.capacityOfferId);
       }
+      if (capacityOfferIds.size) capacityEdge(watch, 'disk', { capacityOfferIds });
     }
   }
   let watchDiskCapacityChanged = false;

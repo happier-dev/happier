@@ -277,6 +277,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))},
     readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)},
     readHostLoad: ${hostLoad === undefined ? 'undefined' : '() => ' + JSON.stringify(hostLoad)},
+    // This simulated worker has no dedicated job scopes. Do not charge
+    // unrelated CPU activity from the controller's enclosing cgroup.
+    readAdmittedCpuCores: () => 0,
     readSlotWorkingSetKiB: readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec: readProcessJobScopeCpuUsageUsec,
     readSlotMemoryPeakBytes: readProcessJobScopeMemoryPeakBytes,
     sampleResources: ({ slots }) => {

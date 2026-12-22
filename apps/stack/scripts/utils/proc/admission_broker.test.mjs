@@ -6736,6 +6736,27 @@ test('a no-wait disk reservation refusal wakes when its holder idles without exi
   await holder.release();
 });
 
+test('a shared disk watch wakes only the offers that fit and retains larger writes', linux, async t => {
+  const clock = captureRecoveryClock(t);
+  let availableBytes = 18_000_000_000;
+  const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: 'validation',
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 60_000_000_000, availableBytes }) });
+  const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  for (const [capacityOfferId, minimumFreeBytes] of [['large', 30_000_000_000], ['small', 20_000_000_000]]) {
+    const refused = await (await acquire(root, 10, t, { noWait: true, capacityWatchId, capacityOfferId, minimumFreeBytes })).next();
+    assert.equal(refused.capacityReason, 'disk');
+  }
+  availableBytes = 29_000_000_000;
+  await clock.tick();
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['small']);
+  availableBytes = 40_000_000_000;
+  await clock.tick();
+  assert.deepEqual((await watch.next()).capacityOfferIds, ['large']);
+});
+
 test('a disk watch pass observes each filesystem once across distinct retired scratch names', linux, async t => {
   const clock = captureRecoveryClock(t);
   const { root } = await fixture(t, {
