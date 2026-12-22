@@ -9,7 +9,7 @@ import { projectRelayAccessConfigV1 } from '../../system/tasks/relayAccessConfig
 const homeRuntimeActionCopy = {
   'relay.access.status': ['Get relay access status', 'See the relay access method and its current status for this Home.'],
   'relay.access.configure': ['Configure relay access', 'Set how this Home can be reached through a relay.'],
-  'relay.access.disable': ['Disable relay access', 'Turn off relay access for this Home.'],
+  'relay.access.disable': ['Disable relay access', 'Turn off relay access for this Home.', { titleKey: 'settings.relayAccess.disableAction' }],
   'relay.runtime.status': ['Get local runtime status', 'See whether this device’s local Home runtime is installed and running.'],
   'relay.runtime.install_or_update': ['Install or update local runtime', 'Install or update the local Home runtime on this device.'],
   'relay.runtime.start': ['Start local runtime', 'Start the local Home runtime on this device.'],
@@ -51,7 +51,7 @@ function createHomeRuntimeActionSpecsV1() {
   const read = reads.has(id);
   const danger = !read && !presentation.has(id);
   return {
-    id, approval: { result: 'required' }, title: homeRuntimeActionCopy[id][0], description: 'Use the addressed Home or answering client’s existing runtime and SystemTask owner.',
+    id, approval: { result: 'required' }, title: homeRuntimeActionCopy[id][0], ...homeRuntimeActionCopy[id][2], description: 'Use the addressed Home or answering client’s existing runtime and SystemTask owner.',
     ...(id === 'home.runtime.restart' || id === 'relay.runtime.restart'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === 'relay.runtime.personal_home.claim' ? { irreversible: true as const } : {}),

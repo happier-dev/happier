@@ -445,6 +445,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     } },
     examples: { voice: { argsExample: '{"cwd":"/repo","entries":[{"path":"src/app.ts","kind":"modified"}]}' } },
     workspaceWrite: true,
+    titleKey: "common.discardChanges",
     title: 'Discard changes',
     description: "Discard changes in the explicitly selected source-control repository. For selected working-tree changes, read scm.diff.file with the same path and area:'both', then copy selected reviewUnits[].key values unchanged into entries[].changeKeys with kind:'comparison' and against.source:{kind:'workingTree'}. Captured occurrence ids belong in changeRefs with against.comparisonId, not changeKeys. Omitting both selectors on a comparison entry restores the whole file. Agent/MCP calls requiring approval wait for the decision before executing.",
     safety: 'danger',
@@ -859,6 +860,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     irreversible: true,
     approvalPresentation: { summary: describeScmWorktreeRemoveApprovalSummary },
     workspaceWrite: true,
+    titleKey: "files.branchMenu.worktrees.removeTitle",
     title: 'Remove worktree',
     description: 'Worktree remove in the explicitly selected source-control repository.',
     safety: 'danger',
@@ -1375,6 +1377,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   defineScmActionSpec({
     id: 'scm.pullRequest.checkout', approval: {result: 'optional',flow: 'deferred'},
     workspaceWrite: true,
+    titleKey: "files.branchMenu.pullRequests.checkoutLocalTitle",
     title: 'Check out pull request',
     description: 'Check out a pull request reference in the current repository.',
     safety: 'danger',

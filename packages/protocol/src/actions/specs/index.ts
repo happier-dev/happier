@@ -19,7 +19,7 @@ import {
   BROWSER_RUNTIME_ACTION_INPUT_HINT_FIELDS,
   BROWSER_ANNOTATION_HOST_ACTION_IDS,
 } from './browser.js';
-import type { RuntimeActionSpecFamily, RuntimeActionSpecTextMap } from './common.js';
+import type { RuntimeActionSpecFamily } from './common.js';
 import { isBrowserVoiceActionIdV1, isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
 import {
   COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
@@ -59,9 +59,9 @@ const RUNTIME_ACTION_SPEC_FAMILIES: readonly RuntimeActionSpecFamily[] = Object.
   SIMULATOR_RUNTIME_ACTION_SPEC_FAMILY,
 ]);
 
-function mergeRuntimeActionTextMaps(
-  readMap: (family: RuntimeActionSpecFamily) => RuntimeActionSpecTextMap | undefined,
-): RuntimeActionSpecTextMap {
+function mergeRuntimeActionTextMaps<Text>(
+  readMap: (family: RuntimeActionSpecFamily) => Readonly<Partial<Record<RuntimeActionIdV1, Text>>> | undefined,
+): Readonly<Partial<Record<RuntimeActionIdV1, Text>>> {
   return Object.freeze(Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family) => readMap(family) ?? {})));
 }
 
@@ -167,7 +167,8 @@ function createRuntimeActionSpecFor<
   const { actionId } = params;
   const sideEffectClass = runtimeActionSideEffectClass(actionId);
   const agentMachineReach = readRuntimeActionAgentMachineReach(actionId, sideEffectClass);
-  const title = RUNTIME_ACTION_TITLES[actionId] ?? actionId;
+  const titleCopy = RUNTIME_ACTION_TITLES[actionId];
+  const title = typeof titleCopy === 'string' ? titleCopy : titleCopy?.title ?? actionId;
   const executorReal = isRuntimeActionExecutorReal(actionId);
   const humanDescription = RUNTIME_ACTION_DESCRIPTIONS[actionId] ?? title;
   const controlRpcMethod = Object.hasOwn(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS, actionId)
@@ -182,6 +183,7 @@ function createRuntimeActionSpecFor<
     executionPlacement: actionId === 'browser.workspace.open' || actionId === 'devices.simulator.input.orientation'
       ? 'client' : actionId === 'browser.recording.attachToComposer' ? 'session' : 'machine',
     title,
+    ...(typeof titleCopy === 'object' ? { titleKey: titleCopy.titleKey } : {}),
     ...(RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] ? { originalExecution: RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] } : {}),
     ...RUNTIME_ACTION_CONFIRMATION_FACTS[actionId],
     description: executorReal ? humanDescription : RUNTIME_ACTION_PROJECTION_CONTRACT_DESCRIPTION,

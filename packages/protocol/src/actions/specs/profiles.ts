@@ -26,12 +26,12 @@ type ProfileActionSpec<TId extends ProfileActionIdV1> = PreNormalizedActionSpec 
 }>;
 
 function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; placement?: 'account' | 'machine' | 'client'; voice?: boolean;
+  danger?: boolean; read?: boolean; placement?: 'account' | 'machine' | 'client'; voice?: boolean; titleKey?: string;
 }>): ProfileActionSpec<TId> {
   const client = options.placement === 'client';
   const toolName = id.replaceAll('.', '_');
   return {
-    id, approval: { result: 'required' }, title, safety: options.danger ? 'danger' as const : 'safe' as const,
+    id, approval: { result: 'required' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' as const : 'safe' as const,
     ...(id === 'launch_profiles.delete' || id === 'launch_profiles.legacy.convert' || id === 'launch_profiles.legacy.resolve_conflict'
       ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
     sideEffectClass: options.read ? 'read' as const : 'write' as const,
@@ -57,7 +57,7 @@ function createProfileActionSpecsV1() {
   profileSpec('launch_profiles.read', 'Read launch profile',
     'See one launch profile and what it sets for the sessions it starts.', { read: true, voice: true }),
   profileSpec('launch_profiles.search', 'Search launch profiles',
-    'Find launch profiles by name.', { read: true, voice: true }),
+    'Find launch profiles by name.', { titleKey: 'profilesPage.searchPlaceholder', read: true, voice: true }),
   profileSpec('launch_profiles.select', 'Select launch profile',
     'Choose the launch profile new sessions start with.', {}),
   profileSpec('launch_profiles.create', 'Create launch profile',

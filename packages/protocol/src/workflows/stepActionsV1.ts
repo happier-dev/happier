@@ -67,7 +67,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     ] },
   },
   {
-    id: 'webhooks.call', approval: {result: 'required'}, title: 'Call a webhook',
+    id: 'webhooks.call', approval: {result: 'required'}, titleKey: "workflows.actionTitles.callWebhook", title: 'Call a webhook',
     description: 'POST typed JSON through the host webhook destination policy. Retains the response; status 300 or higher fails.',
     safety: 'danger', sideEffectClass: 'write', requiredAuthority: 'account_automation',
     executionPlacement: 'account', placements: [],
@@ -80,7 +80,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     ] },
   },
   {
-    id: 'machines.command.run', approval: {result: 'required'}, title: 'Run a command',
+    id: 'machines.command.run', approval: {result: 'required'}, titleKey: "workflows.actionTitles.runCommand", title: 'Run a command',
     description: 'Run literal shell syntax on the selected Machine in its project workspace. Dynamic values belong in JSON stdin or env. Retains exit code, stdout and stderr.',
     safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'account_automation',
     executionPlacement: 'machine', placements: [],

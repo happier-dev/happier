@@ -189,7 +189,7 @@ function createPersistedTranscriptActionSpecs() {
   return Object.freeze([
   {
     id: 'session.log.tail', executionPlacement: 'session', approval: {result: 'required'},
-    title: 'Tail session log',
+    title: 'Tail Session log',
     description: 'Read a bounded byte tail from an allowed session log file.',
     safety: 'safe',
     placements: [],
@@ -217,7 +217,7 @@ function createPersistedTranscriptActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'transcript.page', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'Page session transcript',
+    title: 'Page Session transcript',
     description: 'Read a bounded older transcript page using cursor-backed storage.',
     safety: 'safe',
     placements: [],
@@ -246,7 +246,7 @@ function createPersistedTranscriptActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'transcript.readAfter', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'Read session transcript after cursor',
+    title: 'Read Session transcript after cursor',
     description: 'Read bounded transcript deltas after a cursor.',
     safety: 'safe',
     placements: [],
@@ -275,7 +275,7 @@ function createPersistedTranscriptActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'transcript.follow', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
-    title: 'Follow session transcript',
+    title: 'Follow Session transcript',
     description: 'Create or refresh a retained bounded transcript follow lease.',
     safety: 'safe',
     placements: [],
@@ -306,7 +306,7 @@ function createPersistedTranscriptActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'transcript.unfollow', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
-    title: 'Unfollow session transcript',
+    title: 'Unfollow Session transcript',
     description: 'Release a retained transcript follow lease.',
     safety: 'safe',
     placements: [],
@@ -333,7 +333,7 @@ function createPersistedTranscriptActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'transcript.import', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Import session transcript rows',
+    title: 'Import Session transcript rows',
     description: 'Import a bounded batch of transcript rows through the session transcript writer owner.',
     safety: 'danger',
     placements: [],
@@ -362,7 +362,7 @@ function createPersistedTranscriptActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'transcript.search', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'Search session transcript',
+    title: 'Search Session transcript',
     description: 'Search transcript rows through bounded forward cursor reads.',
     safety: 'safe',
     placements: [],

@@ -746,7 +746,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   },
   {
     id: 'session.retention.leaving.list',
-    title: 'List sessions leaving',
+    title: 'List Sessions leaving',
     description: 'List sessions due to leave the cloud under the retention policy, with titles decrypted on this device.',
     safety: 'safe',
     sideEffectClass: 'read',
@@ -786,7 +786,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   },
   {
     id: SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
-    title: 'Keep session in Happier Cloud',
+    title: 'Keep Session in Happier Cloud',
     description: 'Pin an owned session in Happier Cloud and return it to your list if it is archived.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -828,7 +828,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   },
   {
     id: 'session.export',
-    title: 'Export sessions',
+    title: 'Export Sessions',
     description: 'Export one session, selected messages, or all sessions as Markdown or JSON. CLI export requires a connected Happier app, which saves the file on its device.',
     safety: 'safe',
     sideEffectClass: 'read',

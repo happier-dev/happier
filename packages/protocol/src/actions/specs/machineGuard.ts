@@ -78,7 +78,7 @@ function createMachineGuardActionSpecs() {
     invocationServerIdForInput: actionInputServerId(MachineGuardKeepRunningInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'idle-stop', 'keep-running'], visibility: 'canonical' }] },
     inputHints: { description: 'Cancels a pending automatic stop and keeps this work running. Guard settings stay as they are.', fields: [...fields, { path: 'sessionId', title: 'Session ID', widget: 'text' }, { path: 'terminalId', title: 'Terminal ID', widget: 'text' }] } },
-  { id: 'machines.guard.sessionCeiling.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'required'}, title: 'Change this session’s memory ceiling',
+  { id: 'machines.guard.sessionCeiling.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'required'}, title: 'Change this Session’s memory ceiling',
     approvalPresentation: {
       summary: (input: unknown) => MachineGuardSessionCeilingSetInputV1Schema.safeParse(input).data?.bytes === null
         ? 'Remove this session’s memory ceiling.' : 'Change how much memory this session can use.',

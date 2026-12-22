@@ -87,6 +87,7 @@ function createBugReportActionSpecs() {
   {
     id: 'bugreport.submit', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'},
     confirmVerb: { key: 'common.send', fallback: 'Send' }, irreversible: true,
+    titleKey: "bugReports.composer.submit.submitNew",
     title: 'Submit bug report',
     description: 'Submit the report and selected diagnostics to the configured report service and Happier issue destination under your approval policy. Crash reporting and replay follow the existing crash-report preference separately.',
     safety: 'danger',

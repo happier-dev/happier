@@ -303,32 +303,32 @@ export const PluginDevLoopActionOutputSchemas = {
   'plugins.logs.read': PluginDevLoopActionOutputSchema,
 } as const satisfies Readonly<Record<PluginDevLoopActionIdV1, z.ZodMiniType>>;
 
-export const PLUGIN_DEV_LOOP_ACTION_TITLES: Readonly<Record<PluginDevLoopActionIdV1, string>> = Object.freeze({
-  'plugins.scaffold': 'Scaffold plugin',
-  'plugins.install': 'Install plugin',
-  'plugins.git.preview': 'Preview a Git plugin',
-  'plugins.uninstall': 'Uninstall plugin',
-  'plugins.enable': 'Enable plugin',
-  'plugins.disable': 'Disable plugin',
-  'plugins.rollback': 'Roll back plugin',
-  'plugins.trust.forget': 'Forget plugin trust',
-  'plugins.update_policy.set': 'Set plugin update policy',
-  'plugins.dev.submit': 'Start plugin development',
-  'plugins.dev.unregister': 'Stop plugin development',
-  'plugins.dev.install': 'Install plugin dependencies',
-  'plugins.dev.typecheck': 'Typecheck plugin',
-  'plugins.dev.build': 'Build plugin',
-  'plugins.dev.test': 'Test plugin',
-  'plugins.dev.publication.inspect': 'Inspect plugin publication',
-  'plugins.dev.publication.prepare': 'Prepare plugin publication',
-  'plugins.dev.publish': 'Publish plugin',
-  'plugins.dev.publication.status': 'Check plugin publication',
-  'plugins.doctor': 'Diagnose plugin',
-  'plugins.pack': 'Pack plugin',
-  'plugins.reload': 'Reload plugin',
-  'plugins.list': 'List plugins',
-  'plugins.change.status': 'Get plugin change status',
-  'plugins.logs.read': 'Read plugin logs',
+const PLUGIN_DEV_LOOP_ACTION_PRESENTATION: Readonly<Record<PluginDevLoopActionIdV1, Readonly<{ title: string; titleKey?: string }>>> = Object.freeze({
+  'plugins.scaffold': { title: 'Scaffold plugin' },
+  'plugins.install': { title: 'Install plugin' },
+  'plugins.git.preview': { title: 'Preview a Git plugin' },
+  'plugins.uninstall': { title: 'Uninstall plugin' },
+  'plugins.enable': { title: 'Enable plugin' },
+  'plugins.disable': { title: 'Disable plugin' },
+  'plugins.rollback': { title: 'Roll back plugin' },
+  'plugins.trust.forget': { title: 'Forget plugin trust' },
+  'plugins.update_policy.set': { title: 'Set plugin update policy' },
+  'plugins.dev.submit': { title: 'Start plugin development' },
+  'plugins.dev.unregister': { title: 'Stop plugin development' },
+  'plugins.dev.install': { title: 'Install plugin dependencies' },
+  'plugins.dev.typecheck': { title: 'Typecheck plugin' },
+  'plugins.dev.build': { title: 'Build plugin' },
+  'plugins.dev.test': { title: 'Test plugin', titleKey: 'settingsPlugins.developmentTest' },
+  'plugins.dev.publication.inspect': { title: 'Inspect plugin publication' },
+  'plugins.dev.publication.prepare': { title: 'Prepare plugin publication' },
+  'plugins.dev.publish': { title: 'Publish plugin' },
+  'plugins.dev.publication.status': { title: 'Check plugin publication' },
+  'plugins.doctor': { title: 'Diagnose plugin' },
+  'plugins.pack': { title: 'Pack plugin', titleKey: 'settingsPlugins.developmentPack' },
+  'plugins.reload': { title: 'Reload plugin' },
+  'plugins.list': { title: 'List plugins' },
+  'plugins.change.status': { title: 'Get plugin change status' },
+  'plugins.logs.read': { title: 'Read plugin logs' },
 });
 
 export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopActionIdV1, string>> = Object.freeze({
@@ -448,7 +448,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     approval: isRead
       ? { result: 'required' }
       : { result: 'optional', flow: 'deferred' },
-    title: PLUGIN_DEV_LOOP_ACTION_TITLES[actionId],
+    ...PLUGIN_DEV_LOOP_ACTION_PRESENTATION[actionId],
     ...(actionId === 'plugins.uninstall' ? { confirmVerb: { key: 'settingsPlugins.uninstall', fallback: 'Uninstall' }, irreversible: true as const }
       : actionId === 'plugins.trust.forget' ? { confirmVerb: { key: 'settingsPlugins.forgetTrust', fallback: 'Forget trust' }, irreversible: true as const }
         : actionId === 'plugins.install' ? { confirmVerb: { key: 'common.install', fallback: 'Install' } } : {}),

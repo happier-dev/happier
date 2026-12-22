@@ -191,8 +191,8 @@ function localServiceActionRequestSchema(
     })));
 }
 
-export const LOCAL_SERVICES_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
-  'projects.service.relocate': 'Move service',
+export const LOCAL_SERVICES_RUNTIME_ACTION_TITLES: RuntimeActionSpecFamily['titles'] = Object.freeze({
+  'projects.service.relocate': { title: 'Move service', titleKey: 'projectServices.move' },
   'localServices.inventory.list': 'List local services',
   'localServices.inventory.refresh': 'Refresh local services',
   'localServices.launcher.snapshot': 'Get local service launcher snapshot',
@@ -210,9 +210,9 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<Runti
   'localServices.actions.copyUrl': 'Copy local service URL',
   'localServices.actions.openPreview': 'Open local service preview',
   'localServices.actions.forget': 'Forget local service',
-  'localServices.actions.stopManaged': 'Stop a local service',
-  'localServices.actions.restartManaged': 'Restart a local service',
-  'localServices.actions.terminateDetected': 'Terminate detected local service',
+  'localServices.actions.stopManaged': { title: 'Stop a local service', titleKey: 'localServices.managed.stopActionA11y' },
+  'localServices.actions.restartManaged': { title: 'Restart a local service', titleKey: 'localServices.managed.restartActionA11y' },
+  'localServices.actions.terminateDetected': { title: 'Terminate detected local service', titleKey: 'localServices.actions.terminateDetectedA11y' },
 });
 
 export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({

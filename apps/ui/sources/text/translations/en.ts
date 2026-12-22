@@ -2136,7 +2136,7 @@ const enMemoryContext = {
     usedWithMemoryOn: 'used by bots and sessions with memory on',
   },
   session: {
-    useMemory: 'Use memory in this session',
+    useMemory: 'Use memory in this Session',
     onDescription: 'Remembers what matters and reads your memory',
     onForBots: 'On for bots from the start',
     offDescription: 'Not loaded. The agent can’t remember or recall facts here.',
@@ -2537,7 +2537,7 @@ const enRuns = {
     refresh: 'Refresh runs',
   },
   openRun: 'Open run',
-  openSession: 'Open session',
+  openSession: 'Open Session',
   sessionTitle: ({ sessionId }: { sessionId: string }) =>
     `Session ${sessionId}`,
   runLabel: ({ runId }: { runId: string }) => `run ${runId}`,
@@ -12617,7 +12617,7 @@ const enSessionInfo = {
   title: 'Session Info',
   killSession: 'Kill Session',
   killSessionConfirm: 'Are you sure you want to terminate this session?',
-  stopSession: 'Stop session',
+  stopSession: 'Stop Session',
   stopSessionConfirm: 'Are you sure you want to stop this session?',
   sessionStopped: "Session stopped",
   stopSessionHoldFailedTitle: 'Stop wasn’t saved',
@@ -12629,7 +12629,7 @@ const enSessionInfo = {
     'Happier could not reach the session controls. Make sure the session machine and daemon are online, then try again.',
   /** The short label where the Session is already in view (a row's swipe action). */
   archive: 'Archive',
-  archiveSession: 'Archive session',
+  archiveSession: 'Archive Session',
   archiveSessionConfirm: 'Are you sure you want to archive this session?',
   workspaceTitle: 'Workspace',
   workspaceLabel: 'Workspace',
@@ -12763,7 +12763,7 @@ const enSessionInfo = {
   }) =>
     `Version ${currentVersion} installed. Update to ${requiredVersion} or later`,
   updateCliInstructions: 'Please run happier self update',
-  deleteSession: 'Delete session',
+  deleteSession: 'Delete Session',
   deleteSessionSubtitle: 'Permanently remove this session',
   deleteSessionConfirm: 'Delete Session Permanently?',
   stopAndDeleteSession: 'Stop and delete',
@@ -12776,7 +12776,7 @@ const enSessionInfo = {
   renameSessionSubtitle: 'Change the display name for this session',
   renameSessionPlaceholder: 'Enter session name...',
   cancelRenameSession: 'Cancel renaming',
-  forkSession: 'Fork session',
+  forkSession: 'Fork Session',
   forkSessionSubtitle: 'Create a new session from the latest context',
   newSessionSameSetup: 'New session with same setup',
   newSessionSameSetupSubtitle:
@@ -20405,7 +20405,7 @@ const enSessionGettingStarted = {
       title: 'Create a session',
       description:
         'Use the + button in the app, or run one of these from your terminal.',
-      copyLabel: 'Create session',
+      copyLabel: 'Create Session',
     },
     startSession: {
       title: 'Start a session from your machine',

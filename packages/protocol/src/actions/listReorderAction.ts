@@ -47,7 +47,7 @@ function createListReorderActionSpecs() {
       { path: 'recipient', title: 'Recipient (null for Main)', widget: 'json', required: true },
     ] },
     bindings: { mcpToolName: 'session_pending_reorder' }, inputSchema: PendingReorderInputV1Schema },
-  { ...shared, id: 'tasks.internal.reorder', executionPlacement: 'account', approval: {result: 'required'}, title: 'Reorder unfinished task',
+  { ...shared, id: 'tasks.internal.reorder', executionPlacement: 'account', approval: {result: 'required'}, titleKey: "actionPresentation.titles.todos_reorder", title: 'Reorder unfinished task',
     originalExecution: { accountRoot: 'allowed' },
     cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'reorder'], visibility: 'canonical' }] },
     description: 'Move an undone todo relative to current undone membership. Does not change completion status.',

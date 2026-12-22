@@ -86,11 +86,11 @@ function define<const Id extends LocalHistoryActionId>(
 
 export const LOCAL_HISTORY_ACTION_SPECS = [
   define(ids.status, 'Read local Agent history settings', 'Read retention and optional session totals for the selected Machine.', 'read'),
-  define(ids.due, 'Read kept sessions leaving soon', 'List kept native sessions that are due for another decision.', 'read'),
-  define(ids.list, 'List local Agent sessions', 'Read a page of native Agent session logs on the selected Machine.', 'read'),
-  define(ids.preview, 'Preview Agent session cleanup', 'Count eligible sessions and bytes before changing automatic cleanup.', 'read'),
-  define(ids.setCleanup, 'Set automatic Agent session cleanup', 'Turn cleanup off or choose when old sessions move to Trash. Read a cleanup preview before enabling or shortening it.', 'write', cleanupReview),
-  define(ids.keep, 'Keep local Agent sessions longer', 'Snooze the removal of selected native sessions.', 'write'),
-  define(ids.letGo, 'Let kept Agent sessions go', 'Stop snoozing the selected sessions. Their Agent may remove them at its normal cleanup.', 'write', () => true),
+  define(ids.due, 'Read kept Sessions leaving soon', 'List kept native sessions that are due for another decision.', 'read'),
+  define(ids.list, 'List local Agent Sessions', 'Read a page of native Agent session logs on the selected Machine.', 'read'),
+  define(ids.preview, 'Preview Agent Session cleanup', 'Count eligible sessions and bytes before changing automatic cleanup.', 'read'),
+  define(ids.setCleanup, 'Set automatic Agent Session cleanup', 'Turn cleanup off or choose when old sessions move to Trash. Read a cleanup preview before enabling or shortening it.', 'write', cleanupReview),
+  define(ids.keep, 'Keep local Agent Sessions longer', 'Snooze the removal of selected native sessions.', 'write'),
+  define(ids.letGo, 'Let kept Agent Sessions go', 'Stop snoozing the selected sessions. Their Agent may remove them at its normal cleanup.', 'write', () => true),
   define(ids.setRetention, 'Set Agent log retention', 'Change an Agent’s built-in log retention. Read the current period and shortening count before proposing the change.', 'write', retentionReview),
 ] as const;

@@ -40,6 +40,7 @@ function createUiContextActionSpecs() {
   return Object.freeze([
   {
     id: 'ui.voice_global.reset', approval: {result: 'none'},
+    titleKey: "commandPalette.commands.resetVoiceAgentTitle",
     title: 'Reset voice agent',
     sideEffectClass: 'write',
     safety: 'danger',
@@ -91,6 +92,7 @@ function createUiContextActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'ui.pet.choose', approval: { result: 'optional', flow: 'deferred' },
+    titleKey: "commandPalette.pets.chooseTitle",
     title: 'Choose pet',
     description: 'Choose an Account pet and inherit it on this device, set a device pet override, or open pet settings with empty input.',
     safety: 'safe',
@@ -122,7 +124,7 @@ function createUiContextActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'ui.voice_agent.teleport', executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Teleport voice agent to session root',
+    title: 'Teleport voice agent to Session root',
     sideEffectClass: 'write',
     description: 'Move the daemon-backed voice agent into the current or specified session root.',
     safety: 'safe',

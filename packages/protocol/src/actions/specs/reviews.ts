@@ -220,6 +220,7 @@ function createReviewActionSpecs(): readonly [
       resolveReviewExecutionPlacementForInput(input) === 'machine'
         || context.actionCaller?.kind === 'workflowRun' && readRecord(input).sessionId === undefined
         ? { sessionId: null } : input, context),
+    titleKey: "scmComparison.startReview",
     title: 'Start review',
     sideEffectClass: 'external',
     safety: 'safe',

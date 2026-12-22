@@ -253,7 +253,7 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.extensions.openOptions': 'Open extension options',
   'browser.bridge.status': 'Get browser extension bridge status',
   'browser.bridge.installHost': 'Install browser extension native host',
-  'browser.bridge.attachTab': 'Attach existing browser tab to session group',
+  'browser.bridge.attachTab': 'Attach existing browser tab to Session group',
   'browser.bridge.detachAll': 'Detach all browser extension tabs',
   'browser.bridge.captureToTarget': 'Capture active browser tab to Session or Side Chat',
   'browser.profile.logins.import': 'Import browser logins',

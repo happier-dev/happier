@@ -98,7 +98,7 @@ function createSessionFollowActionSpecs() {
     id: 'follow.list', returnsContent: 'none', approval: {result: 'none'},
     sessionTarget: { field: 'receiver.sessionId', cardinality: 'one' },
     sideEffectClass: 'read',
-    title: 'List followed sessions',
+    title: 'List followed Sessions',
     description: 'List the sessions whose updates are included with this session\'s next turn.',
     safety: 'safe',
     requiredAuthority: 'account_automation',

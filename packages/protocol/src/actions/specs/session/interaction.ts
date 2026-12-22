@@ -264,7 +264,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.approval_reviewer.set', executionPlacement: 'session', approval: {result: 'none'},
-    title: 'Set session approval reviewer',
+    title: 'Set Session approval reviewer',
     description: 'Enable or disable request-only background approval review for this session, or use null to follow the Account default.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -285,7 +285,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.attention.set', approval: {result: 'none'},
-    title: 'Settle or snooze a session',
+    title: 'Settle or snooze a Session',
     description: 'Write the caller\u2019s own Inbox attention standing for one or more sessions: settle them (standing false), keep them standing, or snooze them until a time (remindAt). Each session reports its own result. Settle pairs with session.read_state.set. Agent calls use the normal Action approval policy.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -605,7 +605,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.mode.set', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    title: 'Set session mode',
+    title: 'Set Session mode',
     sideEffectClass: 'write',
     description: 'Request a new ACP session mode for the current session when the active provider supports session modes.',
     safety: 'safe',
@@ -645,7 +645,7 @@ function createSessionInteractionActionSpecs() {
     id: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, approval: {result: 'optional',flow: 'deferred'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     executionPlacement: 'session',
-    title: 'Set session configuration option',
+    title: 'Set Session configuration option',
     sideEffectClass: 'write',
     description: 'Set one provider-owned configuration option for the current session. Pass null as valueId to withdraw its override, including when the option is no longer available.',
     safety: 'safe',
@@ -676,7 +676,7 @@ function createSessionInteractionActionSpecs() {
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     executionPlacement: 'session',
     approvalPolicy: { uiConfirmation: 'direct' },
-    title: 'Set session connected-account routing',
+    title: 'Set Session connected-account routing',
     sideEffectClass: 'write',
     description: 'Apply a confirmed connected-account routing selection to the current session.',
     safety: 'danger',
@@ -691,7 +691,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1, executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Set primary action session',
+    title: 'Set primary action Session',
     sideEffectClass: 'write',
     description: 'Set which session the voice assistant should target by default.',
     safety: 'safe',
@@ -722,7 +722,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.target.tracked.set', executionPlacement: 'client', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Set Include in Voice sessions',
+    title: 'Set Include in Voice Sessions',
     sideEffectClass: 'write',
     description: 'Set which sessions are included in Voice through Account Follow.',
     safety: 'safe',

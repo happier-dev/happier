@@ -23664,10 +23664,10 @@ settingsSession: {
         writesWithoutAsking: 'ohne Nachfrage gespeichert',
         remembersWithoutAsking: ({ name }: { name: string }) => `${name} merkt sich Dinge ohne Nachfrage`,
         writesAskFirst: 'Agenten fragen, bevor sie etwas hinzufügen',
-        usedWithMemoryOn: 'genutzt von Bots und Sitzungen mit aktiviertem Gedächtnis',
+        usedWithMemoryOn: 'genutzt von Bots und Sessions mit aktiviertem Gedächtnis',
       },
       session: {
-        useMemory: 'Gedächtnis in dieser Sitzung nutzen',
+        useMemory: 'Gedächtnis in dieser Session nutzen',
         onDescription: 'Merkt sich Wichtiges und liest dein Gedächtnis',
         onForBots: 'Für Bots von Anfang an aktiv',
         offDescription: 'Nicht geladen. Der Agent kann sich hier nichts merken oder abrufen.',

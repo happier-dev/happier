@@ -893,6 +893,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     id: 'teams.create', approval: {result: 'required'},
     approvalPresentation: { referenceForField: homeAccountApprovalReferenceForField('initialOwnerAccountId') },
     mcp: true,
+    titleKey: "teams.create.submit",
     title: 'Create Team',
     description: 'Create a Team in this Home. initialOwnerAccountId is required when Team creation is managed-only. A repeated request key returns the same Team rather than a second one.',
     safety: 'safe',
@@ -1158,6 +1159,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
   homeDomainActionRow({
     id: 'teams.members.leave', approval: {result: 'required',flow: 'deferred'},
     irreversible: true,
+    titleKey: "teams.leave.action",
     title: 'Leave Team',
     description: 'End your own membership lifetime. Directory-managed members and the final active owner of a live Team cannot leave.',
     safety: 'danger',

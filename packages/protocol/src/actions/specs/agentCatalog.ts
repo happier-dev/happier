@@ -524,7 +524,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'agents.session_modes.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
-    title: 'List agent session modes',
+    title: 'List agent Session modes',
     sideEffectClass: 'read',
     description: 'List session modes available for an agent backend. Omit serverId; the authenticated host binds the Home.',
     safety: 'safe',

@@ -7,6 +7,7 @@ function createNotificationDeliveryActionSpecs() {
   return Object.freeze([
   {
     id: 'notifications.notify_me', approval: {result: 'required'},
+    titleKey: "workflows.triggers.then.notifyMe",
     title: 'Notify me',
     description: "Send a notification to your Account's configured channels. Omit channels to use the Account's delivery default.",
     sideEffectClass: 'write',

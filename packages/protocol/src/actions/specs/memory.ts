@@ -81,6 +81,7 @@ function createMemoryActionSpecs() {
   return Object.freeze([
   {
     id: 'memory.search', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    titleKey: "commandPalette.commands.memorySearchTitle",
     title: 'Search memory',
     sideEffectClass: 'read',
     description: 'Search the selected daemon memory index by global, Session, or qualified Project scope. In Voice, omit query.scope to search the bound Session’s Project. Supply global scope for cross-Session search. Project search requires explicit support from that daemon and never falls back to global search.',

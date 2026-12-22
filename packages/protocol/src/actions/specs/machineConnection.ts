@@ -363,7 +363,7 @@ function createMachineConnectionActionSpecs() {
     inputHints: { description: 'Stop Happier’s background service on the selected Machine.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
-    id: 'machines.remove', approval: {result: 'required'}, title: 'Remove machine',
+    id: 'machines.remove', approval: {result: 'required'}, titleKey: "machine.actions.removeMachine", title: 'Remove machine',
     irreversible: true,
     description: 'Revoke the machine from its Home and clean up its Provider state.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],

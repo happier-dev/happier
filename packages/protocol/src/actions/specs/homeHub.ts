@@ -141,7 +141,7 @@ function createHomeHubLayoutActionSpecs() {
     examples: { voice: { argsExample: '{}' } },
   },
   {
-    id: HOME_HUB_LAYOUT_UPDATE_ACTION_ID, approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: HOME_LAYOUT_TITLE,
+    id: HOME_HUB_LAYOUT_UPDATE_ACTION_ID, approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: HOME_LAYOUT_TITLE, titleKey: 'homeIndex.customizeTitle',
     description: 'Reorder, move, show or hide Home sections and layout items, create and edit groups, set or clear a frame style override, mark or dismiss individual setup steps, restore them or reset the layout. Start and attention stay visible.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     safetyForInput: (input: unknown) => {

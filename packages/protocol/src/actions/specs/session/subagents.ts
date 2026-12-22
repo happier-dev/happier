@@ -119,6 +119,7 @@ function createSubagentActionSpecs() {
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       readRecord(readRecord(input).target).kind === 'detached' ? { sessionId: null } : input, context),
+    titleKey: "commandPalette.commands.startPlanRunTitle",
     title: 'Start plan run',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -363,7 +364,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_SUBAGENTS_LIST_ACTION_ID, executionPlacement: 'session', approval: {result: 'required'},
-    title: 'List session subagents',
+    title: 'List Session subagents',
     description: 'List published child activity and children from one parent Session transcript page. Pass nextBeforeSeq as beforeSeq to find older children.',
     safety: 'safe',
     placements: [],
@@ -395,7 +396,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_SUBAGENTS_GET_ACTION_ID, returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
-    title: 'Get session subagent',
+    title: 'Get Session subagent',
     description: 'Read one Session child using the operand returned by list, even when the child has no Session id. Use the returned sidechain id and cursor to read earlier messages through the Session transcript Action.',
     safety: 'safe',
     placements: [],
@@ -433,7 +434,7 @@ function createSubagentActionSpecs() {
     approval: { result: 'none' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     originalExecution: { daemonIngressSurfaces: [] },
-    title: 'Control a session subagent',
+    title: 'Control a Session subagent',
     description: 'Stop or steer an active native child using its tool id from the parent Session. Available commands depend on the Agent.',
     inputHints: { description: 'Apply the selected control to a subagent in this Session.', fields: [], },
     safety: 'safe',
@@ -450,7 +451,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.watch', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
-    title: 'Watch session subagents',
+    title: 'Watch Session subagents',
     description: 'Register the bounded host subagent watcher path and return its initial typed projection snapshot.',
     safety: 'safe',
     placements: [],
@@ -477,7 +478,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.upsert', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Record session subagent',
+    title: 'Record Session subagent',
     description: 'Create or replace a provider-neutral subagent projection with owner-authority enforcement.',
     safety: 'danger',
     placements: [],
@@ -506,7 +507,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.updateStatus', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Update session subagent status',
+    title: 'Update Session subagent status',
     description: 'Update subagent lifecycle status with owner-authority enforcement.',
     safety: 'danger',
     placements: [],
@@ -534,7 +535,7 @@ function createSubagentActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.subagents.complete', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    title: 'Complete session subagent',
+    title: 'Complete Session subagent',
     description: 'Mark a subagent terminal with owner-authority enforcement.',
     safety: 'danger',
     placements: [],

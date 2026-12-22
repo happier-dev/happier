@@ -139,7 +139,8 @@ function createSessionLifetimeControlActionSpecs() {
     // Stop ends existing work, so it decides no Machine reach (docs/actions.md).
     id: 'session.stop', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    title: 'Stop session',
+    titleKey: "sessionInfo.stopSession",
+    title: 'Stop Session',
     description: 'Stop the specified session. Explicit Stop holds automatic wake until Resume or a new message send; lifecycle control only frees the runner.',
     safety: 'safe',
     sideEffectClass: 'write',
@@ -215,6 +216,7 @@ function createSessionLifetimeControlActionSpecs() {
   {
     id: 'session.pendingInput.interruptAndRun', executionPlacement: 'session', approval: {result: 'required'},
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    titleKey: "session.pendingMessages.actions.interruptAndRunNow",
     title: 'Interrupt and run now',
     description: 'Interrupt the live provider turn so its exact native queued prompt can run now.',
     safety: 'danger',
@@ -260,7 +262,7 @@ function createSessionRecoveryActionSpecs() {
   return Object.freeze([
   {
     id: 'session.read_state.set', approval: {result: 'none'},
-    title: 'Mark a session read',
+    title: 'Mark a Session read',
     description: 'Set the caller\u2019s own private read position in a session. Does not resolve approvals, mentions or human attention.',
     safety: 'safe',
     executionPlacement: 'account',

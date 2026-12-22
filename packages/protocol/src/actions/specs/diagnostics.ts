@@ -17,12 +17,12 @@ type DiagnosticsActionSpec = {
   }>;
 }[keyof typeof DiagnosticsActionInputSchemas];
 export const DIAGNOSTICS_ACTION_SPECS: readonly DiagnosticsActionSpec[] = lazyActionSpecArray(() => [
-  { ...diagnosticRead, id: 'diagnostics.diagnosis.run', approval: {result: 'required'}, title: 'Run diagnosis',
+  { ...diagnosticRead, id: 'diagnostics.diagnosis.run', approval: {result: 'required'}, titleKey: "diagnosis.actions.run", title: 'Run diagnosis',
     description: 'Run the mounted Diagnosis page checks on its current Home and Account, including its pasted doctor document. Return sanitized findings without native logs.',
     inputHints: { ...diagnosticRead.inputHints, description: 'Run checks for the current Home and account, and show findings with sensitive details removed.', },
     inputSchema: DiagnosticsActionInputSchemas['diagnostics.diagnosis.run'], outputSchema: DiagnosticsActionOutputSchemas['diagnostics.diagnosis.run'],
     cli: { acceptsServerId: true, commands: [{ path: ['diagnostics', 'diagnosis', 'run'], visibility: 'canonical' }] } },
-  { ...diagnosticRead, id: 'diagnostics.daemons.check', approval: {result: 'required'}, title: 'Check daemons',
+  { ...diagnosticRead, id: 'diagnostics.daemons.check', approval: {result: 'required'}, titleKey: "systemStatus.actions.refreshMachineAttribution", title: 'Check daemons',
     description: 'Refresh the mounted System status page daemon attribution through its existing doctor snapshot owner. Return each checked Machine status.',
     inputHints: { ...diagnosticRead.inputHints, description: 'Check which Happier daemons are reachable and see their reported status.', },
     inputSchema: DiagnosticsActionInputSchemas['diagnostics.daemons.check'], outputSchema: DiagnosticsActionOutputSchemas['diagnostics.daemons.check'],

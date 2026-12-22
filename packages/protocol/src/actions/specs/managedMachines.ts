@@ -71,7 +71,7 @@ const managedMachineCopy = {
   'machines.managed.inspect': ['Check managed machine now', 'Check the current state of a managed Machine without waking it. Its owner can choose to include redacted diagnostics.'],
   [MANAGED_EXEC_ACTION_ID_V1]: ['Run command on managed machine', 'Run a command as the selected managed Machine’s guest user and read its output.'],
   'machines.managed.bootstrap.retry': ['Retry Happier installation', 'Try installing Happier again on the same managed Machine.'],
-  'machines.managed.setup.skip': ['Continue without setup', 'Continue provisioning the selected Machine without applying its optional setup.'],
+  'machines.managed.setup.skip': ['Continue without setup', 'Continue provisioning the selected Machine without applying its optional setup.', { titleKey: 'managedMachines.creation.skipSetup' }],
   'machines.setup.plan': ['Review machine setup', 'Preview the effects of setup or operating-system package changes on the chosen Machine.'],
   'machines.setup.apply': ['Apply machine setup', 'Request the reviewed setup changes on the selected Machine.'],
   'machines.setup.remove': ['Remove machine setup items', 'Remove reviewed operating-system setup items from the selected Machine while keeping user data and apps.'],
@@ -85,7 +85,7 @@ const managedMachineCopy = {
   'machines.managed.delete': ['Delete managed machine', 'Request deletion of the managed Machine from its provider.'],
   'machines.managed.controller.update': ['Move machine management', 'Move responsibility for managing this Machine to another controller.'],
   'machines.managed.retire': ['Hide managed machine with manual responsibility', 'Hide the managed Machine from Happier and take responsibility for managing or deleting it yourself.'],
-} as const satisfies Record<ManagedMachineActionIdV1, readonly [title: string, description: string]>;
+} as const satisfies Record<ManagedMachineActionIdV1, readonly [title: string, description: string, localization?: Readonly<{ titleKey: string }>]>;
 
 /** Setup acceptance names a finite native operation; it never settles a Workflow leaf. */
 function machineSetupCompletion(actionId: typeof MACHINE_SETUP_APPLY_ACTION_ID_V1 | typeof MACHINE_SETUP_REMOVE_ACTION_ID_V1 | typeof MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1
@@ -162,7 +162,7 @@ function createManagedMachineActionSpecs() {
     ...(isManagedDirectConfirmationActionIdV1(actionId)
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } }
       : effect ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
-    title: managedMachineCopy[actionId][0],
+    title: managedMachineCopy[actionId][0], ...managedMachineCopy[actionId][2],
     ...(actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? { approvalPresentation: managedAcquireApprovalPresentation } : {}),
     ...(isMachineSetupOperationActionIdV1(actionId) ? { approvalScope: 'machine' as const } : {}),
     ...({

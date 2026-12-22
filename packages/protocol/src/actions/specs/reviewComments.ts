@@ -3,18 +3,18 @@ import { ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, 
 import { RPC_METHODS } from '../../rpc/methods.js';
 
 
-export const REVIEW_COMMENT_ACTION_TITLES: Readonly<Record<ReviewCommentActionIdV1, string>> = Object.freeze({
-  'reviews.comments.create': 'Create review comment',
-  'reviews.comments.list': 'List review comments',
-  'reviews.comments.get': 'Get review comment',
-  'reviews.comments.transition': 'Transition review comment',
-  'reviews.comments.edit': 'Edit review comment',
-  'reviews.comments.reply': 'Reply to review comment',
-  'reviews.comments.redact': 'Redact review comment',
-  'reviews.comments.setDisposition': 'Set review comment disposition',
-  'reviews.comments.attachEvidence': 'Attach review comment evidence',
-  'reviews.comments.bulkTransition': 'Bulk transition review comments',
-  'reviews.comments.claimPublicationDispatch': 'Claim review comment publication dispatch',
+const REVIEW_COMMENT_ACTION_PRESENTATION: Readonly<Record<ReviewCommentActionIdV1, Readonly<{ title: string; titleKey?: string }>>> = Object.freeze({
+  'reviews.comments.create': { title: 'Create review comment' },
+  'reviews.comments.list': { title: 'List review comments' },
+  'reviews.comments.get': { title: 'Get review comment' },
+  'reviews.comments.transition': { title: 'Transition review comment' },
+  'reviews.comments.edit': { title: 'Edit review comment', titleKey: 'files.reviewComments.durable.editPromptTitle' },
+  'reviews.comments.reply': { title: 'Reply to review comment', titleKey: 'files.reviewComments.durable.replyPromptTitle' },
+  'reviews.comments.redact': { title: 'Redact review comment' },
+  'reviews.comments.setDisposition': { title: 'Set review comment disposition' },
+  'reviews.comments.attachEvidence': { title: 'Attach review comment evidence' },
+  'reviews.comments.bulkTransition': { title: 'Bulk transition review comments' },
+  'reviews.comments.claimPublicationDispatch': { title: 'Claim review comment publication dispatch' },
 });
 
 export const REVIEW_COMMENT_ACTION_SDK_METHODS: Readonly<Record<ReviewCommentActionIdV1, string>> = Object.freeze({
@@ -85,7 +85,7 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     id: actionId, approval: { result: actionId === 'reviews.comments.claimPublicationDispatch' ? 'required' : 'none' },
     ...(actionId === 'reviews.comments.claimPublicationDispatch' ? { irreversible: true as const } : {}),
     executionPlacement: 'account',
-    title: REVIEW_COMMENT_ACTION_TITLES[actionId],
+    ...REVIEW_COMMENT_ACTION_PRESENTATION[actionId],
     description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId],
     safety: isRead || isReversibleMutation ? 'safe' : 'danger',
     ...(isReversibleMutation ? { approvalPolicy: { agentDefault: 'authority' as const } } : {}),

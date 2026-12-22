@@ -268,6 +268,7 @@ function createProjectContextActionSpecs() {
     id: 'projects.open', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['ui'], machineAdmission: 'requester_use' },
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
+    titleKey: "projects.open.title",
     title: 'Open a project',
     description: 'Prepare the selected checkout on the exact Machine and return its browse address without starting an Agent. Setup requires separate approval; client focus is optional and requires a mounted client.',
     safety: 'danger',

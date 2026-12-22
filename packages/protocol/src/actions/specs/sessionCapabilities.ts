@@ -86,7 +86,7 @@ const common = { placements: [], requiredAuthority: 'account_automation',
 } as const;
 function createSessionCapabilitiesActionSpecsV1() {
   return [
-  { ...common, id: SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1, title: 'Preview session capabilities', safety: 'safe', sideEffectClass: 'read',
+  { ...common, id: SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1, title: 'Preview Session capabilities', safety: 'safe', sideEffectClass: 'read',
     description: 'Preview session capabilities for the selected Machine or Temporary Computer. Preview a Temporary Computer from a signed-in Happier app, CLI, or Session with access to the Account. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.',
     executionPlacement: 'machine', executionPlacements: ['machine', 'account'], surfaces: { ...common.surfaces, voice: true },
     executionPlacementForInput: input => resolveSpawnCapabilitiesPreviewPlacementV1(SpawnCapabilitiesPreviewInputV1Schema.parse(input)),
@@ -101,7 +101,7 @@ function createSessionCapabilitiesActionSpecsV1() {
       flagAliases: [{ path: 'directory', aliases: ['--dir'] }, { path: 'machineId', aliases: ['--machine'] },
         { path: 'agentId', aliases: ['--agent'] }, { path: 'projectKey', aliases: ['--project'] }] },
   },
-  { ...common, id: 'session.capabilities.get', title: 'List session capabilities', safety: 'safe', sideEffectClass: 'read', executionPlacement: 'account',
+  { ...common, id: 'session.capabilities.get', title: 'List Session capabilities', safety: 'safe', sideEffectClass: 'read', executionPlacement: 'account',
     contextualDefaults: { sessionId: 'current_session' },
     bindings: { mcpToolName: 'session_capabilities_get', rpcMethod: 'session.capabilities.get' },
     inputSchema: SessionCapabilitiesGetInputV1Schema, outputSchema: SessionCapabilitiesGetOutputV1Schema,
@@ -111,7 +111,7 @@ function createSessionCapabilitiesActionSpecsV1() {
     cli: { commands: [{ path: ['session', 'capabilities'], positionals: ['sessionId'], visibility: 'canonical' },
       { path: ['session', 'capabilities', 'list'], positionalsBeforeLastSegment: ['sessionId'], visibility: 'canonical' }] },
   },
-  { ...common, id: 'session.capabilities.set', title: 'Change session capabilities', safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
+  { ...common, id: 'session.capabilities.set', title: 'Change Session capabilities', safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     contextualDefaults: { sessionId: 'current_session' },
     approval: { result: 'required', flow: 'deferred' },

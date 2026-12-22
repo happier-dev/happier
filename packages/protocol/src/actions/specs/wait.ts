@@ -57,6 +57,7 @@ function createWaitActionSpecs() {
   return Object.freeze([
   {
     id: 'wait', returnsContent: 'none', approval: {result: 'required'},
+    titleKey: "workflows.actionTitles.waitForWork",
     title: 'Wait for work',
     description: 'Observe an existing Home-qualified handle without polling or stopping its work. Prefer notifyParentOnCompletion or Follow for parent delivery. Reuse the same handle after an observation timeout.',
     sideEffectClass: 'read',

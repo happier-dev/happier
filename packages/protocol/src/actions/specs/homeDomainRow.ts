@@ -46,6 +46,7 @@ type HomeDomainActionRowInput<
   permissionChangingForInput?: PreNormalizedActionSpec['permissionChangingForInput'];
   approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
   title: string;
+  titleKey?: PreNormalizedActionSpec['titleKey'];
   confirmVerb?: PreNormalizedActionSpec['confirmVerb'];
   irreversible?: PreNormalizedActionSpec['irreversible'];
   description: string;
@@ -137,6 +138,7 @@ export function homeDomainActionRow<
     ...(spec.permissionChangingForInput ? { permissionChangingForInput: spec.permissionChangingForInput } : {}),
     ...(approvalPresentation ? { approvalPresentation } : {}),
     title: spec.title,
+    ...(spec.titleKey === undefined ? {} : { titleKey: spec.titleKey }),
     ...(spec.confirmVerb === undefined ? {} : { confirmVerb: spec.confirmVerb }),
     ...(spec.irreversible === undefined ? {} : { irreversible: spec.irreversible }),
     description: spec.description,

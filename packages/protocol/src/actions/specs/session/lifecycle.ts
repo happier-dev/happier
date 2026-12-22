@@ -315,7 +315,8 @@ function createSessionLifecycleActionSpecs() {
     // Navigation belongs to the answering client, including CLI requests.
     // Only a headless Resume runs on the Session; any other open is a client presentation.
     executionPlacementForInput: (input: unknown) => isHeadlessSessionOpenResumeInputV1(input) ? 'session' : 'client',
-    title: 'Open session',
+    titleKey: "runs.openSession",
+    title: 'Open Session',
     description: 'Open or resume a session, including Files, Walkthrough or pending-only Commits for an SCM comparison. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -359,7 +360,8 @@ function createSessionLifecycleActionSpecs() {
       progress: 'indeterminate',
       presentation: { onStart: 'current' },
     },
-    title: 'Fork session',
+    titleKey: "sessionInfo.forkSession",
+    title: 'Fork Session',
     sideEffectClass: 'write',
     description: 'Create a new session from the latest state or a selected message using Native or Replay.',
     safety: 'safe',
@@ -400,7 +402,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.continue_with_replay', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Continue session with replay',
+    title: 'Continue Session with replay',
     description: 'Create a continuation session from a replay seed while preserving the existing RPC wire contract.',
     safety: 'safe',
     placements: [],
@@ -553,7 +555,7 @@ function createSessionLifecycleActionSpecs() {
     },
     operationReentry: snapshot => snapshot.state === 'running' ? 'reinvoke'
       : snapshot.state === 'succeeded' || snapshot.state === 'failed' || snapshot.state === 'cancelled' ? 'replay' : 'refuse',
-    title: 'Hand off session',
+    title: 'Hand off Session',
     description: 'Move the current session to another machine or another directory on the same machine while keeping the same session id. Select target storage and workspace transfer behavior explicitly when needed.',
     safety: 'safe',
     placements: ['session_action_menu', 'session_info', 'command_palette'],
@@ -601,7 +603,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.prepare_target', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Prepare session handoff target',
+    title: 'Prepare Session handoff target',
     description: 'Prepare a target machine to receive an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -632,7 +634,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.prepare_target_result.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
-    title: 'Get session handoff target preparation result',
+    title: 'Get Session handoff target preparation result',
     description: 'Read the prepared-target result for an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -659,7 +661,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.prepare_target.resume', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Resume interrupted session handoff target preparation',
+    title: 'Resume interrupted Session handoff target preparation',
     description: 'Explicitly continue one interrupted prepare-target job at its current durable revision.',
     safety: 'safe',
     placements: [],
@@ -688,7 +690,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.commit', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Commit session handoff',
+    title: 'Commit Session handoff',
     description: 'Finalize a prepared session handoff.',
     safety: 'safe',
     placements: [],
@@ -715,7 +717,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.handoff.abort', executionPlacement: 'session', agentMachineReach: 'outside', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     sideEffectClass: 'write',
-    title: 'Abort session handoff',
+    title: 'Abort Session handoff',
     description: 'Cancel an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -744,7 +746,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.status.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
-    title: 'Get session handoff status',
+    title: 'Get Session handoff status',
     description: 'Read scalar status for an in-progress session handoff.',
     safety: 'safe',
     placements: [],
@@ -870,7 +872,8 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       }
       return snapshot.state === 'cancelled' ? 'replay' : 'refuse';
     },
-    title: 'Create session',
+    titleKey: "sessionGettingStarted.steps.createSession.copyLabel",
+    title: 'Create Session',
     description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder.',
     prompting: { voiceHotPath: true },
     sideEffectClass: 'write',

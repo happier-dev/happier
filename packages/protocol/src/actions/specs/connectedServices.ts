@@ -73,7 +73,7 @@ function createConnectedServiceConfigurationActionSpecs() {
       { path: 'machineId', title: 'Machine for the selected service', widget: 'select', optionsSourceId: 'sessions.spawn.machines.available' },
       { path: 'service', title: 'Qualified service from the Account catalog', widget: 'json' },
     ] } },
-  { ...authentication, id: 'connectedServices.authentication.beginConnect', approval: {result: 'required'}, title: 'Connect account', description: 'Begin the exact service authentication mode for this Account, with a Machine when the mode requires native execution. Human OAuth, device and credential steps stay on their live continuation.',
+  { ...authentication, id: 'connectedServices.authentication.beginConnect', approval: {result: 'required'}, titleKey: "settings.connectAccount", title: 'Connect account', description: 'Begin the exact service authentication mode for this Account, with a Machine when the mode requires native execution. Human OAuth, device and credential steps stay on their live continuation.',
     executionPlacementForInput: input => inputs['connectedServices.authentication.beginConnect'].parse(input).machineId ? 'machine' : 'account',
     bindings: { mcpToolName: 'connected_services_authentication_begin_connect', voiceClientToolName: 'connected_services_authentication_begin_connect' }, inputSchema: inputs['connectedServices.authentication.beginConnect'], outputSchema: outputs['connectedServices.authentication.beginConnect'], inputHints: { description: 'Start connecting an account for the selected service.', fields: [authenticationMachineField,
       { path: 'service', title: 'Qualified service', widget: 'json', required: true }, { path: 'modeId', title: 'Authentication mode', widget: 'text', required: true }, { path: 'expectedConfigurationRevision', title: 'Expected configuration revision', widget: 'text' }] } },
@@ -144,6 +144,7 @@ function createConnectedServiceConfigurationActionSpecs() {
       { path: 'secretValues', title: 'Secret replacements', widget: 'json', required: true },
     ] } },
   { ...common, id: 'connectedServices.billing.open', approval: {result: 'none'}, safety: 'safe', sideEffectClass: 'read', executionPlacement: 'client',
+    titleKey: "usage.board.plans.billingOpen",
     title: 'Open provider billing',
     description: 'Open the admitted provider billing destination on this client. This never cancels, upgrades, pays or changes a subscription. Verify the account signed into the provider.',
     bindings: { mcpToolName: 'connected_services_billing_open' }, inputSchema: inputs['connectedServices.billing.open'], outputSchema: outputs['connectedServices.billing.open'], inputHints: { description: 'Open the provider’s billing page to review your subscription.', fields: [

@@ -800,6 +800,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   {
     id: 'execution.run.cancel_turn', executionPlacement: 'machine', agentMachineReach: 'outside', approval: {result: 'optional',flow: 'deferred'},
     originalExecution: { machineAdmission: 'requester_own_work' },
+    titleKey: "runPage.menu.cancelResponse",
     title: 'Cancel this response',
     description: `Cancel the addressed active response without stopping its execution run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',

@@ -21,19 +21,19 @@ import { readWidgetLayoutFragmentApprovalNameV1 } from '../../widgets/fragmentAc
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const WIDGET_INSTANCE_ACTION_COPY = {
-  'widgets.catalog.list': ['List available widgets', 'See the widgets you can add, from Happier, your plugins and your own library.'],
-  'widgets.item.list': ['List widgets', 'See the widgets in one place, such as a dashboard or a session board, in their order.'],
-  'widgets.item.add': ['Add widget', 'Put a widget on a dashboard or a board.'],
-  'widgets.item.remove': ['Remove widget', 'Take a widget off a dashboard or a board. Removing a group removes the widgets in it.'],
-  'widgets.item.move': ['Move widget', 'Change where a widget sits: its order, its group, or the dashboard it is on.'],
-  'widgets.item.rename': ['Rename widget', 'Change the name shown on a widget.'],
-  'widgets.item.size.set': ['Resize widget', 'Change how wide or tall a widget is.'],
-  'widgets.item.frame.set': ['Change widget frame', 'Choose how a widget is framed, such as with or without its card and title.'],
+  'widgets.catalog.list': ['List available widgets', 'See the widgets you can add, from Happier, your plugins and your own library.', { titleKey: 'workflows.actionTitles.widgetCatalog' }],
+  'widgets.item.list': ['List widgets', 'See the widgets in one place, such as a dashboard or a session board, in their order.', { titleKey: 'workflows.actionTitles.widgetInstances' }],
+  'widgets.item.add': ['Add widget', 'Put a widget on a dashboard or a board.', { titleKey: 'workflows.actionTitles.widgetAdd' }],
+  'widgets.item.remove': ['Remove widget', 'Take a widget off a dashboard or a board. Removing a group removes the widgets in it.', { titleKey: 'workflows.actionTitles.widgetRemove' }],
+  'widgets.item.move': ['Move widget', 'Change where a widget sits: its order, its group, or the dashboard it is on.', { titleKey: 'workflows.actionTitles.widgetMove' }],
+  'widgets.item.rename': ['Rename widget', 'Change the name shown on a widget.', { titleKey: 'workflows.actionTitles.widgetRename' }],
+  'widgets.item.size.set': ['Resize widget', 'Change how wide or tall a widget is.', { titleKey: 'workflows.actionTitles.widgetSize' }],
+  'widgets.item.frame.set': ['Change widget frame', 'Choose how a widget is framed, such as with or without its card and title.', { titleKey: 'workflows.actionTitles.widgetFrame' }],
   'widgets.item.network.set': ['Change widget network', 'Choose which sites this widget can contact from its guest frame.'],
-  'widgets.item.inputs.get': ['Read widget settings', 'See what a widget is set to show, such as its project or time range.'],
-  'widgets.item.inputs.validate': ['Check widget settings', 'Check that new settings for a widget would work, without saving them.'],
-  'widgets.item.inputs.set': ['Change widget settings', 'Change what a widget shows, such as its project or time range.'],
-  'widgets.item.inputs.reset': ['Reset widget settings', 'Put a widget back to its default settings.'],
+  'widgets.item.inputs.get': ['Read widget settings', 'See what a widget is set to show, such as its project or time range.', { titleKey: 'workflows.actionTitles.widgetInputs' }],
+  'widgets.item.inputs.validate': ['Check widget settings', 'Check that new settings for a widget would work, without saving them.', { titleKey: 'workflows.actionTitles.widgetValidate' }],
+  'widgets.item.inputs.set': ['Change widget settings', 'Change what a widget shows, such as its project or time range.', { titleKey: 'workflows.actionTitles.widgetSetInputs' }],
+  'widgets.item.inputs.reset': ['Reset widget settings', 'Put a widget back to its default settings.', { titleKey: 'workflows.actionTitles.widgetResetInputs' }],
   'widgets.item.refresh': ['Refresh widget', 'Load a widget\'s data again now.'],
   'widgets.group.create': ['Group widgets', 'Put widgets that are already there into one group.'],
   'widgets.group.add': ['Add saved group', 'Add a copy of a saved group of widgets to Home or a widget area.'],
@@ -44,22 +44,22 @@ const WIDGET_INSTANCE_ACTION_COPY = {
   'widgets.area.layout.reset': ['Reset dashboard', 'Put a dashboard back to how Happier set it up. You can undo this right after.'],
   'widgets.area.layout.undo': ['Undo dashboard reset', 'Bring back the dashboard as it was before you reset it.'],
   'widgets.area.layout.list': ['List dashboards', 'See the dashboards a place has.'],
-  'widgets.area.layout.create': ['Create dashboard', 'Add a dashboard, empty or as a copy of the current one.'],
-  'widgets.area.layout.rename': ['Rename dashboard', 'Change a dashboard\'s name.'],
+  'widgets.area.layout.create': ['Create dashboard', 'Add a dashboard, empty or as a copy of the current one.', { titleKey: 'projects.dashboard.create' }],
+  'widgets.area.layout.rename': ['Rename dashboard', 'Change a dashboard\'s name.', { titleKey: 'projects.dashboard.renameTitle' }],
   'widgets.area.layout.delete': ['Delete view', 'Remove a view with its widgets. People it was shared with lose it too.'],
-  'widgets.area.layout.reorder': ['Reorder dashboards', 'Change the order dashboards are listed in.'],
-} as const satisfies Record<WidgetInstanceActionIdV1, readonly [title: string, summary: string]>;
+  'widgets.area.layout.reorder': ['Reorder dashboards', 'Change the order dashboards are listed in.', { titleKey: 'projects.dashboard.reorder' }],
+} as const satisfies Record<WidgetInstanceActionIdV1, readonly [title: string, summary: string, localization?: Readonly<{ titleKey: string }>]>;
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const WIDGET_DEFINITION_ACTION_COPY = {
-  'widgets.definition.list': ['List your widgets', 'See the widgets saved in your library.'],
-  'widgets.definition.get': ['Read one of your widgets', 'See one widget from your library and what it is made of.'],
-  'widgets.definition.create': ['Create widget', 'Add a widget of your own to your library.'],
-  'widgets.definition.update': ['Update one of your widgets', 'Change a widget in your library. Every place that shows it changes too.'],
-  'widgets.definition.duplicate': ['Duplicate one of your widgets', 'Make a copy of a widget in your library to change on its own.'],
-  'widgets.definition.delete': ['Delete one of your widgets', 'Remove a widget from your library. Places that showed it keep an empty spot you can fix or remove.'],
-  'widgets.definition.saveFromSession': ['Save session widget to your library', 'Keep a widget a session made, so you can use it elsewhere. The session keeps its copy.'],
-} as const satisfies Record<WidgetDefinitionActionIdV1, readonly [title: string, summary: string]>;
+  'widgets.definition.list': ['List your widgets', 'See the widgets saved in your library.', { titleKey: 'workflows.actionTitles.widgetDefinitions' }],
+  'widgets.definition.get': ['Read one of your widgets', 'See one widget from your library and what it is made of.', { titleKey: 'workflows.actionTitles.widgetDefinition' }],
+  'widgets.definition.create': ['Create widget', 'Add a widget of your own to your library.', { titleKey: 'workflows.actionTitles.widgetCreate' }],
+  'widgets.definition.update': ['Update one of your widgets', 'Change a widget in your library. Every place that shows it changes too.', { titleKey: 'workflows.actionTitles.widgetUpdate' }],
+  'widgets.definition.duplicate': ['Duplicate one of your widgets', 'Make a copy of a widget in your library to change on its own.', { titleKey: 'workflows.actionTitles.widgetDuplicate' }],
+  'widgets.definition.delete': ['Delete one of your widgets', 'Remove a widget from your library. Places that showed it keep an empty spot you can fix or remove.', { titleKey: 'workflows.actionTitles.widgetDelete' }],
+  'widgets.definition.saveFromSession': ['Save Session widget to your library', 'Keep a widget a session made, so you can use it elsewhere. The session keeps its copy.', { titleKey: 'workflows.actionTitles.widgetSave' }],
+} as const satisfies Record<WidgetDefinitionActionIdV1, readonly [title: string, summary: string, localization?: Readonly<{ titleKey: string }>]>;
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const WIDGET_LAYOUT_FRAGMENT_ACTION_COPY = {
@@ -302,7 +302,7 @@ export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
     ...(id === 'widgets.area.layout.delete' ? { confirmVerb: {
       key: 'actionPresentation.titles.widgets_area_layout_delete', fallback: 'Delete view',
     } } : {}),
-    approval: { result: 'required' }, title: WIDGET_INSTANCE_ACTION_COPY[id][0], description: id === 'widgets.area.layout.reset'
+    approval: { result: 'required' }, title: WIDGET_INSTANCE_ACTION_COPY[id][0], ...WIDGET_INSTANCE_ACTION_COPY[id][2], description: id === 'widgets.area.layout.reset'
       ? 'Reset a Public profile preset or another host-declared area layout immediately and return a guarded Undo for the acknowledged change. Public profile presets include Minimal, Data-rich, Story and Night owl; the layout stays private until reviewed Publish or Apply.'
       : id === 'widgets.area.layout.undo'
       ? 'Undo a Public profile reset or another area preset Reset, restoring the preceding layout only while that Reset remains the current acknowledged revision.'
@@ -370,7 +370,7 @@ export const WIDGET_DEFINITION_ACTION_SPECS_V1: readonly (PreNormalizedActionSpe
         // retains review even when the definition is otherwise editable directly.
         return !update.success || update.data.patch.networkOverride !== undefined;
       } } : {}),
-    }, approval: { result: 'required' }, title: WIDGET_DEFINITION_ACTION_COPY[id][0],
+    }, approval: { result: 'required' }, title: WIDGET_DEFINITION_ACTION_COPY[id][0], ...WIDGET_DEFINITION_ACTION_COPY[id][2],
     description: id === 'widgets.definition.list'
       ? 'List reusable Account widget summaries. Each definition may include author (kind: person, agent, or plugin) and createdAt (creation timestamp); definitions saved before these provenance facts existed omit them.'
       : id === 'widgets.definition.update'

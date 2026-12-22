@@ -134,6 +134,7 @@ function createWorkspaceSyncActionSpecs() {
   {
     ...relationshipCreate,
     id: 'workspace.sync.relationship.replace',
+    titleKey: "workspaceSync.replace.title",
     title: 'Replace workspace sync link',
     description: 'Stop the selected link and start a new synchronization history with the reviewed mode and content policy. Both folders stay in place.',
     bindings: { mcpToolName: 'workspace_sync_relationship_replace' },

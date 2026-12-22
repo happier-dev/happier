@@ -116,12 +116,12 @@ function row<const T extends SessionTerminalActionId>(actionId: T, title: string
 }
 function createSessionTerminalActionSpecs() {
   return [
-  row('session.terminals.list', 'List session terminal tabs', 'See open tabs and splits in the selected terminal pane.'), row('session.terminals.open', 'Open session terminal tab', 'Open a terminal tab for the selected Session or Project.'),
-  row('session.terminals.split', 'Split session terminal tab', 'Open a terminal alongside the selected split.'), row('session.terminals.focus', 'Focus session terminal', 'Focus the selected terminal.'),
-  row('session.terminals.restart', 'Restart mounted session terminal', 'Request a restart for the selected terminal shell.'), row('session.terminals.open_in_details', 'Open session terminal in Details', 'Open the terminal pane in the Session’s Details.'),
-  row('session.terminals.close', 'Close session terminal', 'Close the selected terminal in the pane. Owned shells stop and attached views are removed.'), row('session.terminals.close_others', 'Close other terminal tabs', 'Close the other tabs while keeping the selected terminal tab open.'),
+  row('session.terminals.list', 'List Session terminal tabs', 'See open tabs and splits in the selected terminal pane.'), row('session.terminals.open', 'Open Session terminal tab', 'Open a terminal tab for the selected Session or Project.'),
+  row('session.terminals.split', 'Split Session terminal tab', 'Open a terminal alongside the selected split.'), row('session.terminals.focus', 'Focus Session terminal', 'Focus the selected terminal.'),
+  row('session.terminals.restart', 'Restart mounted Session terminal', 'Request a restart for the selected terminal shell.'), row('session.terminals.open_in_details', 'Open Session terminal in Details', 'Open the terminal pane in the Session’s Details.'),
+  row('session.terminals.close', 'Close Session terminal', 'Close the selected terminal in the pane. Owned shells stop and attached views are removed.'), row('session.terminals.close_others', 'Close other terminal tabs', 'Close the other tabs while keeping the selected terminal tab open.'),
   row('session.terminals.close_tab', 'Close terminal tab', 'Close the selected terminal tab and its splits.'), row('session.terminals.resize', 'Resize terminal split', 'Change the space used by the selected terminal split.'),
-  row('session.terminals.rename', 'Rename session terminal', 'Change the selected terminal’s label.'), row('session.terminals.list_view', 'Show terminal list', 'Show the terminal list for this Session or Project.'),
+  row('session.terminals.rename', 'Rename Session terminal', 'Change the selected terminal’s label.'), row('session.terminals.list_view', 'Show terminal list', 'Show the terminal list for this Session or Project.'),
   row('session.terminals.run_script', 'Run package script in a new terminal tab', 'Open a new terminal tab and run the selected package script.'),
   row('session.terminals.detach', 'Move split terminal to its own tab', 'Move the selected split into a separate terminal tab.'), row('session.terminals.reorder', 'Reorder terminal tab', 'Move the selected terminal tab to a new position.'),
 ] as const;

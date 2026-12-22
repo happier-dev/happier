@@ -669,6 +669,7 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.mailDelivery.test', approval: {result: 'required'},
     confirmVerb: { key: 'common.send', fallback: 'Send' },
     approvalPolicy: { uiConfirmation: 'direct' },
+    titleKey: "homeGovernance.email.test",
     title: 'Send a test email',
     description: 'Send a fixed test message through this Home\'s mail settings. A failure reports its class only.',
     safety: 'danger',

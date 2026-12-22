@@ -673,6 +673,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
 })));
 
 export type ActionSpec = z.infer<typeof ActionSpecSchema> & Readonly<{
+  /** Host title copy. The catalog supplies the conventional key when a declaration has no override. */
+  titleKey?: string;
   placements: readonly ActionUiPlacement[];
   requiredAuthority: ActionRequiredAuthority;
   executionPlacement: ActionExecutionPlacement;
@@ -704,6 +706,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   machineRuntimeDemandForInput?: ParsedActionSpec['machineRuntimeDemandForInput'];
   requesterAccountContentDemandForInput?: ParsedActionSpec['requesterAccountContentDemandForInput'];
   title: ParsedActionSpec['title'];
+  titleKey?: ActionSpec['titleKey'];
   confirmVerb?: ParsedActionSpec['confirmVerb'];
   irreversible?: ParsedActionSpec['irreversible'];
   permissionChanging?: ParsedActionSpec['permissionChanging'];

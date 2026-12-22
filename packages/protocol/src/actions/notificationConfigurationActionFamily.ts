@@ -123,7 +123,7 @@ const notificationActionCopy = {
   'notifications.webhooks.signingSecret.set': ['Set notification webhook signing secret', 'Set or replace the secret used to sign notifications sent to this webhook.'],
   'notifications.webhooks.signingSecret.clear': ['Clear notification webhook signing secret', 'Remove the signing secret from this webhook configuration.'],
   [ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush]: ['Configure built-in push notifications', 'Change built-in push delivery and shared attention preferences, including what happens on Machines.'],
-  'notifications.sounds.preview': ['Preview notification sound', 'Play this Account’s notification sound on this device using its current sound preferences.'],
+  'notifications.sounds.preview': ['Preview notification sound', 'Play this Account’s notification sound on this device using its current sound preferences.', { titleKey: 'settingsNotifications.sounds.previewTitle' }],
   'notifications.push.test': ['Send a remote push test', 'Send a test to a registered device and see whether the push service accepted it.'],
   'notifications.desktop.permission.read': ['Read desktop notification permission', 'See whether the operating system allows notifications on this desktop.'],
   'notifications.desktop.permission.request': ['Request desktop notification permission', 'Ask the operating system to allow desktop notifications.'],
@@ -150,7 +150,7 @@ function createNotificationConfigurationActionSpecs() {
   id, approvalPolicy: { uiConfirmation: id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush ? 'direct' : 'policy',
     ...(id === SAVED_HEALTH_ALERT_TEST_ACTION_ID || id === 'notifications.desktop.permission.request' || id === 'notifications.push.permission.request' || id === WEBHOOK_NOTIFICATION_TEST_ACTION_ID
       ? { agentDefault: 'authority' as const, requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] as const } : {}),
-  }, approval: { result: 'required' }, title: notificationActionCopy[id][0],
+  }, approval: { result: 'required' }, title: notificationActionCopy[id][0], ...notificationActionCopy[id][2],
   description: id === SAVED_HEALTH_ALERT_TEST_ACTION_ID
     ? 'Send fixed diagnostic content through one saved health alert destination from its current controller. Review the saved destination, controller and E2EE disclosure before confirmation. The saved source revision must match; caller-authored destinations and content are not accepted. Ask first by default.'
     : id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush

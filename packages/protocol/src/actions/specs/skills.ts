@@ -217,6 +217,7 @@ function createSkillActionSpecsV1() {
     'Remove a skill from your library.'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: itemCliBinding, commands: [{ path: ['skills', 'delete'], positionals: ['itemId'], visibility: 'canonical' }] } },
   { ...skillSpec('skills.install', 'Add a skill',
     'Add a skill to your library from a registry, Git repository or uploaded files.'),
+    titleKey: 'capabilities.skills.addSkill',
     safetyForInput: (raw: unknown) => readRecord(raw).dryRun === true ? 'safe' : 'danger',
     cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ source: z.string(), refs: SkillInstallSourceV1Schema._zod.def.options[1].shape.refs,

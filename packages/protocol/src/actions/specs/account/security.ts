@@ -80,6 +80,7 @@ function createAccountSecurityActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
+    titleKey: "settingsAccount.deviceSignIns.legacyConfirmTitle",
     title: 'Sign out devices from before this update',
     description: legacySignOutSummary,
     executionPlacement: 'account',
@@ -157,6 +158,7 @@ function createAccountSecurityActionSpecs() {
     id: 'account.sessions.signOutEverywhere', executionPlacement: 'account', approval: {result: 'required'},
     accountAuthorityRetirementStatuses: ['signed_out'],
     bindings: { mcpToolName: 'account_sessions_sign_out_everywhere' },
+    titleKey: "settingsApiTokens.signOutEverywhere.title",
     title: 'Sign out everywhere',
     description: 'Invalidate all signed sessions for the current Account and optionally revoke all its API tokens.',
     safety: 'danger',
@@ -203,6 +205,7 @@ function createAccountSecurityActionSpecs() {
     executionPlacement: 'client',
     // The person answers the app's own question first; nobody else can ask for this.
     approval: { result: 'none' },
+    titleKey: "workflows.triggers.custody.optIn.settingTitleHome",
     title: 'Let this Home run encrypted Workflows',
     description: 'Choose whether the Home may read and keep the encrypted Workflows it runs while the person is away. Turning it off deletes the copies it holds.',
     safety: 'danger',
@@ -217,6 +220,7 @@ function createAccountSecurityActionSpecs() {
     confirmVerb: { key: 'common.remove', fallback: 'Remove' }, irreversible: true,
     placements: [],
     bindings: { mcpToolName: 'account_encryption_historical_key_forget' },
+    titleKey: "settingsAccount.forgetEncryptionKey",
     title: 'Forget the old encryption key',
     description: 'Irreversibly discard historical encryption material on the invoking device after disclosing encrypted dependencies and obtaining human confirmation. Server content is not deleted.',
     safety: 'danger',
@@ -313,6 +317,7 @@ function createAccountSecurityActionSpecs() {
     },
     {
       id: 'account.password.change', executionPlacement: 'account', approval: {result: 'required'},
+      titleKey: "settingsAccount.nativePassword.changePassword",
       title: 'Change password',
       description: 'Replace the current Account password credential.',
       safety: 'danger',
@@ -324,6 +329,7 @@ function createAccountSecurityActionSpecs() {
     {
       id: 'account.password.remove', executionPlacement: 'account', approval: {result: 'required'},
       irreversible: true,
+      titleKey: "settingsAccount.nativePassword.removePassword",
       title: 'Remove password',
       description: 'Remove email and password authentication after verifying another viable sign-in route.',
       safety: 'danger',
@@ -383,6 +389,7 @@ function createAccountSecurityActionSpecs() {
   {
     id: 'account.apiTokens.create', executionPlacement: 'account', approval: { flow: 'blocking', result: 'required' },
     bindings: { mcpToolName: 'account_api_tokens_create' },
+    titleKey: "settingsApiTokens.create.title",
     title: 'Create API token',
     description: 'Create a named API token for the current Account, optionally with trusted-device-prepared encryption access. The token secret is shown once.',
     safety: 'danger',
@@ -507,6 +514,7 @@ function createAccountSecurityActionSpecs() {
     id: 'account.apiTokens.revokeAll', executionPlacement: 'account', approval: {result: 'required'},
     confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true,
     bindings: { mcpToolName: 'account_api_tokens_revoke_all' },
+    titleKey: "settingsApiTokens.revokeAll.title",
     title: 'Revoke all API tokens',
     description: 'Revoke every API token for the current Account. Signed sessions are unaffected.',
     safety: 'danger',

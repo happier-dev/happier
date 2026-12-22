@@ -318,6 +318,7 @@ export function completeActionSpec(spec: NormalizedActionSpec): ActionSpec {
   const argsExample = spec.examples?.voice?.argsExample ?? ACTION_VOICE_ARGS_EXAMPLES[spec.id];
   const completed = completeActionInputHints({
     ...spec,
+    titleKey: spec.titleKey ?? `actionPresentation.titles.${spec.id.replaceAll('.', '_')}`,
     ...(argsExample ? { examples: { ...spec.examples, voice: { ...spec.examples?.voice, argsExample } } } : {}),
     ...(pluginCallerPolicy ? { pluginCallerPolicy } : {}),
     placements: [...spec.placements],

@@ -59,10 +59,10 @@ function createUpdatesActionSpecs() {
   return UPDATES_ACTION_IDS.map((actionId): PreNormalizedActionSpec => ({
   ...(actionId === 'machines.cli.update' || actionId === 'updates.batch.start'
     ? { confirmVerb: { key: 'common.update', fallback: 'Update' } } : {}),
-  id: actionId, approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'policy' }, title: {
-    'updates.get': 'Get current update targets',
-    'machines.cli.update': 'Update managed Happier CLI', 'updates.check': 'Check for updates',
-    'updates.batch.start': 'Update selected items', 'updates.batch.stop': 'Stop after current updates',
+  id: actionId, approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'policy' }, ...{
+    'updates.get': { title: 'Get current update targets' },
+    'machines.cli.update': { title: 'Update managed Happier CLI' }, 'updates.check': { title: 'Check for updates', titleKey: 'updates.action.checkNow' },
+    'updates.batch.start': { title: 'Update selected items' }, 'updates.batch.stop': { title: 'Stop after current updates' },
   }[actionId],
   description: actionId === 'updates.batch.stop'
     ? 'Stops the current Account’s existing Updates batch after its current item; closing the Updates detail surface does not prevent Stop.'

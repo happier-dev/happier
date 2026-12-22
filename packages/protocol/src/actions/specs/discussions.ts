@@ -172,6 +172,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.read', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
+    titleKey: "actionPresentation.titles.session_discussion_read",
     title: 'Read discussion messages',
     description: 'Read one committed message or a bounded history page, opened locally. Local IDs select only the caller’s authored messages. Reading never advances the caller’s private read cursor.',
     safety: 'safe',
@@ -268,6 +269,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.post', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    titleKey: "actionPresentation.titles.session_discussion_post",
     title: 'Post a discussion message',
     description: 'Post one authored message to a human discussion. To ask @Bot in a room, include a mention part in content with the participant’s exact Session id. The room’s answer policy controls delivery. Every currently admitted Discussion reader sees the message. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.',
     safety: 'danger',
@@ -309,6 +311,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.rename', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
+    titleKey: "actionPresentation.titles.session_discussion_rename",
     title: 'Rename a discussion',
     description: 'Change one human discussion’s title. It does not reorder the discussion or touch its messages.',
     safety: 'safe',
@@ -331,6 +334,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   {
     id: 'discussion.archive', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
     contextualDefaults: { discussionId: 'current_discussion' },
+    titleKey: "actionPresentation.titles.session_discussion_archive",
     title: 'Archive a discussion',
     description: 'Archive one human discussion. It stays readable and restorable; new posts and title changes stop.',
     safety: 'safe',
@@ -352,6 +356,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   {
     id: 'discussion.restore', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
     contextualDefaults: { discussionId: 'current_discussion' },
+    titleKey: "actionPresentation.titles.session_discussion_restore",
     title: 'Restore a discussion',
     description: 'Restore one archived human discussion so it accepts posts again.',
     safety: 'safe',
@@ -372,6 +377,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.read_state.set', executionPlacement: 'account', approval: {result: 'optional',flow: 'deferred'},
+    titleKey: "actionPresentation.titles.session_discussion_read_state_set",
     title: 'Mark a discussion read',
     description: 'Advance the executing Account’s own private read position in a discussion. Agent and MCP callers request present-user approval.',
     safety: 'safe',
