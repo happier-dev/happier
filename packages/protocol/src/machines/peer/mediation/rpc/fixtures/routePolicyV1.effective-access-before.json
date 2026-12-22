@@ -111,6 +111,7 @@
   ["machines.guard.get","use"],
   ["machines.guard.activity.list","use"],
   ["daemon.guard.watch","use"],
+  ["daemon.guard.warnings.watch","use"],
   ["daemon.guard.activity.watch","use"],
   ["machines.guard.activity.undo","manage"],
   ["machines.guard.idleStop.keepRunning","use"],
