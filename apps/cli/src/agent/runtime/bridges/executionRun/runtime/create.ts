@@ -32,6 +32,9 @@ import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/conne
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { configuration } from '@/configuration';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
+import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
+import { stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
@@ -170,6 +173,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
     workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
     readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
+    /** Resolve the launch environment through the Session's name filter. */
+    filterHostEnvironment?: boolean;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -535,16 +540,23 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 for (const release of releaseSecretReferenceTranscript) release();
                 secretReferenceRedaction?.close();
             };
-            let isolationUnsetEnvKeys = normalizeUnsetEnvKeys([
-                ...(connectedServicesEnv?.unsetEnvKeys ?? []),
-                ...(providerLaunch?.unsetEnvKeys ?? []),
-            ]);
-            let isolationEnv = stripUnsetEnvironmentVariables({
-                ...(pluginIsolationBundle?.env ?? {}),
-                ...(connectedServicesEnv?.env ?? {}),
-                ...(providerLaunch?.environment ?? {}),
-                ...secretReferenceEnvironment,
-            }, isolationUnsetEnvKeys);
+            const composeIsolationEnvironment = (connected: typeof connectedServicesEnv) => {
+                const prepared = { ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
+                const unset = normalizeUnsetEnvKeys([
+                    ...(connected?.unsetEnvKeys ?? []),
+                    ...(providerLaunch?.unsetEnvKeys ?? []),
+                    // The Session launch owner decides these names.
+                    ...(opts.filterHostEnvironment ? readWithheldHostEnvironmentNames({
+                        processEnv: sessionProcessEnvironment(), launchEnvironment: prepared,
+                        agentCliPathKey: resolveAgentCliOverrideEnvKey(credentialResolution.agent.runtimeSpec?.id ?? credentialResolution.agentId),
+                    }) : []),
+                ]);
+                const host = pluginIsolationBundle?.env ?? {};
+                return { unset, env: stripUnsetEnvironmentVariables({
+                    ...(opts.filterHostEnvironment ? stripSessionControlEnvOverrides(host) : host), ...prepared,
+                }, unset) };
+            };
+            let { env: isolationEnv, unset: isolationUnsetEnvKeys } = composeIsolationEnvironment(connectedServicesEnv);
             const prepareRunnerAccount = credentialResolution.agent.catalogEntry?.prepareConnectedAccountLaunchEnvironment;
             const prepareRunnerLaunch = () => {
                 if (!opts.runnerAgentTarget) return undefined;
@@ -602,13 +614,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             const next = await incumbent.rematerializeForRecovery(input.providerSessionId);
                             connectedServicesEnv = next;
                             activeConnectedServicesEnv = next;
-                            isolationUnsetEnvKeys = normalizeUnsetEnvKeys([
-                                ...(next.unsetEnvKeys ?? []), ...(providerLaunch?.unsetEnvKeys ?? []),
-                            ]);
-                            isolationEnv = stripUnsetEnvironmentVariables({
-                                ...(pluginIsolationBundle?.env ?? {}), ...next.env,
-                                ...(providerLaunch?.environment ?? {}), ...secretReferenceEnvironment,
-                            }, isolationUnsetEnvKeys);
+                            ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = composeIsolationEnvironment(next));
                             runnerAccount = prepareRunnerLaunch();
                             input.signal.throwIfAborted();
                             await opts.onConnectedServicesRegistration?.(next.registration);
@@ -826,6 +832,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
+    /** Resolve the launch environment through the Session's name filter. */
+    filterHostEnvironment?: boolean;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -905,6 +913,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
         }
         : resolvedBackendTarget?.canonical;
     const runtimeShellConfig = createEngineExecutionRunRuntimeShellConfig({
+            filterHostEnvironment: opts.filterHostEnvironment,
             ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,

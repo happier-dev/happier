@@ -3,6 +3,7 @@ import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agen
 import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { configuration } from '@/configuration';
 import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -273,6 +274,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     happyHomeDir?: string;
     agent?: EngineResolutionAgent;
     sourceEnvironment?: Readonly<Record<string, string>>;
+    /** Names the Run's launch environment unsets, applied to its tool servers too. */
+    unsetEnvironmentKeys?: readonly string[];
     refreshRuntimeAuthViaDaemon?: CreateCliExecutionRunBackendParams['connectedServiceRuntimeAuthRefresh'];
     createInvocationServices?: (params: Readonly<{
         currentSession: HostCurrentSessionUiServices;
@@ -628,7 +631,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 mcpToolPolicy = managedMcp.mcpToolPolicy;
                 readMcpToolContext = () => ({ mcpServerIdentities, catalog: managedMcp?.readCatalog() ?? null });
                 if (happierBridge && customServers.size > 0) {
-                    mcpPool = createSessionCustomMcpClientPool({ processEnv: { ...sessionProcessEnvironment(), ...params.sourceEnvironment }, signal,
+                    mcpPool = createSessionCustomMcpClientPool({ processEnv: {
+                        ...stripUnsetEnvironmentVariables(sessionProcessEnvironment(), params.unsetEnvironmentKeys), ...params.sourceEnvironment }, signal,
                         isCurrent: managedMcp.isCurrent });
                     const customBridge = createSessionMcpCustomToolsBridge({
                         pool: mcpPool,

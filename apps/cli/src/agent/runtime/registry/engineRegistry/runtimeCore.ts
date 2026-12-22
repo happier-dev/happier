@@ -1113,6 +1113,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 resolveAccountSettingsSnapshot: options.resolveAccountSettingsSnapshot,
                                 agent: params.agent,
                                 sourceEnvironment: options.isolation?.env ?? {},
+                                unsetEnvironmentKeys: options.isolation?.unsetEnvKeys,
                                 ...(options.connectedServiceRuntimeAuthRefresh ? { refreshRuntimeAuthViaDaemon: options.connectedServiceRuntimeAuthRefresh } : {}),
                                 permissionMode: options.permissionMode,
                                 workspaceWrites: options.workspaceWrites,

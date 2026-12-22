@@ -14,7 +14,7 @@ import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
@@ -1762,6 +1762,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         : undefined;
     })();
     const runtime = createExecutionRunBridgeRuntime({
+      filterHostEnvironment: !isInstalledAccountExecutionRun({ run, launch: opts.projectLaunchContext,
+        installedAccountId: this.runtimeAccountId }),
       nativeSandbox: opts.nativeSandbox,
       ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
       onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
