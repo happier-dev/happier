@@ -255,6 +255,39 @@ it.each(['plain', 'e2ee'] as const)('recovers the accepted %s CAS operation with
     });
 });
 
+it('guards a header-only update with both versions and preserves the newer body', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const id = crypto.randomUUID();
+    const header = encodePlainArtifactStoredContent({ title: 'Design work' });
+    const body = encodePlainArtifactStoredContent({ body: 'original' });
+    const editedBody = encodePlainArtifactStoredContent({ body: 'concurrent edit' });
+    await db.artifact.create({ data: { id, accountId: owner.id, header: Buffer.from(header, 'base64'),
+        body: Buffer.from(body, 'base64'), dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+        headerVersion: 1, bodyVersion: 1 } });
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+        const send = (payload: object, actor = owner.id) => app.inject({ method: 'POST', url: `/v1/artifacts/${id}`,
+            headers: { 'x-test-user-id': actor,
+                'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) }, payload });
+        expect((await send({ body: editedBody, expectedBodyVersion: 1 })).json()).toMatchObject({ success: true, bodyVersion: 2 });
+        const operation = { updateOperationId: crypto.randomUUID(),
+            header: encodePlainArtifactStoredContent({ title: 'Design work', projectKey: 'web' }),
+            expectedMetadataRevision: { headerVersion: 1, bodyVersion: 2 } };
+        expect((await send({ header: operation.header })).statusCode).toBe(400);
+        const legacyOrStale = await send({ ...operation, expectedMetadataRevision: { headerVersion: 1, bodyVersion: 1 } });
+        expect(legacyOrStale.json(), 'the strict route must recognize the retained-body fence').toMatchObject({
+            success: false, error: 'version-mismatch', currentHeaderVersion: 1, currentBodyVersion: 2,
+        });
+        expect((await send(operation, outsider.id)).statusCode).toBe(404);
+        const accepted = await send(operation);
+        expect(accepted.json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 2 });
+        expect((await send(operation)).json()).toEqual(accepted.json());
+        const stored = await db.artifact.findUniqueOrThrow({ where: { id } });
+        expect([stored.headerVersion, stored.bodyVersion]).toEqual([2, 2]);
+        expect(Buffer.from(stored.body)).toEqual(Buffer.from(editedBody, 'base64'));
+    });
+});
+
 it.each(['plain', 'e2ee'] as const)('replays a framed %s HTTP upload after a lost ACK without another version or orphan upload', async mode => {
     const owner = await db.account.create({ data: { encryptionMode: mode,
         ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });

@@ -2786,6 +2786,14 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       if (!binaryRoute && !url.endsWith('/v1/artifacts/00000000-0000-4000-8000-000000000012')) {
         return { status: 404, data: { error: 'Not Found' } };
       }
+      if (!binaryRoute && input.expectedMetadataRevision !== undefined) {
+        expect(url).toMatch(/\/v1\/artifacts\/00000000-0000-4000-8000-000000000012$/);
+        expect(input.expectedMetadataRevision).toEqual({ headerVersion: 1, bodyVersion: 1 });
+        expect(input).not.toHaveProperty('body');
+        expect(input).not.toHaveProperty('blob');
+        stored = { ...stored, header: input.header, headerVersion: 2 };
+        return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 1 } };
+      }
       // The authenticated server refuses unaware body writes against a binary head.
       if (!binaryRoute && blob) return { status: 409, data: { error: 'artifact_binary_write_required' } };
       if (binaryRoute && input.blob === null && !blob) return { status: 400, data: { error: 'artifact_invalid_body' } };
@@ -2801,9 +2809,10 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
         } else blob = blobs.get(write.blobId);
         if (!blob) return { status: 404, data: { error: 'Artifact blob not found' } };
       }
+      const headerVersion = typeof stored.headerVersion === 'number' ? stored.headerVersion + 1 : 1;
       version += 1;
       stored = { ...stored, ...input, id: '00000000-0000-4000-8000-000000000012', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
-        headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version };
+        headerVersion, bodyVersion: version, seq: headerVersion, createdAt: 1, updatedAt: headerVersion };
       return { status: 200, data: { ...stored, success: true } };
     });
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.includes('/blobs/') ? blobs.get(url.split('/blobs/')[1])
@@ -2817,8 +2826,15 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(document?.header).toEqual({ title: 'Image' });
     expect(blob?.content).toMatchObject({ t: mode === 'plain' ? 'plain' : 'encrypted' });
     await expect(store.readBinary({ artifactId: '00000000-0000-4000-8000-000000000012', body: document!.body! })).resolves.toEqual(bytes);
+    const retainedBody = stored.body;
+    await expect(store.update({ artifactId: document!.artifactId, expectedRevision: document!.revision, header: { title: 'Linked image' } }))
+      .resolves.toMatchObject({ ok: true, revision: { headerVersion: 2, bodyVersion: 1 } });
+    expect(stored.body).toBe(retainedBody);
+    const linked = await store.read(document!.artifactId);
+    expect(linked).toMatchObject({ header: { title: 'Linked image' }, body: document!.body });
+    await expect(store.readBinary({ artifactId: document!.artifactId, body: linked!.body! })).resolves.toEqual(bytes);
     const nextBytes = Uint8Array.from([42, 0, 128, 255]);
-    await expect(store.update({ artifactId: '00000000-0000-4000-8000-000000000012', expectedRevision: document!.revision, header: document!.header,
+    await expect(store.update({ artifactId: document!.artifactId, expectedRevision: linked!.revision, header: linked!.header,
       binary: { bytes: nextBytes, mime: 'application/pdf' } })).resolves.toMatchObject({ ok: true, revision: { bodyVersion: 2 } });
     const updated = await store.read('00000000-0000-4000-8000-000000000012');
     expect(updated?.body).toMatchObject({ mime: 'application/pdf', sizeBytes: nextBytes.length,

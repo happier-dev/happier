@@ -1,6 +1,7 @@
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ApprovalArtifactQueryHintsV1Schema } from '../approvals/approvalArtifactKindV1.js';
 import { ArtifactBlobWriteV1Schema } from './artifactBinaryV1.js';
@@ -58,6 +59,7 @@ export function createArtifactUpdateHttpInputV1Schema<const RequiresMemoryDecisi
         expectedHeaderVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
         body: z.optional(z.string()),
         expectedBodyVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
+        expectedMetadataRevision: z.optional(ArtifactRevisionV1Schema),
         provenance: z.optional(z.nullable(z.string())),
         provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
         expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
@@ -65,7 +67,12 @@ export function createArtifactUpdateHttpInputV1Schema<const RequiresMemoryDecisi
         // TypeScript cannot correlate the runtime branch with a generic boolean.
         memoryDecisionSource: (input.requiresMemoryDecisionSource
             ? CoordinationMessageRefV1Schema : z.optional(z.never())) as MemoryDecisionSourceSchema<RequiresMemoryDecisionSource>,
-    }).check(z.refine(value => input.requiresBlob ? value.blob !== undefined : value.blob === undefined)));
+    }).check(z.refine(value => input.requiresBlob ? value.blob !== undefined : value.blob === undefined),
+        z.refine(value => value.expectedMetadataRevision === undefined || (
+            value.header !== undefined && value.expectedHeaderVersion === undefined
+            && value.body === undefined && value.expectedBodyVersion === undefined
+            && value.blob === undefined && !input.requiresMemoryDecisionSource
+        ))));
 }
 
 export const ArtifactJsonUpdateHttpInputV1Schema = createArtifactUpdateHttpInputV1Schema({

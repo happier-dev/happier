@@ -119,7 +119,12 @@ export const ArtifactUpdateInputV1Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, body: z.string() })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, ...upload })),
   z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid() }),
+  z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema }),
 ]));
+export function isArtifactHeaderOnlyUpdateV1(value: unknown): boolean {
+  const update = ArtifactUpdateInputV1Schema.safeParse(value);
+  return update.success && !('body' in update.data || 'uploadPath' in update.data || 'uploadHandle' in update.data);
+}
 export const ArtifactDeleteInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema }));
 export const ArtifactExportInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), overwrite: z.optional(z.boolean()) }),

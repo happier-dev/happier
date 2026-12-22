@@ -392,7 +392,7 @@ export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: nev
 
 type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
   approvalProfileRulesUnchanged?: true;
-  authorityCeiling?: 'account_automation' }> & ArtifactWriteContent;
+  authorityCeiling?: 'account_automation' }> & (ArtifactWriteContent | Readonly<{ body?: never; binary?: never }>);
 
 type ArtifactUpdateNotFound = Readonly<{ ok: false; errorCode: 'not_found'; error: 'artifact_not_found' }>;
 type UnsupportedMemoryDecisionSource = Readonly<{
@@ -1416,18 +1416,36 @@ export function createAccountArtifactStore(params: Readonly<{
     const stored = storedBasis ?? await fetchStored(input.artifactId, input.signal, input.authorizationHeaders);
     if (!stored) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
     const codec = openedCodec ?? await openStored(stored, undefined, { signal: input.signal, authorizationHeaders: input.authorizationHeaders, allowHostedDeploymentRead: false });
-    await validateHtmlContent(input.header, input, input.artifactId, input.signal);
-    const content = await prepareWriteContent(codec, input);
-    requireBodyForArtifactKind(input.header, content.body);
-    const blob: ArtifactBlobWriteV1 | null | undefined = content.blob
-      ?? (ArtifactBlobReferenceV1Schema.safeParse(decodeBody(codec, stored.body)).success ? null : undefined);
+    const requestedContent = input.binary === undefined
+      ? input.body === undefined ? undefined : { body: input.body }
+      : { binary: input.binary };
+    if (requestedContent) await validateHtmlContent(input.header, requestedContent, input.artifactId, input.signal);
+    const content = requestedContent ? await prepareWriteContent(codec, requestedContent) : undefined;
+    const contentBody = content ? content.body : decodeBody(codec, stored.body);
+    if (!content && isArtifactHtmlHeaderV1(input.header)) {
+      if (contentBody === null) throw Object.assign(new Error('artifact_html_content_invalid'), { code: 'artifact_html_content_invalid' });
+      await validateHtmlContent(input.header, { body: contentBody }, input.artifactId, input.signal);
+    }
+    requireBodyForArtifactKind(input.header, contentBody);
     input.signal?.throwIfAborted();
     const currentHeader = ArtifactHeaderMetadataV1Schema.safeParse(decode(codec, stored.header));
     if (!currentHeader.success) throw new ArtifactEncryptionMaterialUnavailableError();
-    const context = await sharedWriteContext(stored, currentHeader.data, input.header, input.signal, content.body, input.authorizationHeaders);
-    const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, content.body, context), content.body);
+    const context = await sharedWriteContext(stored, currentHeader.data, input.header, input.signal, contentBody, input.authorizationHeaders);
+    const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, contentBody, context), contentBody);
     const header = codec.encode(nextHeader);
     const kind = await writeKind(nextHeader);
+    const revisionWire = { updateOperationId: randomUUID(), header,
+      ...(input.reviewMetadata ? { reviewMetadata: input.reviewMetadata } : {}),
+      ...(kind === undefined ? {} : { kind, ...(artifactKindCarriesApprovalSessionHintV1(nextHeader.kind)
+        ? deriveApprovalArtifactQueryHintsV1(nextHeader) : {}) }) };
+    if (!content) {
+      return { ok: true, stored, codec, blob: undefined, header, body: stored.body, nextHeader, contentBody, kind,
+        provenance: undefined, wire: { ...revisionWire, expectedMetadataRevision: input.expectedRevision }, afterCommit: async () => {
+          if (input.prepareRecipients) await prepare(stored, codec, input.signal, input.authorizationHeaders);
+        } } as const;
+    }
+    const blob: ArtifactBlobWriteV1 | null | undefined = content.blob
+      ?? (ArtifactBlobReferenceV1Schema.safeParse(decodeBody(codec, stored.body)).success ? null : undefined);
     const body = codec.encode({ body: content.body });
     const source = readProvenance(await openProvenanceCodec(stored), stored.provenance, stored.id, stored.bodyVersion)?.source;
     const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: input.expectedRevision.bodyVersion + 1,
@@ -1435,12 +1453,9 @@ export function createAccountArtifactStore(params: Readonly<{
       mutationAuthorizationHeaders: input.mutationAuthorizationHeaders, authorizationHeaders: input.authorizationHeaders }, stored, codec);
     const approval = approvalArtifactBodyMatchesHeaderV1(nextHeader, typeof content.body === 'string' ? content.body : null);
     const transcriptVisualPublication = readApprovalTranscriptVisualPublicationV1({ artifactId: input.artifactId, approval });
-    const wire = { updateOperationId: randomUUID(), header, expectedHeaderVersion: input.expectedRevision.headerVersion,
-      ...(input.reviewMetadata ? { reviewMetadata: input.reviewMetadata } : {}),
-      ...(transcriptVisualPublication ? { transcriptVisualPublication } : {}),
-      body, expectedBodyVersion: input.expectedRevision.bodyVersion,
-      ...provenance.wire, ...(kind === undefined ? {} : { kind, ...(artifactKindCarriesApprovalSessionHintV1(nextHeader.kind)
-        ? deriveApprovalArtifactQueryHintsV1(nextHeader) : {}) }) };
+    const wire = { ...revisionWire, ...(transcriptVisualPublication ? { transcriptVisualPublication } : {}),
+      body, expectedHeaderVersion: input.expectedRevision.headerVersion,
+      expectedBodyVersion: input.expectedRevision.bodyVersion, ...provenance.wire };
     return { ok: true, stored, codec, blob, header, body, nextHeader, contentBody: content.body, kind, provenance, wire, afterCommit: async () => {
       await provenance.prepareRecipients?.();
       if (input.prepareRecipients) await prepare({ ...stored,
@@ -1467,7 +1482,7 @@ export function createAccountArtifactStore(params: Readonly<{
         const authorize = input.mutationAuthorizationHeaders ?? input.authorizationHeaders;
         const authorityHeader = input.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: input.authorityCeiling } : {};
         let requestHeaders: Record<string, string>;
-        if (blob?.content) {
+        if (blob?.content && provenance) {
           const uploadBody = Buffer.from(encodeArtifactUploadFrameV1({
             kind: 'update', updateOperationId: wire.updateOperationId, artifactId: input.artifactId, blobId: blob.blobId, header, body, ...provenance.wire,
             ...(kind === undefined ? {} : { artifactKind: kind }),
@@ -1614,6 +1629,8 @@ export function createAccountArtifactStore(params: Readonly<{
           ...(options?.signal ? { signal: options.signal } : {}),
           ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}) }, stored, codec);
         if (!res.ok) return res;
+        const { provenance } = res.prepared;
+        if (!provenance) throw new Error('Artifact revision update had no body');
         const nextStored: StoredArtifact = {
           ...stored,
           header: res.prepared.header,
@@ -1622,18 +1639,18 @@ export function createAccountArtifactStore(params: Readonly<{
           bodyVersion: res.revision.bodyVersion,
           seq: stored.seq + 1,
           updatedAt: Date.now(),
-          provenance: res.prepared.provenance.wire.provenance ?? null,
-          ...(res.prepared.provenance.wire.provenanceDataEncryptionKey !== undefined
-            ? { provenanceDataEncryptionKey: res.prepared.provenance.wire.provenanceDataEncryptionKey } : {}),
-          ...(res.prepared.provenance.wire.expectedOwnerContentPublicKeyFingerprint
-            ? { expectedOwnerContentPublicKeyFingerprint: res.prepared.provenance.wire.expectedOwnerContentPublicKeyFingerprint } : {}),
+          provenance: provenance.wire.provenance ?? null,
+          ...(provenance.wire.provenanceDataEncryptionKey !== undefined
+            ? { provenanceDataEncryptionKey: provenance.wire.provenanceDataEncryptionKey } : {}),
+          ...(provenance.wire.expectedOwnerContentPublicKeyFingerprint
+            ? { expectedOwnerContentPublicKeyFingerprint: provenance.wire.expectedOwnerContentPublicKeyFingerprint } : {}),
         };
         const { provenance: _prevProvenance, ...artifactBase } = artifact;
         const nextArtifact: AccountArtifact = {
           ...artifactBase,
           header: res.prepared.nextHeader,
           body: res.prepared.contentBody,
-          ...(res.prepared.provenance.decoded ? { provenance: res.prepared.provenance.decoded } : {}),
+          ...(provenance.decoded ? { provenance: provenance.decoded } : {}),
           revision: res.revision,
           seq: nextStored.seq,
           updatedAt: nextStored.updatedAt,

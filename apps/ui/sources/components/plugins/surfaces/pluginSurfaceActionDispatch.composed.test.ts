@@ -15399,6 +15399,7 @@ it.each([
     { operation: 'recipient duplicate', decision: 'approve', retire: false },
     { operation: 'image', decision: 'approve', retire: false },
     { operation: 'image', decision: 'reject', retire: false },
+    { operation: 'project link', decision: 'approve', retire: false },
     { operation: 'image under retired Account', decision: 'approve', retire: true },
     { operation: 'image with sibling upload', decision: 'approve', retire: false },
 ] as const)('settles the mounted Design $operation after its Artifact child decision ($decision)', async ({ operation, decision, retire }) => {
@@ -15418,6 +15419,7 @@ it.each([
     installHomeGovernanceBoundaries(homes);
     await homes.reset();
     const duplicating = operation === 'recipient duplicate';
+    const linkingProject = operation === 'project link';
     const sourceAccountId = duplicating ? 'owner-account' : 'test-account';
     const actorAccountId = duplicating ? 'recipient-account' : sourceAccountId;
     const serverUrl = 'https://design-approval.test';
@@ -15482,7 +15484,8 @@ it.each([
     } });
     const childId = created ? 'artifact.update' : 'artifact.create';
     await homes.requireActionApproval(serverId, childId, 'plugin');
-    const localId = created ? DESIGN_ACTION_IDS.assetsAdd : duplicating ? DESIGN_ACTION_IDS.duplicate : DESIGN_ACTION_IDS.create;
+    const localId = linkingProject ? DESIGN_ACTION_IDS.update : created ? DESIGN_ACTION_IDS.assetsAdd
+        : duplicating ? DESIGN_ACTION_IDS.duplicate : DESIGN_ACTION_IDS.create;
     const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
     if (declaration.execution.target !== 'account') throw new Error('Expected the shipped Design Account Action');
     const target = declaration.execution.account;
@@ -15504,7 +15507,8 @@ it.each([
         });
         const [saved] = await Promise.all([runImage(value, context), sibling]);
         return saved;
-    } : created ? runImage : duplicating ? designActions[DESIGN_ACTION_IDS.duplicate].run : designActions[DESIGN_ACTION_IDS.create].run;
+    } : linkingProject ? designActions[DESIGN_ACTION_IDS.update].run
+        : created ? runImage : duplicating ? designActions[DESIGN_ACTION_IDS.duplicate].run : designActions[DESIGN_ACTION_IDS.create].run;
     const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version, localId,
         accountPlacement: true, accountLifetime: lifetime, accountActionDeclaration: declaration,
         confirmationWhen: declaration.confirmationWhen, dangerLevel: declaration.dangerLevel,
@@ -15558,7 +15562,7 @@ it.each([
                 isDecrypted: true, access: 'view', ownerAccountId: sourceAccountId,
             });
             const input = created ? { ref: { artifactId: created.artifactId, serverId }, expectedRevision: created.revision,
-                mime: 'image/png', data: png } : duplicating && source
+                ...(linkingProject ? { projectKey: 'web-workspace', projectSourceId: 'web-project' } : { mime: 'image/png', data: png }) } : duplicating && source
                 ? { ref: { artifactId: source.artifactId, serverId }, title: 'Recipient copy', destination: 'personal' }
                 : { title: 'Awaited Work', work };
             const pending = settleComposed(carrier.api.executeAction({ pluginId: DESIGN_PLUGIN_ID, localId }, input));
@@ -15572,6 +15576,26 @@ it.each([
             } });
             if (!siblingUploadHandle) expect(artifacts.list()).toHaveLength(before.length + 1);
             if (created) expect(artifacts.read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion);
+            if (linkingProject && created) {
+                expect(storedBefore.approval?.flow).toBe('deferred');
+                expect(await pending).toMatchObject({ settled: 'fulfilled',
+                    result: { kind: 'approval_request_created', artifactId: approvalId, actionId: childId } });
+                // A fresh Inbox executor has no mounted Studio waiter or binary reader.
+                const inbox = scopedHomeActionExecutor({ ...lifetime.scope });
+                const beforeWork = artifacts.read(created.artifactId)!;
+                expect(await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext))
+                    .toMatchObject({ ok: true });
+                const afterWork = artifacts.read(created.artifactId)!;
+                expect(afterWork).toMatchObject({ headerVersion: beforeWork.headerVersion + 1,
+                    bodyVersion: beforeWork.bodyVersion, body: beforeWork.body });
+                expect(await account.readArtifact(created.artifactId)).toMatchObject({
+                    rawHeader: { projectKey: 'web-workspace', projectSourceId: 'web-project' },
+                });
+                expect(storedAssets).toEqual([]);
+                await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext);
+                expect(artifacts.read(created.artifactId)).toEqual(afterWork);
+                return;
+            }
             if (retire) {
                 retireActiveServerAccountScopeLifetime();
                 expect(lifetime.isCurrent()).toBe(false);

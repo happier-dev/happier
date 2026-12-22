@@ -213,13 +213,15 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.update': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          let content: ArtifactWriteContent;
+          let content: ArtifactWriteContent | undefined;
           if ('uploadHandle' in input) {
             const binary = args.context.artifactBinaryTransfer?.consume?.(input);
             if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
             content = { binary };
-          } else {
-            content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
+          } else if ('uploadPath' in input) {
+            content = await readUpload(args.context, input, signal);
+          } else if ('body' in input) {
+            content = { body: input.body };
           }
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),

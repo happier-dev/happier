@@ -5647,6 +5647,14 @@ new writers; older servers cannot guarantee recovery after a lost acknowledgemen
 The released 0.2 ordinary update reader accepts and drops unknown keys, so it
 does not acquire this guarantee merely by accepting a new writer's request.
 
+The header-only `artifact.update` Action uses the existing JSON route with a
+header and `expectedMetadataRevision`. Both versions are checked before the
+header changes, and the acknowledgement carries both resulting versions. The
+body, blob and revision provenance stay unchanged. These requests omit the
+legacy `expectedHeaderVersion` so older Homes reject the request even if they
+ignore unknown fields. Load a matching Home and App or CLI to use this Action
+arm. Existing header or body writes retain their per-field version contract.
+
 A JSON rules save for an Approval Profile may also return the optional
 `approvalProfileConnectionsNeedUpdate` boolean. The Artifact write owner
 reports whether connected keys are paused and need the saved rules. Updated

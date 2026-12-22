@@ -22,7 +22,7 @@ import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protoco
 
 export type ArtifactHttpMutationResult = Awaited<ReturnType<typeof createArtifactHttpMutation | typeof updateArtifactHttpMutation>>;
 export type ArtifactCreateHttpInput = Readonly<{ id: string; idScope?: ArtifactIdScopeV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
-export type ArtifactUpdateHttpInput = Readonly<{ updateOperationId?: string; transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
+export type ArtifactUpdateHttpInput = Readonly<{ updateOperationId?: string; transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; expectedMetadataRevision?: import('@happier-dev/protocol/artifacts/artifactRevisionV1').ArtifactRevisionV1; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
 
 export function readArtifactPrivateStorageHttpRefusal(error: unknown) {
     return error instanceof PrivateStorageUnavailableError
@@ -165,7 +165,8 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
     approvalProfileRulesUnchanged?: true,
 ) {
         const id = artifactId;
-        const { header, expectedHeaderVersion, body, expectedBodyVersion, blob } = input;
+        const { header, body, expectedBodyVersion, blob, expectedMetadataRevision } = input;
+        const expectedHeaderVersion = expectedMetadataRevision?.headerVersion ?? input.expectedHeaderVersion;
 
         try {
             if (header !== undefined && expectedHeaderVersion === undefined) {
@@ -209,6 +210,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                 reviewWorkflowLink,
                 approvalState: input.approvalState, approvalSessionId: input.approvalSessionId,
                 expectedHeaderVersion,
+                expectedRevision: expectedMetadataRevision,
                 header: headerParam,
                 body: bodyParam,
                 provenance: input.provenance == null ? undefined : privacyKit.decodeBase64(input.provenance),
@@ -227,6 +229,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                             currentHeaderVersion: result.current.headerVersion,
                             currentHeader: Buffer.from(result.current.header).toString('base64'),
                         }),
+                        ...(expectedMetadataRevision && result.current && { currentBodyVersion: result.current.bodyVersion }),
                         ...(bodyParam && result.current?.body !== undefined && {
                             currentBodyVersion: result.current.bodyVersion,
                             currentBody: Buffer.from(result.current.body).toString('base64'),
@@ -260,7 +263,8 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
                 ...(result.approvalProfileConnectionsNeedUpdate === undefined ? {} : {
                     approvalProfileConnectionsNeedUpdate: result.approvalProfileConnectionsNeedUpdate,
                 }),
-                ...(bodyUpdate && { bodyVersion: bodyUpdate.version }),
+                ...(bodyUpdate ? { bodyVersion: bodyUpdate.version }
+                    : expectedMetadataRevision && { bodyVersion: expectedMetadataRevision.bodyVersion }),
             } };
         } catch (error) {
             const storageRefusal = readArtifactPrivateStorageHttpRefusal(error);

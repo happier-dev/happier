@@ -2,6 +2,7 @@ import { projectDeploymentReadAdmissionV1, isEnvironmentIssuesReadAdmissionV1 } 
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
@@ -2090,7 +2091,8 @@ async function executeClientContributedAction(
                             ? options.cloudSocialPost : undefined;
                         const isCurrentChild = () => isCurrent() && options.isCurrent();
                         const mountedArtifactWriteApprovalIsCurrent = activeOwnMountedUi
-                            && (action === ARTIFACT_CREATE_ACTION_ID_V1 || action === ARTIFACT_UPDATE_ACTION_ID_V1)
+                            && (action === ARTIFACT_CREATE_ACTION_ID_V1
+                                || (action === ARTIFACT_UPDATE_ACTION_ID_V1 && !isArtifactHeaderOnlyUpdateV1(value)))
                             ? isCurrentChild : undefined;
                         let nestedInput: DispatchPluginSurfaceActionInput = {
                             actionRequestId: hostAction?.context?.actionRequestId ?? randomUUID(),

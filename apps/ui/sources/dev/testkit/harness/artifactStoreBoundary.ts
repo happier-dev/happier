@@ -1,3 +1,4 @@
+import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactKindWriteBatchInputV1Schema,
@@ -344,13 +345,18 @@ export function createArtifactStoreBoundary(params: Readonly<{
 
     const acceptedUpdates = new Map<string, Record<string, unknown>>();
     const update = async (callerAccountId: string, artifactId: string, input: Record<string, unknown> | null): Promise<Response> => {
-        const { header, expectedHeaderVersion, body, expectedBodyVersion, provenance, provenanceDataEncryptionKey } = input ?? {};
-        const headerChange = typeof header === 'string' && isVersion(expectedHeaderVersion)
-            ? { bytes: header, expected: expectedHeaderVersion } : null;
+        const { header, expectedHeaderVersion, body, expectedBodyVersion, expectedMetadataRevision, provenance, provenanceDataEncryptionKey } = input ?? {};
+        const parsedMetadataRevision = ArtifactRevisionV1Schema.safeParse(expectedMetadataRevision);
+        const metadataRevision = parsedMetadataRevision.success ? parsedMetadataRevision.data : undefined;
+        const headerBasis = metadataRevision?.headerVersion ?? expectedHeaderVersion;
+        const headerChange = typeof header === 'string' && isVersion(headerBasis)
+            ? { bytes: header, expected: headerBasis } : null;
         const bodyChange = typeof body === 'string' && isVersion(expectedBodyVersion)
             ? { bytes: body, expected: expectedBodyVersion } : null;
         const kindOnly = header === undefined && body === undefined && input?.kind !== undefined && isVersion(expectedHeaderVersion);
         if ((header !== undefined && !headerChange) || (body !== undefined && !bodyChange)
+            || (expectedMetadataRevision !== undefined && (!metadataRevision || !headerChange || expectedHeaderVersion !== undefined
+                || body !== undefined || expectedBodyVersion !== undefined))
             || (!headerChange && !bodyChange && !kindOnly)
             || (input?.kind !== undefined && !ArtifactStoredKindV1Schema.safeParse(input.kind).success)) {
             return json({ error: 'Invalid parameters' }, 400);
@@ -364,15 +370,17 @@ export function createArtifactStoreBoundary(params: Readonly<{
         if (input?.updateOperationId && sameStrictJsonValue(acceptedUpdates.get(artifactId), input)) {
             return json({ success: true,
                 ...(headerChange ? { headerVersion: current.headerVersion } : {}),
-                ...(bodyChange ? { bodyVersion: current.bodyVersion } : {}) });
+                ...(bodyChange || metadataRevision ? { bodyVersion: current.bodyVersion } : {}) });
         }
         if ((headerChange && headerChange.expected !== current.headerVersion) || (kindOnly && expectedHeaderVersion !== current.headerVersion)
-            || (bodyChange && bodyChange.expected !== current.bodyVersion)) {
+            || (bodyChange && bodyChange.expected !== current.bodyVersion)
+            || (metadataRevision && metadataRevision.bodyVersion !== current.bodyVersion)) {
             return json({
                 success: false,
                 error: 'version-mismatch',
                 ...(headerChange ? { currentHeaderVersion: current.headerVersion, currentHeader: current.header } : {}),
-                ...(bodyChange ? { currentBodyVersion: current.bodyVersion, currentBody: current.body } : {}),
+                ...(bodyChange || metadataRevision ? { currentBodyVersion: current.bodyVersion } : {}),
+                ...(bodyChange ? { currentBody: current.body } : {}),
             });
         }
         const classification = headerChange || input?.kind !== undefined ? kindProjection(headerChange?.bytes ?? current.header, input?.kind) : null;
@@ -400,7 +408,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
         return json({
             success: true,
             ...(headerChange ? { headerVersion: next.headerVersion } : {}),
-            ...(bodyChange ? { bodyVersion: next.bodyVersion } : {}),
+            ...(bodyChange || metadataRevision ? { bodyVersion: next.bodyVersion } : {}),
         });
     };
 

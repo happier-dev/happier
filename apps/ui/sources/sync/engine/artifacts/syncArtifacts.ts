@@ -1944,7 +1944,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     signal?: AbortSignal;
     header: Readonly<Record<string, unknown>>;
-    body: ArtifactBodyInput;
+    body?: ArtifactBodyInput;
     savedBy?: ArtifactSavedByV1 | null;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
@@ -1953,9 +1953,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     updateArtifact: (artifact: DecryptedArtifact, acknowledgement: Extract<ArtifactUpdateResponse, { success: true }>) => void;
 }): Promise<void> {
     const { credentials, artifactId, header, encryption, artifactDataKeys, getArtifact, updateArtifact } = params;
-    const body = prepareArtifactBody(params.body);
-    requireArtifactBodyKind(header, body);
-    const envelope = { body };
+    const headerOnly = params.body === undefined;
 
     // Get current artifact from storage
     const currentArtifact = getArtifact(artifactId);
@@ -1965,6 +1963,12 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (currentArtifact.isDecrypted === false) {
         throw new Error(`Artifact ${artifactId} is locked`);
     }
+    const body = params.body === undefined ? currentArtifact.body : prepareArtifactBody(params.body);
+    if (body === undefined || (headerOnly && !params.expectedRevision)) {
+        throw new HappyError('Artifact content is unavailable', false, { code: 'content_unavailable' });
+    }
+    requireArtifactBodyKind(header, body);
+    const envelope = { body };
     const context = await sharedArtifactWriteContext({ ...params, current: currentArtifact, candidateBody: body });
     const rawHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(header, body, context), body);
     let currentProvenance = currentArtifact.provenance;
@@ -2021,7 +2025,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance,
         provenance: artifactRevisionProvenance(credentials, params.savedBy, undefined, currentProvenance?.source) });
     const currentStorageMode = storageMode;
-    await requireArtifactHtmlWriteContent({ ...params,
+    await requireArtifactHtmlWriteContent({ ...params, body: params.body === undefined ? body : params.body,
         readReference: reference => openFetchedArtifactBinary({ ...params, reference }, currentStorageMode),
     });
     const artifactEncryption = storageMode === 'e2ee'
@@ -2042,7 +2046,8 @@ export async function updateArtifactWithHeaderViaApi(params: {
         updateRequest.header = storageMode === 'plain'
             ? encodePlainArtifactStoredContent(rawHeader)
             : await artifactEncryption!.encryptHeader(rawHeader);
-        updateRequest.expectedHeaderVersion = headerVersion;
+        if (headerOnly) updateRequest.expectedMetadataRevision = params.expectedRevision;
+        else updateRequest.expectedHeaderVersion = headerVersion;
         Object.assign(updateRequest, deriveApprovalArtifactQueryHintsV1(rawHeader));
     }
 
@@ -2050,7 +2055,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const bodyChanged = body !== null && typeof body === 'object'
         ? stableStringifyJsonValue(body) !== stableStringifyJsonValue(currentArtifact.body)
         : body !== currentArtifact.body;
-    if (params.expectedRevision || bodyChanged) {
+    if (!headerOnly && (params.expectedRevision || bodyChanged)) {
         // Recover the private custody before a write; legacy rows initialize it in this same CAS.
         if (provenance && storageMode === 'e2ee' && !artifactDataKeys.get(artifactId)?.provenanceDataKey) {
             const stored = recoveredArtifact ?? await fetchArtifactApi(credentials, artifactId, { request: params.request,

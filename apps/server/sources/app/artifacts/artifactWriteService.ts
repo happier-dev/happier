@@ -1373,6 +1373,7 @@ type ArtifactReviewWorkflowLink = Omit<Parameters<typeof linkReviewWorkflowRunIn
 
 export async function updateArtifact(params: {
     reviewWorkflowLink?: ArtifactReviewWorkflowLink;
+    expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     updateOperationKey?: string;
     approvalProfileRulesUnchanged?: true;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
@@ -1450,7 +1451,7 @@ export async function updateArtifact(params: {
                 reviewMetadata: params.reviewMetadata,
                 reviewWorkflowLink: params.reviewWorkflowLink,
                 approvalState: params.approvalState, approvalSessionId: params.approvalSessionId,
-                expectedRevision: params.reviewWorkflowLink?.revision,
+                expectedRevision: params.reviewWorkflowLink?.revision ?? params.expectedRevision,
                 expectedHeaderVersion: params.expectedHeaderVersion,
                 header,
                 body,

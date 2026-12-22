@@ -201,6 +201,8 @@ export interface ArtifactUpdateRequest {
     header?: string;  // Base64 encoded encrypted header
     expectedHeaderVersion?: number;
     updateOperationId?: string;
+    /** Full header-only CAS basis. Legacy per-field versions are omitted for this operation. */
+    expectedMetadataRevision?: import('@happier-dev/protocol/artifacts/artifactRevisionV1').ArtifactRevisionV1;
     body?: string;  // Base64 encoded encrypted body
     expectedBodyVersion?: number;
 }

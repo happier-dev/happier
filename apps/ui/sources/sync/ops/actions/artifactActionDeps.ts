@@ -562,7 +562,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable' };
                         body = { bytes: binary.bytes, mime: binary.mime };
                     } else {
-                        body = 'uploadPath' in args ? await readUpload(context, args, signal) : args.body;
+                        body = 'uploadPath' in args ? await readUpload(context, args, signal) : 'body' in args ? args.body : undefined;
                     }
                     const result = await account.updateArtifactDocument({
                         artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
