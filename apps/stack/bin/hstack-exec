@@ -472,6 +472,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   heavyweight_admission_projects=
   heavyweight_forwarded_options=
   heavyweight_exact_admission=0
+  heavyweight_admission_runner=run_heavyweight_admission
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --admission-root=*) heavyweight_admission_root=${1#--admission-root=} ;;
@@ -495,6 +496,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
         heavyweight_forwarded_options="$heavyweight_forwarded_options '$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")'" ;;
       --no-wait) heavyweight_no_wait=1 ;;
       --queue-first) heavyweight_forwarded_options="$heavyweight_forwarded_options --queue-first" ;;
+      --prepare-under-admission) heavyweight_admission_runner=run_prepared_validation_admission ;;
       --measure-full-coherence-memory|--measure-cli-compiler-memory) heavyweight_forwarded_options="$heavyweight_forwarded_options $1" ;;
       --exec-admitted) heavyweight_exec_admitted=1 ;;
       --require-inherited) heavyweight_require_inherited=1 ;;
@@ -570,7 +572,7 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
     resolve_command_policy "$@"
     refuse_controller_local_tests 'local admission' "$@"
   fi
-  run_heavyweight_admission "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
+  "$heavyweight_admission_runner" "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
 fi
 
 mark_public_typecheck_dispatch() {
@@ -3118,27 +3120,28 @@ if [ -n "$remote_protocol_preparation" ]; then
   remote_setup_script="$remote_setup_script $remote_protocol_preparation;"
 fi
 remote_validation_preparation_options=
+remote_workspace_preparation_script=
 if [ "$requires_remote_workspace_preparation" -eq 1 ]; then
   remote_validation_preparation_options=" $(quote_remote "--component-relative-dir=$preparation_component_relative_dir") $(quote_remote "--validation-kind=$remote_validation_kind") $(quote_remote "--preparation-scope=$policy_preparationScope") $(quote_remote "--repo-dir=$remote_repo")"
   if [ -n "$policy_requiredTools" ]; then
     remote_validation_preparation_options="$remote_validation_preparation_options $(quote_remote "--required-tools=$(printf '%s' "$policy_requiredTools" | tr ' ' ',')")"
   fi
   if [ "$remote_server_source_preparation" -eq 0 ]; then
-    remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
+    remote_workspace_preparation_script=" cd -- $(quote_remote "$remote_repo"); export HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache"); HAPPIER_ADMISSION_PREPARES_CLASS=$(quote_remote "$heavyweight_remote_class") node \"\$(if [ -f $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs") ]; then printf '%s' $(quote_remote "$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); else printf '%s' $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"); fi)\"$remote_validation_preparation_options $(quote_remote "--default-build-mode=$remote_preparation_build_mode");"
     if [ -n "$policy_uiAssetPreparation" ]; then
-      remote_setup_script="${remote_setup_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
+      remote_workspace_preparation_script="${remote_workspace_preparation_script%;} $(quote_remote "--ui-asset-preparation=$policy_uiAssetPreparation");"
     fi
     # Focused UI assets prepare inline.
     if heavyweight_focused_test_class "$policy_heavyClass"; then
-      remote_setup_script="${remote_setup_script%;} --focused-test"
+      remote_workspace_preparation_script="${remote_workspace_preparation_script%;} --focused-test"
       if [ -n "$policy_vitestConfig" ]; then
-        remote_setup_script="$remote_setup_script $(quote_remote "--vitest-config=$policy_vitestConfig")"
+        remote_workspace_preparation_script="$remote_workspace_preparation_script $(quote_remote "--vitest-config=$policy_vitestConfig")"
       fi
-      remote_setup_script="$remote_setup_script;"
+      remote_workspace_preparation_script="$remote_workspace_preparation_script;"
     fi
   fi
 fi
-remote_setup_script="$remote_setup_script cd -- $(quote_remote "$remote_cwd");"
+remote_setup_cwd=" cd -- $(quote_remote "$remote_cwd");"
 remote_command_environment=
 mark_public_typecheck_dispatch
 if [ "${HAPPIER_TYPECHECK_DISPATCHED-}" = 1 ]; then
@@ -3216,26 +3219,40 @@ fi
 heavyweight_admission_prefix=
 remote_workspace_lock_argument=
 remote_before_admission=
+remote_admitted_preparation=
 workspace_lock_class=$policy_commandClass
 if [ "$remote_prepare_borrowed_validation" = 1 ]; then
   remote_validation_worker="$remote_executor_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
   remote_validation_replica="$remote_repo/apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs"
   validation_init="export HAPPIER_ROUTED_VALIDATION_BORROWED=0 HAPPIER_STACK_PM_CACHE_BASE_DIR=$(quote_remote "$remote_home/cache") npm_config_prefix=$(quote_remote "$remote_home/cache/pnpm-toolchain"); validation_view=$(quote_remote "$remote_validation_worker"); if [ ! -f \"\$validation_view\" ]; then validation_view=$(quote_remote "$remote_validation_replica"); fi; validation_runner=(); if [ -f \"\$validation_view\" ]; then validation_runner=(node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --); else printf '%s\n' $(quote_remote "[dev-targets] worker replica uses its own dependency preparation: both borrowed-validation helpers are missing") >&2; fi;"
   # A private source test needs its temporary installation during setup and
-  # execution, never while awaiting compute. Let the broker acquire the same
-  # replica writer with the payload. Focused CLI tests remount for the
-  # host-native freshness check as well as any resulting re-preparation.
+  # execution. The broker grants the replica writer and capacity together.
+  # CLI and composed tests use that grant for native and UI source preparation.
   if [ "$heavyweight_admission_required" = 1 ] && [ "$remote_validation_kind" = source-test ] \
-    && { [ "$preparation_component_relative_dir" != apps/cli ] || [ "$heavyweight_remote_class:$policy_preparationScope" = focused-validation-cli:host-native ]; } \
-    && [ "$preparation_component_relative_dir" != packages/tests ] && [ "$preparation_component_relative_dir" != apps/server ] \
-    && [ "$yarn_predecessor" != 1 ] && [ "${policy_browserRunner-0}" != 1 ]; then
+    && [ "$preparation_component_relative_dir" != apps/server ] && [ "$yarn_predecessor" != 1 ] \
+    && { [ "${policy_browserRunner-0}" != 1 ] || [ "$preparation_component_relative_dir" = packages/tests ]; }; then
+    remote_before_admission_mode=--before-admission
+    remote_after_admission=
+    case "$preparation_component_relative_dir" in
+      apps/cli|packages/tests)
+        if [ -n "$remote_workspace_preparation_script" ]; then
+          remote_before_admission_mode=--prepare-under-admission
+          remote_admitted_preparation=' --prepare-under-admission'
+          remote_after_admission=" --after-admission bash -c $(quote_remote "set -euo pipefail;$remote_workspace_preparation_script")"
+          remote_workspace_preparation_script=
+        fi
+        ;;
+    esac
     remote_script="$remote_script $validation_init"
-    remote_before_admission=" node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") --before-admission bash -c $(quote_remote "set -euo pipefail;$remote_setup_script") --"
+    remote_before_admission=" node \"\$validation_view\" $(quote_remote "$remote_repo") $(quote_remote "$remote_executor_repo") $(quote_remote "--component=$preparation_component_relative_dir") $remote_before_admission_mode bash -c $(quote_remote "set -euo pipefail;$remote_setup_script$remote_workspace_preparation_script$remote_setup_cwd")$remote_after_admission --"
     remote_setup_script=
+    remote_workspace_preparation_script=
+    remote_setup_cwd=
     workspace_lock_class=dependency-input-writer
     remote_prepare_borrowed_validation=0
   fi
 fi
+remote_setup_script="$remote_setup_script$remote_workspace_preparation_script$remote_setup_cwd"
 if [ "${policy_selfPublisher-0}" != 1 ] && { [ -n "${policy_workspaceLock-}" ] || [ "$policy_bootstrap" = 1 ] || [ "$workspace_lock_class" = dependency-input-writer ]; }; then
   # Physical dependency lock identity belongs to the worker filesystem/env,
   # not the controller's spelling of that remote repository path.
@@ -3251,7 +3268,7 @@ if [ "$heavyweight_admission_required" -eq 1 ] && [ "${policy_selfPublisher-0}" 
   # A carried arrival belongs to the broker request, before the payload gets its environment.
   arrival_option=
   [ -z "$admission_arrived_at" ] || arrival_option=" $(quote_remote "--arrived-at=$admission_arrived_at")"
-  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo");$remote_before_admission $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$arrival_option$admission_identity_options$remote_validation_preparation_options --"
+  heavyweight_admission_prefix=" cd -- $(quote_remote "$remote_repo");$remote_before_admission $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-admission $(quote_remote "--class=$heavyweight_remote_class") $(quote_remote "--machine=$selected_name") $(quote_remote "--failure-id=$admission_failure_id")$queue_first_option$arrival_option$admission_identity_options$remote_validation_preparation_options$remote_admitted_preparation --"
   if [ -n "$remote_workspace_lock_argument" ]; then
     heavyweight_admission_prefix="${heavyweight_admission_prefix% --}$remote_workspace_lock_argument --"
   fi
@@ -3263,9 +3280,8 @@ elif [ -n "$remote_workspace_lock_argument" ]; then
   heavyweight_admission_prefix=" node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/proc/workspace_build_admission.mjs") --standalone \"\$remote_workspace_locks\" $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") $(quote_remote "${heavyweight_remote_class:-validation}") --"
 fi
 if [ -n "$heavyweight_admission_prefix" ]; then
-  # Preparation may wait on a dependency/build lock whose holder still needs
-  # admission. Finish it before reserving the payload's compilation envelope;
-  # Dist producers own joint lease readiness and canonical admission.
+  # Standalone preparation finishes before the payload grant. A borrowed
+  # native setup runs after the broker grants both capacity and the writer.
   heavyweight_command_body="set -euo pipefail; printf '%s\n' $(quote_remote "[preferred-execution] admitted on $selected_name") >&2; cd -- $(quote_remote "$remote_cwd");$remote_command_environment"
   heavyweight_command_argv=
   if [ "$resource_governor_priority" = background ] && [ "$telemetry_platform" != linux ]; then

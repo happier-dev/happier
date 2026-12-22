@@ -106,7 +106,17 @@ heavyweight_report_pre_dispatch_failure() {
   exit "$heavyweight_exit_status"
 }
 
+run_prepared_validation_admission() {
+  run_admission_client --run-prepared-validation "$@"
+}
+
 run_heavyweight_admission() {
+  run_admission_client --run "$@"
+}
+
+run_admission_client() {
+  heavyweight_run_mode=$1
+  shift
   heavyweight_admission_root=$1
   heavyweight_admission_class=$2
   heavyweight_admission_machine=$3
@@ -132,7 +142,7 @@ run_heavyweight_admission() {
   [ -z "${heavyweight_forwarded_options-}" ] || eval "set -- $heavyweight_forwarded_options \"\$@\""
   # The client's own dispatch scope makes its payload's kernel peak readable at
   # completion, which sizes this identity's next reservation (native_process_priority.sh).
-  exec_in_jobs_scope node "$admission_client" --run "--root=$heavyweight_admission_root" "--class=$heavyweight_admission_class" \
+  exec_in_jobs_scope node "$admission_client" "$heavyweight_run_mode" "--root=$heavyweight_admission_root" "--class=$heavyweight_admission_class" \
     "--floor-kib=$heavyweight_floor" "--machine=$heavyweight_admission_machine" \
     "--projects=${heavyweight_admission_projects:-${policy_projectPaths:-${policy_component:-.}}}" \
     "--failure-id=${heavyweight_failure_id-}" "--repo=$repo_root" "--workspace-locks=${heavyweight_workspace_locks:-[]}" "$@"

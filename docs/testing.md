@@ -689,21 +689,22 @@ counted in filesystem usage are credited. If space is still short, it refuses
 the install without waiting for another grant to exit. Healthy dependency
 readiness takes no installer admission.
 On Linux, ordinary private source tests release their temporary dependency
-view after preparation. While they wait for compute, another command can use
-the replica. The broker acquires the replica writer with the payload and the
-test remounts compatible dependencies. A missing prepared installation requires
-fresh preparation. Focused CLI tests with host-only native setup use this
-same path. If native inputs change during the wait, the test releases its
-grant, rebuilds with the remounted dependencies and reenters admission at its
-original arrival. Other CLI, server and browser tests retain their prepared view.
+view before waiting for compute so another command can use the replica.
+The broker grants the replica writer and compute together, and the test
+remounts the prepared installation. A missing prepared installation requires
+fresh preparation. CLI and `packages/tests` source tests with borrowed
+dependencies prepare their current native and source outputs under this
+grant, then run the test. The worker's dependency view and admission client
+must support this setup operation. A worker with older tooling stops before
+validation admission. Server and other browser tests retain their prepared view.
 Command admission and long-lived source CLI execution hold
 no dependency reader lease. Each entry-load graph takes the owner's shared reader
 scope for its actual imports, releases it when the graph finishes, and checks
 publication again before the next graph. Both
-remote command entry points finish dependency and workspace preparation before
-reserving the payload's heavyweight admission envelope. Preparation's compiler
-leaves retain their own admission. Existing refresh-disable flags and resource
-admission remain in effect.
+remote command entry points finish dependency preparation before reserving the
+payload's heavyweight admission envelope. Workspace preparation that runs
+before the payload grant keeps the compiler leaves' own admission. Existing
+refresh-disable flags and resource admission remain in effect.
 
 Native Node tests derive workspace preparation from their reachable authored
 imports through `nativeTestInputs.mjs`, rather than the containing app's full

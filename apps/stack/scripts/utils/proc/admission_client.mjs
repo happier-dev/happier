@@ -1267,7 +1267,8 @@ function applyWorkerLimitToArgs(command, args, env) {
   return bounded;
 }
 
-export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, arrivedAt, exactAdmission, ...options } = {}) {
+export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, arrivedAt, exactAdmission,
+  requirePreparedSetup = false, ...options } = {}) {
   // This command's first arrival also covers its native preparation and readmission.
   const runEnv = options.env ?? process.env;
   if (arrivedAt !== undefined || !runEnv.HAPPIER_COMMIT_GATE_ARRIVED_AT) {
@@ -1276,6 +1277,14 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
   let payloadStarted = false;
   let payloadStartedAt;
   try {
+    const preparedReplica = runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
+    const preparedValidation = preparedReplica && runEnv.HAPPIER_PREPARED_VALIDATION
+      ? JSON.parse(runEnv.HAPPIER_PREPARED_VALIDATION) : {};
+    const preparedSetup = preparedValidation.setup;
+    if ((requirePreparedSetup || preparedSetup !== undefined) && (!Array.isArray(preparedSetup) || !preparedSetup[0]
+      || preparedSetup.some(arg => typeof arg !== 'string'))) {
+      throw Object.assign(new Error('Worker validation requires a valid admitted preparation command'), { code: 'HSTACK_INVALID_ADMISSION' });
+    }
     const identity = exactAdmission || options.entry !== undefined ? {} : admissionCommandIdentity({ repoDir: options.repoDir, command, args });
     const commandArgs = authoredArgs ?? commandArgv(command, args);
     const settleStalledPayload = !process.stdout.isTTY && !process.stderr.isTTY
@@ -1296,7 +1305,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8')).revisionInstalls?.[continuation[4]] ?? {}
       : undefined;
     const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
-      legacyExactCompilerCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch,
+      legacyExactCompilerCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch || Boolean(preparedSetup),
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {
@@ -1323,9 +1332,9 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         if (!path) return 130;
         if (nativeReentry) payloadArgs = [...args.slice(0, 2), 'bash', path];
         else { payloadCommand = 'bash'; payloadArgs = [path]; }
-        beginStallSettlement?.();
       }
       payloadStarted = true;
+      beginStallSettlement?.();
       const boundedArgs = applyWorkerLimitToArgs(payloadCommand, payloadArgs, env);
       const payloadOptions = { env, signal, onProgress, ignoreStdin: waitsForExactLaunch };
       // The launcher would only exec this known binary in the inherited jobs slice.
@@ -1334,19 +1343,23 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       }
       return runPayload({ ...payloadOptions, command: payloadCommand, args: boundedArgs });
     };
-    const preparedReplica = runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
     const withPreparedReplica = action => preparedReplica ? async (env, signal, ...rest) => {
-      // The initial grant and readmission bring the replica writer. A stale
-      // native rebuild takes it through the same dependency owner in between.
+      // The grant brings the replica writer before remounting the pinned install.
       const { withRemoteValidationDependencies } = await import('../dev_targets/remote_validation_dependency_view.mjs');
       const payloadEnv = { ...env };
       delete payloadEnv.HAPPIER_PREPARED_VALIDATION_REPLICA;
+      delete payloadEnv.HAPPIER_PREPARED_VALIDATION;
       return withRemoteValidationDependencies({
         repoDir: preparedReplica, workerRepoDir: options.repoDir, componentRelativeDir: validationPreparation?.componentRelativeDir,
-        prepared: true, env: payloadEnv, signal,
+        prepared: true, expectedInstallIdentity: preparedValidation.installIdentity, env: payloadEnv, signal,
       }, packet => action({ ...packet.env, HAPPIER_ROUTED_VALIDATION_BORROWED: packet.borrowed ? '1' : '0' }, signal, ...rest));
     } : action;
-    const nativeCustody = validationPreparation
+    const prepareAndRun = async (env, signal, onProgress, ...rest) => {
+      const [command, ...args] = preparedSetup;
+      const status = await runPayload({ command, args, env, signal, onProgress });
+      return status === 0 ? await runPrepared(env, signal, onProgress, ...rest) : status;
+    };
+    const nativeCustody = validationPreparation && !preparedSetup
       ? await import('../dev_targets/native_custody_preparation.mjs')
       : undefined;
     const nativeOptions = nativeCustody?.resolveCliNativeCustodyOptions(validationPreparation);
@@ -1358,26 +1371,31 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
         priorityPreparation = { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
       }
       const current = await nativeCustody.isCliSourceNativeCustodyCurrent(nativeRepoDir, env, { ...nativeOptions, signal });
-      return current ? await runPrepared(env, signal, ...rest) : stale;
+      if (!current) {
+        if (!preparedReplica) return stale;
+        // This grant acquired the writer needed by the remounted dependency
+        // view. Native compiler leaves inherit its capacity and disk custody.
+        await nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, env, { ...nativeOptions, signal });
+      }
+      return await runPrepared(env, signal, ...rest);
     };
-    let status = await runAdmittedTask(admission, withPreparedReplica(nativeOptions ? checkAndRun : runPrepared));
+    const validate = preparedSetup ? prepareAndRun : nativeOptions ? checkAndRun : runPrepared;
+    let status = await runAdmittedTask(admission, withPreparedReplica(validate));
     if (status === stale) {
       // Release the first reservation before waiting for native-build capacity.
       // On readmission the payload's existing setup check owns the verdict.
       console.error('[native-custody] preparation became stale during validation admission; preparing current sources');
-      const prepareNative = withPreparedReplica((env, signal) =>
-        nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, env, { ...nativeOptions, signal }));
-      await prepareNative({
+      await nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, {
         ...(options.env ?? process.env),
         ...priorityPreparation,
         HAPPIER_ADMISSION_PREPARES_CLASS: options.className,
-      }, options.signal);
+      }, { ...nativeOptions, signal: options.signal });
       console.error('[native-custody] readmitting validation after native preparation');
       status = await runAdmittedTask(admission, withPreparedReplica(runPrepared));
     }
     // The dispatcher's wall clock includes queue wait. Report the admitted run
     // time on this host's clock for its duration projection (overrun p99).
-    if (options.failureId) console.error(`HSTACK_ADMISSION_RUN_MS:${options.failureId}:${Date.now() - payloadStartedAt}`);
+    if (options.failureId && payloadStartedAt !== undefined) console.error(`HSTACK_ADMISSION_RUN_MS:${options.failureId}:${Date.now() - payloadStartedAt}`);
     return status;
   } catch (error) {
     if (error instanceof StalledAdmission || error.cause instanceof StalledAdmission) return 124;
@@ -1404,7 +1422,8 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     if (!refusal) {
       console.error(`[preferred-execution] admission client failed (${error.code ?? error.name})`);
     }
-    return failure(refusal?.code ?? 'unavailable', options.failureId, error.cause,
+    const preparedFailureCode = requirePreparedSetup || runEnv.HAPPIER_PREPARED_VALIDATION_REPLICA ? error.code : undefined;
+    return failure(refusal?.code ?? preparedFailureCode ?? 'unavailable', options.failureId, error.cause,
       { refusal, exact: Boolean(exactAdmission), payloadStarted, className: options.className });
   }
 }
@@ -1494,7 +1513,12 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     }
     return;
   }
-  if (!options.includes('--run') || delimiter < 0 || !argv[delimiter + 1]) throw new Error('admission requires a command');
+  // Older admission clients accept only --run. The required setup operation
+  // must use its own entry so an older client cannot ignore the preparation.
+  const requirePreparedSetup = options.includes('--run-prepared-validation');
+  if ((!options.includes('--run') && !requirePreparedSetup) || delimiter < 0 || !argv[delimiter + 1]) {
+    throw new Error('admission requires a command');
+  }
   const validationKind = value('validation-kind');
   const validationPreparation = validationKind && {
     validationKind,
@@ -1531,7 +1555,7 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
     exactAdmission = readExactAdmission(exactEnvelope, { className: value('class'), requiredTools: value('required-tools'),
       failureId, capacityWatchId });
   }
-  process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation,
+  process.exitCode = await runAdmissionCommand({ ...identity, root, className: value('class'), validationPreparation, requirePreparedSetup,
     exactAdmission, capacityWatchId, capacityHeadId, exactPreparationScope,
     floorKiB: Number(value('floor-kib')), machine: value('machine'),
     projects, treeIds: exactAdmission?.judgment.treeIds ?? value('judged-trees')?.split(','),

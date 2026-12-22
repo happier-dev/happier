@@ -1391,9 +1391,9 @@ console.log(JSON.stringify({ priority: process.env.HAPPIER_ADMISSION_PREPARATION
   });
 });
 
-async function privateValidationFixture(t, { cli = false } = {}) {
-  // Leave the native preparation room to finish while withholding the larger CLI test grant.
-  const fixture = await runtimeAdmissionTransportFixture(t, cli ? { availableKiB: 4 * 1024 * 1024 } : {});
+async function privateValidationFixture(t, { nativeComponent } = {}) {
+  // Withhold the required-Go test grant while the dependency basis is prepared.
+  const fixture = await runtimeAdmissionTransportFixture(t, nativeComponent ? { availableKiB: 4 * 1024 * 1024 } : {});
   // This worker runs on the test host. It needs room only for the fixture,
   // without the production mirror's additional free-space reservation.
   for (const target of fixture.config.targets) delete target.hostDiskFloorBytes;
@@ -1418,7 +1418,7 @@ async function privateValidationFixture(t, { cli = false } = {}) {
   await mkdir(join(workerRepo, 'apps/example'));
   await writeFile(join(workerRepo, 'apps/example/package.json'), JSON.stringify({ name: '@happier-dev/example', main: 'index.cjs' }));
   await writeFile(join(workerRepo, 'apps/example/index.cjs'), 'module.exports = "worker";\n');
-  if (cli) {
+  if (nativeComponent) {
     const { setupTarget } = await installCliNativeCustodySourceFixture(workerRepo);
     // Both the native check and a stale rebuild need the temporary dependency view.
     await writeFile(setupTarget, "import 'shared-tool';\n", { flag: 'a' });
@@ -1429,6 +1429,16 @@ async function privateValidationFixture(t, { cli = false } = {}) {
     await mkdir(join(workerRepo, 'apps/cli/native/processcustody'), { recursive: true });
     await writeFile(join(workerRepo, 'apps/cli/native/processcustody/main.go'), 'prepared-native\n');
     await writeFile(join(workerRepo, 'apps/cli/src/event.composed.test.ts'), '');
+    if (nativeComponent === 'packages/tests') {
+      const tests = join(workerRepo, nativeComponent);
+      await mkdir(join(tests, 'suites/core-e2e/native'), { recursive: true });
+      await writeFile(join(tests, 'package.json'), '{"name":"@happier-dev/tests","private":true}');
+      await writeFile(join(tests, 'vitest.core.slow.config.ts'), `
+        import { createWorkspacePackageSourcesPlugin } from '../../scripts/testing/vitestWorkspacePackageResolution';
+        export default { plugins: [createWorkspacePackageSourcesPlugin()] };
+      `);
+      await writeFile(join(tests, 'suites/core-e2e/native/event.composed.slow.e2e.test.ts'), '');
+    }
     const server = join(workerRepo, 'apps/server');
     await mkdir(join(server, 'scripts'), { recursive: true });
     await cp(join(repoRoot, 'apps/server/scripts/prismaInstallLayout.mjs'), join(server, 'scripts/prismaInstallLayout.mjs'));
@@ -1463,7 +1473,7 @@ if [ "$*" != "--filter @happier-dev/server run --silent generate:providers" ]; t
 mkdir -p apps/server/generated/default-client
 cp apps/server/schema apps/server/generated/default-client/index.js
 `);
-  if (cli) await writeFile(join(privateRepo, 'apps/server/schema'), 'prepared-client');
+  if (nativeComponent) await writeFile(join(privateRepo, 'apps/server/schema'), 'prepared-client');
   // The native compiler is an external executable boundary. Its fixture
   // observes the tools and workspace links that a routed typecheck receives.
   await executable(join(fixture.binDir, 'tsrs'), `#!${process.execPath}\n${reader}`);
@@ -1495,16 +1505,19 @@ export const { withRemoteValidationDependencies } = await import(${JSON.stringif
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
     const exited = new Promise(resolve => child.once('close', resolve));
     t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); await exited; });
-    await waitForRuntime(async () => {
-      assert.equal(child.exitCode, null, output);
-      return (await worker.brokerStatus()).waitingCount === 1;
-    }, () => output);
-    // Waiting for compute must leave the replica available to its next preparation.
-    await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {
-      await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
-      await whileQueued();
-    });
-    await worker.pressure.release();
+    try {
+      await waitForRuntime(async () => {
+        assert.equal(child.exitCode, null, output);
+        return (await worker.brokerStatus()).waitingCount === 1;
+      }, () => output);
+      // Waiting for compute must leave the replica available to its next preparation.
+      await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {
+        await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+        await whileQueued();
+      });
+    } finally {
+      await worker.pressure.release();
+    }
     assert.equal(await exited, 0, output);
     await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
     return output;
@@ -1512,12 +1525,14 @@ export const { withRemoteValidationDependencies } = await import(${JSON.stringif
   return { fixture, controller, privateRepo, replica, workerRepo, installIdentity, runQueued };
 }
 
-test('a queued private CLI test releases the replica and rebuilds stale native sources before running', {
+for (const component of ['apps/cli', 'packages/tests']) test(
+  `queued private ${component} validation releases the replica and prepares native sources under its grant`, {
   skip: process.platform !== 'linux',
 }, async t => {
-  const { fixture, replica, runQueued } = await privateValidationFixture(t, { cli: true });
+  const { fixture, replica, runQueued } = await privateValidationFixture(t, { nativeComponent: component });
   const source = join(replica, 'apps/cli/native/processcustody/main.go');
   const binary = join(replica, 'apps/cli/tools/unpacked/happier-process-custody');
+  const nativeSlot = join(replica, '.project/native-validation-slot');
   for (const [name, content] of Object.entries(rustToolchainFakeBins())) await executable(join(fixture.binDir, name), content);
   await executable(join(fixture.binDir, 'go'), `#!/bin/sh
 if [ "$1" = env ]; then
@@ -1529,23 +1544,81 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 cat '${source}' > "$output"
+printf '%s' "$HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT" > '${nativeSlot}'
 `);
   await executable(join(fixture.binDir, 'vitest'), `#!${process.execPath}
 const assert = require('node:assert/strict');
-const fromCli = require('node:module').createRequire(process.cwd() + '/package.json');
-assert.equal(fromCli('shared-tool'), 42);
-assert.equal(fromCli('@happier-dev/example'), 'private');
-assert.equal(require('node:fs').readFileSync('../server/generated/default-client/index.js', 'utf8'), 'current-client');
+const fromWorkspace = require('node:module').createRequire(process.cwd() + '/package.json');
+assert.equal(fromWorkspace('shared-tool'), 42);
+assert.equal(fromWorkspace('@happier-dev/example'), 'private');
+assert.equal(require('node:fs').readFileSync(${JSON.stringify(join(replica, 'apps/server/generated/default-client/index.js'))}, 'utf8'), 'current-client');
+assert.equal(require('node:fs').readFileSync(${JSON.stringify(nativeSlot)}, 'utf8'), process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
 console.log(require('node:fs').readFileSync(${JSON.stringify(binary)}, 'utf8'));
 `);
-  const output = await runQueued(['--cwd=apps/cli', '--', 'pnpm', 'exec', 'vitest', 'run',
-    '--config', 'vitest.config.ts', 'src/event.composed.test.ts'], async () => {
-    assert.equal(await readFile(binary, 'utf8'), 'prepared-native\n');
-    assert.equal(await readFile(join(replica, 'apps/server/generated/default-client/index.js'), 'utf8'), 'prepared-client');
+  const selection = component === 'apps/cli'
+    ? ['vitest.config.ts', 'src/event.composed.test.ts']
+    : ['vitest.core.slow.config.ts', 'suites/core-e2e/native'];
+  const output = await runQueued([`--cwd=${component}`, '--', 'pnpm', 'exec', 'vitest', 'run', '--config', ...selection], async () => {
+    await assert.rejects(readFile(binary, 'utf8'), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(replica, 'apps/server/generated/default-client/index.js'), 'utf8'), { code: 'ENOENT' });
     await writeFile(source, 'current-native\n');
     await writeFile(join(replica, 'apps/server/schema'), 'current-client');
   });
   assert.match(output, /current-native/);
+});
+
+for (const legacy of ['dependency view', 'admission client']) test(
+  `warm private validation refuses a retained worker ${legacy} before admitted setup or payload`, {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { fixture, controller, privateRepo, replica, workerRepo } = await privateValidationFixture(t, { nativeComponent: 'apps/cli' });
+  const worker = fixture.workers.starved;
+  await worker.pressure.release();
+  const oldLaunch = join(fixture.root, 'legacy-validation-launch');
+  const payload = join(fixture.root, 'unprepared-validation-payload');
+  await executable(join(fixture.binDir, 'vitest'), `#!/bin/sh\nprintf ran > ${posixQuote(payload)}\n`);
+  // These worker process fixtures preserve the previous accepted entry shapes.
+  // A legacy accepted operation writes a marker before it could acquire custody.
+  const observeOldLaunch = `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(oldLaunch)}, 'legacy operation accepted');`;
+  if (legacy === 'dependency view') {
+    await writeFile(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'), `
+const rest = process.argv.slice(5);
+if (rest[0] === '--before-admission') rest.splice(0, rest.indexOf('--'));
+if (rest[0] !== '--' || !rest[1]) throw new Error('Expected worker validation dependency view <replica> <worker> -- <command> [args...]');
+${observeOldLaunch}
+`);
+  } else {
+    await cp(worker.admissionClientPath, join(dirname(worker.admissionClientPath), 'fixture-current-admission-client.mjs'));
+    await writeFile(worker.admissionClientPath, `
+import { writeFileSync } from 'node:fs';
+import { runAdmissionClient } from './fixture-current-admission-client.mjs';
+export { requestAdmissionSample } from './fixture-current-admission-client.mjs';
+const argv = process.argv.slice(2);
+if (argv[0]?.startsWith('--run')) {
+  const delimiter = argv.indexOf('--');
+  const options = argv.slice(0, delimiter);
+  if (!options.includes('--run') || delimiter < 0 || !argv[delimiter + 1]) {
+    console.error('[preferred-execution] admission client unavailable (Error)');
+    process.exitCode = 1;
+  } else {
+    writeFileSync(${JSON.stringify(oldLaunch)}, 'legacy operation accepted');
+  }
+} else if (argv.length) await runAdmissionClient(argv);
+`);
+  }
+  const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--allow-target', '--target=starved',
+    '--cwd=apps/cli', '--', 'pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.config.ts', 'src/event.composed.test.ts'],
+  { ...fixture.invocation, cwd: privateRepo, encoding: 'utf8' });
+  assert.notEqual(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const legacyDiagnostic = legacy === 'dependency view' ? /Expected worker validation dependency view/ : /admission client unavailable/;
+  assert.match(result.stderr, legacyDiagnostic);
+  await assert.rejects(lstat(oldLaunch), { code: 'ENOENT' });
+  await assert.rejects(lstat(payload), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+  await withDependencyRefreshLock({ installDir: replica, wait: false }, async () => {});
+  const { activeCount, waitingCount } = await worker.brokerStatus();
+  assert.deepEqual({ activeCount, waitingCount }, { activeCount: 0, waitingCount: 0 });
 });
 
 test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {

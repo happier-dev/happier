@@ -88,9 +88,16 @@ async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
   repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, reuseWorkerClients = false, localTooling = false, retainedPins, prepared = false,
-  env = process.env, signal, log = message => console.error(message),
+  expectedInstallIdentity, prepareServerClients = true, env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
+  const requirePreparedIdentity = identity => {
+    if (expectedInstallIdentity !== undefined && expectedInstallIdentity !== identity) {
+      throw Object.assign(new Error(`The validation basis changed during dependency preparation at ${repoDir}`),
+        { code: REVISION_DEPENDENCIES_MISMATCH_CODE });
+    }
+  };
   const install = reason => {
+    requirePreparedIdentity(undefined);
     log(`[dev-targets] worker replica uses its own dependency preparation: ${reason}`);
     return runValidation({ borrowed: false, env });
   };
@@ -123,6 +130,7 @@ export async function withRemoteValidationDependencies({
   };
   const mutation = { installDir: repoDir, env, signal, waitForTemporaryView: true, replacesBorrowedView: commandOwned };
   const stageView = async ({ custody, lenderEnv = readEnv, publication, installIdentity, stage }) => {
+    requirePreparedIdentity(installIdentity);
     const packetEnv = dependencyWriterEnv(custody.lockPath, custody.owner, {
       ...lenderEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: publication,
     });
@@ -137,7 +145,7 @@ export async function withRemoteValidationDependencies({
     }, async () => {
       // Borrowed validation skips the install bootstrap. Server schema outputs
       // still belong to this replica, and need to exist before source imports.
-      if (serverSource || await runsServerSource(componentRelativeDir, repoDir, unitFiles)) {
+      if (prepareServerClients && (serverSource || await runsServerSource(componentRelativeDir, repoDir, unitFiles))) {
         const componentDir = join(repoDir, 'apps/server');
         if (workerRepoDir) {
           const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
@@ -203,12 +211,19 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
   const [replica, worker, ...rest] = process.argv.slice(2);
   const componentRelativeDir = rest[0]?.startsWith('--component=') ? rest.shift().slice('--component='.length) : undefined;
   const localTooling = rest[0] === '--local-tooling';
-  const queued = rest[0] === '--before-admission';
+  // A legacy helper rejects the required setup operation before opening a view.
+  const admittedPreparation = rest[0] === '--prepare-under-admission';
+  const queued = admittedPreparation || rest[0] === '--before-admission';
   const retainedPins = queued ? [] : undefined;
   const preparation = localTooling || queued ? rest.splice(0, rest.indexOf('--')).slice(1) : [];
+  const setupDelimiter = admittedPreparation ? preparation.indexOf('--after-admission') : -1;
+  const admittedSetup = setupDelimiter === -1 ? undefined : preparation.splice(setupDelimiter).slice(1);
   const [separator, command, ...args] = rest;
   if (!replica || !worker || separator !== '--' || !command) {
     throw new Error('Expected worker validation dependency view <replica> <worker> -- <command> [args...]');
+  }
+  if (admittedPreparation && !admittedSetup?.length) {
+    throw Object.assign(new Error('Worker validation requires an admitted preparation command'), { code: 'HSTACK_INVALID_ADMISSION' });
   }
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -216,7 +231,9 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
   for (const signal of signals) process.once(signal, stop);
   const repoDir = resolve(replica);
   const signal = controller.signal;
-  const run = async ({ borrowed, env }) => {
+  let preparedInstallIdentity;
+  const run = async ({ borrowed, env, installIdentity }) => {
+    preparedInstallIdentity = installIdentity;
     const options = {
       env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: borrowed ? '1' : '0' },
       stdio: 'inherit', ownedProcessGroup: true, signal,
@@ -233,6 +250,7 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
     if (localTooling) scratch = await mkdtemp('/var/tmp/hstack-');
     outcome = await withRemoteValidationDependencies({
       repoDir, workerRepoDir: resolve(worker), componentRelativeDir, signal, localTooling, retainedPins,
+      prepareServerClients: !admittedSetup,
       env: localTooling ? { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' } : process.env,
     }, packet => {
       if (!localTooling || packet.borrowed) return run(packet);
@@ -249,7 +267,8 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
       // Keep only the immutable install alive during admission. The broker
       // acquires the replica writer and the payload remounts this same basis.
       outcome = await runCommand(command, args, {
-        env: { ...process.env, HAPPIER_PREPARED_VALIDATION_REPLICA: repoDir },
+        env: { ...process.env, HAPPIER_PREPARED_VALIDATION_REPLICA: repoDir,
+          HAPPIER_PREPARED_VALIDATION: JSON.stringify({ installIdentity: preparedInstallIdentity, setup: admittedSetup }) },
         stdio: 'inherit', ownedProcessGroup: true, signal,
       });
     }
