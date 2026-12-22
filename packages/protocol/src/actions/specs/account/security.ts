@@ -5,7 +5,7 @@ import {
   AccountIdentityDisconnectActionInputV1Schema,
   AccountIdentityDisconnectActionOutputV1Schema,
 } from '../../../auth/accountSecurity.js';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import {
   ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
@@ -24,6 +24,13 @@ import { AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1S
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, projectAccountApiTokenCreationObservation, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema } from '../../../auth/accountApiTokens.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 
+
+// The Inbox request carries an operation only. Account Security collects and
+// sends credential material on the approving App's existing mutation path.
+const accountPasswordRequestInput = z.strictObject({
+  v: z.literal(1),
+  operation: z.enum(['enroll', 'change', 'remove']),
+});
 
 function createAccountSecurityActionSpecs() {
   const deviceSignOutSummary = 'The device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
@@ -259,6 +266,27 @@ function createAccountSecurityActionSpecs() {
     inputHints: { title: 'Disconnect the Account certificate', fields: [
       { path: 'provider', title: 'Provider', widget: 'text', required: true },
     ] },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1,
+    title: 'Manage Account password',
+    description: 'Open the Account Security password form in the signed-in App.',
+    executionPlacement: 'account',
+    requiredAuthority: 'present_user',
+    sideEffectClass: 'danger',
+    safety: 'danger',
+    approval: { flow: 'deferred', result: 'required' },
+    approvalPolicy: { requiredSurfaces: ['cli'], deciderRequirementForInput: () => 'person' },
+    approvalPresentation: { summary: input => {
+      const { operation } = accountPasswordRequestInput.parse(input);
+      if (operation === 'enroll') return 'Set a password for this Account in the App.';
+      if (operation === 'remove') return 'Remove the password for this Account in the App.';
+      return 'Change the password for this Account in the App.';
+    } },
+    placements: [],
+    surfaces: { ui: true, cli: true, voice: false, agent: false, mcp: false, rpc: false, api: false },
+    inputSchema: accountPasswordRequestInput,
+    outputSchema: z.strictObject({ status: z.enum(['updated', 'removed', 'enrolled', 'verification_sent']) }),
   } satisfies PreNormalizedActionSpec,
   ...(([
     {

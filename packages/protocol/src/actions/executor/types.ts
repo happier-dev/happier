@@ -3776,6 +3776,11 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<AccountSecurityGetResponseV1 | ActionExecuteFailure>;
+  accountPasswordRequestAction?: (args: Readonly<{
+    input: AdmittedActionInputById['account.password.request'];
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<Readonly<{ status: 'updated' | 'removed' | 'enrolled' | 'verification_sent' }> | ActionExecuteFailure>;
   accountPasswordEnrollAction?: (args: Readonly<{
     input: AccountPasswordEnrollRequestV1;
     context: ActionExecutorContext;

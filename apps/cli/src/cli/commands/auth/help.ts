@@ -53,13 +53,10 @@ ${chalk.bold('Usage:')}
   happier auth api-tokens revoke-all [--yes] [--json]
   happier auth security get [--json]   View Account security (sign-in email, password state)
   happier auth security connect-certificate|replace-certificate|disconnect-certificate [--json]   Manage the Account certificate
-  happier auth password change [--current-password <password>] --new-password <password> [--revision <n>] [--recover] [--yes] [--json]
-  happier auth password remove [--current-password <password>] [--revision <n>] [--yes] [--json]
-  happier auth password enroll-email-request --email <email> [--json]
-  happier auth password enroll --email <email> --password <password> [--verification-token <token>] [--yes] [--json]
+  happier auth password enroll|change|remove [--json]   Approve and finish in the signed-in Happier app Inbox
   happier auth email login --email <email> --password <password> [--invitation-token <token>] [--json]
   happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--json]
-  happier auth email connect --email <email> --password <password> [--verification-token <token>] [--yes] [--json]   (routes to Account Security enrollment)
+  happier auth email connect [--json]   Request password enrollment in the App Inbox
   happier auth email verify-request --email <email> [--json]
   happier auth email reset-request --email <email> [--json]
   happier auth email reset-submit --token <bearer> --new-password <password> [--json]

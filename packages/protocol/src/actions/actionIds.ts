@@ -594,6 +594,7 @@ export const ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1 = 'account.apiTokens.update'
 export function isAccountApiTokenLabelActionIdV1(actionId: string): boolean {
   return actionId === ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 || actionId === ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1;
 }
+export const ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1 = 'account.password.request' as const;
 export const ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 = 'account.identity.connect' as const;
 export const ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1 = 'account.identity.disconnect' as const;
 export const ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 = 'account.signIns.list' as const;
@@ -1360,6 +1361,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'account.security.get',
     ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1,
     ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1,
+    ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1,
     'account.password.enroll',
     'account.password.change',
     'account.password.remove',

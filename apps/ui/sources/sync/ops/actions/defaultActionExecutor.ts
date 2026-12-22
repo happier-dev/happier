@@ -3306,6 +3306,11 @@ function deferActionPort<T>(create: () => T): () => T {
         accountContext.assertCurrent();
         return result;
       },
+      accountPasswordRequestAction: async ({ input, signal }) => {
+        const { presentAccountPasswordApproval } = await import('@/components/settings/account/presentAccountPasswordApproval');
+        accountContext.assertCurrent();
+        return await presentAccountPasswordApproval(input.operation, accountContext.accountLifetime.scope, signal);
+      },
       accountPasswordEnrollAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
         const result = await settleAccountSecurityAction(() => enrollAccountPassword(accountContext.request, input, signal));

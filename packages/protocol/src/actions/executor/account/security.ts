@@ -1,5 +1,5 @@
 import { AccountSignInsListInputSchema, AccountSignInsRevokeInputSchema } from '../../../auth/accountSignIns.js';
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import type { PluginAccountDataEraseActionInputV1Schema } from '../../../plugins/data/accountEraseV1.js';
 import { completeActionResult } from '../resultProjection.js';
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1, ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1 } from '../../actionIds.js';
@@ -15,6 +15,17 @@ import type { AdmittedActionInputById } from '../../actionSpecs.js';
 
 export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'parsed' | 'ctx' | 'options'>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, parsed, ctx, options } = inv;
+
+      if (actionId === ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1) {
+        if (!deps.accountPasswordRequestAction) {
+          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        }
+        return completeActionResult(await deps.accountPasswordRequestAction({
+          input: parsed.data as AdmittedActionInputById[typeof ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1],
+          context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
 
       if (actionId === ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1) {
         if (!deps.accountSignInsListAction) {

@@ -74,9 +74,11 @@ Passwords must contain at least 15 Unicode scalar values and fit within 1,024
 UTF-8 bytes. Happier preserves the exact text without trimming or Unicode
 normalization. Spaces, paste, and password managers are supported.
 
-In the 0.3 development CLI, an interactive E2EE password change asks for
-your recovery key when the CLI has only a content key. In scripts, use
-`--recovery-key-stdin` to pass it through standard input.
+In the 0.3 development CLI, run `happier auth password enroll`, `change`, or
+`remove`. Open **Inbox** in the App signed in to the same Account and Home,
+approve the request, and finish the form there. Enter passwords and recovery
+keys only in the App. First-time setup still requires confirmation through your
+sign-in mailbox.
 
 ## Review a new sign-in
 
