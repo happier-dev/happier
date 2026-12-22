@@ -30,7 +30,12 @@ export function toSupporterProfile({ publicName, publicLink, githubLogin }: Read
     return { publicName, publicLink, githubLogin };
 }
 
-/** The session owns its attached record. A body code can address a detached record only. */
+/** Lookup's read-only facts for a code, attached or detached, so its holder can carry them to another server. Never the Account. */
+export async function readSupporterLookupRecord(tx: Tx, code: string) {
+    return await tx.supporterRecord.findUnique({ where: { code }, select: { ...SUPPORTER_RECORD_SELECT, ...SUPPORTER_PROFILE_SELECT } });
+}
+
+/** Writes: the session owns its attached record. A body code can address a detached record only. */
 export async function readProvenSupporterRecord(tx: Tx, proof: SupporterProof) {
     const record = await tx.supporterRecord.findUnique({
         where: proof.kind === "account" ? { accountId: proof.accountId } : { code: proof.code },
