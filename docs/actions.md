@@ -4414,6 +4414,10 @@ to the captured invocation, not the query. Scope and cost-basis fields may
 follow context independently through the general input-field contract; metric
 and breakdown remain own values.
 
+To match the App, use `accounting.totals.tokens.measured.total` when present.
+The reported `accounting.totals.tokens.total` can be lower because it excludes
+records with token parts but no reported total.
+
 For an admitted API-token invocation that names Environment targets,
 `apiTokenGrant` intersects an explicit usage source selection with the app sources
 in those Environments. An empty selection reads all app sources in the grant.
