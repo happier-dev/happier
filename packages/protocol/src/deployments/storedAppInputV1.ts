@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { withActionFailureCauseDiagnostic } from '../actions/executor/actionFailureDiagnostic.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -22,10 +22,17 @@ import { CloudflareTunnelConnectorsPerMachineV1Schema } from './cloudflareTunnel
 /** Source syntax only; native Compose remains the effective model and merge owner. */
 export async function parseDeploymentComposeSourceV1(document: string): Promise<Record<string, unknown>> {
     const yaml = await import('yaml');
+    const { parse, YAMLParseError } = { ...yaml.default, ...yaml };
     let value: unknown;
-    try { value = { ...yaml.default, ...yaml }.parse(document, { merge: true }); }
-    catch (error) { throw withActionFailureCauseDiagnostic(createActionExecuteFailureError({ ok: false,
-        errorCode: 'invalid_request', error: 'Invalid Compose source' }), error, 'deployment.compose.parse'); }
+    try { value = parse(document, { merge: true }); }
+    catch (error) {
+        const phase = 'deployment.compose.parse';
+        const cause = error instanceof YAMLParseError
+            ? { failureCause: { ...projectActionFailureCauseV1(error, phase), nativeErrorCode: error.code } }
+            : error;
+        throw withActionFailureCauseDiagnostic(createActionExecuteFailureError({ ok: false,
+            errorCode: 'invalid_request', error: 'Invalid Compose source' }), cause, phase);
+    }
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_request', error: 'Invalid Compose source' });
     return value as Record<string, unknown>;

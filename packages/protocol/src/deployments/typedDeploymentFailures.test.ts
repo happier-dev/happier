@@ -23,7 +23,7 @@ it.each(['[broken', 'scalar'])('retains invalid Compose syntax/shape as invalid_
         const result = settleActionOutput('deployments.create', { ok: false, ...normalizeActionExecutorThrownError(caught) },
             undefined, undefined, diagnostic => diagnostics.push(diagnostic));
         expect(diagnostics).toMatchObject([{ phase: 'deployment.compose.parse',
-            failureCause: { errorClass: 'Error', errorCode: 'MISSING_CHAR' } }]);
+            failureCause: { errorClass: 'Error', errorCode: null, nativeErrorCode: 'MISSING_CHAR' } }]);
         expect(JSON.stringify([result, diagnostics])).not.toContain(document);
     }
 });
