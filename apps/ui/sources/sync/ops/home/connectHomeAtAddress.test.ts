@@ -20,6 +20,8 @@ vi.mock('@/utils/system/runtimeFetch', () => {
 // dynamic import must not consume the behavior budget under shared-host load.
 await import('@/sync/ops/actions/machineConnectionActionDeps');
 
+// The credential owner listens for other tabs' storage changes on the real window.
+const windowEvents = { addEventListener: () => {}, removeEventListener: () => {} };
 const enteredUrl = 'https://home.example.test';
 const canonicalUrl = 'https://canonical.example.test';
 const homeIdentity = 'srv_home_connect_1';
@@ -80,7 +82,7 @@ describe('connectHomeAtAddress', () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `connect_home_${Date.now()}_${Math.random()}`;
         storage = installLocalStorageMock();
         locks = installWebLockManagerMock();
-        vi.stubGlobal('window', { location: { origin: 'https://client.example.test' } });
+        vi.stubGlobal('window', { ...windowEvents, location: { origin: 'https://client.example.test' } });
         vi.stubGlobal('location', { protocol: 'https:' });
         advertisedFeatures = featurePayload();
         healthStatus = 200;
@@ -404,7 +406,7 @@ describe('connectHomeAtAddress', () => {
         const httpAudience = 'http://happier-home.localhost:3033';
         const location = new URL('/restore/manual', enteredUrl);
         location.searchParams.set('server', enteredUrl);
-        vi.stubGlobal('window', { location });
+        vi.stubGlobal('window', { ...windowEvents, location });
         vi.stubGlobal('document', {});
         vi.stubGlobal('location', location);
         advertisedFeatures = {
@@ -484,7 +486,7 @@ describe('connectHomeAtAddress', () => {
 
     it.each([false, true])('uses the query Home descriptor on a borrowed origin with saved Home=%s', async (saved) => {
         const origin = 'https://borrowed.example.test';
-        vi.stubGlobal('window', { location: { origin, href: `${origin}/?server=${encodeURIComponent(enteredUrl)}` } });
+        vi.stubGlobal('window', { ...windowEvents, location: { origin, href: `${origin}/?server=${encodeURIComponent(enteredUrl)}` } });
         vi.stubGlobal('document', {});
         const descriptor = { v: 1 as const, homeServerIdentityId: homeIdentity, canonicalServerUrl: enteredUrl,
             revision: 10, endpoints: [{ kind: 'https' as const, url: enteredUrl }] };
@@ -521,7 +523,7 @@ describe('connectHomeAtAddress', () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_CONTEXT', 'stack');
         const location = new URL('http://happier-repo-dev.localhost:19364/');
         if (source === 'url') location.searchParams.set('server', enteredUrl);
-        vi.stubGlobal('window', { location });
+        vi.stubGlobal('window', { ...windowEvents, location });
         vi.stubGlobal('document', {});
         const { operation, profiles } = await owner();
         const configured = profiles.resolveUniqueServerProfileByUrl(canonicalUrl);
@@ -553,7 +555,7 @@ describe('connectHomeAtAddress', () => {
                 vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_CONTEXT', source === 'stack-env' ? 'stack' : '');
             }
             const location = new URL('https://borrowed.example.test/');
-            vi.stubGlobal('window', { location });
+            vi.stubGlobal('window', { ...windowEvents, location });
             vi.stubGlobal('document', {});
             const { operation, profiles } = await owner();
             await profiles.setServerProfileIdentityForUrl(canonicalUrl, homeIdentity);
@@ -576,7 +578,7 @@ describe('connectHomeAtAddress', () => {
             vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_URL', canonicalUrl);
             vi.stubEnv('EXPO_PUBLIC_HAPPY_SERVER_CONTEXT', 'stack');
             const location = new URL('https://borrowed.example.test/');
-            vi.stubGlobal('window', { location });
+            vi.stubGlobal('window', { ...windowEvents, location });
             vi.stubGlobal('document', {});
             const { operation, profiles, profileFacts } = await owner();
             const configured = await profiles.setServerProfileIdentityForUrl(canonicalUrl, homeIdentity);

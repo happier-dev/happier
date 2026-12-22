@@ -24,7 +24,13 @@ import { sealRotatedPasswordEnvelope } from '@/auth/password/passwordEnvelope';
 
 // The network and browser storage are the boundaries. Feature probing and decoding, the auth-entry
 // client, the key challenge, the OAuth provider and TokenStorage custody all run their real owners.
-vi.stubGlobal('window', globalThis);
+// Node's global has no window events, and the credential owner listens for other tabs' storage changes.
+function stubBrowserWindow() {
+    vi.stubGlobal('addEventListener', () => {});
+    vi.stubGlobal('removeEventListener', () => {});
+    vi.stubGlobal('window', globalThis);
+}
+stubBrowserWindow();
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('account_directory_auth_client');
 const {
@@ -170,7 +176,7 @@ describe('accountDirectoryAuthClient', () => {
     ));
 
     beforeEach(() => {
-        vi.stubGlobal('window', globalThis);
+        stubBrowserWindow();
         storage = installLocalStorageMock();
         restoreLocks = installWebLockManagerMock().restore;
         directory = createDirectoryHttpFixture();
