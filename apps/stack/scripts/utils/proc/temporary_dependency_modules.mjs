@@ -4,8 +4,9 @@ import { join } from 'node:path';
 /** The caller holds dependency replacement custody. Originals are moved,
  * never copied or mutated, and survive a failed restoration in the holder. */
 export async function withTemporaryDependencyModules({
-  repoDir, scopeDirs, stage, replace = false, signal, log = message => console.error(message),
+  repoDir, scopeDirs, stage, replace = false, retain = false, signal, log = message => console.error(message),
 }, consume) {
+  if (replace && retain) throw new TypeError('A retained dependency view cannot displace an existing installation');
   const entries = [];
   for (const dir of scopeDirs) {
     const target = join(repoDir, dir, 'node_modules');
@@ -19,6 +20,7 @@ export async function withTemporaryDependencyModules({
   const holding = join(repoDir, '.happier');
   await mkdir(holding, { recursive: true });
   const staging = await mkdtemp(join(holding, 'dependency-view-'));
+  let published = false;
   try {
     signal?.throwIfAborted();
     await stage(staging);
@@ -32,25 +34,33 @@ export async function withTemporaryDependencyModules({
       await rename(join(staging, entry.dir, 'node_modules'), entry.target);
       entry.mounted = true;
     }
-    return await consume();
+    const result = await consume();
+    published = retain;
+    return result;
   } finally {
-    let restored = true;
-    for (const entry of entries.toReversed()) {
-      try {
-        if (entry.mounted) await rm(entry.target, { recursive: true, force: true });
-        if (entry.held) await rename(entry.held, entry.target);
-      } catch (error) {
-        restored = false;
-        log(`[dev-targets] dependency view cleanup failed for ${entry.target}; originals remain at ${entry.held ?? staging}: ${error.message}`);
+    if (!published) {
+      let restored = true;
+      for (const entry of entries.toReversed()) {
+        try {
+          if (entry.mounted) await rm(entry.target, { recursive: true, force: true });
+          if (entry.held) await rename(entry.held, entry.target);
+        } catch (error) {
+          restored = false;
+          log(`[dev-targets] dependency view cleanup failed for ${entry.target}; originals remain at ${entry.held ?? staging}: ${error.message}`);
+        }
       }
-    }
-    // Never recursively delete a holder whose original installation could
-    // not be restored. Cleanup cannot replace the payload's result.
-    try {
-      if (restored) await rm(staging, { recursive: true, force: true });
-      else await rmdir(staging);
-    } catch (error) {
-      log(`[dev-targets] dependency view holder remains at ${staging}: ${error.message}`);
+      // Never recursively delete a holder whose original installation could
+      // not be restored. Cleanup cannot replace the payload's result.
+      try {
+        if (restored) await rm(staging, { recursive: true, force: true });
+        else await rmdir(staging);
+      } catch (error) {
+        log(`[dev-targets] dependency view holder remains at ${staging}: ${error.message}`);
+      }
+    } else {
+      await rm(staging, { recursive: true, force: true }).catch(error => {
+        log(`[dev-targets] dependency view holder remains at ${staging}: ${error.message}`);
+      });
     }
   }
 }

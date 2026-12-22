@@ -39,9 +39,9 @@ export function resolveDependencyRefreshMarkerPath(installDir) {
  * (a source revision tree mounting its pinned installation) publishes it, so readers
  * admit the tree and no refresh ever installs into it. The marker is replaced by
  * rename: a clone's hardlinked copy is never written through. */
-export async function publishDependencyRefreshMarker({ installDir, identity }) {
+export async function publishDependencyRefreshMarker({ installDir, identity, validationView = false }) {
   await writeJsonAtomic(resolveDependencyRefreshMarkerPath(installDir), { version: REFRESH_STATE_VERSION,
-    identity, stacksNeedingRestart: [] });
+    identity, stacksNeedingRestart: [], ...(validationView ? { validationView: true } : {}) });
 }
 
 export function resolveDependencyInstallRoot(componentDir) {
@@ -138,7 +138,8 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
   const shouldAcquire = isRequired && (async () => {
     if (await readTemporaryDependencyViewOwner(join(installDir, 'node_modules'))) return true;
     const publication = await readJsonIfExists(`${lockPath}.generation`);
-    const completed = publication?.completedGeneration ?? null;
+    const shared = replacesBorrowedView ? await readSharedValidationView(installDir) : null;
+    const completed = JSON.stringify([publication?.completedGeneration ?? null, shared?.sourceDir, shared?.ready]);
     // The existing publisher wakes all waiters. Reinspect canonical freshness
     // once per publication, not once per departing ticket or heartbeat.
     judgedThisTurn = observedPublication === undefined || completed !== observedPublication;
@@ -153,15 +154,19 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
   return await withJsonOwnerFileLock(async context => {
     const recoveredView = await retireInterruptedDependencyView(installDir);
     // Replacing a finite view holds existing entries aside; it never writes through a lender.
-    if (!replacesBorrowedView && (waitForTemporaryView || recoveredView)) await assertDependencyTreeWritable(installDir);
+    if (!replacesBorrowedView && (waitForTemporaryView || recoveredView)) {
+      await assertDependencyTreeWritable(installDir, { allowTemporaryView: true });
+    }
     // A need judged while queueing can disappear without a publication (the
     // previous holder's work, or an input edit reverted meanwhile). Judge it
     // once more at this writer's turn, before draining every consumer for
     // nothing (2026-11-16: ~20 writers drained readers and mutated nothing).
     if (isRequired && !judgedThisTurn && !await isRequired()) return undefined;
-    if (!admitReaders) {
+    const sharedView = await readSharedValidationView(installDir);
+    if (!admitReaders || sharedView) {
       await waitForDependencyReaders({ lockPath, env, signal, wait, reportBlockingReader });
     }
+    if (sharedView) await retireSharedValidationView(installDir, sharedView);
     const generationPath = `${lockPath}.generation`;
     const initialGeneration = await readJsonIfExists(generationPath);
     const beforeGeneration = initialGeneration?.generation ?? null;
@@ -413,6 +418,59 @@ async function readTemporaryDependencyViewOwner(modules) {
   }
 }
 
+/** A retained validation view projects one immutable install into a command
+ * replica. Only the checkout writer may replace its marked scope paths. */
+export async function readSharedValidationView(installDir) {
+  if (process.platform !== 'linux') return null;
+  const modules = join(installDir, 'node_modules');
+  const marker = temporaryDependencyViewMarker(modules);
+  let view;
+  try {
+    const root = await lstat(modules);
+    if (!root.isDirectory() || root.uid !== process.getuid?.()) return null;
+    const info = await lstat(marker);
+    if (!info.isFile() || info.uid !== root.uid) return null;
+    view = JSON.parse(await readFile(marker, 'utf8'));
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) return null;
+    throw error;
+  }
+  if (!view || !/^[a-f0-9]{64}$/u.test(view.identity) || typeof view.sourceDir !== 'string'
+    || !isAbsolute(view.sourceDir) || !Array.isArray(view.scopeDirs)
+    || !view.scopeDirs.every(dir => typeof dir === 'string' && dir !== '' && !isAbsolute(dir)
+      && !dir.split(/[\\/]/u).some(part => part === '.' || part === '..'))) {
+    throw new Error(`Invalid shared validation dependency view at ${marker}`);
+  }
+  return view;
+}
+
+async function retireSharedValidationView(installDir, view) {
+  const rootModules = join(installDir, 'node_modules');
+  // The writer drained readers. Withdraw readiness before removing any scope
+  // so an interrupted retirement can only be repaired by the next writer.
+  if (view.ready) await writeJsonAtomic(temporaryDependencyViewMarker(rootModules), { ...view, ready: false });
+  const repo = await realpath(installDir);
+  for (const dir of view.scopeDirs) {
+    const modules = join(installDir, dir, 'node_modules');
+    const project = await realpath(dirname(modules)).catch(error => {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
+      throw error;
+    });
+    if (project === null || !isPathInside(repo, project)) continue;
+    const info = await lstat(modules).catch(error => {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
+      throw error;
+    });
+    if (!info?.isDirectory()) continue;
+    const marker = await readlink(temporaryDependencyViewMarker(modules)).catch(error => {
+      if (['ENOENT', 'EINVAL', 'ENOTDIR'].includes(error.code)) return null;
+      throw error;
+    });
+    if (marker === view.identity) await rm(modules, { recursive: true, force: true });
+  }
+  await rm(rootModules, { recursive: true, force: true });
+}
+
 /** The caller owns replica mutation custody. Command scratch owns the
  * running process lifetime, including descendants of a killed borrower. */
 async function retireInterruptedDependencyView(installDir) {
@@ -438,9 +496,10 @@ async function retireInterruptedDependencyView(installDir) {
 
 async function assertDependencyTreeWritable(installDir, { allowTemporaryView = false } = {}) {
   const target = await inspectBorrowedNodeModulesLink(installDir);
-  if (target !== null && !(allowTemporaryView && await readTemporaryDependencyViewOwner(join(installDir, 'node_modules')))) {
-    throw dependenciesBorrowed(installDir, target);
-  }
+  const shared = await readSharedValidationView(installDir);
+  if (shared && allowTemporaryView) return;
+  if (target && allowTemporaryView && await readTemporaryDependencyViewOwner(join(installDir, 'node_modules'))) return;
+  if (shared || target) throw dependenciesBorrowed(installDir, shared?.sourceDir ?? target);
 }
 
 function dependencyInputIdentityPath({ installDir, componentDir, inputPath }) {
@@ -599,26 +658,35 @@ async function installedModulesChangedOutsideOwner(installDir, marker) {
     && await readInstalledModulesDigest(installDir) !== marker.modulesDigest;
 }
 
+async function callerHoldsRoutedDependencyView(installDir, env) {
+  const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+  if (!isRoutedCommandScratch(commandScratch)) return false;
+  const owningLock = resolveDependencyRefreshLockPath(installDir, env);
+  const writerLease = inheritedDependencyWriter(owningLock, env);
+  if (!(writerLease || hasDependencyReadLock(owningLock, env))) return false;
+  const shared = await readSharedValidationView(installDir);
+  if (shared?.ready && shared.sourceDir === env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR) return true;
+  return Boolean(writerLease && await readTemporaryDependencyViewOwner(join(installDir, 'node_modules')) === commandScratch);
+}
+
 export async function inspectDependencyRefresh({ installDir, componentDir = installDir, runtimeIdentity, env = process.env }) {
   const borrowedNodeModulesTarget = await inspectBorrowedNodeModulesLink(installDir);
-  const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
-  const routedBorrowedView = isRoutedCommandScratch(commandScratch)
-    && await readTemporaryDependencyViewOwner(join(installDir, 'node_modules')) === commandScratch
-    && inheritedDependencyWriter(resolveDependencyRefreshLockPath(installDir, env), env) !== null;
-  // Workspace builds mount an already admitted installation and carry its
-  // source owner. Their moving manifests describe compilation, not a request
-  // to install into that generation. Only the lender owns its readiness.
-  const captureSource = borrowedNodeModulesTarget !== null || routedBorrowedView
+  const routedBorrowedView = await callerHoldsRoutedDependencyView(installDir, env);
+  const mountedMarkerPath = resolveDependencyRefreshMarkerPath(installDir);
+  const localMarker = await readJsonIfExists(mountedMarkerPath);
+  const retainedWithoutCustody = localMarker?.validationView === true && !routedBorrowedView;
+  // Workspace builds mount an admitted install and carry its source owner.
+  // An unrelated ancestor's capture does not admit a retained replica view.
+  const captureSource = !retainedWithoutCustody && (borrowedNodeModulesTarget !== null || routedBorrowedView)
     ? String(env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? '').trim() : '';
   const { inputPaths, inputSnapshot, dependencyIdentity, installIdentity } = await inspectDependencyInputs({
     installDir, componentDir, runtimeIdentity,
   });
-  // Frozen basis installs publish readiness on the temporary mount. A view
-  // of the worker's own installation still reads the worker publication.
-  const mountedMarkerPath = resolveDependencyRefreshMarkerPath(installDir);
-  const mountedPublication = routedBorrowedView ? await readJsonIfExists(mountedMarkerPath) : null;
-  const markerPath = mountedPublication ? mountedMarkerPath : resolveDependencyRefreshMarkerPath(captureSource || installDir);
-  const marker = mountedPublication ?? await readJsonIfExists(markerPath);
+  // A frozen basis can publish readiness on the mount. A view of the worker's
+  // own installation still reads the worker publication.
+  const mountedPublication = routedBorrowedView ? localMarker : null;
+  const markerPath = !mountedPublication && captureSource ? resolveDependencyRefreshMarkerPath(captureSource) : mountedMarkerPath;
+  const marker = markerPath === mountedMarkerPath ? localMarker : await readJsonIfExists(markerPath);
   // A borrower must observe the publisher's unfinished mutation, rather than
   // treating the absence of its own generation as proof of completion.
   const lockPath = resolveDependencyRefreshLockPath(captureSource || (borrowedNodeModulesTarget ? dirname(borrowedNodeModulesTarget) : installDir), env);
@@ -631,14 +699,15 @@ export async function inspectDependencyRefresh({ installDir, componentDir = inst
   const unfinishedMutation = generation?.generation != null
     && generation.generation !== generation.completedGeneration && !currentWriterAttempt;
   const selfReferentialNodeModulesLinkPath = await inspectSelfReferentialNodeModulesLink(installDir);
-  const installedIdentity = marker?.version === REFRESH_STATE_VERSION && typeof marker.identity === 'string' ? marker.identity : null;
+  const installedIdentity = marker?.version === REFRESH_STATE_VERSION && typeof marker.identity === 'string'
+    && !retainedWithoutCustody ? marker.identity : null;
   const modulesChangedOutsideOwner = !mountedPublication
     && await installedModulesChangedOutsideOwner(captureSource || installDir, marker);
   const admitted = await pathExists(join(installDir, 'node_modules'))
     && installedIdentity !== null && !modulesChangedOutsideOwner
     && selfReferentialNodeModulesLinkPath === null && !unfinishedMutation;
   const required = !admitted || (!captureSource && marker.identity !== installIdentity);
-  if (required && (borrowedNodeModulesTarget !== null || routedBorrowedView)) {
+  if (required && !retainedWithoutCustody && (borrowedNodeModulesTarget !== null || routedBorrowedView)) {
     throw dependenciesBorrowed(installDir, borrowedNodeModulesTarget ?? captureSource);
   }
   // A failed generation install never switched generations: the live tree is
@@ -1112,7 +1181,8 @@ export async function readDependencyPublicationState({ installDir, env = process
   const completedExpoGeneration = readCompletedExpoGeneration(generation);
   const completedGeneration = component === 'server' ? generation?.completedGeneration ?? null : completedExpoGeneration;
   const modulesChangedOutsideOwner = verifyInstalledModules && await installedModulesChangedOutsideOwner(installDir, marker);
-  return { identity: !modulesChangedOutsideOwner && typeof marker?.identity === 'string' ? marker.identity : null,
+  const ownsPublication = marker?.validationView !== true || await callerHoldsRoutedDependencyView(installDir, env);
+  return { identity: ownsPublication && !modulesChangedOutsideOwner && typeof marker?.identity === 'string' ? marker.identity : null,
     generation: unfinishedConsumedOutputs ? generation.generation : completedGeneration,
     completedGeneration, completedExpoGeneration, outputsChanged,
     patchHashRelock: generation?.patchHashRelock ?? null,

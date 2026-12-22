@@ -5,17 +5,17 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
-import { releaseRevisionInstallPins, mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
+import { pinExistingRevisionInstall, releaseRevisionInstallPins, mountRevisionWorkspaceDependencies, revisionInstallDir, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
 import { prepareExactServerClients, prepareRunLocalServerClients, usesServerSources } from '../../build/server_generated_clients.mjs';
-import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
+import { basisTreesRoot, isRevisionInstallComplete } from '../../build/source_revision_install_disk.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
 import {
-  inspectDependencyInputs, inspectDependencyRefresh, isRoutedCommandScratch, publishDependencyRefreshMarker, temporaryDependencyViewMarker,
+  inspectDependencyInputs, inspectDependencyRefresh, isRoutedCommandScratch, publishDependencyRefreshMarker, readSharedValidationView, temporaryDependencyViewMarker,
   withDependencyConsumption, withDependencyRefreshLock,
 } from '../proc/dependency_refresh.mjs';
 import { dependencyWriterEnv } from '../proc/dependency_consumption.mjs';
 import { exitWithCommandResult, runCommand } from '../proc/proc.mjs';
-import { readJsonIfExists } from '../fs/json.mjs';
+import { readJsonIfExists, writeJsonAtomic } from '../fs/json.mjs';
 import { isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
 import { withTemporaryDependencyModules } from '../proc/temporary_dependency_modules.mjs';
 import { renderCommandReplicaOwner } from './remote_commands.mjs';
@@ -85,10 +85,10 @@ async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
   return SERVER_SOURCE_COMPONENTS.some(root => component === root || component.startsWith(`${root}/`));
 }
 
-/** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
+/** Prepare a dependency view, then protect the publication during the payload. */
 export async function withRemoteValidationDependencies({
   repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, reuseWorkerClients = false, localTooling = false, retainedPins, prepared = false,
-  expectedInstallIdentity, prepareServerClients = true, env = process.env, signal, log = message => console.error(message),
+  expectedInstallIdentity, prepareServerClients = true, sharePinnedView = false, env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const requirePreparedIdentity = identity => {
     if (expectedInstallIdentity !== undefined && expectedInstallIdentity !== identity) {
@@ -120,6 +120,8 @@ export async function withRemoteValidationDependencies({
       if (error.code === 'ENOENT') return false;
       throw error;
     });
+  const needsServerClients = prepareServerClients && (serverSource || await runsServerSource(componentRelativeDir, repoDir, unitFiles));
+  const shared = sharePinnedView && commandOwned && !needsServerClients;
   // The broker reacquired the replica writer for a prepared test. A cold
   // install cannot wait for another grant inside that writer's lifetime.
   const snapshotOnly = localTooling || prepared;
@@ -129,6 +131,27 @@ export async function withRemoteValidationDependencies({
     return true;
   };
   const mutation = { installDir: repoDir, env, signal, waitForTemporaryView: true, replacesBorrowedView: commandOwned };
+  const prepareClients = async (packetEnv, installIdentity) => {
+    // Borrowed validation skips the install bootstrap. Server schema outputs
+    // still belong to this replica, and need to exist before source imports.
+    if (needsServerClients) {
+      const componentDir = join(repoDir, 'apps/server');
+      if (workerRepoDir) {
+        const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
+        await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { env: packetEnv, signal, runLocalOnly: true });
+      } else {
+        // Exact runs borrow dependencies into a clean source tree whose
+        // workspace packages have no built outputs yet.
+        await prepareExactServerClients({
+          dir: repoDir, installIdentity, root: commandTemp, retain: retainGeneratedClients, signal,
+          // The provider launcher forces all dialects. Explicit Prisma overrides
+          // can name external engines whose contents the install cannot identify.
+          workerRoot: reuseWorkerClients && !Object.keys(packetEnv).some(key => key.startsWith('PRISMA_'))
+            ? join(basisTreesRoot(env), 'exact-server-clients') : undefined,
+        }, () => prepareRunLocalServerClients({ dir: repoDir, env: packetEnv, signal }));
+      }
+    }
+  };
   const stageView = async ({ custody, lenderEnv = readEnv, publication, installIdentity, stage }) => {
     requirePreparedIdentity(installIdentity);
     const packetEnv = dependencyWriterEnv(custody.lockPath, custody.owner, {
@@ -143,25 +166,7 @@ export async function withRemoteValidationDependencies({
         }
       },
     }, async () => {
-      // Borrowed validation skips the install bootstrap. Server schema outputs
-      // still belong to this replica, and need to exist before source imports.
-      if (prepareServerClients && (serverSource || await runsServerSource(componentRelativeDir, repoDir, unitFiles))) {
-        const componentDir = join(repoDir, 'apps/server');
-        if (workerRepoDir) {
-          const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
-          await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { env: packetEnv, signal, runLocalOnly: true });
-        } else {
-          // Exact runs borrow dependencies into a clean source tree whose
-          // workspace packages have no built outputs yet.
-          await prepareExactServerClients({
-            dir: repoDir, installIdentity, root: commandTemp, retain: retainGeneratedClients, signal,
-            // The provider launcher forces all dialects. Explicit Prisma overrides
-            // can name external engines whose contents the install cannot identify.
-            workerRoot: reuseWorkerClients && !Object.keys(packetEnv).some(key => key.startsWith('PRISMA_'))
-              ? join(basisTreesRoot(env), 'exact-server-clients') : undefined,
-          }, () => prepareRunLocalServerClients({ dir: repoDir, env: packetEnv, signal }));
-        }
-      }
+      await prepareClients(packetEnv, installIdentity);
       if (checkPackages) await assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages });
       return { value: await runValidation({ borrowed: true, env: packetEnv, installIdentity }) };
     });
@@ -169,6 +174,78 @@ export async function withRemoteValidationDependencies({
 
   const available = () => inspectDependencyRefresh({ installDir: workerRepoDir, env: readEnv });
   const wanted = () => inspectDependencyInputs({ installDir: repoDir });
+  if (shared) {
+    const pins = [];
+    const treesRoot = basisTreesRoot(env);
+    const marker = temporaryDependencyViewMarker(join(repoDir, 'node_modules'));
+    const currentView = async () => {
+      const view = await readSharedValidationView(repoDir);
+      return view?.ready && view.sourceDir === revisionInstallDir(treesRoot, view.identity)
+        && view.identity === (await wanted()).installIdentity ? view : null;
+    };
+    const tryReadShared = async () => withDependencyConsumption({
+      installDir: repoDir, env: readEnv, signal, refresh: false, stableCheckout: true,
+    }, async readerEnv => {
+      const view = await currentView();
+      if (!view) return null;
+      requirePreparedIdentity(view.identity);
+      if (!await pinExistingRevisionInstall(view.sourceDir, view.identity, { pins, signal })) return null;
+      const packetEnv = { ...readerEnv, HAPPIER_STACK_REPO_DIR: repoDir,
+        HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: view.sourceDir };
+      if (checkPackages) await assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages });
+      return { value: await runValidation({ borrowed: true, env: packetEnv, installIdentity: view.identity }) };
+    });
+    try {
+      const existingView = await readSharedValidationView(repoDir);
+      if (existingView) {
+        const current = await tryReadShared();
+        if (current) return current.value;
+      }
+      if (existingView || await allAbsent()) {
+        const publish = async (sourceDir, workspaceLinks, identity) => {
+          requirePreparedIdentity(identity);
+          const view = { identity, sourceDir, scopeDirs: dirs };
+          return await withTemporaryDependencyModules({
+            repoDir, scopeDirs: scopes, retain: true, signal, log,
+            stage: async staging => {
+              await mountRevisionWorkspaceDependencies({
+                sourceDir, captureDir: repoDir, workspaceDirs: dirs, workspaceLinks, capturedOnly: true, modulesViewDir: staging,
+              });
+              await publishDependencyRefreshMarker({ installDir: staging, identity, validationView: true });
+              await writeJsonAtomic(temporaryDependencyViewMarker(join(staging, 'node_modules')), view);
+              for (const dir of dirs) await symlink(identity, temporaryDependencyViewMarker(join(staging, dir, 'node_modules')));
+            },
+          }, async () => {
+            await writeJsonAtomic(marker, { ...view, ready: true });
+            return true;
+          });
+        };
+        const provision = snapshotOnly => withBasisDependencyInstall({
+          repoDir, workspaceDirs: dirs, env, signal, snapshotOnly, retainedPins: pins, snapshotRepo: workerRepoDir,
+          mutation: { ...mutation, isRequired: async () => {
+            const view = await currentView();
+            return !view || !await isRevisionInstallComplete(view.sourceDir, view.identity);
+          } },
+          needsBasis: allAbsent, useCurrent: () => false,
+        }, publish);
+        const installed = await available();
+        const compatible = installed && !installed.required && installed.installedIdentity === (await wanted()).installIdentity;
+        // The revision installer already snapshots a compatible publication.
+        // There is no reason to queue for a network install on that path.
+        try {
+          await provision(Boolean(compatible));
+        } catch (error) {
+          if (!compatible || error.code !== REVISION_DEPENDENCIES_MISMATCH_CODE) throw error;
+          await provision(false);
+        }
+        const published = await tryReadShared();
+        if (published) return published.value;
+      }
+    } finally {
+      await releaseRevisionInstallPins(pins);
+    }
+  }
+
   const first = workerRepoDir && !retainedPins && !prepared ? await available() : null;
   if (first && !first.required && first.installedIdentity === (await wanted()).installIdentity) {
     const result = await withDependencyRefreshLock(mutation, custody => withDependencyConsumption({
@@ -250,7 +327,7 @@ if (entry && pathToFileURL(resolve(entry)).href === import.meta.url) {
     if (localTooling) scratch = await mkdtemp('/var/tmp/hstack-');
     outcome = await withRemoteValidationDependencies({
       repoDir, workerRepoDir: resolve(worker), componentRelativeDir, signal, localTooling, retainedPins,
-      prepareServerClients: !admittedSetup,
+      prepareServerClients: !admittedSetup, sharePinnedView: !localTooling && !queued,
       env: localTooling ? { ...process.env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' } : process.env,
     }, packet => {
       if (!localTooling || packet.borrowed) return run(packet);

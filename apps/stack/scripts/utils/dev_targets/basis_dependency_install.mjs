@@ -40,6 +40,7 @@ export async function withBasisDependencyInstall({
         if (!await pinExistingRevisionInstall(dir, identity, { pins, signal })) return { dir, identity };
         return { value: await mount({ dir, identity }, custody) };
       });
+      if (basis === undefined) return await useCurrent();
       if ('value' in basis) return basis.value;
       const { dir, identity } = basis;
       const publication = new AbortController();

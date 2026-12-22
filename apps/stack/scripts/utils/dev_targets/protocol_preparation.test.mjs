@@ -1,17 +1,19 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { watch } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
 import { prepareRevisionInstall } from '../../build/source_revision_install.mjs';
 import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
-import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, readSharedValidationView, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
 import { runAdmittedTask, runHostAdmittedTask } from '../proc/admission_client.mjs';
@@ -762,6 +764,173 @@ test('finite worker validation keeps private links and caches and recovers inter
   assert.equal(await readFile(join(packetModules, 'private-install'), 'utf8'), 'fresh ordinary preparation');
   assert.deepEqual(await snapshot(lender), before);
   await assert.rejects(stat(interruptedTemp), { code: 'ENOENT' });
+});
+
+test('a parked worker command shares its pinned view and delays replacing its checkout view', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+  timeout: 15_000,
+}, async t => {
+  const { renderCommandReplicaOwner } = await import('./remote_commands.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-shared-reader-' });
+  const worker = join(root, 'worker');
+  const firstReplica = join(root, 'first');
+  const otherReplica = join(root, 'other');
+  const launcher = fileURLToPath(new URL('./remote_validation_dependency_view.mjs', import.meta.url));
+  const prepare = async (repo, identity) => {
+    await mkdir(join(repo, '.happier'), { recursive: true });
+    await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# ' + identity);
+    await writeFile(join(repo, '.happier/command-replica.json'), renderCommandReplicaOwner({ repoDir: repo, executorRepoDir: worker }));
+    const protocol = join(repo, 'packages/protocol');
+    await mkdir(join(protocol, 'scripts'), { recursive: true });
+    await writeFile(join(protocol, 'package.json'), '{"name":"@happier-dev/protocol","type":"module"}');
+    await writeFile(join(protocol, 'scripts/generate-exports.mjs'), `
+      import witness from '@fixture/witness';
+      import { writeFile } from 'node:fs/promises';
+      export const prepareProtocolExports = ({ packageRoot }) => writeFile(packageRoot + '/prepared', witness);
+    `);
+  };
+  await prepare(worker, 'first installation');
+  await prepare(firstReplica, 'first installation');
+  await prepare(otherReplica, 'second installation');
+  const installLog = join(root, 'install-log');
+  const { binDir } = writeFakeBin({ root, name: 'pnpm', content: `#!${process.execPath}
+const fs = require('node:fs');
+if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+if (!process.argv.includes('install')) process.exit(97);
+const value = fs.readFileSync('pnpm-lock.yaml', 'utf8');
+fs.appendFileSync(${JSON.stringify(installLog)}, value + '\\n');
+fs.mkdirSync('node_modules/@fixture/witness', { recursive: true });
+fs.writeFileSync('node_modules/@fixture/witness/package.json', '{"name":"witness","version":"1.0.0","main":"index.cjs"}');
+fs.writeFileSync('node_modules/@fixture/witness/index.cjs', 'module.exports = ' + JSON.stringify(value));
+` });
+  const env = {
+    ...process.env, PATH: [binDir, dirname(process.execPath), process.env.PATH].join(delimiter),
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+    HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0', HAPPIER_STACK_SKIP_REFRESH_DEPS: '0',
+    HAPPIER_DEV_TARGET_EXECUTION: '0', HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
+  };
+  for (const repoDir of [firstReplica, otherReplica]) {
+    await prepareRevisionInstall({ baseDir: repoDir, treesRoot: basisTreesRoot(env), workspaceDirs: ['packages/protocol'], env, signal: t.signal });
+  }
+  const fixture = `
+    const { execFileSync } = require('node:child_process');
+    const { readFileSync } = require('node:fs');
+    execFileSync(process.execPath, [${JSON.stringify(entry)}, '--prepare-protocol-exports', process.cwd()], { stdio: 'inherit' });
+    const read = () => readFileSync(require.resolve('@fixture/witness'), 'utf8');
+    console.log(require('@fixture/witness'));
+    const before = read();
+    if (process.argv[1] === 'park') {
+      process.stdin.resume();
+      process.stdin.on('end', () => { if (read() !== before) process.exitCode = 89; });
+    }
+  `;
+  const start = async (repo, mode) => {
+    const scratch = await mkdtemp('/var/tmp/hstack-');
+    t.after(() => rm(scratch, { recursive: true, force: true }));
+    const child = spawn(process.execPath, [launcher, repo, worker, '--', process.execPath, '-e', fixture, mode], {
+      cwd: repo, env: { ...env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch },
+    });
+    let stdout = '';
+    let stderr = '';
+    const ready = Promise.withResolvers();
+    child.stdout.on('data', data => {
+      stdout += data;
+      if (stdout.includes('\n')) ready.resolve(stdout.trim());
+    });
+    child.stderr.on('data', data => { stderr += data; });
+    const completed = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', code => {
+        ready.resolve(null);
+        resolve({ code, stdout: stdout.trim(), stderr });
+      });
+    });
+    return { ready: ready.promise, completed, release: () => child.stdin.end(), cancel: () => child.kill('SIGTERM') };
+  };
+  const parked = await start(firstReplica, 'park');
+  let compatible;
+  let different;
+  let replacement;
+  try {
+    const started = await parked.ready;
+    if (started === null) assert.fail((await parked.completed).stderr);
+    assert.equal(started, '# first installation');
+    const writerActiveDuringPayload = isDependencyRefreshLockActive({ installDir: firstReplica, env });
+    compatible = await start(firstReplica, 'read');
+    compatible.release();
+    different = await start(otherReplica, 'read');
+    different.release();
+    const pending = Symbol('compatible command waited for the parked payload');
+    const results = await Promise.race([Promise.all([compatible.completed, different.completed]), delay(4_000, pending, { ref: false })]);
+    assert.notEqual(results, pending, 'a matching command must finish while the first payload stays parked');
+    assert.equal(writerActiveDuringPayload, false, 'the payload must hold shared dependency custody');
+    assert.equal(results[0].code, 0, results[0].stderr);
+    assert.equal(results[0].stdout, '# first installation');
+    assert.equal(results[1].code, 0, results[1].stderr);
+    assert.equal(results[1].stdout, '# second installation');
+    assert.equal((await inspectDependencyRefresh({ installDir: firstReplica, env })).required, true,
+      'an ordinary read must not claim the borrowed publication as its own');
+    assert.equal(await readFile(join(firstReplica, 'packages/protocol/prepared'), 'utf8'), '# first installation');
+
+    const cancelled = await start(firstReplica, 'park');
+    try {
+      assert.equal(await cancelled.ready, '# first installation');
+    } finally {
+      cancelled.cancel();
+    }
+    const cancellation = await cancelled.completed;
+    assert.equal(cancellation.code, 1, cancellation.stderr);
+    assert.match(cancellation.stderr, /ABORT_ERR/u);
+
+    await writeFile(join(firstReplica, 'pnpm-lock.yaml'), '# second installation');
+    replacement = await start(firstReplica, 'read');
+    replacement.release();
+    const waitForWriter = async () => {
+      while (!isDependencyRefreshLockActive({ installDir: firstReplica, env })) await delay(25, null, { signal: t.signal });
+    };
+    await Promise.race([waitForWriter(), replacement.ready.then(() => assert.fail('an incompatible view mounted while a reader was active'))]);
+  } finally {
+    parked.release();
+    await Promise.allSettled([parked.completed, compatible?.completed, different?.completed, replacement?.completed]);
+  }
+  assert.equal((await parked.completed).code, 0, (await parked.completed).stderr);
+  const replaced = await replacement.completed;
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.equal(replaced.stdout, '# second installation');
+  assert.equal(await readFile(join(firstReplica, 'packages/protocol/prepared'), 'utf8'), '# second installation');
+  assert.equal(await readFile(installLog, 'utf8'), '# first installation\n# second installation\n');
+
+  const protocolModules = join(firstReplica, 'packages/protocol/node_modules');
+  const remove = fsPromises.rm;
+  const failRetirement = t.mock.method(fsPromises, 'rm', async (path, ...args) => {
+    await remove(path, ...args);
+    // Interrupt the real checkout writer after one mounted scope disappeared.
+    if (path === protocolModules) throw Object.assign(new Error('interrupted mount retirement'), { code: 'EIO' });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(withDependencyRefresh({ installDir: firstReplica, env, signal: t.signal }, async () => {
+      assert.fail('refresh must not run through a partially retired view');
+    }), { code: 'EIO' });
+  } finally {
+    failRetirement.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal((await readSharedValidationView(firstReplica)).ready, false,
+    'the published root must stop admitting viewers before any scope disappears');
+  const recovered = await start(firstReplica, 'read');
+  recovered.release();
+  const recovery = await recovered.completed;
+  assert.equal(recovery.code, 0, recovery.stderr);
+  assert.equal(recovery.stdout, '# second installation');
+
+  await withDependencyRefresh({ installDir: firstReplica, env, signal: t.signal }, async () => {
+    await assert.rejects(access(protocolModules), { code: 'ENOENT' });
+    await mkdir(join(firstReplica, 'node_modules'));
+  });
+  assert.equal((await inspectDependencyRefresh({ installDir: firstReplica, env })).required, false);
 });
 
 for (const basis of ['matching', 'changed', 'linked']) {

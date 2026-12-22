@@ -250,9 +250,15 @@ export async function prepareCommandProtocolExports({
   const current = await withDependencyConsumption({
     installDir: repository, env: readEnv, signal, stableCheckout: true,
   }, async () => {
+    const installed = await readiness(repository);
+    // The dependency view already owns this checkout's installed tools. The
+    // Protocol generator can use them under the same reader or writer.
+    if (installed?.routedBorrowedView && !installed.required) {
+      await prepare();
+      return { prepared: true };
+    }
     const borrowed = await inspectBorrowedNodeModulesLink(repository);
     if (borrowed) return { lender: dirname(borrowed) };
-    const installed = await readiness(repository);
     if (!installed || installed.required) return {};
     await prepare();
     return { prepared: true };
