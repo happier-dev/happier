@@ -2,7 +2,7 @@ import type { LoopbackTunnelProbeResult } from '@/sync/runtime/nativeLoopbackTun
 
 import { createEndpointReadinessProbe } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
-import { probeServerFeaturesAtUrl, readServerFeaturesCertificateFailure } from '@/sync/api/capabilities/serverFeaturesClient';
+import { readServerFeaturesCertificateFailure, verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -39,6 +39,7 @@ export async function probeIrohHomeTunnelOrigin(
         onReadyLease?: (lease: ServerReachabilityLease) => void;
         certificateEndpoint?: PreparedHomeCertificateEndpoint;
         redirect?: 'error';
+        reuseVerifiedHttps?: true;
         signal?: AbortSignal;
     }>,
 ): Promise<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>> {
@@ -52,29 +53,34 @@ export async function probeIrohHomeTunnelOrigin(
         return { ok: false, reason: 'auth-failed' };
     }
 
-    const features = await probeServerFeaturesAtUrl(request.canonicalServerUrl, {
+    const identity = await verifyHomeEndpointIdentity({
+        canonicalServerUrl: request.canonicalServerUrl,
         runtimeOrigin: url,
+        serverIdentityId: homeServerIdentityId,
         serverId: request.remoteHostId,
         force: true,
-        ...(options?.redirect ? { redirect: options.redirect } : {}),
-        ...(options?.signal ? { signal: options.signal } : {}),
-        ...(options?.certificateEndpoint ? { certificateEndpoint: options.certificateEndpoint } : {}),
+        redirect: options?.redirect,
+        // A caller asking for its own readiness lease still needs the readiness check.
+        reuseVerifiedHttps: options?.reuseVerifiedHttps && !options.onReadyLease,
+        certificateEndpoint: options?.certificateEndpoint,
+        signal: options?.signal,
     });
     throwIfAborted(options?.signal);
-    const certificateFailure = resolveHomeClientCertificateOrigin(url)
-        ? readServerFeaturesCertificateFailure(features)
-        : features.status === 'error' ? features.certificateFailure : undefined;
-    if (certificateFailure) throw new HomeClientCertificateTransportError(certificateFailure.code);
-    // Only a Home that did not answer is an outage; an answer that is not a Happier Home is refused.
-    if (features.status === 'error' && features.reason !== 'identity_conflict') {
-        return { ok: false, reason: 'features-unavailable' };
+    if (identity.kind === 'identity_mismatch') return { ok: false, reason: 'identity-mismatch' };
+    if (identity.kind === 'unavailable') {
+        const { observation } = identity;
+        const certificateFailure = resolveHomeClientCertificateOrigin(url)
+            ? readServerFeaturesCertificateFailure(observation)
+            : observation.status === 'error' ? observation.certificateFailure : undefined;
+        if (certificateFailure) throw new HomeClientCertificateTransportError(certificateFailure.code);
+        // An unavailable origin and a listener that cannot prove it is Happier have different fallback policy.
+        return {
+            ok: false,
+            reason: observation.status === 'error' && observation.reason !== 'identity_conflict'
+                ? 'features-unavailable' : 'identity-mismatch',
+        };
     }
-    if (features.status !== 'ready') {
-        return { ok: false, reason: 'identity-mismatch' };
-    }
-    if ((features.serverIdentityId ?? null) !== homeServerIdentityId) {
-        return { ok: false, reason: 'identity-mismatch' };
-    }
+    if (identity.hasPublishedReadiness) return { ok: true };
 
     const readiness = await createEndpointReadinessProbe({
         endpoint: url,

@@ -110,6 +110,7 @@ async function verifyApplicationOrigin(input: Readonly<{
     certificateEndpoint: PreparedHomeCertificateEndpoint | null;
     onReadyLease?: (lease: ServerReachabilityLease) => void;
     redirect?: 'error';
+    reuseVerifiedHttps?: true;
     signal?: AbortSignal;
 }>): Promise<void> {
     const result = await probeIrohHomeTunnelOrigin(input.runtimeOrigin, {
@@ -121,6 +122,7 @@ async function verifyApplicationOrigin(input: Readonly<{
         ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
         ...(input.onReadyLease ? { onReadyLease: input.onReadyLease } : {}),
         ...(input.redirect ? { redirect: input.redirect } : {}),
+        ...(input.reuseVerifiedHttps ? { reuseVerifiedHttps: input.reuseVerifiedHttps } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
     });
     if (result.ok) return;
@@ -163,6 +165,7 @@ export async function withApprovedHomeCertificateDispatch<T>(
                 certificateEndpoint,
                 ...input.expectedHome,
                 redirect: 'error',
+                reuseVerifiedHttps: true,
                 ...(input.signal ? { signal: input.signal } : {}),
             });
         }

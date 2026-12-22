@@ -19,6 +19,7 @@ import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActi
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
+    readActiveHomeTransport,
     resolveServerProfileScopeIdForIdentifier,
     reconcileServerProfileHomeConnectionDescriptor,
     setServerProfileIdentityForUrl,
@@ -38,6 +39,7 @@ import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { isAbortError } from '@/sync/http/abortError';
+import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
 export { isServerFeaturesProbeRetryable } from './serverFeaturesProbeRetryability';
 
@@ -413,11 +415,13 @@ function getEndpointCacheKey(
     runtimeOrigin: string,
     homeCarrier?: HomeCarrier,
     expectedServerIdentityId?: string,
-    certificateLeaseId?: string,
+    certificateEndpoint?: PreparedHomeCertificateEndpoint,
     redirect?: 'error',
 ): string {
     const target = `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
-    const certificateScope = certificateLeaseId ? `\u0000certificate:${certificateLeaseId}` : '';
+    const certificateScope = certificateEndpoint
+        ? `\u0000certificate:${JSON.stringify([certificateEndpoint.endpoint.leaseId, certificateEndpoint.bindingId])}`
+        : '';
     const redirectScope = redirect === 'error' ? '\u0000redirect:error' : '';
     return target + certificateScope + redirectScope;
 }
@@ -1295,7 +1299,7 @@ export async function probeServerFeaturesAtUrl(
         runtimeOrigin,
         input.homeCarrier,
         String(input.serverId ?? '').trim() || undefined,
-        input.certificateEndpoint?.endpoint.leaseId,
+        input.certificateEndpoint,
         input.redirect,
     );
     const force = input.force ?? false;
@@ -1416,6 +1420,66 @@ export function resetServerFeaturesClientForTests(): void {
     notifyServerFeaturesSnapshotChanged();
 }
 
+type HomeEndpointIdentityVerification =
+    | Readonly<{ kind: 'verified'; hasPublishedReadiness: boolean }>
+    | Readonly<{ kind: 'identity_mismatch' }>
+    | Readonly<{ kind: 'unavailable'; observation: Exclude<ServerFeaturesSnapshot, { status: 'ready' }> }>;
+
+/** Verifies the Home before a caller lends the selected endpoint its credential or tests readiness. */
+export async function verifyHomeEndpointIdentity(target: Readonly<{
+    canonicalServerUrl: string;
+    runtimeOrigin: string;
+    serverIdentityId: string;
+    serverId?: string;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    redirect?: 'error';
+    reuseVerifiedHttps?: boolean;
+    force?: boolean;
+    signal?: AbortSignal;
+}>): Promise<HomeEndpointIdentityVerification> {
+    throwIfAborted(target.signal);
+    const serverIdentityId = target.serverIdentityId.trim();
+    if (!serverIdentityId) return { kind: 'identity_mismatch' };
+    const serverId = target.serverId ?? serverIdentityId;
+    if (target.reuseVerifiedHttps && target.redirect === 'error') {
+        const runtimeOrigin = resolveIndependentHttpsServerOrigin(target.runtimeOrigin);
+        if (runtimeOrigin) {
+            const published = readActiveHomeTransport(target);
+            if (published?.carrier === 'https' && published.runtimeOrigin
+                && published.verifiedHttpsBindingId === (target.certificateEndpoint?.bindingId ?? null)
+                && resolveIndependentHttpsServerOrigin(published.runtimeOrigin) === runtimeOrigin) {
+                return { kind: 'verified', hasPublishedReadiness: true };
+            }
+            // A stand-alone feature observation is scoped to the current native lease and binding.
+            if (target.certificateEndpoint) {
+                const key = getEndpointCacheKey(
+                    normalizeExplicitEndpointUrl(target.canonicalServerUrl), runtimeOrigin,
+                    undefined, serverId, target.certificateEndpoint, 'error',
+                );
+                const entry = endpointCache.get(key);
+                if (entry?.kind === 'success' && endpointCache.isFresh(entry)
+                    && entry.value.status === 'ready' && entry.value.serverIdentityId === serverIdentityId) {
+                    return { kind: 'verified', hasPublishedReadiness: false };
+                }
+            }
+        }
+    }
+
+    const observation = await probeServerFeaturesAtUrl({
+        endpointUrl: target.canonicalServerUrl,
+        runtimeOrigin: target.runtimeOrigin,
+        serverId,
+        force: target.force,
+        redirect: target.redirect,
+        certificateEndpoint: target.certificateEndpoint,
+        signal: target.signal,
+    });
+    throwIfAborted(target.signal);
+    if (observation.status !== 'ready') return { kind: 'unavailable', observation };
+    if (observation.serverIdentityId !== serverIdentityId) return { kind: 'identity_mismatch' };
+    return { kind: 'verified', hasPublishedReadiness: false };
+}
+
 /**
  * Returns a verified ready snapshot only when it matches the exact target Home
  * and transport AND the canonical feature client still holds it as current
@@ -1463,7 +1527,7 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
             verifiedRuntimeOrigin,
             params.homeCarrier,
             String(verified.serverId ?? expectedIdentity ?? '').trim() || undefined,
-            params.certificateEndpoint?.endpoint.leaseId,
+            params.certificateEndpoint,
         );
         const entry = endpointCache.get(endpointKey);
         if (

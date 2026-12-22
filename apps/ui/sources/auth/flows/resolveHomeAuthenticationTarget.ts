@@ -1,5 +1,5 @@
 import {
-    assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHomeCertificateTarget,
+    resolveHomeCertificateTarget,
     type HomeCertificateTarget, type HomeTargetInput,
 } from '@happier-dev/cli-common/homeTarget';
 import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
@@ -7,7 +7,6 @@ import {
     canonicalizeKeyChallengeV2AudienceOrigin,
     type KeyChallengeV2Audience,
 } from '@happier-dev/protocol/auth/keyChallenge';
-import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { readHomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -17,7 +16,6 @@ import {
     getSavedHomeConnectionAddress,
     getServerProfileById,
     isServerProfilePersonalHomeBootstrapCompleted,
-    readActiveHomeTransport,
 } from '@/sync/domains/server/serverProfiles';
 
 export type ResolvedHomeAuthenticationTarget = Readonly<{
@@ -121,32 +119,21 @@ export async function withVerifiedHomeCertificateTarget<Result>(
     const certificateEndpoint = await prepareHomeClientCertificateEndpoint(applicationUrl, null, input.signal);
     try {
         throwIfAborted(input.signal);
-        const published = input.reuseVerifiedHttps ? readActiveHomeTransport(target) : null;
-        if (published?.carrier === 'https' && published.runtimeOrigin
-            && published.verifiedHttpsBindingId === (certificateEndpoint?.bindingId ?? null)
-            && resolveIndependentHttpsServerOrigin(published.runtimeOrigin) === applicationUrl) {
-            return await use({ status: 'ready', applicationUrl, serverIdentityId: target.serverIdentityId }, certificateEndpoint);
-        }
-        const { probeServerFeaturesAtUrl } = await import('@/sync/api/capabilities/serverFeaturesClient');
-        const observation = await probeServerFeaturesAtUrl({
-            endpointUrl: applicationUrl,
-            serverId: target.serverIdentityId,
+        const { verifyHomeEndpointIdentity } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const identity = await verifyHomeEndpointIdentity({
+            canonicalServerUrl: target.canonicalServerUrl,
+            runtimeOrigin: applicationUrl,
+            serverIdentityId: target.serverIdentityId,
             redirect: 'error',
-            ...(certificateEndpoint ? { certificateEndpoint } : {}),
-            ...(input.signal ? { signal: input.signal } : {}),
+            reuseVerifiedHttps: input.reuseVerifiedHttps,
+            force: input.reuseVerifiedHttps,
+            certificateEndpoint: certificateEndpoint ?? undefined,
+            signal: input.signal,
         });
-        if (observation.status !== 'ready') return { status: 'unavailable', reason: 'connection' };
-        let serverIdentityId: string;
-        try {
-            serverIdentityId = assertResolvedHomeTargetIdentity(
-                { homeServerIdentityId: target.serverIdentityId },
-                observation.features.capabilities.serverIdentity.serverIdentityId,
-            );
-        } catch (error) {
-            if (error instanceof HomeTargetResolutionError) return { status: 'unavailable', reason: 'setup' };
-            throw error;
+        if (identity.kind !== 'verified') {
+            return { status: 'unavailable', reason: identity.kind === 'identity_mismatch' ? 'setup' : 'connection' };
         }
-        return await use({ status: 'ready', applicationUrl, serverIdentityId }, certificateEndpoint);
+        return await use({ status: 'ready', applicationUrl, serverIdentityId: target.serverIdentityId }, certificateEndpoint);
     } finally {
         await certificateEndpoint?.endpoint.release();
     }
