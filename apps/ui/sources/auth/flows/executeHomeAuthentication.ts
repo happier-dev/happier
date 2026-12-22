@@ -6,7 +6,6 @@ import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode
 import {
     isManagedHomeClientCertificateLocked,
     readHomeClientCertificateBinding,
-    supportsHomeClientCertificateTransport,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
@@ -547,19 +546,20 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
         if (isWebBrowser && !webOrigin) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
         const crossOriginBrowser = isWebBrowser && webOrigin !== new URL(certificateTarget.applicationUrl).origin;
         const certificateOrigin = resolveHomeClientCertificateOrigin(certificateTarget.applicationUrl);
-        const nativeBinding = Platform.OS !== 'web' && supportsHomeClientCertificateTransport && certificateOrigin
+        const nativeCertificatePlatform = Platform.OS !== 'web' || desktopHomeCertificate;
+        const nativeBinding = nativeCertificatePlatform && certificateOrigin
             ? await readHomeClientCertificateBinding(certificateOrigin)
             : null;
         if (options.signal?.aborted) return;
         const useApprovedNativeCertificate = nativeBinding?.status === 'available' && (nativeBinding.managed || !nativeBinding.locked);
-        if (Platform.OS !== 'web' && certificateOrigin
-            && isManagedHomeClientCertificateLocked(certificateOrigin) && !useApprovedNativeCertificate) {
+        if (nativeCertificatePlatform && certificateOrigin && !useApprovedNativeCertificate
+            && (isManagedHomeClientCertificateLocked(certificateOrigin)
+                || (desktopHomeCertificate && nativeBinding?.status === 'failed'))) {
             const code = nativeBinding?.status === 'failed' ? nativeBinding.code
                 : nativeBinding?.status === 'expired' ? 'client_certificate_expired' : 'client_certificate_unavailable';
             return { kind: 'certificate_failed', reason: 'transport_failed', code };
         }
-        const needsBrowserHandoff = crossOriginBrowser || desktopHomeCertificate
-            || (Platform.OS !== 'web' && !useApprovedNativeCertificate);
+        const needsBrowserHandoff = crossOriginBrowser || (nativeCertificatePlatform && !useApprovedNativeCertificate);
         if (options.automatic && needsBrowserHandoff) {
             return { kind: 'certificate_failed', reason: 'consent_required' };
         }

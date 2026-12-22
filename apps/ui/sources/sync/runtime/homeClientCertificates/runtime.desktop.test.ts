@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopHostInternals, desktopHttpFrame } from '@/dev/testkit/harness/desktopHttpHost';
 
 const origin = 'https://managed.example.test:8443';
@@ -10,12 +11,14 @@ const policy = JSON.stringify({
     home: { url: endpoint, locked: true, clientCertificate: { reference: 'os-test-grant', locked: true } },
 });
 
-function installDesktop(organizationPolicyJson = policy) {
+function installDesktop(organizationPolicyJson = policy, http?: (url: string, method: unknown) => ArrayBuffer, browserWindow?: object) {
     let currentHandle = 'native-lease';
     const host = createDesktopHostInternals(({ command, args }) => {
         switch (command) {
             case 'desktop_home_certificate_prepare':
                 return { handle: currentHandle, port: 49152, host: true };
+            case 'desktop_home_certificate_read':
+                return { expiresAt: Date.UTC(2050, 0, 1) };
             case 'desktop_home_certificate_is_listening':
                 return true;
             case 'desktop_home_certificate_refresh': {
@@ -28,17 +31,23 @@ function installDesktop(organizationPolicyJson = policy) {
             case 'desktop_home_certificate_socket_send':
             case 'desktop_home_certificate_socket_close':
                 return null;
-            case 'desktop_http_fetch':
-                return desktopHttpFrame({ status: 200, statusText: 'OK', url: (args.clientConfig as { url: string }).url,
+            case 'desktop_http_fetch': {
+                const { url, method } = args.clientConfig as { url: string; method: unknown };
+                return http?.(url, method) ?? desktopHttpFrame({ status: 200, statusText: 'OK', url,
                     headers: [], streamed: false }, 'from host');
+            }
             default:
                 throw new Error(`Unexpected desktop IPC: ${command}`);
         }
     });
     vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
-    vi.stubGlobal('document', {});
-    vi.stubGlobal('window', { __TAURI_INTERNALS__: host.internals,
-        __HAPPIER_WEB_RUNTIME_CONFIG__: { organizationPolicyJson, desktopManagedHomeCertificates: true } });
+    const rendererConfig = { __TAURI_INTERNALS__: host.internals,
+        __HAPPIER_WEB_RUNTIME_CONFIG__: { organizationPolicyJson, desktopManagedHomeCertificates: true } };
+    if (browserWindow) Object.assign(browserWindow, rendererConfig);
+    else {
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', Object.assign(new EventTarget(), rendererConfig));
+    }
     return host;
 }
 
@@ -129,6 +138,55 @@ describe('Tauri managed Home certificate transport', () => {
             }
         } finally {
             await original.endpoint.release();
+        }
+    });
+
+    it('continues automatic certificate sign-in through the approved desktop endpoint', async () => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://tauri.localhost' });
+        const homeId = 'srv_desktop_certificate_home';
+        const home = {
+            kind: 'descriptor',
+            authority: 'trusted_enrollment',
+            descriptor: {
+                v: 1, revision: 1, homeServerIdentityId: homeId, canonicalServerUrl: endpoint,
+                endpoints: [{ kind: 'https', url: endpoint }],
+            },
+        } as const;
+        const host = installDesktop(policy, (url, method) => {
+            function response(status: number, body: unknown) {
+                return desktopHttpFrame({ status, statusText: '', url, headers: [['content-type', 'application/json']], streamed: false }, JSON.stringify(body));
+            }
+            if (url === `${endpoint}/v1/features`) {
+                return response(200, { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+            }
+            if (url === `${endpoint}/health`) return response(200, {});
+            expect(url).toBe(`${endpoint}/v1/auth/mtls`);
+            expect(method).toBe('POST');
+            return response(409, { error: 'restore-required' });
+        }, browser.window);
+        const { Platform } = await import('react-native');
+        const os = Object.getOwnPropertyDescriptor(Platform, 'OS');
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        try {
+            const { executeHomeAuthentication } = await import('@/auth/flows/executeHomeAuthentication');
+            const loginWithCredentials = vi.fn();
+            await expect(executeHomeAuthentication({
+                request: {
+                    method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+                    action: { id: 'login', mode: 'keyless' },
+                    execution: { kind: 'mtls' },
+                    authority: { purpose: 'home', target: home },
+                    intendedHome: home,
+                },
+                automatic: true,
+                loginWithCredentials,
+                returnTo: '/',
+            })).resolves.toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+            expect(loginWithCredentials).not.toHaveBeenCalled();
+            expect(host.calls.some(call => call.command === 'plugin:opener|open_url')).toBe(false);
+        } finally {
+            if (os) Object.defineProperty(Platform, 'OS', os);
+            browser.restore();
         }
     });
 });
