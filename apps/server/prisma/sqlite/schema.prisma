@@ -1275,6 +1275,7 @@ model AccountApiToken {
     parent        AccountApiToken? @relation("ApiTokenChildren", fields: [parentTokenId], references: [id], onDelete: Cascade)
     children      AccountApiToken[] @relation("ApiTokenChildren")
     createdSessions Session[] @relation("ApiTokenCreatedSessions")
+    sessionKeyEnvelopes SessionEmbedDataKeyEnvelope[]
     label         String
     createdAt     DateTime @default(now())
     lastUsedAt    DateTime?
@@ -2150,6 +2151,7 @@ model Session {
     accessKeys        AccessKey[]
     grants SessionGrant[]
     dataKeyEnvelopes   SessionDataKeyEnvelope[]
+    embedDataKeyEnvelopes SessionEmbedDataKeyEnvelope[]
 
     publicShare       PublicSessionShare?
     sessionFolderAssignments SessionFolderAssignment[]
@@ -2205,6 +2207,19 @@ model SessionDataKeyEnvelope {
 
     @@id([sessionId, recipientAccountId])
     @@index([recipientAccountId, sessionId])
+}
+
+/// An explicitly shared Session key, sealed to one restricted Embed parent.
+model SessionEmbedDataKeyEnvelope {
+    sessionId        String
+    embedTokenId     String
+    encryptedDataKey Bytes?
+
+    session Session         @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+    token   AccountApiToken @relation(fields: [embedTokenId], references: [id], onDelete: Cascade)
+
+    @@id([sessionId, embedTokenId])
+    @@index([embedTokenId])
 }
 
 model SessionTurn {
