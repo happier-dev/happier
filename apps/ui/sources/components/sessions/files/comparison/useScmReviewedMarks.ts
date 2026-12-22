@@ -7,6 +7,7 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { createScmReviewedMarksOperations } from '@/sync/ops/scmDiffSummary/reviewedMarks';
@@ -74,7 +75,8 @@ export function useScmReviewedMarks(params: Readonly<{
 
     React.useEffect(() => {
         const selected = selectionRef.current;
-        if (!selected || !scopeId || !credentials || !sameHome || !server.serverUrl || !server.serverId) {
+        if (!selected || !scopeId || !credentials || !sameHome || !server.serverUrl || !server.serverId
+            || !isServerRuntimeTransportPublished(server)) {
             setPublished(null);
             return;
         }
@@ -165,7 +167,7 @@ export function useScmReviewedMarks(params: Readonly<{
             operations.retire();
         };
         // Evidence changes update the intent ref; only scope or Account/Home changes retire observation.
-    }, [scopeId, credentials, sameHome, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation, readDemand]);
+    }, [scopeId, credentials, sameHome, server.carrier, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation, readDemand]);
 
     const observed = published && sameHome && published.scopeId === scopeId && published.credentials === credentials
         && published.serverId === server.serverId && published.serverUrl === server.serverUrl

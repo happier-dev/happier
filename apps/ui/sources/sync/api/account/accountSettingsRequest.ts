@@ -6,6 +6,7 @@ import {
     type AccountSettingsScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createServerFetchAtEndpoint, isIdempotentServerRead, type ServerFetch } from '@/sync/http/client';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -37,7 +38,8 @@ export async function captureAccountSettingsRequest(params: Readonly<{
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime || !areAccountSettingsScopesEqual(lifetime.scope, params.settingsScope) || !lifetime.isCurrent()) return null;
     const activeServer = getActiveServerSnapshot();
-    if (activeServer.serverId !== params.settingsScope.serverId || params.signal?.aborted) return null;
+    if (activeServer.serverId !== params.settingsScope.serverId || params.signal?.aborted
+        || !isServerRuntimeTransportPublished(activeServer)) return null;
     const abortController = new AbortController();
     let adoptionCredentials: AuthCredentials | null = null;
     const abort = () => abortController.abort('account-settings-scope-retired');

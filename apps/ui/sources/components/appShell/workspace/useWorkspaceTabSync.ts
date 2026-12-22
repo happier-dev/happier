@@ -3,6 +3,7 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useActiveServerAccountScope, useIsDataReady, useSetting } from '@/sync/domains/state/storage';
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -89,7 +90,8 @@ export function useWorkspaceTabSync(input: Readonly<{
         runtime.current = null;
         setPublished({ binding, credentials, snapshot: { status: 'pending', record: null }, source: null });
         if (!input.enabled || !dataReady || !input.local.isReady || !scope || !credentials
-            || credentialAccountId !== scope.accountId || scope.serverId !== server.serverId || !server.serverUrl || !input.local.windowId) {
+            || credentialAccountId !== scope.accountId || scope.serverId !== server.serverId || !server.serverUrl || !input.local.windowId
+            || !isServerRuntimeTransportPublished(server)) {
             setPublished({ binding, credentials, snapshot: { status: 'unavailable', record: null }, source: null });
             return;
         }
