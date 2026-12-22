@@ -8,13 +8,15 @@ import {
   buildMachineAddHref,
   type MachineAddRoutePath,
 } from '@/components/settings/machines/collection/machineCollectionModel';
+import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useSetting } from '@/sync/store/settingsReadHooks';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -116,8 +118,12 @@ export function MachineAddWays(
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const paths = useMachineAddPaths(props.serverId);
-  const canCreate = useSetting('managedMachineCreationEnabled') !== false;
+  const { serverId: activeServerId } = useActiveServerSnapshot(props.serverId === undefined);
+  const serverId = props.serverId ?? activeServerId;
+  const paths = useMachineAddPaths(serverId);
+  const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+  const { settings: creationEnabled } = useManagedMachineCreationPreference(binding, resolution);
+  const canCreate = creationEnabled === true;
   const ways = React.useMemo(
     () => resolveMachineAddWays({ paths, canCreate }),
     [canCreate, paths],
@@ -127,12 +133,12 @@ export function MachineAddWays(
   const open = React.useCallback(
     (path: MachineAddRoutePath) => {
       const result = runGuardedNavigation(() =>
-        router.push(buildMachineAddHref({ path }) as never),
+        router.push(buildMachineAddHref({ path, serverId }) as never),
       );
       if (result !== true)
         fireAndForget(result, { tag: 'MachineAddWays.open' });
     },
-    [router],
+    [router, serverId],
   );
   return (
     <View testID={`${props.testIDPrefix}.ways`}>

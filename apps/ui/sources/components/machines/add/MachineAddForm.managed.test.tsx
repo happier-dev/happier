@@ -44,6 +44,32 @@ beforeEach(async () => { routeBoundary.params = {}; routeBoundary.focused = true
 afterEach(async () => { const { discardMachineAdd } = await import('./useMachineAddFlow'); const { Modal } = await import('@/modal'); await act(async () => { discardMachineAdd(); Modal.hideAll(); }); standardCleanup(); });
 
 describe('Add machine Connect and Create entry', () => {
+    it('opens the empty Fleet Create way in the widget Home when another Home is active', async () => {
+        await harness.addHome({ name: 'Active Home', serverUrl: 'https://fleet-active.example', accountId: 'active-owner' });
+        const target = await harness.addHome({ name: 'Fleet Home', serverUrl: 'https://fleet-target.example',
+            accountId: 'fleet-owner', active: false });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.setState(state => ({ settings: { ...state.settings, managedMachineCreationEnabled: false } }));
+        harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
+        const { MachineAddWays } = await import('./MachineAddWays');
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const { MachineProvisionerPicker } = await import('@/components/settings/machines/managed/MachineProvisionerPicker');
+        const ways = await renderScreen(<MachineAddWays serverId={target} testIDPrefix="empty-fleet" />);
+        let chooser: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await waitForHomeGovernance(() => expect(ways.findAllByTestId('empty-fleet.way.create').length).toBeGreaterThan(0));
+            await ways.pressByTestIdAsync('empty-fleet.way.create');
+            const href: unknown = routeBoundary.push.mock.lastCall?.[0];
+            expect(href).toBe(`/settings/machines/add?path=create&serverId=${encodeURIComponent(target)}`);
+            const route = new URL(String(href), 'https://app.example');
+            routeBoundary.params = Object.fromEntries(route.searchParams);
+            chooser = await renderScreen(<MachineAddDraftScreen />);
+            await waitForHomeGovernance(() => expect(chooser?.tree.findAllByType(MachineProvisionerPicker)[0]?.props.serverId).toBe(target));
+        } finally {
+            await chooser?.unmount();
+            await ways.unmount();
+        }
+    });
     it('opens Create one in the shared flow sheet instead of embedding the provider grid', async () => {
         const target = await harness.addHome({ name: 'Create', serverUrl: 'https://create-sheet.example', accountId: 'owner' });
         harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 1 } });
