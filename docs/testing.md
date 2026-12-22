@@ -198,10 +198,11 @@ on that tree and attributes a confirmed regression to the introducing commit.
 The runtime entry log prints the failing graph and its diagnostic on the first
 RED. A worker that cannot complete the check reports `not run`.
 
-On `v0.3`, the private-index publisher renders the Action auto-approval list and
-the SDK root browser barrel from the candidate tree before taking the publication
-lock. Both runtime files publish with their source. The rolling writer handles
-the remaining projections. It renders bundled manifests before the website Action catalog so the catalog
+On `v0.3`, the private-index publisher publishes authored source after its quick
+checks, without rendering the registered generated files. The rolling writer
+regenerates them for everything that landed, so the newest commits can carry
+outdated generated files for some minutes. A packet that imports a generated
+module that doesn't exist yet is rendered before it publishes. The writer renders bundled manifests before the website Action catalog so the catalog
 can read their declarations in the same captured tree.
 
 When publishing to another ref, include refreshed generated files in the packet.
@@ -1093,12 +1094,9 @@ expanded checkpoint starts with a full verification. Ordinary source packets
 leave these paths to the writer unless a source change needs a matching generated
 module to pass the import check.
 
-The Action runtime allowlist, synchronous and asynchronous family tables,
-RPC registration table, SDK browser barrel, and public toolchain metadata land
-with the source that changes them. These projections render before the
-publication lock. A failed runtime projection prevents the source commit from
-landing.
-The Protocol package export check remains in source publication. Generator and
+The writer also owns the generated files that run in the product: the Action
+runtime allowlist, family tables, RPC registration table, SDK browser barrel,
+public toolchain metadata and Protocol package exports. Generator and
 publication failures appear on the board and in `verdicts.log`. Healthy families
 can land during a failed batch, while the checkpoint waits for the failed families.
 An import failure names the importing file. A changed failure posts a new RED.
@@ -1241,8 +1239,8 @@ and intentional origin-only reversals, and verifies the result against the lande
 commit. Escalate conflicts without an owner to P03 ORCH. `--sync-commit` realigns
 only the shared index.
 
-Generated files that run in the product land with their inputs. The rolling
-writer derives informational output, including the website catalog. Cold entry-load
+Source lands first; the rolling writer then derives every registered generated
+file, including those that run in the product. Cold entry-load
 workers release their admission and exact checkout lease between stages, and
 the first execution arrival survives dependency preparation.
 
