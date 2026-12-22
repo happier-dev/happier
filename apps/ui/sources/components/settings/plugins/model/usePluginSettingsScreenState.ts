@@ -69,6 +69,7 @@ import {
     resolvePluginDaemonOperationsAvailability,
     readPluginInstallationReviewChange,
     readPluginInstallRegistryRequirement,
+    resolvePluginInstallTargetPrompt,
     resolvePluginReadOnlySnapshotNotice,
     resolvePluginTruthReadState,
     type DevelopmentPluginEntry,
@@ -189,6 +190,8 @@ export type PluginSettingsScreenState = Readonly<{
     /** Install on Machines picks its Machines in its own sheet: it needs a current catalog, not one chosen Machine. */
     canChooseDiscoverInstallMachines: boolean;
     discoverInstallDisabledReason: string | null;
+    /** What Install says while no Machine is chosen, from the selection's typed need. */
+    installTargetPrompt: string;
     canRefreshInstalledPlugins: boolean;
     daemonOperationsAvailable: boolean;
     /** Exact daemon administration RPCs; independent of contribution projection readiness. */
@@ -505,8 +508,9 @@ export function usePluginSettingsScreenState(params: Readonly<{
             }));
     }, [refreshPluginTruth]);
     const canRefreshInstalledPlugins = daemonOperationsAvailable;
+    const installTargetPrompt = resolvePluginInstallTargetPrompt(readOnlySnapshotNotice);
     const discoverInstallDisabledReason = !daemonTransportOnline
-        ? t('settingsPlugins.surfaces.listingChooseMachine')
+        ? installTargetPrompt
         : !catalog.current ? t('settingsPlugins.discover.status.stale') : null;
     const canRunDiscoverActions = discoverInstallDisabledReason === null;
 
@@ -1146,6 +1150,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         canRunDiscoverActions,
         canChooseDiscoverInstallMachines: catalog.current,
         discoverInstallDisabledReason,
+        installTargetPrompt,
         canRefreshInstalledPlugins,
         daemonOperationsAvailable,
         daemonAdministrationAvailable,

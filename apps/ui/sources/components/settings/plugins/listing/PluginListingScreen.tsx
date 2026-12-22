@@ -171,6 +171,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                 || state.isPluginActionInFlight(entry.id)}
             pending={state.isPluginActionInFlight(entry.id, entry.sourceId)}
             targetMachine={state.administrationTargetLabel?.machine ?? null}
+            targetPrompt={state.installTargetPrompt}
             outcome={installOutcome ? { message: installOutcome.detail ?? installOutcome.message } : null}
             onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
             onInstallOnMachines={installOnMachines.available ? installOnMachines.open : undefined}
@@ -393,6 +394,8 @@ function ListingInstall(props: Readonly<{
     /** The press is in flight: the button says what is happening, not only that it is unavailable. */
     pending: boolean;
     targetMachine: string | null;
+    /** What Install still needs while no Machine is chosen. */
+    targetPrompt: string;
     /** The last install's failure or unconfirmed outcome: it takes the install note's line, so nothing moves. */
     outcome?: Readonly<{ message: string }> | null;
     onInstall: () => void;
@@ -424,7 +427,7 @@ function ListingInstall(props: Readonly<{
                 <Text testID="settings.plugins.listing.consent" style={styles.installNote}>
                     {[describePluginListingConsent(entry), props.targetMachine
                         ? t('settingsPlugins.surfaces.listingInstallsOn', { machine: props.targetMachine })
-                        : t('settingsPlugins.surfaces.listingChooseMachine')].join(' ')}
+                        : props.targetPrompt].join(' ')}
                 </Text>
             )}
             {entry.registrySelectionOrigin !== null ? (

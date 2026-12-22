@@ -315,6 +315,13 @@ export function pluginPageShowsMachineChip(notice: PluginReadOnlySnapshotNoticeS
     return readPluginNoTargetNeed(notice)?.kind !== 'noMachine';
 }
 
+/** What Install says while it has no Machine: with none in the Home it leads to adding one, never to a choice. */
+export function resolvePluginInstallTargetPrompt(notice: PluginReadOnlySnapshotNoticeState | null): string {
+    return readPluginNoTargetNeed(notice)?.kind === 'noMachine'
+        ? t('settingsPlugins.targetSelection.noMachine')
+        : t('settingsPlugins.surfaces.listingChooseMachine');
+}
+
 /**
  * UI-local decision projection over the protocol-owned serialized review.
  *

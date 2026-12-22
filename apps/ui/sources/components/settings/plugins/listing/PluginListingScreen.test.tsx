@@ -250,6 +250,16 @@ describe('PluginListingScreen', () => {
         }
     });
 
+    it('says what Install still needs from state when no Machine is chosen', async () => {
+        const { t } = await import('@/text');
+        const prompt = t('settingsPlugins.targetSelection.noMachine');
+        state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false, installTargetPrompt: prompt });
+        const screen = await renderListing();
+        const consent = screen.findByTestId('settings.plugins.listing.consent')?.props.children;
+        const consentText = (Array.isArray(consent) ? consent : [consent]).join('');
+        expect(consentText).toContain(prompt);
+        expect(consentText).not.toContain(t('settingsPlugins.surfaces.listingChooseMachine'));
+    });
     it('says the catalog does not list the contents when the listing declares none', async () => {
         const { t } = await import('@/text');
         state.value = screenState({ discoverEntries: [{ ...listing, contributions: [] }] });

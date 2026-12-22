@@ -23,6 +23,7 @@ import {
   readPendingPluginChanges,
   projectPluginMutationResult,
   resolvePluginDaemonOperationsAvailability,
+  resolvePluginInstallTargetPrompt,
   resolvePluginReadOnlySnapshotNotice,
   resolvePluginTruthReadState,
   installedPluginVersionLabel,
@@ -1911,5 +1912,15 @@ describe('Installed search and status filter', () => {
         (e) => e.pluginId,
       ),
     ).toEqual(['acme.pdf']);
+  });
+});
+
+describe('install target prompt', () => {
+  it('asks for a first Machine when the Home has none, and for a choice otherwise', () => {
+    expect(resolvePluginInstallTargetPrompt({ reason: 'noTarget', need: { kind: 'noMachine' } }))
+      .toBe(t('settingsPlugins.targetSelection.noMachine'));
+    for (const notice of [{ reason: 'noTarget', need: { kind: 'choose' } } as const, { reason: 'disconnected' } as const, null]) {
+      expect(resolvePluginInstallTargetPrompt(notice)).toBe(t('settingsPlugins.surfaces.listingChooseMachine'));
+    }
   });
 });
