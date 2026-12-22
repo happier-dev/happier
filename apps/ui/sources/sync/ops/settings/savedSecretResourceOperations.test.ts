@@ -50,6 +50,7 @@ import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { sealOwnerSavedSecretResourceEnvelope } from '@/sync/encryption/savedSecretOwnerEnvelope';
 import { storage } from '@/sync/domains/state/storage';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
@@ -2932,6 +2933,36 @@ describe('Saved Secret operations through their real Account and Action owners',
             readSavedSecretReferenceInContext(context, 'happier:shared-secret:v1:locked-resource')))
             .toEqual({ ok: false, reason: 'unavailable' });
         expect(account.writes).toEqual([]);
+    });
+    it('opens a Saved Secret written to the current recipient of a recovered Account', async () => {
+        const rotated = await createRotatedAccountFixture('secret-owner');
+        const account = await openAccount('e2ee', { rotated });
+        const { recipient } = createTeamSecretRecipient();
+        const ownerProof = await enrollFixtureRecipient(account.homeId, account.scope.accountId, rotated.secret);
+        account.setEffect(path => {
+            expect(path).toBe(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH);
+            return Response.json({ contentEncryptionMode: 'e2ee', recipients: [
+                { ...recipient, account: { ...recipient.account, accountId: account.scope.accountId }, ...ownerProof },
+            ] });
+        });
+        await withProfileAccount(account.scope, undefined, async context => {
+            const { encryption } = await context.resolveAccountEncryption();
+            if (!encryption) throw new Error('Expected the recovered Account cipher');
+            const resourceId = 'recovered-account-secret';
+            const content = { v: 1 as const, name: 'Recovered Account key', kind: 'token' as const, value: 'fixture-value' };
+            const dataKey = tweetnacl.randomBytes(32);
+            try {
+                const { encryptedDataKey, recipientContentPublicKeyFingerprint } =
+                    await sealOwnerSavedSecretResourceEnvelope(context, dataKey, encryption);
+                account.materialRow(resourceId, 'e2ee', sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee',
+                    content, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes }), 3, undefined, 'owner', {
+                    name: content.name, kind: content.kind, recipientEnvelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
+                });
+            } finally { dataKey.fill(0); }
+            const result = await readSavedSecretReferenceInContext(context, `happier:shared-secret:v1:${resourceId}`,
+                undefined, { expectedRevision: 3, requireManage: true });
+            expect(result).toEqual({ ok: true, value: content.value, revision: 3 });
+        });
     });
     it.each<ConnectedAccountCatalogRecordV1>([
         { key: 'purposes', value: { v: 1, bindings: [{

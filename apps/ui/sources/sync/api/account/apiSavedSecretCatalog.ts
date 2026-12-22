@@ -10,7 +10,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
 import { captureAccountEncryptionCurrentness, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -128,7 +128,7 @@ export type SavedSecretReferenceReadResult =
 type SavedSecretReferenceMaterial = Readonly<{ value: string; revision: number; name: string; kind: SavedSecret['kind'] }>;
 
 type SavedSecretReferenceAccountContext = Pick<LazyActionAccountContext,
-    'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'credentials'>;
+    'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'credentials'> & Partial<Pick<LazyActionAccountContext, 'resolveAccountEncryption'>>;
 
 /**
  * Why the capture refused. A reference decision is this owner's own answer about one Saved Secret;
@@ -311,10 +311,17 @@ export async function readSavedSecretContentsInContext(
         // Resource protection is independent of Account Settings protection. Only encrypted
         // resources require this Account's verified recipient-envelope material.
         const needsAccountEncryption = resources.some(resource => resource.encryptionMode === 'e2ee');
-        if (needsAccountEncryption && !resolveCurrentAccountScopedCryptoMaterialSnapshot({
+        // A recovered Action Account already owns a cipher tied to the current recipient.
+        // The detached reader can still open credentials that prove their predecessor binding.
+        const resolveRotatedEncryption = accountIdentity.rotatedContentKeyFingerprint ? context.resolveAccountEncryption : undefined;
+        if (needsAccountEncryption && !resolveRotatedEncryption && !resolveCurrentAccountScopedCryptoMaterialSnapshot({
             credentials: context.credentials, accountCurrentness: accountIdentity,
         })) return { ok: false, reason: 'unavailable', diagnosticCode: 'credential_unavailable' };
-        const encryption = needsAccountEncryption ? await createEncryptionFromAuthCredentials(context.credentials) : null;
+        const encryption = needsAccountEncryption
+            ? resolveRotatedEncryption
+                ? (await resolveRotatedEncryption(signal, accountIdentity)).encryption
+                : await createEncryptionFromAuthCredentials(context.credentials)
+            : null;
         assertDisclosureCurrent();
 
         const opened = await materializeSavedSecretResources({
@@ -337,11 +344,12 @@ export async function readSavedSecretContentsInContext(
             contents.set(resource.entry.ref, { content, revision: resource.entry.revision!, entry });
         }
         return { ok: true, contents };
-    } catch {
+    } catch (error) {
         if (signal?.aborted) return { ok: false, reason: 'unavailable' };
         try { assertCurrent(); }
         catch { return { ok: false, reason: 'changed' }; }
-        return { ok: false, reason: 'unavailable' };
+        return { ok: false, reason: 'unavailable',
+            ...(error instanceof AccountEncryptionMaterialUnavailableError ? { diagnosticCode: 'credential_unavailable' } : {}) };
     } finally {
         currentness.dispose();
     }
