@@ -1298,6 +1298,19 @@ describe('few-bucket bar columns', () => {
       expect(Number.parseFloat(getComputedStyle(slots).paddingRight)).toBe(40);
     } finally { mount.unmount(); }
   });
+  it('keeps a framed plot short of the scale gutter, so each bar stands over its own tick', () => {
+    const input = [{ id: 'days', label: 'Days', points: Array.from({ length: 7 }, (_, day) => ({ id: `d${day}`, x: day, y: 0 })) }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Daily" series={input}
+      width={280} scaleGutter={40} viewportHeight={60} variant="bar" size="tile" testID="days" axisTicks={['Oct 12', 'Oct 15', 'Oct 18']}
+      renderFrame={(visual) => <View>{visual}</View>} />);
+    try {
+      const axisRow = find(mount.container, 'days-axis');
+      const axis = getComputedStyle(axisRow);
+      const plot = getComputedStyle(axisRow.previousElementSibling!);
+      expect(Number.parseFloat(axis.paddingRight)).toBe(40);
+      expect(Number.parseFloat(plot.marginRight)).toBe(Number.parseFloat(axis.paddingRight));
+    } finally { mount.unmount(); }
+  });
   it('sets a bucket tick at that bucket on a line, and the default ends on the first and last bucket', () => {
     const input = [{ id: 'cpu', label: 'CPU', points: [0, 1, 2, 3, 4].map((x) => ({ id: `p${x}`, x, y: x })) }];
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="CPU" series={input}

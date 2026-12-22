@@ -1010,7 +1010,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     width={plotWidth} height={height} testID={props.testID ? `${props.testID}-sliding-ink` : undefined} endpoints={liveEndpoints}>
     {pathInk}{thresholdInk}{areaGapInk}
   </LiveInk> : <>{pathInk}{thresholdInk}{areaGapInk}</>;
-  const plot = <View style={{ width: props.renderFrame ? undefined : plotWidth, height, marginTop: topInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
+  // A framed plot takes its frame's width. It still stops short of the scale gutter, as its axis and grid do.
+  const plot = <View style={{ ...(props.renderFrame ? { marginRight: props.scaleGutter } : { width: plotWidth }), height, marginTop: topInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}
       {markInk}
