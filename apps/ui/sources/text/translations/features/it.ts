@@ -4726,6 +4726,8 @@ const it: BoardsTranslations = {
         reasonUnknown: "Non è sullo schermo, quindi non è stato controllato cosa invierebbe",
         reasonUnsendable: "Non può essere inviato in un riepilogo",
         disclosureRequired: "Un account crittografato ne ha bisogno per inviare un riepilogo",
+        needsWidgets: "Aggiungi prima alla bacheca qualcosa che un riepilogo possa inviare",
+        needsMachine: "Scegli prima la macchina su cui viene eseguito",
         contentHidden: "Alcune destinazioni potrebbero nascondere il contenuto dei messaggi in base alle impostazioni di notifica",
         removedTitle: "Widget rimosso",
         removedSubtitle: "Non è più su questa bacheca. Salvando viene escluso.",

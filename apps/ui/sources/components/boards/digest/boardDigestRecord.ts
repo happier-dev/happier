@@ -71,6 +71,11 @@ export function buildBoardDigestWrite(boardId: string, value: BoardDigestValue) 
         actionApproval: 'automatic' as const };
 }
 
+/** What a greyed Send a test or Start sending is waiting for, first thing first; the sheet says it in words. */
+export function boardDigestBlockedBy(value: BoardDigestValue): 'widgets' | 'machine' | null {
+    return value.widgets.length === 0 ? 'widgets' : value.project === null ? 'machine' : null;
+}
+
 /** The Action input a test send uses: the same digest, sent once now from the chosen Machine. */
 export function buildBoardDigestTestInput(boardId: string, value: BoardDigestValue) {
     return value.project === null ? null : { ...buildDigestInput(boardId, value), machineId: value.project.machineId };

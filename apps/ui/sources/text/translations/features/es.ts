@@ -4614,6 +4614,8 @@ const es: BoardsTranslations = {
         reasonUnknown: "No está en pantalla, así que no se comprobó qué enviaría",
         reasonUnsendable: "No se puede enviar en un resumen",
         disclosureRequired: "Una cuenta cifrada necesita esto para enviar un resumen",
+        needsWidgets: "Añade primero al tablero algo que un resumen pueda enviar",
+        needsMachine: "Elige primero la máquina donde se ejecuta",
         contentHidden: "Algunos destinos pueden ocultar el contenido de los mensajes según tus ajustes de notificaciones",
         removedTitle: "Widget eliminado",
         removedSubtitle: "Ya no está en este tablero. Al guardar, se deja fuera.",

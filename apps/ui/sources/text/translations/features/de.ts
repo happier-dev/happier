@@ -4732,6 +4732,8 @@ const de: BoardsTranslations = {
         reasonUnknown: "Nicht auf dem Bildschirm, daher nicht geprüft, was gesendet würde",
         reasonUnsendable: "Kann nicht in einer Zusammenfassung gesendet werden",
         disclosureRequired: "Ein verschlüsseltes Konto braucht das, um eine Zusammenfassung zu senden",
+        needsWidgets: "Füge dem Board zuerst etwas hinzu, das eine Zusammenfassung senden kann",
+        needsMachine: "Wähle zuerst den Rechner, auf dem sie läuft",
         contentHidden: "Je nach Benachrichtigungseinstellungen können einige Ziele den Nachrichteninhalt ausblenden",
         removedTitle: "Entferntes Widget",
         removedSubtitle: "Nicht mehr auf diesem Board. Beim Speichern wird es weggelassen.",

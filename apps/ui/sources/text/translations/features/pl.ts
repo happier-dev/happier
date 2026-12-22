@@ -4742,6 +4742,8 @@ const pl: BoardsTranslations = {
         reasonUnknown: "Nie ma go na ekranie, więc nie sprawdzono, co by wysłał",
         reasonUnsendable: "Nie można go wysłać w podsumowaniu",
         disclosureRequired: "Zaszyfrowane konto potrzebuje tego, aby wysłać podsumowanie",
+        needsWidgets: "Najpierw dodaj do tablicy coś, co podsumowanie może wysłać",
+        needsMachine: "Najpierw wybierz maszynę, na której działa",
         contentHidden: "Niektóre miejsca docelowe mogą ukrywać treść wiadomości zgodnie z ustawieniami powiadomień",
         removedTitle: "Usunięty widżet",
         removedSubtitle: "Nie ma go już na tej tablicy. Zapisanie go pominie.",

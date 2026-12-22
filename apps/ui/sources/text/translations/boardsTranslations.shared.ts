@@ -92,6 +92,8 @@ export type BoardsTranslations = Readonly<{
         reasonUnknown: string;
         reasonUnsendable: string;
         disclosureRequired: string;
+        needsWidgets: string;
+        needsMachine: string;
         contentHidden: string;
         removedTitle: string;
         removedSubtitle: string;
@@ -260,6 +262,8 @@ export const en: BoardsTranslations = {
         reasonUnknown: "Not on screen, so what it would send wasn't checked",
         reasonUnsendable: "Can't be sent in a digest",
         disclosureRequired: "An encrypted account needs this to send a digest",
+        needsWidgets: "Add something to the board that a digest can send first",
+        needsMachine: "Choose the machine it runs on first",
         contentHidden: "Some destinations may hide message content according to your notification settings",
         removedTitle: "Removed widget",
         removedSubtitle: "No longer on this board. Saving leaves it out.",

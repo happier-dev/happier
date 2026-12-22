@@ -4677,6 +4677,8 @@ const ja: BoardsTranslations = {
         reasonUnknown: "画面に表示されていないため、送信内容を確認していません",
         reasonUnsendable: "ダイジェストでは送信できません",
         disclosureRequired: "暗号化されたアカウントでダイジェストを送信するには必要です",
+        needsWidgets: "先にダイジェストで送れるものをボードに追加してください",
+        needsMachine: "先に実行するマシンを選んでください",
         contentHidden: "通知設定によっては、一部の送信先でメッセージの内容が非表示になります",
         removedTitle: "削除されたウィジェット",
         removedSubtitle: "このボードにはもうありません。保存すると除外されます。",

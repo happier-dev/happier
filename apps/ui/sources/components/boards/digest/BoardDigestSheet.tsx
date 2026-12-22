@@ -35,6 +35,7 @@ import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/lib
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import {
+    boardDigestBlockedBy,
     buildBoardDigestTestInput,
     buildBoardDigestWrite,
     readBoardDigests,
@@ -180,7 +181,9 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
         return { ...value, widgets: value.widgets.filter(id => sendable.has(id)) };
     }, [value, props.widgets]);
     // Home refuses to render an encrypted Account's digest it may not read, so neither send could work without this.
-    const disclosureReason = e2ee && !value.discloseToHome ? t('boards.digest.disclosureRequired') : undefined;
+    const missing = boardDigestBlockedBy(chosen);
+    const blockedReason = e2ee && !value.discloseToHome ? t('boards.digest.disclosureRequired')
+        : missing === 'widgets' ? t('boards.digest.needsWidgets') : missing === 'machine' ? t('boards.digest.needsMachine') : undefined;
     const write = React.useMemo(() => buildBoardDigestWrite(boardId, chosen), [boardId, chosen]);
     const testInput = React.useMemo(() => buildBoardDigestTestInput(boardId, chosen), [boardId, chosen]);
     const change = React.useCallback((next: Partial<BoardDigestValue>) => {
@@ -235,13 +238,13 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     {contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')}
                 </Text>} status={status}>
                 <RoundButton testID="board-digest.test" display="secondary" title={t('boards.digest.sendTest')}
-                    disabled={!testInput || chosen.widgets.length === 0 || pending !== null || disclosureReason !== undefined}
-                    disabledReason={disclosureReason} loading={pending === 'test'} onPress={sendTest} />
+                    disabled={!testInput || chosen.widgets.length === 0 || pending !== null || blockedReason !== undefined}
+                    disabledReason={blockedReason} loading={pending === 'test'} onPress={sendTest} />
                 <RoundButton testID="board-digest.submit" title={t(record ? 'common.save' : 'boards.digest.start')}
-                    disabled={!write || pending !== null || disclosureReason !== undefined} disabledReason={disclosureReason}
+                    disabled={!write || pending !== null || blockedReason !== undefined} disabledReason={blockedReason}
                     loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
-    }, [setChrome, props.title, status, testInput, chosen.widgets.length, pending, sendTest, submit, write, record, disclosureReason, contentHidden]);
+    }, [setChrome, props.title, status, testInput, chosen.widgets.length, pending, sendTest, submit, write, record, blockedReason, contentHidden]);
 
     return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>

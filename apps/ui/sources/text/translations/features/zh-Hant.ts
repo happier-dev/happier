@@ -4638,6 +4638,8 @@ const zhHant: BoardsTranslations = {
         reasonUnknown: "不在螢幕上，因此未檢查它會傳送什麼",
         reasonUnsendable: "無法在摘要中傳送",
         disclosureRequired: "加密帳號需要開啟此項才能傳送摘要",
+        needsWidgets: "請先在看板上加入摘要可以傳送的內容",
+        needsMachine: "請先選擇執行它的機器",
         contentHidden: "依通知設定，部分目的地可能會隱藏訊息內容",
         removedTitle: "已移除的小工具",
         removedSubtitle: "已不在此看板上。儲存時會將其排除。",

@@ -3,7 +3,7 @@ import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { createWidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 
-import { readBoardDigestWidgetReach } from './boardDigestRecord';
+import { boardDigestBlockedBy, readBoardDigestWidgetReach, type BoardDigestValue } from './boardDigestRecord';
 
 const installed: WidgetInstanceV1 = { v: 1, id: 'view', bindings: {},
     definition: { kind: 'installed', surface: { pluginId: 'happier.analytics-views', localId: 'view' } } } as WidgetInstanceV1;
@@ -32,5 +32,16 @@ describe('what a Board digest would send from each widget', () => {
         const artifact = { ...installed, definition: { kind: 'artifact', artifactId: 'page' } } as WidgetInstanceV1;
         expect(readBoardDigestWidgetReach({ instance: artifact, bodyKind: 'html', capture: undefined })).toBe('unsendable');
         expect(readBoardDigestWidgetReach({ instance: artifact, bodyKind: 'declarative', capture: mountedSlot(chart({ period: true })) })).toBe('sends');
+    });
+});
+
+describe('what keeps a Board digest from being sent', () => {
+    const ready = { when: { kind: 'schedule', schedule: null, expression: '', timezone: null }, channels: [], message: '',
+        project: { kind: 'machine', machineId: 'm1' }, widgets: ['w1'], discloseToHome: false } as unknown as BoardDigestValue;
+
+    it('names the first thing missing: something to send, then the machine it runs on', () => {
+        expect(boardDigestBlockedBy({ ...ready, widgets: [], project: null })).toBe('widgets');
+        expect(boardDigestBlockedBy({ ...ready, project: null })).toBe('machine');
+        expect(boardDigestBlockedBy(ready)).toBeNull();
     });
 });

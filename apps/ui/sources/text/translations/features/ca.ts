@@ -4719,6 +4719,8 @@ const ca: BoardsTranslations = {
         reasonUnknown: "No és a la pantalla, així que no s'ha comprovat què enviaria",
         reasonUnsendable: "No es pot enviar en un resum",
         disclosureRequired: "Un compte xifrat ho necessita per enviar un resum",
+        needsWidgets: "Afegeix primer al tauler alguna cosa que un resum pugui enviar",
+        needsMachine: "Tria primer la màquina on s’executa",
         contentHidden: "Algunes destinacions poden amagar el contingut dels missatges segons la configuració de notificacions",
         removedTitle: "Widget eliminat",
         removedSubtitle: "Ja no és en aquest tauler. En desar, es deixa fora.",
