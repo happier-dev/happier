@@ -323,7 +323,13 @@ export function listBundledPluginUiArtifactExports(packageJson) {
     ? Object.keys(packageJson.exports).filter(key => key.startsWith('./happier-plugin-ui/')) : [];
 }
 
-export async function collectBundledPluginUiArtifactSources(repoRoot, initialPluginFailures = [], artifactRoots, pluginManifests = {}, artifactOutputDirs = {}, artifactStoreDir, writePackagedResources = false) {
+function artifactCoordinate({ pluginId, artifactId, tier, packageVersion }) {
+  return [pluginId, artifactId, tier, packageVersion].join('\u001f');
+}
+
+export async function collectBundledPluginUiArtifactSources(repoRoot, initialPluginFailures = [], artifactRoots, pluginManifests = {}, artifactOutputDirs = {}, artifactStoreDir, writePackagedResources = false, {
+  retainedRootOnly = false, admittedPluginArtifacts,
+} = {}) {
   const {
     PluginUiArtifactsManifestV2Schema,
     computePluginUiArtifactFileSetSha256DigestV1,
@@ -345,6 +351,23 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
   const pluginFailures = [...initialPluginFailures];
   const excludedPackageNames = new Set(initialPluginFailures.map((failure) => failure.packageName));
   const coordinateOwners = new Map();
+  const assertUnambiguousSources = pluginSources => {
+    for (const source of pluginSources) {
+      const previousOwner = coordinateOwners.get(artifactCoordinate(source));
+      if (previousOwner) {
+        const { pluginId, artifactId, tier, packageVersion, packageName } = source;
+        throw new Error(
+          `Ambiguous bundled Plugin UI app artifact '${pluginId}/${artifactId}/${tier}/${packageVersion}' from '${previousOwner}' and '${packageName}'`,
+        );
+      }
+    }
+  };
+  const addSources = pluginSources => {
+    for (const source of pluginSources) {
+      coordinateOwners.set(artifactCoordinate(source), source.packageName);
+      sources.push(source);
+    }
+  };
 
   for (const pluginDirectory of pluginDirectories) {
     const candidatePackageName = `${PLUGIN_PACKAGE_PREFIX}${pluginDirectory}`;
@@ -359,6 +382,21 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     // candidate set means it could not select one; absent roots also cover
     // valid daemon-only declarations that need no UI compilation.
     if (candidateRoots.length === 0) continue;
+    const admitted = admittedPluginArtifacts?.get(pluginDirectory);
+    if (admitted && candidateRoots.length === 1 && admitted.artifactRoots[pluginDirectory] === candidateRoots[0]) {
+      for (const declaration of admitted.declarations) declarations.set(declaration.pluginId, declaration);
+      try {
+        assertUnambiguousSources(admitted.sources);
+        addSources(admitted.sources);
+        packagedResources.push(...admitted.packagedResources);
+        publishedArtifactRoots[pluginDirectory] = candidateRoots[0];
+        Object.assign(compilerRoots, admitted.compilerRoots);
+      } catch (error) {
+        pluginFailures.push(createBundledPluginPublicationFailure({ repoRoot, packageName: candidatePackageName,
+          pluginId: pluginManifests[pluginDirectory]?.id, code: 'plugin_ui_artifact_invalid', error }));
+      }
+      continue;
+    }
     const packageJsonPath = resolve(packageRoot, 'package.json');
     const pluginManifestPath = resolve(packageRoot, '.happier-plugin', 'plugin.json');
     let packageJson;
@@ -494,13 +532,6 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
       }
       if (artifactStoreDir || (destination && destination !== artifactsRoot)) pluginFiles.push(...verifiedFiles);
 
-      const coordinate = [pluginId, entry.artifactId, entry.tier, packageVersion].join('\u001f');
-      const previousOwner = coordinateOwners.get(coordinate);
-      if (previousOwner) {
-        throw new Error(
-          `Ambiguous bundled Plugin UI app artifact '${pluginId}/${entry.artifactId}/${entry.tier}/${packageVersion}' from '${previousOwner}' and '${packageName}'`,
-        );
-      }
       pluginSources.push({
         packageName,
         packageVersion,
@@ -519,6 +550,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
           })),
       });
     }
+    assertUnambiguousSources(pluginSources);
     pluginFiles.push(...resourceFiles.values());
     if (!destination && artifactStoreDir) {
       // Reuse the canonical graph digest: changes in compiler inputs that emit
@@ -531,6 +563,8 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     if (pluginResources.length > 0 && !destination) {
       throw new Error(`Packaged Resource output root is unavailable for '${packageName}'`);
     }
+    // A compact admission result is usable only for this exact serving graph.
+    if (retainedRootOnly && destination !== artifactsRoot) break;
     // Finite native construction owns fresh output roots. Write the exact
     // bytes just verified, so a concurrent package publication cannot change
     // the retained graph between validation and materialization.
@@ -557,10 +591,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     }
     publishedArtifactRoots[pluginDirectory] = destination ?? artifactsRoot;
     if (parsedManifest?.success) compilerRoots[pluginId] = destination ?? artifactsRoot;
-    for (const source of pluginSources) {
-      coordinateOwners.set([source.pluginId, source.artifactId, source.tier, source.packageVersion].join('\u001f'), source.packageName);
-      sources.push(source);
-    }
+    addSources(pluginSources);
     break;
     } catch (error) {
       if (candidateIndex < candidateRoots.length - 1) continue;
@@ -771,6 +802,7 @@ export async function generateBundledPluginUiArtifacts({
   artifactOutputDirs = {},
   artifactStoreDir,
   pluginManifests = {},
+  admittedPluginArtifacts,
 } = {}) {
   if (mode !== 'write' && mode !== 'check') {
     throw new Error(`Unsupported bundled Plugin UI artifact generation mode '${String(mode)}'`);
@@ -787,7 +819,8 @@ export async function generateBundledPluginUiArtifacts({
     [...inheritedCliFailures, ...pluginFailures].map((failure) => [failure.packageName, failure]),
   ).values()];
   const collected = await collectBundledPluginUiArtifactSources(repoRoot, initialFailures, artifactRoots, pluginManifests,
-    mode === 'write' ? artifactOutputDirs : {}, mode === 'write' ? artifactStoreDir : undefined, mode === 'write');
+    mode === 'write' ? artifactOutputDirs : {}, mode === 'write' ? artifactStoreDir : undefined, mode === 'write',
+    { admittedPluginArtifacts: mode === 'write' && publicationMode === 'source' ? admittedPluginArtifacts : undefined });
   // A compiler failure can still have a validated retained byte graph. Only
   // unavailable graphs enter the existing failure set; every error is reported.
   const compilationFailureByPackage = new Map(compilationFailures.map((failure) => [failure.packageName, failure]));

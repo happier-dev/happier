@@ -78,6 +78,8 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
 export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
   const artifactRoots = {};
   const pluginManifests = {};
+  /** @type {Map<string, Awaited<ReturnType<typeof collectBundledPluginUiArtifactSources>>>} */
+  const admittedPluginArtifacts = new Map();
   const outputDirs = { ...artifactOutputDirs };
   const compilationFailures = [];
   const retainedInventory = readBundledPluginUiArtifactsRetainedInventory(retainedInventoryPath);
@@ -169,6 +171,24 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         packages, packageInputs, inputOptions: conditions });
       const options = [artifactInputs, ...compilerIdentity, readSourcePluginUiInstalledIdentity({ repoDir: repoRoot, installedImports }), conditions, SOURCE_CONDITION, process.version, process.platform, process.arch];
       const inputFingerprint = await readSourcePluginUiInputIdentity({ sourceDir: repoRoot, files, options });
+      const storeRoot = retainedRoots.get(manifest.id);
+      if (artifactStoreDir && storeRoot && !inputCacheDir && !artifactOutputDirs[directory]
+        && dirname(storeRoot) === resolve(artifactStoreDir, directory)) {
+        const record = await readJsonIfExists(join(storeRoot, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD));
+        if (record?.version === 2 && record.fingerprint === inputFingerprint && protocolExternalsMatch(record.protocolExternals)) {
+          // Metro holds the store's publication lock for the entire preparation.
+          // Carry this check into publication only when no copying is involved.
+          const admitted = await collectBundledPluginUiArtifactSources(repoRoot, [], { [directory]: storeRoot },
+            { [directory]: manifest }, {}, artifactStoreDir, false, { retainedRootOnly: true });
+          if (admitted.artifactRoots[directory] === storeRoot) {
+            admittedPluginArtifacts.set(directory, admitted);
+            artifactRoots[directory] = storeRoot;
+            successfulInputs.set(directory, { options, inputFingerprint, sourceInputs,
+              protocolExternals: record.protocolExternals, reusedRoot: storeRoot });
+            continue;
+          }
+        }
+      }
       const cacheRoot = inputCacheDir && join(inputCacheDir, directory, inputFingerprint);
       if (cacheRoot) candidates.unshift(cacheRoot);
       let retainedProtocolExternals;
@@ -220,7 +240,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
   }
   const result = await generateBundledPluginUiArtifacts({
     repoRoot, outputPath, artifactRoots, artifactOutputDirs: outputDirs, artifactStoreDir,
-    pluginManifests, compilationFailures, publicationMode: 'source',
+    pluginManifests, compilationFailures, admittedPluginArtifacts, publicationMode: 'source',
   });
   const publicationPackageInputs = new Map();
   for (const [directory, input] of successfulInputs) {
