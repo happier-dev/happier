@@ -168,6 +168,7 @@ type ActiveRuntimeOriginLease = Readonly<{
     homeCarrier: HomeCarrier | null;
     certificateEndpoint: PreparedHomeCertificateEndpoint | null;
     carrier: 'https' | 'iroh';
+    verifiedHttpsBindingId?: string | null;
 }>;
 let activeRuntimeOriginLease: ActiveRuntimeOriginLease | null = null;
 // URL cleanup retires the admission command, not the Home/address chosen for this load.
@@ -1769,6 +1770,8 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     homeCarrier?: HomeCarrier;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
     carrier: 'https' | 'iroh';
+    /** Certificate binding used by the exact HTTPS identity probe, or null for direct TLS. */
+    verifiedHttpsBindingId?: string | null;
 }>): boolean {
     const runtimeOrigin = String(params.runtimeOrigin ?? '').trim();
     const homeCarrier = params.homeCarrier ?? null;
@@ -1790,6 +1793,11 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     ) {
         return false;
     }
+    const verifiedHttpsBindingId = params.carrier === 'https' ? params.verifiedHttpsBindingId : undefined;
+    const previous = readCurrentRuntimeOriginLease();
+    if (previous?.leaseId === leaseId && previous.runtimeOrigin === (runtimeOrigin || null)
+        && previous.carrier === params.carrier && previous.homeCarrier === homeCarrier
+        && previous.certificateEndpoint === certificateEndpoint && previous.verifiedHttpsBindingId === verifiedHttpsBindingId) return true;
     activeRuntimeOriginLease = {
         target: params.target,
         leaseId,
@@ -1797,6 +1805,7 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
         homeCarrier,
         certificateEndpoint,
         carrier: params.carrier,
+        ...(verifiedHttpsBindingId !== undefined ? { verifiedHttpsBindingId } : {}),
     };
     activeServerSnapshotCache = null;
     const snapshot = getActiveServerSnapshot();
@@ -1863,17 +1872,21 @@ export function readActiveHomeTransport(target: Readonly<{
     carrier?: 'https' | 'iroh';
     homeCarrier: HomeCarrier | null;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    verifiedHttpsBindingId?: string | null;
 }> | null {
     const serverIdentityId = target.serverIdentityId?.trim();
     const active = getActiveServerSnapshot();
     if (!serverIdentityId || active.serverId !== serverIdentityId
         || comparableUrlKey(active.serverUrl) !== comparableUrlKey(target.canonicalServerUrl)) return null;
-    const homeCarrier = getActiveServerHomeCarrier();
-    const certificateEndpoint = getActiveServerCertificateEndpoint();
+    const lease = readCurrentRuntimeOriginLease();
+    const homeCarrier = lease?.homeCarrier ?? null;
+    const certificateEndpoint = lease?.certificateEndpoint;
+    const verifiedHttpsBindingId = lease?.runtimeOrigin === active.runtimeOrigin ? lease?.verifiedHttpsBindingId : undefined;
     if (!homeCarrier && !active.runtimeOrigin) return null;
     return {
         ...(active.runtimeOrigin ? { runtimeOrigin: active.runtimeOrigin } : {}),
         ...(active.carrier ? { carrier: active.carrier } : {}),
+        ...(verifiedHttpsBindingId !== undefined ? { verifiedHttpsBindingId } : {}),
         ...(certificateEndpoint ? { certificateEndpoint } : {}),
         homeCarrier,
     };

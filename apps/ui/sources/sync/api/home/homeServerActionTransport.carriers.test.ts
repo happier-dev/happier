@@ -1,5 +1,7 @@
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IrohError } from '@happier-dev/iroh-native';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { HomeGovernanceProjectionV1Schema, HomeMtlsTestResultV1Schema, NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import type { IrohNativeLifecycleModule } from '@/sync/runtime/nativeIrohTunnels/supervisor';
@@ -31,7 +33,12 @@ installTokenStorageWebPlatformMocks({
 installTokenStorageTestIsolation('home-action-carriers');
 const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { adoptHomeProfile, setActiveServerId, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+const {
+    adoptHomeProfile, captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin,
+    releaseActiveServerRuntimeOrigin, setActiveServerId, upsertServerProfile,
+} = await import('@/sync/domains/server/serverProfiles');
+const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { acquireEligibleHomeCarrier } = await import('@/sync/runtime/homeCarrierPolicy');
 const { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } = await import('@/sync/runtime/nativeIrohTunnels/runtime');
 const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { resetServerReachabilitySupervisors, setServerReachabilityNetworkAllowed } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
@@ -163,6 +170,67 @@ describe('Home family transport composition', () => {
             [`${localGateway}${requestPath}`, `Bearer ${token}`],
         ]);
         expect(nativeCertificate.stopEndpoint).toHaveBeenCalledWith('native-cert-endpoint');
+    });
+
+    it.each([
+        { admission: 'verified', route: '/operator', verifyBeforeTest: false },
+        { admission: 'unchecked', route: '/operator', verifyBeforeTest: true },
+        { admission: 'verified', route: '/other', verifyBeforeTest: true },
+    ])('tests through the gateway with $admission HTTPS admission at $route', async ({ admission, route, verifyBeforeTest }) => {
+        resetServerFeaturesClientForTests();
+        const gateway = `${canonicalUrl}/operator`;
+        const selectedOrigin = `${canonicalUrl}${route}`;
+        const descriptor: HomeConnectionDescriptorV1 = {
+            v: 1, homeServerIdentityId: 'srv_server_a', canonicalServerUrl: canonicalUrl, revision: 3,
+            endpoints: [
+                ...(admission === 'verified' ? [{ kind: 'iroh' as const, endpointId, relayUrls: ['https://relay.example'] }] : []),
+                { kind: 'https', url: selectedOrigin },
+            ],
+        };
+        const issued: Array<{ url: string; method: string; authorization: string | null }> = [];
+        const answer = { status: 'recognized', identity: { displayName: 'Operator' }, eligibility: 'existing' };
+        setRuntimeFetch(async (input, init) => {
+            const url = String(input);
+            issued.push({ url, method: init?.method ?? 'GET', authorization: new Headers(init?.headers).get('authorization') });
+            return Response.json(url.endsWith('/v1/features')
+                ? createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_server_a' } } })
+                : url.endsWith('/v1/auth/ping') ? {} : answer);
+        });
+
+        const acquired = await acquireEligibleHomeCarrier({
+            descriptor, verification: { kind: 'authenticated', token },
+            acquireNative: async () => { throw new IrohError('unavailable', 'System Iroh tunnel unavailable'); },
+        });
+        expect(acquired).toMatchObject({ kind: 'https', runtimeOrigin: selectedOrigin });
+        if (acquired.kind !== 'https') throw new Error('Expected HTTPS admission');
+        expect(issued.map(request => request.url)).toEqual(admission === 'verified'
+            ? [`${selectedOrigin}/v1/features`, `${selectedOrigin}/v1/auth/ping`] : []);
+
+        const profile = await adoptHomeProfile({ source: 'url', descriptorAuthority: 'current_connection_observation', descriptor: {
+            ...descriptor,
+            endpoints: [...descriptor.endpoints.filter(endpoint => endpoint.kind !== 'https'), { kind: 'https', url: gateway }],
+        } });
+        await setActiveServerId(profile.id);
+        const publication = { target: captureActiveServerRuntimeTarget(), leaseId: 'gateway-https' };
+        expect(publishActiveServerRuntimeOrigin({ ...publication, ...acquired, carrier: 'https' })).toBe(true);
+        issued.length = 0;
+        try {
+            await expect(requestHomeDomain({
+                scope, path: '/v1/home/mtls/test', input: {}, effect: 'read', schema: HomeMtlsTestResultV1Schema, certificateEvidence: true,
+                requestAuthority: {
+                    request: async () => { throw new Error('The ordinary Home carrier must not issue Test'); },
+                    assertCurrent: () => undefined,
+                    credentials: { token },
+                    expectedServerUrl: canonicalUrl,
+                },
+            })).resolves.toEqual({ ok: true, value: answer });
+            expect(issued).toEqual([
+                ...(verifyBeforeTest ? [{ url: `${gateway}/v1/features`, method: 'GET', authorization: null }] : []),
+                { url: `${gateway}/v1/home/mtls/test`, method: 'POST', authorization: `Bearer ${token}` },
+            ]);
+        } finally {
+            releaseActiveServerRuntimeOrigin(publication);
+        }
     });
 
     it('requires captured operator authority before accessing the certificate gateway', async () => {

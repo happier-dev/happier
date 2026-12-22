@@ -7,6 +7,8 @@ import {
     canonicalizeKeyChallengeV2AudienceOrigin,
     type KeyChallengeV2Audience,
 } from '@happier-dev/protocol/auth/keyChallenge';
+import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { readHomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 
@@ -15,6 +17,7 @@ import {
     getSavedHomeConnectionAddress,
     getServerProfileById,
     isServerProfilePersonalHomeBootstrapCompleted,
+    readActiveHomeTransport,
 } from '@/sync/domains/server/serverProfiles';
 
 export type ResolvedHomeAuthenticationTarget = Readonly<{
@@ -77,6 +80,7 @@ export function resolveHomeAuthenticationTarget(target: HomeTargetInput): Resolv
 type VerifyHomeCertificateTargetInput = Readonly<{
     serverId: string;
     expectedServerUrl?: string;
+    reuseVerifiedHttps?: boolean;
     signal?: AbortSignal;
 }>;
 type VerifiedHomeCertificateTarget = Readonly<{ status: 'ready'; applicationUrl: string; serverIdentityId: string }>;
@@ -116,6 +120,13 @@ export async function withVerifiedHomeCertificateTarget<Result>(
     const { prepareHomeClientCertificateEndpoint } = await import('@/sync/runtime/homeClientCertificates/runtime');
     const certificateEndpoint = await prepareHomeClientCertificateEndpoint(applicationUrl, null, input.signal);
     try {
+        throwIfAborted(input.signal);
+        const published = input.reuseVerifiedHttps ? readActiveHomeTransport(target) : null;
+        if (published?.carrier === 'https' && published.runtimeOrigin
+            && published.verifiedHttpsBindingId === (certificateEndpoint?.bindingId ?? null)
+            && resolveIndependentHttpsServerOrigin(published.runtimeOrigin) === applicationUrl) {
+            return await use({ status: 'ready', applicationUrl, serverIdentityId: target.serverIdentityId }, certificateEndpoint);
+        }
         const { probeServerFeaturesAtUrl } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const observation = await probeServerFeaturesAtUrl({
             endpointUrl: applicationUrl,

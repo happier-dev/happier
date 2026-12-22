@@ -19,6 +19,7 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
+import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
 import {
@@ -46,7 +47,7 @@ export { createOwnedHomeCarrierRelease, drainRetainedHomeCarrierReleases };
 export type AcquiredHomeCarrier =
     | Readonly<{ kind: 'browser_iroh'; carrier: BrowserIrohHomeCarrier; release: () => Promise<void> }>
     | Readonly<{ kind: 'native_iroh'; lease: IrohHomeRuntimeOriginLease; release: () => Promise<void> }>
-    | Readonly<{ kind: 'https'; runtimeOrigin: string }>
+    | Readonly<{ kind: 'https'; runtimeOrigin: string; verifiedHttpsBindingId?: string | null }>
     | Readonly<{ kind: 'unavailable'; error: unknown }>
     | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean }>;
 
@@ -197,7 +198,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     if (selected?.runtimeOrigin && preferredTransport !== 'iroh' && !isPlainHttpOrigin(selected.runtimeOrigin)) {
         return { kind: 'https', runtimeOrigin: selected.runtimeOrigin };
     }
-    let verifiedApplicationOrigin: string | null = null;
+    let verifiedApplication: Readonly<{ origin: string; certificateBindingId: string | null }> | null = null;
     let verifiedLease: ServerReachabilityLease | null = null;
     let verifiedLeaseOrigin: string | null = null;
     const releaseVerifiedLease = async (): Promise<void> => {
@@ -223,6 +224,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 serverIdentityId: input.descriptor.homeServerIdentityId,
                 verification: input.verification,
                 certificateEndpoint,
+                ...(resolveIndependentHttpsServerOrigin(runtimeOrigin) ? { redirect: 'error' } : {}),
                 ...(input.onReadyLease ? {
                     onReadyLease: (lease: ServerReachabilityLease) => {
                         const previous = verifiedLease;
@@ -238,7 +240,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                     },
                 } : {}),
             });
-            verifiedApplicationOrigin = runtimeOrigin;
+            verifiedApplication = { origin: runtimeOrigin, certificateBindingId: certificateEndpoint?.bindingId ?? null };
         } finally {
             if (!transferred) await certificateEndpoint?.endpoint.release();
         }
@@ -247,7 +249,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     // keeps the certificate trust model over HTTPS; over plain HTTP, which has none, its saved
     // public identity is compared first. That catches a different Home, not an impostor.
     const admitApplicationOrigin = async (runtimeOrigin: string): Promise<AcquiredHomeCarrier> => {
-        if ((preferredTransport === 'iroh' || isPlainHttpOrigin(runtimeOrigin)) && runtimeOrigin !== verifiedApplicationOrigin) {
+        if ((preferredTransport === 'iroh' || isPlainHttpOrigin(runtimeOrigin)) && runtimeOrigin !== verifiedApplication?.origin) {
             try {
                 await probeApplicationOrigin(runtimeOrigin);
             } catch (error) {
@@ -261,7 +263,11 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             }
         }
         handOffVerifiedLease(runtimeOrigin);
-        return { kind: 'https', runtimeOrigin };
+        return {
+            kind: 'https', runtimeOrigin,
+            ...(runtimeOrigin === verifiedApplication?.origin && resolveIndependentHttpsServerOrigin(runtimeOrigin)
+                ? { verifiedHttpsBindingId: verifiedApplication.certificateBindingId } : {}),
+        };
     };
     try {
     // The address the person kept or entered through is the chosen route, not proof of the Home.

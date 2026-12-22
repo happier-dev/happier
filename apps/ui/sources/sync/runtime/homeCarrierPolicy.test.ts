@@ -136,7 +136,7 @@ describe('acquireEligibleHomeCarrier', () => {
         const requests = serveHome();
 
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-            kind: 'https', runtimeOrigin: 'https://public.example.test',
+            kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
         });
         expect(requests).toEqual([
             { url: 'https://public.example.test/v1/features', authorization: null },
@@ -167,7 +167,7 @@ describe('acquireEligibleHomeCarrier', () => {
 
         serveHome();
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-            kind: 'https', runtimeOrigin: 'https://public.example.test',
+            kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
         });
 
         const wrongHome = serveHome({ identity: 'wrong-home' });
@@ -258,7 +258,7 @@ describe('acquireEligibleHomeCarrier', () => {
         try {
             const sameHome = serveHome();
             await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-                kind: 'https', runtimeOrigin: 'https://public.example.test',
+                kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
             });
             expect(sameHome.filter((request) => request.url.endsWith('/v1/features'))).toHaveLength(1);
 
@@ -381,7 +381,7 @@ describe('acquireEligibleHomeCarrier', () => {
         });
 
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
-            kind: 'https', runtimeOrigin: 'https://public.example.test',
+            kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null,
         });
         expect(release).toHaveBeenCalledTimes(1);
     });
@@ -403,6 +403,7 @@ describe('acquireEligibleHomeCarrier', () => {
         })).resolves.toEqual({
             kind: 'https',
             runtimeOrigin: 'https://public.example.test/api',
+            verifiedHttpsBindingId: null,
         });
     });
 
@@ -449,7 +450,7 @@ describe('acquireEligibleHomeCarrier', () => {
             },
         });
 
-        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test' });
+        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null });
         expect(releaseHomeTunnel).toHaveBeenCalledTimes(1);
         expect(releaseHomeTunnel).toHaveBeenCalledWith('native-started-before-health-failure');
         expect(supervisor.listTunnels().leases).toEqual([]);
@@ -500,7 +501,7 @@ describe('acquireEligibleHomeCarrier', () => {
             },
         });
 
-        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test' });
+        expect(result).toEqual({ kind: 'https', runtimeOrigin: 'https://public.example.test', verifiedHttpsBindingId: null });
         expect(releaseHomeTunnel).toHaveBeenCalledTimes(1);
         expect(supervisor.listTunnels().leases).toEqual([
             expect.objectContaining({ status: 'failed' }),
@@ -518,6 +519,7 @@ describe('acquireEligibleHomeCarrier', () => {
         await expect(acquireEligibleHomeCarrier(baseInput)).resolves.toEqual({
             kind: 'https',
             runtimeOrigin: 'https://public.example.test',
+            verifiedHttpsBindingId: null,
         });
         expect(acquireBrowserSpy).not.toHaveBeenCalled();
         expect(acquireNativeSpy).not.toHaveBeenCalled();

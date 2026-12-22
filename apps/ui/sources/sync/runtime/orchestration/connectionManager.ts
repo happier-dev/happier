@@ -495,6 +495,7 @@ async function publishFocusedHttpsEndpoint(
     runtimeOrigin: string,
     target: HeldFocusedHomeLease['target'],
     isCurrent: () => boolean,
+    verifiedHttpsBindingId?: string | null,
 ): Promise<boolean> {
     const prepared = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null);
     if (!isCurrent()) {
@@ -504,16 +505,20 @@ async function publishFocusedHttpsEndpoint(
     if (!prepared) return false;
     startActiveCertificateRecoveryLifecycle();
     const leaseId = prepared.endpoint.leaseId;
+    const verification = verifiedHttpsBindingId === prepared.bindingId ? { verifiedHttpsBindingId } : {};
     const existing = [...heldFocusedHomeLeases].find(held =>
         held.leaseId === leaseId && held.certificateEndpoint === getActiveServerCertificateEndpoint()
         && held.target.serverId === target.serverId && held.target.generation === target.generation);
     if (existing) {
         await prepared.endpoint.release();
-        return true;
+        if (!isCurrent()) throw new ServerScopedTransportUnavailableError();
+        return verifiedHttpsBindingId === undefined || publishActiveServerRuntimeOrigin({
+            target, leaseId, runtimeOrigin, carrier: 'https', certificateEndpoint: existing.certificateEndpoint, ...verification,
+        });
     }
     const held: HeldFocusedHomeLease = { target, leaseId, certificateEndpoint: prepared, release: prepared.endpoint.release };
     heldFocusedHomeLeases.add(held);
-    if (!publishActiveServerRuntimeOrigin({ target, leaseId, runtimeOrigin, carrier: 'https', certificateEndpoint: prepared })) {
+    if (!publishActiveServerRuntimeOrigin({ target, leaseId, runtimeOrigin, carrier: 'https', certificateEndpoint: prepared, ...verification })) {
         await releaseFocusedHomeLeases([held]);
         throw new ServerScopedTransportUnavailableError();
     }
@@ -601,7 +606,7 @@ async function ensureHomeTransportForActiveSwitch(
     });
     const isCurrent = () => isPublicationTargetCurrent(publicationTarget)
         && (!incumbent || isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials));
-    let acquired = verifiedHttpsOrigin ? { kind: 'https' as const, runtimeOrigin: verifiedHttpsOrigin } : await acquire();
+    let acquired: AcquiredHomeCarrier = verifiedHttpsOrigin ? { kind: 'https', runtimeOrigin: verifiedHttpsOrigin } : await acquire();
     let browser = acquired.kind === 'browser_iroh' ? {
         carrier: acquired.carrier, leaseId: acquired.carrier.leaseId, release: acquired.release, target: publicationTarget,
     } : undefined;
@@ -651,9 +656,10 @@ async function ensureHomeTransportForActiveSwitch(
 
     if (acquired.kind !== 'native_iroh') {
         const published = acquired.kind === 'https'
-            ? await publishFocusedHttpsEndpoint(acquired.runtimeOrigin, publicationTarget, isCurrent)
+            ? await publishFocusedHttpsEndpoint(acquired.runtimeOrigin, publicationTarget, isCurrent, acquired.verifiedHttpsBindingId)
                 || publishActiveServerRuntimeOrigin({
                 target: publicationTarget, leaseId: httpsLeaseId, runtimeOrigin: acquired.runtimeOrigin, carrier: 'https',
+                ...(acquired.verifiedHttpsBindingId === null ? { verifiedHttpsBindingId: null } : {}),
             })
             : publishActiveServerRuntimeOrigin({
                 target: publicationTarget, leaseId: acquired.carrier.leaseId, homeCarrier: acquired.carrier, carrier: 'iroh',

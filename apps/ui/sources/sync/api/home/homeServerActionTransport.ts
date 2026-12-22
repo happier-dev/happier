@@ -308,6 +308,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                 const { credentials } = requestAuthority;
                 const result = await withVerifiedHomeCertificateTarget({
                     serverId: params.scope.serverId, expectedServerUrl: requestAuthority.expectedServerUrl, signal: params.signal,
+                    reuseVerifiedHttps: true,
                 }, async (target, certificateEndpoint) => {
                     requestAuthority.assertCurrent();
                     const prepared = await requestAuthority.prepareRequest?.(params.path, init) ?? init;
