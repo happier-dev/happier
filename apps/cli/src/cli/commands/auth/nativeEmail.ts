@@ -1088,6 +1088,11 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         // The fresh terminal belongs to this attempt until Machine registration takes it.
         retireUnadmittedSignIn = () => runWithServerHttpBaseUrl(serverApiUrl, () =>
           confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs)));
+        if (rePair) {
+          // Refuse another Account's key before anything is signed or stored for this Machine.
+          phase = 'machine_registration';
+          (await import('@/ui/auth')).assertMachineSignInRePairMatches(rePair, token);
+        }
         phase = 'home_features';
         const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
         const { observation } = await observeAuthenticatedHomeConnection({

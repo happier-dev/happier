@@ -40,9 +40,9 @@ export const REPLACED_HOME_RECORD_REVISION = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
  * signed seal recipient for the current root. `originalCurrentness` is what the same Home served before the first
  * replacement.
  */
-export async function createTwiceReplacedRecoveryAccount(input: Readonly<{ homeId: string; accountId: string }>) {
-  const { homeId, accountId } = input;
-  const [original, middle, current] = [31, 32, 33].map(fill => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
+export async function createTwiceReplacedRecoveryAccount(input: Readonly<{ homeId: string; accountId: string; firstKeyByte?: number }>) {
+  const { homeId, accountId, firstKeyByte = 31 } = input;
+  const [original, middle, current] = [0, 1, 2].map(offset => firstKeyByte + offset).map(fill => new Uint8Array(32).fill(fill)) as [Uint8Array, Uint8Array, Uint8Array];
   const contentRoot = deriveAccountContentRootV2(current);
   const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
   recipient.secretKey.fill(0);
@@ -134,13 +134,16 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     accessKeys: new Map<string, string>(),
     /** Every bearer token a request carried. */
     bearers: new Set<string>(),
+    /** Tokens of sign-ins that were signed out; the Home refuses them. */
+    signedOut: new Set<string>(),
     unexpected: [] as string[],
   };
   const currentRecipientFingerprint = computeContentPublicKeyFingerprint(await deriveAccountXWingDraft11PublicKey(account.contentRoot));
   const app = fastify();
-  app.addHook('onRequest', async request => {
+  app.addHook('onRequest', async (request, reply) => {
     const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
     if (bearer) state.bearers.add(bearer);
+    if (bearer && state.signedOut.has(bearer)) return reply.code(401).send({ error: 'invalid_token' });
   });
   let origin = '';
   const features = (authenticated: boolean) => ({
@@ -174,7 +177,11 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   // This Home issues no refresh credentials, as Homes released before them answer.
   app.post(ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
-  app.post('/v1/account/sign-ins/logout', async () => ({ status: 'signed_out' }));
+  app.post('/v1/account/sign-ins/logout', async request => {
+    const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
+    if (bearer) state.signedOut.add(bearer);
+    return { status: 'signed_out' };
+  });
   app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
   const currentness = () => state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
   app.get('/v1/account/encryption/currentness', async (_request, reply) => {

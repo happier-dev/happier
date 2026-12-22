@@ -1057,6 +1057,13 @@ export async function resolveMachineSignInRePairTarget(): Promise<MachineSignInR
     return { serverId, accountId, machineId, installation };
 }
 
+/** The new sign-in must belong to the Account and selected Home of the Machine it re-pairs. */
+export function assertMachineSignInRePairMatches(rePair: MachineSignInRePairTarget, token: string): void {
+    if (activeMachineRegistrationServerId() !== rePair.serverId || readAccountIdFromToken(token) !== rePair.accountId) {
+        throw new MachineSignInRePairUnavailableError('Approve the request from the Account that owns this Machine on the selected Home.');
+    }
+}
+
 type AuthAndMachineSetupOptions = Readonly<{
     /** Session dispatch applies the selected Agent policy before daemon startup. */
     deferDaemonAutostart?: boolean;
@@ -1241,10 +1248,7 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
     rePair?: MachineSignInRePairTarget;
 }>): Promise<Readonly<{ machineId: string }>> {
     return await runWithServerHttpBaseUrl(input.runtimeOrigin, async () => {
-        if (input.rePair && (activeMachineRegistrationServerId() !== input.rePair.serverId
-            || readAccountIdFromToken(input.credentials.token) !== input.rePair.accountId)) {
-            throw new MachineSignInRePairUnavailableError('Approve the request from the Account that owns this Machine on the selected Home.');
-        }
+        if (input.rePair) assertMachineSignInRePairMatches(input.rePair, input.credentials.token);
         const machineId = input.rePair?.machineId ?? (await ensureMachineIdForCredentials(input.credentials, {
             forceNew: input.forceNew,
         })).machineId;

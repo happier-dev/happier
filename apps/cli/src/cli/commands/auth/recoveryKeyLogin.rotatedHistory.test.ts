@@ -282,6 +282,39 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
     });
   }, caseTimeoutMs);
 
+  it('refuses to re-pair with another Account\'s replaced key, keeping the binding and signing the new sign-in out', async () => {
+    await withTempDir('rotated-other-account-', async dir => {
+      const f = await recoveryHome();
+      f.home.state.phase = 'original';
+      expect(await f.login(dir, f.originalKey, f.selectHome)).toEqual({ exitCode: 0, error: null, historyReads: 0 });
+      const machineId = await f.retainClassicalRegistration(dir);
+      const { credentials, serverId } = await f.reopen(dir);
+      await f.keepApproverBinding(machineId, credentials.token, f.account.original);
+      const registrationPath = join(dir, 'servers', serverId, 'machine-registration.json');
+      const kept = readFileSync(registrationPath, 'utf8');
+
+      // The same Home, answering for the other Account that this person's key opens.
+      const otherId = 'other-owner';
+      const other = await createTwiceReplacedRecoveryAccount({ homeId, accountId: otherId, firstKeyByte: 41 });
+      const otherHome = await startReplacedRecoveryHome({ homeId, accountId: otherId, account: other });
+      onTestFinished(async () => { await otherHome.close(); });
+      otherHome.state.canonicalOrigin = f.home.origin;
+      f.home.state.phase = 'replaced';
+      const refused = await f.login(dir, formatRecoveryKey(other.current, other.locator), ['--force', '--keep-machine-id'],
+        { HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_PUBLIC_SERVER_URL: f.home.origin, HAPPIER_LOCAL_SERVER_URL: otherHome.origin });
+
+      expect(refused).toMatchObject({ exitCode: 1, error: 'machine_sign_in_re_pair_unavailable' });
+      expect(otherHome.state.signIns).toBe(1);
+      expect.soft(readFileSync(registrationPath, 'utf8') === kept, 'kept registration bytes').toBe(true);
+      const newSignIns = [...otherHome.state.bearers];
+      expect(newSignIns).toHaveLength(1);
+      const profile = await fetch(`${otherHome.origin}/v1/account/profile`, { headers: { authorization: `Bearer ${newSignIns[0]}` } });
+      expect.soft(profile.status, 'refused sign-in').toBe(401);
+      expect(otherHome.state.machines.size).toBe(0);
+      expect((await f.reopen(dir)).credentials.token === credentials.token).toBe(true);
+    });
+  }, caseTimeoutMs);
+
   describe('after the Home changes its canonical address', () => {
     const otherHome = 'srv_98765432109876543210987654321098';
     const keepMachine = ['--force', '--keep-machine-id'];
