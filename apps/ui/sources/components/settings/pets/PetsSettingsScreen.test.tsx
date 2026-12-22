@@ -555,6 +555,10 @@ describe('PetsSettingsScreen', () => {
             )).toBeGreaterThanOrEqual(112);
         }
         expect(screen.findByTestId('settings-pets-built-in-source-holly')).toBeNull();
+        // The tile is a radio, so its selected state is announced as checked, and only the chosen pet is.
+        expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props.accessibilityRole).toBe('radio');
+        expect(screen.findByTestId('settings-pets-built-in-source-blink')?.props.accessibilityState).toEqual({ checked: true });
+        expect(screen.findByTestId('settings-pets-built-in-source-fury')?.props.accessibilityState).toEqual({ checked: false });
         expect(screen.findByTestId('settings-pets-selection-control-blink')?.props.accessibilityRole).toBe('checkbox');
         expect(screen.findByTestId('settings-pets-selection-control-blink')?.props.accessibilityState).toEqual({
             checked: true,

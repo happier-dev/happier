@@ -55,7 +55,8 @@ export function DevicePetTileCard(props: Readonly<{
             <Pressable
                 testID={tile.pressableTestID}
                 accessibilityRole={tile.kind === 'detected' ? 'image' : 'radio'}
-                accessibilityState={{ selected: tile.selected }}
+                // A radio announces `checked`; only the read-only detected image keeps `selected`.
+                accessibilityState={tile.kind === 'detected' ? { selected: tile.selected } : { checked: tile.selected }}
                 onPress={tile.onPress}
                 style={({ pressed }) => [
                     styles.tilePressable,
