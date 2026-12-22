@@ -434,25 +434,24 @@ describe('machine contribution registry projection ops', () => {
             .resolves.toEqual({ supported: false, reason });
     });
 
-    it.each(['machine-row', 'features', 'socket', 'reachability'] as const)('releases shared targeted reads when %s setup never settles, even after abort', async (phase) => {
+    it.each(['machine-row', 'socket', 'reachability'] as const)('releases shared targeted reads when %s setup never settles, even after abort', async (phase) => {
         const { machinePluginUiTargetedContributionsRead } = await import('./machineContributionRegistryProjection');
-        const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes');
         const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
         await resetServerReachabilitySupervisors();
-        deleteServerFeaturesSnapshot({ serverId: serverAId });
         let setupAttempts = 0;
         let recovered = false;
+        let answerHeldRequest!: (response: Response) => void;
+        const heldResponse = new Promise<Response>(resolve => { answerHeldRequest = resolve; });
         network.setHttpResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
             const machineRead = path === '/v1/machines/read-batch' && init?.method === 'POST'
                 && MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init.body))).machineIds.includes('machine-1');
-            const held = phase === 'reachability' ? path === '/health' || path === '/v1/auth/ping'
-                : phase === 'features' ? path === '/v1/features' : machineRead;
+            const held = phase === 'reachability' ? path === '/v1/auth/ping' : machineRead;
             if (!held || phase === 'socket') return null;
             setupAttempts++;
-            // The network boundary deliberately ignores cancellation. The real
-            // setup budget, not a cooperative mock rejection, must release demand.
-            return await new Promise<Response>(() => {});
+            // Hold the real setup path through both caller settlement and recovery.
+            return await heldResponse;
         });
         if (phase === 'socket') network.setSocketConfigurator(({ socket }) => {
             const connect = socket.connect;
@@ -467,26 +466,33 @@ describe('machine contribution registry projection ops', () => {
             accountLifetime: { scope: { serverId: serverAId, accountId: 'account-a' } },
         };
         vi.useFakeTimers();
-        const pending = machinePluginUiTargetedContributionsRead('machine-1', input);
-        const joined = machinePluginUiTargetedContributionsRead('machine-1', input);
-        await vi.waitFor(() => expect(setupAttempts).toBeGreaterThan(0));
-        await vi.advanceTimersByTimeAsync(30_000);
-        await expect(Promise.all([pending, joined])).resolves.toEqual([
-            { supported: false, reason: 'timeout' },
-            { supported: false, reason: 'timeout' },
-        ]);
+        try {
+            const pending = machinePluginUiTargetedContributionsRead('machine-1', input);
+            const joined = machinePluginUiTargetedContributionsRead('machine-1', input);
+            await vi.waitFor(() => expect(setupAttempts).toBeGreaterThan(0));
+            await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
+            await expect(Promise.all([pending, joined])).resolves.toEqual([
+                { supported: false, reason: 'timeout' },
+                { supported: false, reason: 'timeout' },
+            ]);
+            expect(network.requests).toHaveLength(0);
 
-        recovered = true;
-        network.setHttpResponder(async (request) => new URL(String(request)).pathname === '/v1/account/encryption'
-            ? Response.json({ mode: 'plain', updatedAt: 0 })
-            : null);
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({
-            status: 'current', targetedContributions: targetedSnapshot(), targetedSurfaceMounts: [],
-        });
-        const recovery = machinePluginUiTargetedContributionsRead('machine-1', input);
-        await vi.advanceTimersByTimeAsync(30_000);
-        await expect(recovery)
-            .resolves.toMatchObject({ supported: true, targetedContributions: targetedSnapshot() });
+            recovered = true;
+            network.setHttpResponder(async (request) => new URL(String(request)).pathname === '/v1/account/encryption'
+                ? Response.json({ mode: 'plain', updatedAt: 0 })
+                : null);
+            machineRpcWithServerScopeMock.mockResolvedValueOnce({
+                status: 'current', targetedContributions: targetedSnapshot(), targetedSurfaceMounts: [],
+            });
+            const recovery = machinePluginUiTargetedContributionsRead('machine-1', input);
+            await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
+            await expect(recovery)
+                .resolves.toMatchObject({ supported: true, targetedContributions: targetedSnapshot() });
+            expect(network.requests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ]);
+            expect(network.httpRequests.some(request => new URL(request.url).pathname === '/v1/features')).toBe(false);
+        } finally {
+            answerHeldRequest(new Response(null, { status: 503 }));
+        }
     });
 
     it.each(['targeted', 'schemas', 'resource', 'action', 'settings', 'secret'] as const)(
