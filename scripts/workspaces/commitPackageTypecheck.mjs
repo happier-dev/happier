@@ -41,7 +41,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass, coherenceAdmissionProjects } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { resolveReleasedSpawn } from '../../apps/stack/scripts/utils/proc/released_spawn.mjs';
 import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
@@ -2840,20 +2840,23 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     };
     const scopeOom = run => compilerClass === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
       && run.refusal?.code === 'HSTACK_SCOPE_OOM';
-    const attemptComparison = (turn, measure) => dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal: turn, projects: projects.join('\n'),
-      unavailable: (code, worker) => ({ failure: { code }, worker }),
-      args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`, `--compiler-admission-class=${compilerClass}`,
-        ...(queueFirst ? ['--queue-first'] : []),
-        ...(measure ? ['--measure-full-coherence-memory'] : []),
-        ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
-        ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
-      retry: attempt => {
-        if (readVerdict(attempt)) return false;
-        if (measure || scopeOom(attempt)) return false;
-        log(`[commit-coherence] ${attempt.worker} returned no exact verdict; trying another eligible worker`);
-        return true;
-      },
-    });
+    const attemptComparison = (turn, measure) => {
+      const admissionProjects = coherenceAdmissionProjects(projects, { scope: measure ? 'full' : scope, compilerClass }).join('\n');
+      return dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal: turn, projects: admissionProjects,
+        unavailable: (code, worker) => ({ failure: { code }, worker }),
+        args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${admissionProjects}`, `--compiler-admission-class=${compilerClass}`,
+          ...(queueFirst ? ['--queue-first'] : []),
+          ...(measure ? ['--measure-full-coherence-memory'] : []),
+          ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
+          ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
+        retry: attempt => {
+          if (readVerdict(attempt)) return false;
+          if (measure || scopeOom(attempt)) return false;
+          log(`[commit-coherence] ${attempt.worker} returned no exact verdict; trying another eligible worker`);
+          return true;
+        },
+      });
+    };
     const compare = async turn => {
       const first = await attemptComparison(turn, measureFullCoherenceMemory);
       if (measureFullCoherenceMemory || !scopeOom(first) || readVerdict(first)) return first;

@@ -27,6 +27,11 @@ export const COMMIT_TYPE_COHERENCE_ADMISSION_CLASS = 'gate-type-coherence';
 export const COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS = 4;
 // Qualifies the reservation without changing the historical project identity.
 export const COMMIT_TYPE_COHERENCE_SCOPED_PROJECT = '@scoped';
+
+export function coherenceAdmissionProjects(projects, { scope, compilerClass }) {
+  return scope === 'scoped' && compilerClass === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
+    ? [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...projects] : projects;
+}
 // 2026-10-23 nl1 Linux x64 cold exports: one thread's conservative live-tree
 // VmHWM sum was 8,236,000 KiB; 47 threads' concurrent RSS peak was 32,907,788
 // KiB. At eight threads the larger warm-run RSS was 12,711,296 KiB. Piecewise

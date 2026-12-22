@@ -40,10 +40,12 @@ import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDec
 import { commitChangedPaths, commitProducerClosure, createRevisionViewReader, gitIn, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
-import { bundledPluginCompilerRoots, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
+import { bundledPluginCompilerRoots, isCommitRegenerableOutput, readCommitTreeWorkspacePackages, registeredPackageCoherenceOutputs, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
+import { collectInternalWorkspaceDependencyNames, collectAdmittedInternalWorkspacePeerDependencyNames } from './workspacePackageDependencies.mjs';
+import { packageNameOfSpecifier, resolveWorkspaceSource } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, HEAVYWEIGHT_COMMAND_RESOURCES, coherenceAdmissionProjects } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { createDistTypeScriptProjectConfig } from './distTypeScriptProjectConfig.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
@@ -287,11 +289,13 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
   // Files at `tree` with an import specifier that resolves (relative) or tail-matches (aliases and
   // workspace package subpaths) a changed module. Over-inclusion only costs check time.
   // Git-only stage (no blob reads, no parser): resolve candidate paths before reserving projects.
-  function importerCandidates(tree, changed) {
+  function importerCandidates(tree, changed, workspace) {
+    const changedPaths = new Set(changed.map(({ path }) => path));
+    const workspaceExports = new Map();
     const targets = [
       ...new Set(
         changed.map(({ path }) => {
-          const bare = path.replace(/(?:\.d)?\.(?:[cm]?ts|tsx)$/u, '');
+          const bare = path.replace(/(?:\.d)?\.(?:[cm]?[jt]sx?|json)$/u, '');
           return posix.basename(bare) === 'index' ? posix.dirname(bare) : bare;
         }),
       ),
@@ -326,9 +330,20 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
       const [location, match] = line.split('\0');
       if (!match) return [];
       const raw = match.slice(match.search(/['"]/u) + 1, -1);
-      const value = raw.replace(/\.[cm]?[jt]sx?$/u, '').replace(/\/index$/u, '');
-      if (!stems.has(posix.basename(value))) return [];
       const importer = location.slice(location.indexOf(':') + 1);
+      if (workspace && !workspace.roots.some(root => importer.startsWith(root + '/'))) return [];
+      if (workspace && packageNameOfSpecifier(raw) === workspace.name) {
+        if (!workspaceExports.has(raw)) {
+          let target;
+          try {
+            target = posix.relative(repo.replaceAll('\\', '/'), resolveWorkspaceSource(workspace.packages, raw).replaceAll('\\', '/'));
+          } catch { /* An unresolved export cannot directly import one of the selected sources. */ }
+          workspaceExports.set(raw, changedPaths.has(target));
+        }
+        return workspaceExports.get(raw) ? [{ importer, raw }] : [];
+      }
+      const value = raw.replace(/\.(?:[cm]?[jt]sx?|json)$/u, '').replace(/\/index$/u, '');
+      if (!stems.has(posix.basename(value))) return [];
       if (value.startsWith('.')) {
         if (!exact.has(posix.join(posix.dirname(importer), value))) return [];
       } else {
@@ -459,24 +474,49 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
   };
 }
 
-// Qualify an application packet from the exact tree. Shared source, declaration
-// files, project metadata and configurations whose emit settings cannot be
-// determined from this tree alone retain the full coherence reservation.
-function coherenceScope(git, slice, treeIndex) {
-  if (!slice.length || slice.some(({ path, status }) => status !== 'M' || !TYPESCRIPT_SOURCE.test(path)
-    || /\.d\.[cm]?ts$/u.test(path) || !path.startsWith('apps/'))) return 'full';
-  const owners = git.groupRoots(slice.map(({ path }) => path), treeIndex);
-  if (!owners.groups.size || owners.unowned.length) return 'full';
-  for (const dir of owners.groups.keys()) {
-    if (!dir.startsWith('apps/')) return 'full';
+// A scoped packet belongs to one workspace and uses that workspace's
+// dependent programs only for files that read a changed input.
+function scopedWorkspace({ repo, git, slice, tree, treeIndex }) {
+  const sources = slice.filter(({ path }) => TYPESCRIPT_SOURCE.test(path));
+  if (!sources.length || sources.some(({ path }) => /\.d\.[cm]?ts$/u.test(path))
+    || touchesBundledPluginCompilerInputs(sources)) return;
+  const packages = readCommitTreeWorkspacePackages(repo, tree, treeIndex.keys());
+  const owners = [...packages].sort(([, a], [, b]) => b.root.length - a.root.length);
+  const ownerOf = path => owners.find(([, { root }]) => path.startsWith(root + '/'));
+  const authored = sources.filter(({ path }) => !isCommitRegenerableOutput(path));
+  const owner = ownerOf(authored[0]?.path ?? '');
+  if (!owner || authored.some(({ path }) => ownerOf(path) !== owner)) return;
+  const [name, { root }] = owner;
+  const companionPaths = slice.filter(({ path }) => ownerOf(path) !== owner || !TYPESCRIPT_SOURCE.test(path));
+  const outputs = companionPaths.length
+    ? registeredPackageCoherenceOutputs(repo, tree, root, authored.map(({ path }) => path), companionPaths.map(({ path }) => path))
+    : new Set();
+  if (companionPaths.some(({ path }) => !outputs.has(path))) return;
+  const { groups, unowned } = git.groupRoots(authored.map(({ path }) => path), treeIndex);
+  if (!groups.size || unowned.length) return;
+  for (const dir of groups.keys()) {
+    if (dir !== root && !dir.startsWith(root + '/')) return;
     try {
       const config = parseJsonc(git.gitText(['cat-file', 'blob', treeIndex.get(`${dir}/tsconfig.json`).oid]));
-      const options = config.compilerOptions;
-      if (config.extends || config.references?.length || options?.declaration || options?.composite
-        || options?.emitDeclarationOnly) return 'full';
-    } catch { return 'full'; }
+      if (config.extends || config.references?.length) return;
+    } catch { return; }
   }
-  return 'scoped';
+  const names = new Set(packages.keys());
+  const consumers = owners.filter(([other, { manifest }]) =>
+    collectInternalWorkspaceDependencyNames(manifest, other, { workspacePackageNames: names }).includes(name)
+    || collectAdmittedInternalWorkspacePeerDependencyNames(manifest, other, {
+      admittedWorkspacePackageNames: names, workspacePackageNames: names,
+    }).includes(name));
+  // Workspace libraries with dependents are shared compiler inputs. A plugin
+  // has direct host consumers while remaining the owner of its own sources.
+  if (consumers.length && root.startsWith('packages/') && !root.startsWith('packages/plugins/')) return;
+  const generated = companionPaths.filter(({ path }) => outputs.has(path));
+  const hosts = generated.flatMap(({ path }) => ownerOf(path)?.[1].root ?? []);
+  return {
+    name, generated,
+    packages: new Map([[name, { ...owner[1], root: resolve(repo, root) }]]),
+    roots: [root, ...consumers.map(([, item]) => item.root), ...hosts],
+  };
 }
 
 function scopedBundledPluginRoots({ repo, git, base, tree, slice, treeIndex, roots }) {
@@ -524,16 +564,18 @@ function prepareCoherence({ repo, base, tree, rootPaths, bundledPluginSources })
     .filter(path => TYPESCRIPT_SOURCE.test(path) && treeIndex.has(path))
     : changed.filter(({ status }) => status !== 'D').map(({ path }) => path);
   if (rootPaths && !present.length) return { result, started, projects: [] };
-  const discovery = explicitRoots ? { candidates: [] } : git.importerCandidates(tree, changed);
-  // The admission identity's project set: the owner programs of the changed files and of every
-  // candidate importer, from Git's grep alone (no blob reads or parser before admission). A
+  const workspace = !explicitRoots && slice.every(({ path }) => !path.startsWith('scripts/'))
+    ? scopedWorkspace({ repo, git, slice, tree, treeIndex }) : undefined;
+  const importerInputs = workspace ? [...changed, ...workspace.generated.filter(({ path }) => !TYPESCRIPT_SOURCE.test(path))] : changed;
+  const discovery = explicitRoots ? { candidates: [] } : git.importerCandidates(tree, importerInputs, workspace);
+  // Admission includes the owner programs of changed files and every candidate importer. A
   // candidate that verification later drops can only add a program, so the reservation is never
   // sized for fewer programs than the check compiles.
   const projects = [...git.groupRoots([...new Set([...present,
     ...discovery.candidates.map(({ importer }) => importer)])], treeIndex).groups.keys()].sort();
   const toolingOnly = slice.length && slice.every(({ path }) => path.startsWith('scripts/'))
     && projects.every(project => project.startsWith('scripts/'));
-  const scope = toolingOnly ? 'tooling' : coherenceScope(git, slice, treeIndex);
+  const scope = toolingOnly ? 'tooling' : workspace ? 'scoped' : 'full';
   return { git, result, started, slice, treeIndex, present, discovery, projects, scope, bundledPluginSources, bundledRoots };
 }
 
@@ -925,7 +967,8 @@ async function main(argv) {
         if (queueFirst && !onWorker) throw new Error('--queue-first requires a Linux worker');
         const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
         const compilerClass = resolveCoherenceCompilerClass(request.projects, { repoRoot: repo, scope });
-        const admission = [`--class=${compilerClass}`, `--projects=${request.projects.join('\n')}`];
+        const projects = coherenceAdmissionProjects(request.projects, { scope, compilerClass });
+        const admission = [`--class=${compilerClass}`, `--projects=${projects.join('\n')}`];
         // Release discovery's heap while the local broker queues, then keep
         // the compiler child in the same reservation.
         process.execve(launcher, [launcher, '--heavyweight-admission', ...admission,

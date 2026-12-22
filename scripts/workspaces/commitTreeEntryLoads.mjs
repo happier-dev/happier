@@ -82,8 +82,8 @@ function trackedCapturePaths(git, tree, inputs) {
 }
 
 /** Workspace packages of a tree, from its Git objects: `{ name -> { root, manifest } }`. */
-function treeWorkspacePackages(git, tree) {
-  const treeFiles = git(['ls-tree', '-r', '--name-only', '-z', tree]).toString().split('\0');
+function treeWorkspacePackages(git, tree, files) {
+  const treeFiles = files ? [...files] : git(['ls-tree', '-r', '--name-only', '-z', tree]).toString().split('\0');
   const patterns = treeFiles.includes('pnpm-workspace.yaml')
     ? parsePnpmWorkspacePackages(git(['show', `${tree}:pnpm-workspace.yaml`]).toString())
     : ['apps/*', 'packages/*', 'packages/plugins/*'];
@@ -107,8 +107,8 @@ function treeWorkspacePackages(git, tree) {
   return packages;
 }
 
-export function readCommitTreeWorkspacePackages(repo, tree) {
-  return treeWorkspacePackages(gitAt(repo), tree);
+export function readCommitTreeWorkspacePackages(repo, tree, files) {
+  return treeWorkspacePackages(gitAt(repo), tree, files);
 }
 
 const BUNDLED_PLUGIN_COMPILER_INPUT = /^packages\/(?:plugin-sdk|protocol)\//u;
@@ -1379,6 +1379,20 @@ const standaloneProductProjections = [
     capture: ['apps/website/package.json', 'apps/website/src', 'apps/website/tsconfig.json'],
     workspaceInputs: ['@happier-dev/brand', '@happier-dev/plugin-ui'] },
 ];
+
+// Use the publication registries to recognize a packet's generated companions.
+export function registeredPackageCoherenceOutputs(repo, tree, root, inputs, paths) {
+  const git = gitAt(repo);
+  const outputs = new Set(paths.filter(path => BUNDLED_MANIFEST_ASSET.test(path)
+    && selectBundledManifestChecks([root + '/src/manifest.ts', path]).selected.size === 1
+    && root.startsWith('packages/plugins/')));
+  const projections = selectStandaloneProductProjections(git, undefined, tree, inputs);
+  for (const projection of projections) for (const path of projection.outputs) outputs.add(path);
+  if (outputs.size && registeredGeneratedOutputChecks(git, tree, [...outputs]).website) {
+    for (const path of WEBSITE_REPLAY_OUTPUTS) outputs.add(path);
+  }
+  return outputs;
+}
 
 function selectWebsiteSliceContent(git, base, tree, paths) {
   const locales = new Set(paths.map(path => {

@@ -263,10 +263,11 @@ test('compiler admission names the owner programs the packet compiles, importers
   assert.deepEqual(requested('pkg/inner.ts'), ['.', 'pkg'], 'a root importer adds the root program');
 });
 
-test('only application source packets with no declaration inputs qualify for scoped admission', async t => {
+test('application source packets qualify while Protocol retains full admission', async t => {
   const { repo, write, git } = await checkout(t);
   for (const [dir, declaration] of [['apps/server', false], ['packages/protocol', true]]) {
     await mkdir(join(repo, dir), { recursive: true });
+    await write(dir + '/package.json', JSON.stringify({ name: '@happier-dev/' + dir.split('/').at(-1) }));
     await write(dir + '/tsconfig.json', JSON.stringify({ compilerOptions: { declaration } }));
     await write(dir + '/one.ts', 'export const one = 1;\n');
   }
@@ -283,6 +284,51 @@ test('only application source packets with no declaration inputs qualify for sco
     } }), /admission requested/u);
     assert.deepEqual(request, { projects: [dir], scope: scoped ? 'scoped' : 'full' });
   }
+});
+
+test('a Design packet checks only its affected roots across all four consumer projects', async t => {
+  const { repo, write, git, commitOnly } = await checkout(t);
+  const design = 'packages/plugins/design';
+  const protocol = 'packages/protocol';
+  const name = '@happier-dev/plugins-design';
+  const source = `${design}/src/publishedDesignContentV1.ts`;
+  const consumers = ['apps/cli', 'apps/server', 'apps/ui', 'apps/website'];
+  for (const dir of [design, protocol]) {
+    await mkdir(join(repo, dir, 'src'), { recursive: true });
+    const exports = dir === design ? { './published-content': { 'happier-source': './src/publishedDesignContentV1.ts' } } : undefined;
+    await write(`${dir}/package.json`, JSON.stringify({ name: dir === design ? name : '@happier-dev/protocol', exports }));
+    await write(`${dir}/tsconfig.json`, JSON.stringify({ compilerOptions: { declaration: true, types: [] }, include: ['src'] }));
+  }
+  await write(source, 'export const content = 1;');
+  await write(`${protocol}/src/facts.ts`, 'export const fact = 1;');
+  for (const dir of consumers) {
+    await mkdir(join(repo, dir), { recursive: true });
+    await write(`${dir}/package.json`, JSON.stringify({ name: `@fixture/${dir.split('/').at(-1)}`, dependencies: { [name]: 'workspace:*' } }));
+    await write(`${dir}/tsconfig.json`, JSON.stringify({ compilerOptions: { types: [], paths: {
+      [`${name}/published-content`]: [`../../${source}`],
+    } }, include: ['*.ts'] }));
+    await write(`${dir}/consumer.ts`, `import { content } from '${name}/published-content'; export const value: number = content;`);
+    await write(`${dir}/unrelated.ts`, 'export const unrelated = 1;');
+  }
+  const base = commitOnly('apps', 'packages');
+  await write(source, 'export const content = "changed";');
+  const tree = commitOnly(source);
+  await t.test('reports actual diagnostics from the changed Design export', async compiler => {
+    let request;
+    const result = await checkFixtureImporters(compiler, { repo, base, tree, beforeCompiler: (projects, scope) => {
+      request = { projects, scope };
+    } });
+    assert.deepEqual(request, { projects: [...consumers, design], scope: 'scoped' });
+    assert.equal(result.roots, 5);
+    assert.deepEqual(result.fresh.map(({ file, code }) => [file, code]).sort(),
+      consumers.map(dir => [`${dir}/consumer.ts`, 2322]));
+  });
+  await write(`${protocol}/src/facts.ts`, 'export const fact = 2;');
+  commitOnly(`${protocol}/src/facts.ts`);
+  assert.throws(() => checkCommitTypeCoherence({ repo, base: 'HEAD^', tree: 'HEAD', beforeCompiler: (projects, scope) => {
+    assert.deepEqual({ projects, scope }, { projects: [protocol], scope: 'full' });
+    throw new Error('admission requested');
+  } }), /admission requested/u);
 });
 
 test('a scripts-only packet uses tooling coherence unless an application imports it', async t => {
@@ -334,7 +380,7 @@ test('named CLI diagnostics reach the compiler under the project grant without a
     assert.deepEqual(JSON.parse(result.stdout).fresh.map(row => [row.file, row.code]), [[file, 2322]]);
   });
 
-test('scoped coherence is admitted below the full floor using the maximum exact project peak', { skip: process.platform !== 'linux' }, async t => {
+test('scoped coherence is admitted below the full floor using only the measured peak of its project set', { skip: process.platform !== 'linux' }, async t => {
   const gib = 1024 * 1024;
   const root = await mkdtemp(join(tmpdir(), 'happier-scoped-coherence-'));
   let compilerPeakKiB = 0;
@@ -354,13 +400,15 @@ test('scoped coherence is admitted below the full floor using the maximum exact 
     machine: 'fixture', repoDir: root, cacheBaseDir: root, env: {}, noWait: true, readJobPeakKiB: () => null };
   await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({
     [JSON.stringify(['gate-type-coherence', '.', entry, ['apps/server']])]: [12 * gib, 10 * gib],
+    [JSON.stringify(['memory.peak', 'gate-type-coherence', '@scoped', ['apps/server']])]: [17 * gib, 14 * gib],
+    [JSON.stringify(['memory.peak', 'gate-type-coherence', '@scoped', ['apps/cli']])]: [29 * gib],
     [JSON.stringify(['gate-type-coherence', '.', entry, ['packages/protocol']])]: [5 * gib],
   }));
   assert.equal(await runAdmittedTask({ ...base, projects: ['@scoped', 'apps/server'] }, async () => {
     compilerPeakKiB = 12 * gib;
     await delay(1450);
     return broker.status().reservedMemoryKiB;
-  }), 18 * gib);
+  }), 17 * gib);
   await assert.rejects(runAdmittedTask({ ...base, projects: ['packages/protocol'] },
     () => assert.fail('a declaration input must stay on the full floor')), { code: 'HSTACK_MEMORY_BUSY' });
   await assert.rejects(runAdmittedTask({ ...base, projects: ['@scoped', 'apps/other'] },

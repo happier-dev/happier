@@ -2550,8 +2550,15 @@ check the dependency generation under the compiler's worktree lease. If another
 job replaced it, the admitted step reinstalls the exact tree's dependencies
 under that same compiler grant and then compiles.
 A comparison scoped to one named compiler project uses that project's compiler
-class for placement and admission. Full comparisons and explicit full-memory
-measurements use `gate-type-coherence`. Tooling-only comparisons use `compilation`.
+class for placement and admission. A packet confined to one non-shared package
+and its registered generated outputs checks the changed sources and the files
+that import them in direct consumer projects. For a scoped comparison spanning
+multiple projects, `gate-type-coherence` reserves the measured peak for that
+project set once available. The first comparison uses the full reservation.
+Shared packages, declaration files, project metadata and configurations whose
+emit cannot be determined from the tree retain full admission. The rolling
+HEAD typecheck checks the complete program. Tooling-only comparisons use
+`compilation`.
 If systemd confirms that a full comparison exhausted its job scope, the executor
 retries the same trees once through full-memory measurement admission. A signal
 alone does not qualify. Explicit measurements never retry.
