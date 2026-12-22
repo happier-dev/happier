@@ -139,7 +139,11 @@ function isRequiredTurnBegin(mutation: OutboxMutation, turnId: string | undefine
 type GenericSessionClientDurableMutationOutbox = Readonly<{
     enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
-    enqueueSessionTurnMutation(mutation: SessionTurnMutationV1, options?: Readonly<{ awaitDelivery?: boolean; onPersisted?: () => void }>): Promise<void>;
+    enqueueSessionTurnMutation(mutation: SessionTurnMutationV1, options?: Readonly<{
+        awaitDelivery?: boolean;
+        onPersisted?: () => void;
+        beginDeliverySignal?: AbortSignal;
+    }>): Promise<void>;
     enqueueSessionEnd(mutation: SessionEndMutationV1): Promise<void>;
     enqueueTranscriptMessage(
         mutation: TranscriptMessageAppendMutationV1,
@@ -1019,11 +1023,12 @@ function createGenericSessionClientDurableMutationOutbox(
     const handleId = Symbol(params.sessionId);
     let handleClosed = false;
     const deliveryWaitAbort = new AbortController();
+    const deliverySignal = params.signal
+        ? AbortSignal.any([params.signal, deliveryWaitAbort.signal])
+        : deliveryWaitAbort.signal;
     sharedEntry.handles.set(handleId, {
         ...params,
-        signal: params.signal
-            ? AbortSignal.any([params.signal, deliveryWaitAbort.signal])
-            : deliveryWaitAbort.signal,
+        signal: deliverySignal,
     });
 
     const closeHandle = async (): Promise<void> => {
@@ -1060,7 +1065,9 @@ function createGenericSessionClientDurableMutationOutbox(
                 if (options?.awaitDelivery) throw new Error('Accepted Turn publication is unavailable');
                 return;
             }
-            await sharedEntry.outbox.enqueueSessionTurnMutation(mutation, options);
+            await sharedEntry.outbox.enqueueSessionTurnMutation(mutation, mutation.action === 'begin' && options?.awaitDelivery
+                ? { ...options, beginDeliverySignal: deliverySignal }
+                : options);
         },
         enqueueSessionEnd: async (mutation) => {
             if (handleClosed) return;
@@ -3096,6 +3103,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             awaitFlush?: boolean;
             onPersisted?: () => void;
             admission?: CommittedTranscriptAdmission;
+            beginDeliverySignal?: AbortSignal;
             observeCommitSignal?: AbortSignal;
             retainOnPersistenceFailure?: false;
             registeredFieldSettlementGroup?: RegisteredFieldSettlementGroup;
@@ -3261,14 +3269,18 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     releaseAwaitedDelivery(deliveryMutationId);
                 })
             : undefined;
-        const requiredDelivery = opts.admission?.requireDelivery === true
-            ? waitForAcknowledgedDelivery(deliveryMutationId, opts.admission)
-            : null;
-        // A publication owns its exact ACK, not the tail of a shared flush that
-        // may still be delivering unrelated later mutations. The flush remains
-        // the fallback when this attempt cannot confirm delivery.
-        const flushObservation = opts.awaitFlush === true && !requiredDelivery && (isTranscriptDeliveryMutation(admittedMutation)
-            || (admittedMutation.kind === 'session_turn_mutation' && admittedMutation.payload.action === 'begin'))
+        const beginDeliverySignal = opts.beginDeliverySignal;
+        const requiredDelivery = beginDeliverySignal
+            // A retained Begin may need another flush. Only its Home receipt,
+            // final refusal or the originating handle's cancellation ends this wait.
+            ? waitForAcknowledgedDelivery(deliveryMutationId, { signal: beginDeliverySignal }).catch(error => {
+                beginDeliverySignal.throwIfAborted();
+                throw error;
+            })
+            : opts.admission?.requireDelivery === true
+                ? waitForAcknowledgedDelivery(deliveryMutationId, opts.admission)
+                : null;
+        const flushObservation = opts.awaitFlush === true && !requiredDelivery && isTranscriptDeliveryMutation(admittedMutation)
             ? new AbortController() : null;
         const acknowledgedDelivery = flushObservation
             ? waitForAcknowledgedDelivery(deliveryMutationId, { signal: flushObservation.signal })
@@ -3291,10 +3303,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 await requiredDelivery;
             } else if (opts.awaitFlush === true) {
                 await (acknowledgedDelivery
-                    ? Promise.race([flushPromise, acknowledgedDelivery.catch(error => {
-                        if (admittedMutation.kind === 'session_turn_mutation' && admittedMutation.payload.action === 'begin') throw error;
-                        return flushPromise;
-                    })])
+                    ? Promise.race([flushPromise, acknowledgedDelivery.catch(() => flushPromise)])
                     : flushPromise);
             }
             const delivered = acknowledgedAwaitedDeliveryMutations.has(deliveryMutationId);
@@ -3372,10 +3381,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             const result = await enqueue(createQueuedSessionTurnMutation(mutation), {
                 awaitFlush: options?.awaitDelivery,
                 onPersisted: options?.onPersisted,
+                beginDeliverySignal: options?.beginDeliverySignal,
             });
-            if (options?.awaitDelivery && (!result.delivered || (mutation.action === 'begin' && result.beginApplied !== true))) {
+            if (!options?.awaitDelivery) return;
+            if (!result.delivered) {
+                options.beginDeliverySignal?.throwIfAborted();
                 throw new Error('Accepted Turn has not been acknowledged by Home');
             }
+            if (mutation.action === 'begin' && result.beginApplied !== true) throw new SessionTurnPublicationRejectedError();
         },
         async enqueueSessionEnd(mutation) {
             await enqueue(createQueuedSessionEndMutation(mutation));

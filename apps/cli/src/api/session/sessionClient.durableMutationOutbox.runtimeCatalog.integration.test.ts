@@ -17,12 +17,13 @@ import {
   createSessionTurnMutationAppliedHttpResponse,
   createSessionTurnMutationAppliedSocketAck,
   createSessionTranscriptHomeStub,
+  resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createKeyedStreamedTranscriptBridge } from './createKeyedStreamedTranscriptBridge';
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationAckV1Schema, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
-import type { SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import type { createSessionSocketTransport } from './connection/createSessionSocketTransport';
 import type { RegisteredSessionStateFieldMutationV1 } from './client/transport/mutations/sessionClientDurableMutationTypes';
 import type { createUserScopedSocket } from './sockets';
@@ -1773,6 +1774,94 @@ describe('ApiSessionClient durable mutation outbox', () => {
       'update-state',
       expect.anything(),
     );
+  });
+
+  it.each(['applied', 'refused'] as const)('settles accepted input from the exact Begin outcome after a transport failure (%s)', async (outcome) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const localId = 'retained-begin-input';
+    const turnId = 'retained-begin-turn';
+    const unsuccessfulFlush = createDeferred<void>();
+    const firstSettlement = createDeferred<void>();
+    let settlementAttempts = 0;
+    let beginAttempts = 0;
+    let beginPublished = false;
+    let disposition: 'waiting' | 'published' | 'failed' = 'waiting';
+    vi.spyOn(logger, 'infoFile').mockImplementation((message, details) => {
+      if (message === '[API] Durable session mutation flush delivered'
+        && beginAttempts === 1 && (details as { delivered?: number } | undefined)?.delivered === 0) {
+        unsuccessfulFlush.resolve();
+      }
+    });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+      if (event === 'session-turn-mutation') {
+        const mutation = SessionTurnMutationV1Schema.parse(payload);
+        if (mutation.action === 'begin' && mutation.turnId === turnId) {
+          beginAttempts += 1;
+          if (beginAttempts === 1) return { result: 'error' };
+          if (outcome === 'refused') return { code: 'session_team_credential_binding_rejected', reason: 'access_removed' };
+          beginPublished = true;
+        }
+        return createSessionTurnMutationAppliedSocketAck(mutation);
+      }
+      if (event === 'pending-delivery-accepted-v1') {
+        settlementAttempts += 1;
+        firstSettlement.resolve();
+        return beginPublished
+          ? { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3,
+            message: { id: 'published-input', seq: 43, localId, content: null, createdAt: 10, updatedAt: 10 } }
+          : { ok: false, error: 'turn-publication-pending' };
+      }
+      return resolveApiSessionSocketDefaultAck(event, payload);
+    } });
+    userSocketStub = createApiSessionSocketStub({ connected: true });
+    const axiosPost = await getAxiosPostMock();
+    axiosPost.mockImplementation(async url => {
+      if (String(url).endsWith('/turns/mutations')) throw { response: { status: 503 } };
+      if (String(url).endsWith('/block')) return { status: 200, data: {
+        ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 3,
+      } };
+      throw new Error('Unexpected HTTP POST');
+    });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
+    try {
+      const claimFixture = client as unknown as {
+        materializationRuntime: { markPendingQueueMaterializedLocalId: (localId: string) => void };
+      };
+      claimFixture.materializationRuntime.markPendingQueueMaterializedLocalId(localId);
+      const settlement = client.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null,
+        providerTurnId: turnId, providerDeliveryKind: 'newTurn', acceptedAtMs: 10 });
+      await firstSettlement.promise;
+      await client.enqueueSessionTurnMutation({ v: 1, sessionId: 's1', mutationId: 'retained-begin', action: 'begin',
+        turnId, agentId: 'codex', observedAt: 20, startingInputId: localId, initiator: 'user', workDepth: 0 });
+      const publication = client.awaitTurnPublication(turnId, new AbortController().signal).then(
+        () => { disposition = 'published'; return null; },
+        error => { disposition = 'failed'; return error; },
+      );
+      await unsuccessfulFlush.promise;
+      await drainAsyncWork();
+      expect({ disposition, settlementAttempts, pending: client.hasPendingProviderInput(localId) })
+        .toEqual({ disposition: 'waiting', settlementAttempts: 1, pending: true });
+
+      // The next outbox drain can publish only the exact Begin ahead of its waiting input.
+      // Keep time frozen so a settlement retry timer cannot satisfy this journey.
+      await client.flushDurableMutationDelivery();
+      if (outcome === 'refused') {
+        expect(await publication).toMatchObject({ failureCause: {
+          code: 'session_team_credential_binding_rejected', providerErrorCode: 'access_removed',
+        } });
+        await settlement;
+        expect(axiosPost).toHaveBeenCalledWith(expect.stringContaining(`/pending/${localId}/delivery/block`),
+          expect.objectContaining({ reason: 'team_access_removed' }), expect.anything());
+        expect(settlementAttempts).toBe(1);
+      } else {
+        expect(await publication).toBeNull();
+        await settlement;
+        expect(client.getCommittedUserMessageSeq(localId)).toBe(43);
+        expect(settlementAttempts).toBe(2);
+      }
+      expect(beginAttempts).toBe(2);
+      expect(client.hasPendingProviderInput(localId)).toBe(false);
+    } finally { await client.close(); }
   });
 
   it('keeps authoritative session turn mutations queued after retry exhaustion', async () => {

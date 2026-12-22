@@ -995,10 +995,13 @@ lifetime of the existing Session/runtime authority. These retries settle the sam
 `localId`; they never re-inject input into the Agent. The existing typed server
 delay is retained; internal failures reuse the response-loss retry cadence. On
 the first `turn-publication-pending` for a new Turn, the runner waits for its own
-begin for that Turn (which the accepted lifecycle may queue after acceptance) to
-be queued and offered to the Home, then retries at once; only a Turn still
-unpublished after that falls back to the response-loss cadence. The new publication result requires matching 0.3
-development readers and writers under the all-component upgrade contract.
+Begin, which the lifecycle may queue after acceptance. The Machine outbox
+keeps that wait pending across transient delivery failures so the exact Begin
+can bypass its waiting settlement. A matching applied Home receipt resumes
+settlement immediately, a final refusal delivers its typed cause, and retiring
+the originating handle cancels the wait. If Home still reports publication
+pending after an applied receipt, the runner uses the existing response-loss
+cadence. This contract requires matching 0.3 development readers and writers.
 Retries stop on Session close, connection/consumer replacement, exact retirement,
 or a permanent settlement error. Each retry is recorded in the default Session
 file log without writing to the Agent terminal.
