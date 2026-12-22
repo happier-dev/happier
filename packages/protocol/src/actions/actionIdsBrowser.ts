@@ -53,9 +53,11 @@ export type BrowserBridgeActionIdV1 = typeof BROWSER_BRIDGE_ACTION_IDS[number];
 export function isBrowserBridgeActionIdV1(actionId: string): actionId is BrowserBridgeActionIdV1 {
   return (BROWSER_BRIDGE_ACTION_IDS as readonly string[]).includes(actionId);
 }
+export const BROWSER_VIEW_OPEN_ACTION_ID_V1 = 'browser.view.open';
+
 const BROWSER_VOICE_VIEW_ACTION_BINDINGS = {
   'browser.view.list': { kind: 'listViews', access: 'see' },
-  'browser.view.open': { kind: 'openView', access: 'use' },
+  [BROWSER_VIEW_OPEN_ACTION_ID_V1]: { kind: 'openView', access: 'use' },
   'browser.view.focus': { kind: 'focusView', access: 'use' },
 } as const;
 

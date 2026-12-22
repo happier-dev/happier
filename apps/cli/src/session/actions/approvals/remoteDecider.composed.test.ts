@@ -184,12 +184,29 @@ describe('signed SDK Design upload approval', () => {
         } });
         expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(stored))).toEqual({ kind: 'live_invocation', daemonMachineId: machineId });
         expect(updateAuthorizations).toEqual([]);
-        const decide = (accountId: string, choice: 'approve' | 'reject', read = deps.approvalsGet) => createActionExecutor({
-          ...deps, approvalsGet: accountId === requester ? read : async () => null,
-        }).execute('approval.request.decide', { artifactId: approvalId, decision: choice }, {
-          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-          serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
-        });
+        // A person decides from an Inbox tab that has no access to the daemon's waiter: the
+        // Inbox forwards an Approve to the daemon holding the live upload, never writing it itself.
+        const decide = (accountId: string, choice: 'approve' | 'reject', read = deps.approvalsGet) => {
+          const visible = accountId === requester ? read : async () => null;
+          const daemon = createActionExecutor({ ...deps, approvalsGet: visible });
+          return createActionExecutor({
+            actionAutomations: deps.actionAutomations, readActionsSettings: deps.readActionsSettings,
+            approvalsGet: visible,
+            approvalsUpdate: async args => {
+              if (args.request.status !== 'rejected') throw new Error('Inbox must forward an Approve to the live daemon');
+              return await deps.approvalsUpdate(args);
+            },
+            approvalsResolveBlockingDecision: deps.approvalsResolveBlockingDecision,
+            approvalRequestApprovedReplay: async ({ artifactId, decision: replayed }) =>
+              daemon.execute('approval.request.decide', { artifactId, decision: replayed }, {
+                surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
+              }),
+          }).execute('approval.request.decide', { artifactId: approvalId, decision: choice }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
+          });
+        };
         if (decision === 'approve' || decision === 'approve PAT' || creates) {
           expect(await decide(requester, 'approve')).toMatchObject({ ok: true });
           const written = creates ? 1 : 2;

@@ -16,6 +16,8 @@ import {
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/cli-common/plugins/errors';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
@@ -911,10 +913,18 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const signedDesignUpload = Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization)
             && Boolean(options?.artifactBinaryTransfer?.consume)
             && isDesignWorkArtifactUploadV1(actionId, parsedPluginInput.data);
+        // A Session's own private capture keeps its opened view until the parent consumes it
+        // or withdraws, so Approval resumes inside this invocation.
+        const browserOpen = actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && executionSurface === 'plugin'
+            ? readRecord(parsedPluginInput.data) : null;
+        const retainsCapture = browserOpen?.retireOnAbort === true
+            && browserOpen.browserSessionId === params.seed.session?.id;
+        const signedRetainedInput = signedDesignUpload || retainsCapture
+            && Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization);
         const retainsInput = isScmReviewWorkspaceMaterializationActionIdV1(actionId)
             || isPluginRetainedInputActionIdV1(actionId)
-            || signedDesignUpload;
-        const invocationRetirement = retainsInput ? new AbortController() : null;
+            || signedDesignUpload || retainsCapture;
+        const invocationRetirement = retainsInput && !retainsCapture ? new AbortController() : null;
         const executionSignal = invocationRetirement ? AbortSignal.any([signal, invocationRetirement.signal]) : signal;
         const invocationExecutor = retainsInput
             ? params.actionExecutor.bindInvocation?.(executionSignal, {
@@ -925,7 +935,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 // abort therefore stays withdrawal even if retirement follows.
                 isRetired: () => params.seed.signal.aborted && !params.seed.isOccurrenceCurrent()
                     && signal.reason === params.seed.signal.reason,
-                ...(signedDesignUpload ? { signedInvocation: true as const } : {}),
+                ...(signedRetainedInput ? { signedInvocation: true as const } : {}),
             }) ?? actionExecutor
             : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();

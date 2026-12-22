@@ -3082,6 +3082,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
       }
       if (args.retainedExecution) {
+        // The claim above may have outlived the invocation's occurrence; its owner decides before the effect.
+        const retiredLifetime = lifetime && 'actionId' in lifetime && lifetime.surface === 'plugin'
+          && lifetime.actionId === actionId && args.ctx.signal === lifetime.signal;
+        if (args.ctx.signal?.aborted || retiredLifetime && (await lifetime.isCurrent() === false || args.ctx.signal?.aborted)) {
+          return { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
+        }
         effectAttempted = true;
         return await args.retainedExecution();
       }
@@ -9619,10 +9625,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (decision === 'approve' && existing.v === 2 && existing.status === 'open'
           && !existing.requesterConfirmation && !isHistoricalPublishApprovalRequestV2(existing)
           && !directAccountClaim && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)) {
-          const blockingSessionExecutor = isBlockingApprovalRequest(existing) && existing.executionOriginV1.caller.kind === 'session'
-            ? resolveApprovalExecutor(existing) : null;
-          const daemonOwnsBlockingDecision = blockingSessionExecutor?.kind === 'live_invocation'
-            && Boolean(blockingSessionExecutor.daemonMachineId);
+          const blockingExecutor = isBlockingApprovalRequest(existing) ? resolveApprovalExecutor(existing) : null;
+          const daemonOwnsBlockingDecision = blockingExecutor?.kind === 'live_invocation'
+            && Boolean(blockingExecutor.daemonMachineId);
           if (daemonOwnsBlockingDecision || (existing.approval?.flow === 'deferred' && deps.approvalRequestApprovedReplay)) {
             const requestId = normalizeId(ctx.actionRequestId) || existing.executionOriginV1.requestId;
             const forwarded = await deps.approvalRequestApprovedReplay?.({

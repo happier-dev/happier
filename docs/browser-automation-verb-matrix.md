@@ -90,6 +90,11 @@ The shared preset catalog is exported by `browser/control/v1`; native views retu
 typed `unsupported_command` result. These are development-source contracts, not physical-device
 or Safari certification.
 
+A plugin capture that opens a view in its own Session with `retireOnAbort: true`
+keeps the original call pending through Ask First. Approval in the Inbox returns
+the opened view to that capture. If the capture ends before dispatch, the view
+does not open.
+
 An approved first `browser.view.open` on a Machine retains the original command while managed
 Chromium is installed. Concurrent requests share the existing provisioner. Installation is
 followed by the canonical route refresh, then the original dispatch reads that refreshed control
