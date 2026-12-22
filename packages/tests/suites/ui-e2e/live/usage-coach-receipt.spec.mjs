@@ -41,6 +41,7 @@ import {
 } from '../../../src/testkit/fakeClaude.ts';
 import { withLiveUsageAccount } from '../../../src/testkit/liveQa/usageLiveAccount.mjs';
 import { startWorkerBrowser } from '../../../src/testkit/liveQa/usageLiveBrowser.mjs';
+import { convertLiveUsageAccountToPlain } from '../../../src/testkit/liveQa/usageLivePlainAccount.mjs';
 import { repoRootDir } from '../../../src/testkit/paths.ts';
 import { fetchSessionV2 } from '../../../src/testkit/sessions.ts';
 import { waitFor } from '../../../src/testkit/timing.ts';
@@ -202,35 +203,11 @@ try {
     const page = await openMounted('/settings/account/security', {}, [
       'settings-account-encryption-mode',
     ]);
-    const row = page.getByTestId('settings-account-encryption-mode');
-    const toggle = row.getByRole('switch').or(row.and(page.getByRole('switch')));
-    await expect(toggle).toHaveAttribute('aria-checked', 'true', {
-      timeout: 120_000,
-    });
-    await expect(toggle).toBeEnabled({ timeout: 120_000 });
-    const migrated = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).origin === home.origin &&
-        new URL(response.url()).pathname === '/v1/account/encryption/migrate' &&
-        response.request().method() === 'POST',
-      { timeout: 120_000 },
-    );
-    void migrated.catch(() => undefined);
-    await toggle.click();
-    const confirm = page
-      .getByTestId('actions.confirmation-review.decision-approve')
-      .or(page.getByTestId('web-modal-confirm'))
-      .filter({ visible: true });
-    await confirm.first().click({ timeout: 60_000 });
-    const response = await migrated;
-    assert.equal(response.status(), 200, 'plain_conversion_refused');
-    assert.equal((await response.json()).mode, 'plain');
-    await page.close();
-    assert.equal(
-      (await (await request('/v1/account/encryption')).json()).mode,
-      'plain',
-      'signed_plain_readback',
-    );
+    try {
+      await convertLiveUsageAccountToPlain({ page, home, request });
+    } finally {
+      await page.close();
+    }
     // A Plain Account has no data key; later pages sign in with the token alone.
     snapshot = buildAuthBootstrapStorageSnapshot({
       auth,
