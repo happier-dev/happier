@@ -36,6 +36,7 @@ import {
     resolveProductionMachineRpcDirectRoute,
 } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { resolveProductionMachineRpcRelayFallbackForServer } from '@/sync/domains/machines/peer/mediation/rpc/productionRelayFallback';
+import { isDevRouteEnabled } from '@/auth/routing/devRoutePolicy';
 import { recordMachineRpcPeerMediationReceipt } from '@/sync/domains/machines/peer/mediation/rpc/receiptLog';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS, resolveMachineRpcTimeoutMs } from './serverScopedRpcTypes';
 import type { ScopedSocketClient, ServerScopedMachineRpcParams } from './serverScopedRpcTypes';
@@ -878,7 +879,7 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
                         );
                         return response;
                     },
-                    recordReceipt: recordMachineRpcPeerMediationReceipt,
+                    recordReceipt: isDevRouteEnabled() ? recordMachineRpcPeerMediationReceipt : undefined,
                     resolveRelayFallback: async (input) => await timeoutBudget.runWithinTimeout('scoped', async (timeoutMs) =>
                         await resolveProductionMachineRpcRelayFallbackForServer({
                             policy: input.policy,

@@ -70,6 +70,7 @@ afterAll(() => boundary.dispose());
 
 describe('machineRpcWithServerScope signal (direct peer route)', () => {
     beforeEach(async () => {
+        vi.stubEnv('EXPO_PUBLIC_DEBUG', '1');
         boundary.resetRequests();
         // Retained Machine reads (Action schemas, source declarations) belong to one case.
         (await import('@/sync/ops/machineContributionRegistryProjection')).resetMachineProjectionReadsForTests();
@@ -178,9 +179,12 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         await resetServerReachabilitySupervisors();
         publishLocalDaemonStatus(getSystemTasksRunner(), null);
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
     });
 
-    it('uses the real Home baseline with zero direct requests when loopback locality is unproven', async () => {
+    it.each([true, false])('uses one Home request and only keeps a receipt in debug mode (%s)', async (debug) => {
+        vi.stubEnv('EXPO_PUBLIC_DEBUG', debug ? '1' : '0');
+        vi.stubGlobal('__DEV__', false);
         publishLocalDaemonStatus(getSystemTasksRunner(), null);
         boundary.setRpcResponder(async () => ({ from: 'Home' }));
         await expect(machineRpcWithServerScope({ machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS,
@@ -188,9 +192,9 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         expect(directRequests).toEqual([]);
         expect(grantRequests).toEqual([]);
         expect(boundary.requests).toHaveLength(1);
-        expect(getMachineRpcPeerMediationReceiptsSnapshot()).toEqual(expect.arrayContaining([
-            expect.objectContaining({ reasonCode: 'loopback_locality_unproven', routeKind: 'server_relay' }),
-        ]));
+        const receipts = getMachineRpcPeerMediationReceiptsSnapshot();
+        expect(receipts).toHaveLength(debug ? 1 : 0);
+        if (debug) expect(receipts[0]).toMatchObject({ reasonCode: 'loopback_locality_unproven', routeKind: 'server_relay' });
     });
 
     it('recovers a non-identity direct read through one real Home baseline request', async () => {
