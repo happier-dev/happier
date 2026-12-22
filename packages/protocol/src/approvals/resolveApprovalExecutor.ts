@@ -1,6 +1,6 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
-import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from './approvalRequestV1.js';
+import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -12,9 +12,10 @@ import { isMachinePresetFiniteOperationActionIdV1 } from '../machines/managed/ma
 import { isDeploymentEnvironmentUpdateNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
-import { isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
-import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 
@@ -26,6 +27,19 @@ export type ApprovalExecutor =
 
 export function isTargetApproval(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
   return 'kind' in request && request.kind === 'plugin_target_action';
+}
+
+/** Read the requester and Machine already admitted for this installed invocation. */
+export function readSignedDesignUploadOrigin(origin: ApprovalRequestV2['executionOriginV1']) {
+  const authorization = origin.externalActionExecutionAuthorization;
+  const binding = authorization?.binding;
+  if (!binding || origin.caller.kind !== 'plugin' || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
+    || binding.contributedActionId !== formatQualifiedPluginActionId({ pluginId: origin.caller.pluginId, localId: origin.caller.contributionLocalId })
+    || origin.accountId !== binding.accountId || origin.serverIdentityId !== binding.serverIdentityId
+    || origin.requestId !== binding.requestId || origin.machineId !== binding.machineId
+    || origin.target?.kind !== 'machine' || binding.target.kind !== 'machine'
+    || origin.target.machineId !== binding.machineId || binding.target.machineId !== binding.machineId) return undefined;
+  return authorization;
 }
 
 /** Location, not admission: the chosen executor still runs ordinary Action admission. */
@@ -51,6 +65,11 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   const actionId = request.actionId;
   const spec = getActionSpec(actionId);
   const origin = request.executionOriginV1;
+  if (request.approval?.flow === 'blocking' && origin.surface === 'api'
+    && isDesignWorkArtifactUploadV1(actionId, request.actionArgs)) {
+    const authorization = readSignedDesignUploadOrigin(origin);
+    if (authorization) return { kind: 'live_invocation', daemonMachineId: authorization.binding.machineId };
+  }
   if (ConfidentialActionInputReviewV1Schema.safeParse(readRecord(request.preview).confidentialInputs).success) {
     return { kind: 'live_invocation', ...(origin.machineId ? { daemonMachineId: origin.machineId } : {}) };
   }

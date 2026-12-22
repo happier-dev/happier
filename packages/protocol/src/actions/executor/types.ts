@@ -3504,7 +3504,9 @@ export type ActionExecutorDeps = Readonly<{
     | Readonly<{ actionId: ActionId; signal: AbortSignal; surface?: 'cli' | 'ui' }>
     | Readonly<{ actionId: ActionId; signal: AbortSignal; surface: 'plugin'; isCurrent(): boolean | Promise<boolean>;
         /** Internal occurrence retirement, distinct from the invoking caller's withdrawal. */
-        isRetired?(): boolean }>;
+        isRetired?(): boolean;
+        /** This exact invocation keeps its signed requester and one-use input reader live through approval. */
+        signedInvocation?: true }>;
   /** Notify the mounted observer when an existing waiter now needs a human decision. */
   approvalsNotifyBlockingPending?: (args: Parameters<NonNullable<ActionExecutorDeps['approvalsWaitForDecision']>>[0]) => void;
   approvalsWaitForDecision?: (args: Readonly<{

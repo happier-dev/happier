@@ -4839,13 +4839,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (actionId === 'machines.services.logs.read' && (ctx.machineServiceLogsResource || protectedLogsEnvelope)
       && ctx.externalActionExecutionAuthorization && !logsApprovalLifetime) return approvalContextUnavailable();
     const hostApprovalLifetime = deps.hostActionApprovalLifetime ?? logsApprovalLifetime;
+    // The host factory declares an exact signed invocation it keeps live; the
+    // executor reads that fact and holds no Action-specific predicate.
+    const retainsSignedInvocation = hostApprovalLifetime !== undefined && 'actionId' in hostApprovalLifetime
+      && 'signedInvocation' in hostApprovalLifetime && hostApprovalLifetime.signedInvocation === true;
     const retainHostOperationApproval = Boolean(hostApprovalLifetime
       && ctx.signal === hostApprovalLifetime.signal
       && ('actionId' in hostApprovalLifetime
         // A private factory retains only this exact current invocation;
         // neither caller authority nor policy is substituted to obtain custody.
         ? ctx.surface === (hostApprovalLifetime.surface ?? 'cli') && hostApprovalLifetime.actionId === actionId
-          && (!ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization || logsApprovalLifetime !== undefined)
+          && (!ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
+            || logsApprovalLifetime !== undefined || retainsSignedInvocation)
         : ctx.operationAcceptance?.operationId === hostApprovalLifetime.operationId
           && (ctx.actionCaller?.kind === 'host' || ctx.actionCaller?.kind === 'workflowRun')
           && ctx.authority === 'account_automation'));
@@ -5651,6 +5656,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             || spec.approvalResultCustody === 'live_only'
             ? { liveOnlyActionArgs: admittedInput }
             : {};
+          // The signed invocation resumes as itself: its admitted context, one-use
+          // reader and signal continue under the blocking claim and settlement.
+          const retainedSigned = retainsSignedInvocation && approvalRouting.flow === 'blocking' ? { retainedExecution: () =>
+            executeCoreTerminal(actionId, admittedInput, { ...ctx, bypassApprovals: true }, true, legacyMetadataLabel,
+              undefined, true) } : {};
           const retainedFieldIntent = spec.approvalPolicy?.retainUiFieldIntent === true && ctx.surface === 'ui'
             && (!ctx.actionCaller || ctx.actionCaller.kind === 'host') && ctx.isPluginSettingsIntentCurrent
             ? { retainedPluginSettingsIntent: ctx.isPluginSettingsIntentCurrent } : {};
@@ -5678,6 +5688,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 ...(ctx.publicProfilePreviewResult ? { retainedPublicProfilePreview: ctx.publicProfilePreviewResult } : {}),
                 ...(tokenExecution ? { tokenExecution } : {}),
                 ...retainedFieldIntent,
+                ...retainedSigned,
               }).finally(() => tokenExecution?.dispose());
               return executed.ok ? projectApprovalInvocationResult(actionId, executed.exec, ctx) : executed;
             });
@@ -5696,6 +5707,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(ctx.publicProfilePreviewResult ? { retainedPublicProfilePreview: ctx.publicProfilePreviewResult } : {}),
             ...(tokenExecution ? { tokenExecution } : {}),
             ...retainedFieldIntent,
+            ...retainedSigned,
           }).finally(() => tokenExecution?.dispose());
           return executed.ok ? projectApprovalInvocationResult(actionId, executed.exec, ctx) : executed;
         }

@@ -6,8 +6,14 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent,
   encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
-import { SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ArtifactCreateInputV1Schema, ArtifactUpdateInputV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -40,6 +46,10 @@ import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/c
 import { createCliActionExecutorFromCredentials } from '../createCliActionExecutorFromCredentials';
 import { createCliActionExecutor } from '../createCliActionExecutor';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createCliArtifactActions } from '../artifactActions';
 
 // Replace network transport only. The credentialed deciding factory, Artifact
 // codecs/CAS, registered daemon replay and Session Action executor stay real.
@@ -51,6 +61,166 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); transport.mockReset(); resetActiveAccountSettingsSnapshotForTests(); });
 
 const managerSessionId = 'c123456789012345678901234';
+
+describe('signed SDK Design upload approval', () => {
+  it.each(['approve', 'approve create', 'reject', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
+    'keeps one reviewed upload with its requesting Account through %s', async decision => {
+      await withConfiguredDaemonTestHome({ prefix: 'happier-design-upload-review-' }, async () => {
+        const signal = new AbortController();
+        const coordinator = createBlockingApprovalCoordinator();
+        onTestFinished(() => { signal.abort(); coordinator.dispose(); });
+        const installation = await readOrCreateInstallationIdentity();
+        const privateKey = decodeBase64(installation.privateKey, 'base64url');
+        const requester = 'requester';
+        const custodian = 'machine-owner';
+        const home = 'srv_design';
+        const machineId = 'origin-machine';
+        const target = { kind: 'machine', machineId } as const;
+        const action = { pluginId: 'acme.design', localId: 'cutout' };
+        const qualifiedId = formatQualifiedPluginActionId(action);
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-action', binding: {
+          serverIdentityId: home, accountId: requester, custodianAccountId: custodian,
+          installationId: installation.installationId, machineId, target, requestId: 'design-cutout',
+          actionId: ACTION_INVOKE_ACTION_ID_V1, contributedActionId: qualifiedId, requestEnvelopeDigest: 'A'.repeat(43),
+          accountEncryptionMode: 'plain',
+          authentication: { kind: 'account', tokenEpoch: 1 },
+        } });
+        const artifactId = '74ee3473-bb57-4662-973a-6c47b70e50a1';
+        const approvalId = '3de8dd38-2f4d-40bc-84d5-a5c28df07055';
+        // A mounted image's new Work is the same signed upload, written as a create.
+        const creates = decision === 'approve create';
+        const effectActionId = creates ? ARTIFACT_CREATE_ACTION_ID_V1 : ARTIFACT_UPDATE_ACTION_ID_V1;
+        const work = creates ? ArtifactCreateInputV1Schema.parse({ artifactId, uploadHandle: '33decf63-90be-458c-95e3-e4eef125b4d9',
+          header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Reviewed cutout' } }) : ArtifactUpdateInputV1Schema.parse({
+          artifactId, uploadHandle: '33decf63-90be-458c-95e3-e4eef125b4d9',
+          expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+          header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Reviewed cutout' },
+        });
+        const binary = { mime: 'application/octet-stream', bytes: Uint8Array.of(10, 20, 30) };
+        let reader: typeof binary | undefined = binary;
+        const releaseReader = () => { reader = undefined; };
+        let stored: ApprovalRequest | null = null;
+        const waiting = Promise.withResolvers<void>();
+        // Only the Home's Artifact HTTP is replaced. The Work's stored revision, its
+        // CAS and the Artifact Action host that reads it before the write stay real.
+        const boundary = createPlainAccountArtifactHttpBoundary(requester);
+        const store = createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' });
+        if (!creates) await store.create({ artifactId, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Saved cutout' }, body: 'work' });
+        const updateAuthorizations: unknown[] = [];
+        const artifactAction = createCliArtifactActions({ store,
+          beforeDelete: async () => {}, resolvePublishCaller: async () => null,
+          authorizationHeaders: (context, effectActionId) => {
+            if (effectActionId === ARTIFACT_UPDATE_ACTION_ID_V1 || effectActionId === ARTIFACT_CREATE_ACTION_ID_V1) {
+              updateAuthorizations.push({ authorization: context.externalActionExecutionAuthorization,
+                caller: context.actionCaller, requester: context.runtimeAccountId });
+            }
+            // The requester projection admits the signed binding's Account mode beside its headers.
+            return async () => ({ 'x-fixture-effect-action': effectActionId,
+              [requesterAccountEncryptionMode]: context.externalActionExecutionAuthorization?.binding.accountEncryptionMode });
+          } });
+        const deps = {
+          actionAutomations: createEmptyActionAutomationPort(requester),
+          readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+            actions: { [effectActionId]: { approvalRequiredSurfaces: ['plugin'] } } }),
+          approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
+            stored = ApprovalRequestV2Schema.parse(request);
+            return { artifactId: approvalId };
+          },
+          approvalsGet: async () => stored,
+          approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
+            if (!stored) throw new Error('Review was never saved');
+            const result = decideApprovalRequestTransition(stored, request);
+            if (result.ok) stored = ApprovalRequestV2Schema.parse(request);
+            return result;
+          },
+          artifactAction,
+          approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => {
+            const result = coordinator.waitForDecision(args);
+            waiting.resolve();
+            const settled = await result;
+            return { ...settled, request: ApprovalRequestV2Schema.parse(settled.request) };
+          },
+          approvalsResolveBlockingDecision: coordinator.resolveBlockingDecision,
+          prepareApprovalExecutionAuthorization: async () => { throw new Error('Already admitted'); },
+        } satisfies import('@happier-dev/protocol/actions').ActionExecutorDeps;
+        const service = createPluginInvocationActionsService({
+          seed: {
+            plugin: { id: action.pluginId, version: '1.0.0' },
+            contribution: { id: action.localId, qualifiedId }, occurrenceId: 'active-design',
+            sourceCustody: { kind: 'account_release', pluginId: action.pluginId, version: '1.0.0',
+              archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
+            surface: 'cli', signal: signal.signal, isOccurrenceCurrent: () => !signal.signal.aborted,
+            approvalContext: { serverId: home, serverIdentityId: home, runtimeAccountId: requester,
+              actionRequestId: authorization.binding.requestId, externalActionTarget: target,
+              externalActionExecutionAuthorization: authorization,
+              signExternalActionApprovalInput: ({ actionId, input, target }) =>
+                signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target, privateKey }),
+            },
+          },
+          actionExecutor: { ...createActionExecutor(deps),
+            bindInvocation: (_signal, hostActionApprovalLifetime) => createActionExecutor({ ...deps, hostActionApprovalLifetime }) },
+          invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
+        });
+        const invocation = service.execute(effectActionId, work, {
+          artifactBinaryTransfer: { expectedHomeServerId: home, consume: input => {
+            if (!('uploadHandle' in work) || input.artifactId !== work.artifactId || input.uploadHandle !== work.uploadHandle
+              || input.expectedRevision?.bodyVersion !== ('expectedRevision' in work ? work.expectedRevision.bodyVersion : undefined)) return undefined;
+            const value = reader;
+            releaseReader();
+            return value;
+          } },
+        }).finally(releaseReader);
+        const outcome = invocation.then(result => ({ result }), failure => ({ failure }));
+        const first = await Promise.race([waiting.promise.then(() => 'waiting' as const), outcome]);
+        expect(first).toBe('waiting');
+        expect(stored).toMatchObject({ status: 'open', executionOriginV1: {
+          accountId: requester, target, caller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
+        } });
+        expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(stored))).toEqual({ kind: 'live_invocation', daemonMachineId: machineId });
+        expect(updateAuthorizations).toEqual([]);
+        const decide = (accountId: string, choice: 'approve' | 'reject', read = deps.approvalsGet) => createActionExecutor({
+          ...deps, approvalsGet: accountId === requester ? read : async () => null,
+        }).execute('approval.request.decide', { artifactId: approvalId, decision: choice }, {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
+        });
+        if (decision === 'approve' || creates) {
+          expect(await decide(requester, 'approve')).toMatchObject({ ok: true });
+          const written = creates ? 1 : 2;
+          expect(await outcome).toEqual({ result: { artifactId, revision: { headerVersion: written, bodyVersion: written } } });
+          expect(await decide(requester, 'approve')).toMatchObject({ ok: true });
+          // The signed original invocation, not the deciding person, wrote the reviewed upload.
+          expect(updateAuthorizations).toEqual([{ authorization, requester,
+            caller: expect.objectContaining({ kind: 'plugin', pluginId: action.pluginId, occurrenceId: 'active-design' }) }]);
+          expect((updateAuthorizations[0] as { authorization: unknown }).authorization).toBe(authorization);
+          const saved = await store.readRevisionContent(artifactId, {});
+          expect(saved?.artifact.revision).toEqual({ headerVersion: written, bodyVersion: written });
+          expect([...saved?.bytes ?? []]).toEqual([...binary.bytes]);
+        } else {
+          if (decision === 'different Account') {
+            expect(await decide(custodian, 'approve')).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+          }
+          if (decision === 'changed caller digest') {
+            const opened = ApprovalRequestV2Schema.parse(stored);
+            const signed = opened.executionOriginV1.externalActionExecutionAuthorization!;
+            const mismatched = ApprovalRequestV2Schema.parse({ ...opened, executionOriginV1: { ...opened.executionOriginV1,
+              externalActionExecutionAuthorization: { ...signed, binding: { ...signed.binding, requestEnvelopeDigest: 'B'.repeat(43) } },
+            } });
+            expect(await decide(requester, 'approve', async () => mismatched)).toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
+          }
+          if (decision === 'invocation expiry') signal.abort('original signed invocation ended');
+          else expect(await decide(requester, 'reject')).toMatchObject({ ok: true });
+          expect(await outcome).toMatchObject({ failure: { code: decision === 'invocation expiry'
+            ? expect.stringMatching(/^(approval_canceled|plugin_action_generation_retired)$/) : 'approval_rejected' } });
+          expect(stored).toMatchObject({ status: decision === 'invocation expiry' ? 'canceled' : 'rejected' });
+          expect(updateAuthorizations).toEqual([]);
+          expect((await store.read(artifactId))?.revision).toEqual(creates ? undefined : { headerVersion: 1, bodyVersion: 1 });
+        }
+        expect(reader).toBeUndefined();
+        expect(coordinator.getLiveWaiterCount(approvalId)).toBe(0);
+      });
+    });
+});
 
 describe('remote person approval through credentialed CLI and registered daemon replay', () => {
   async function approveGoal(externalActionClient: boolean, scenario: 'goal' | 'missing_client' | 'missing_app_live' | 'missing_app_plugin_live' | 'sdk_deferred_post' | 'sdk_origin_revoked' | 'background_plugin_post' | 'background_plugin_refusal' | 'target_live' | 'mcp_client' | 'failed_before_override' | 'terminal_failed_before_override' | 'terminal_host_failed_before_override' = 'goal', decision: 'approve' | 'reject' = 'approve') {

@@ -16,7 +16,7 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
   PublicShareReviewOwnerReplyV1Schema, PublicShareReviewMutationResultV1Schema, PublicShareReviewCommentResultV1Schema,
   PublicShareReviewOwnerOpenedCommentsV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
-import { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
+import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { ArtifactSharedFolderV1Schema } from './artifactSharedFolderV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
@@ -124,6 +124,12 @@ export const ArtifactUpdateInputV1Schema = lazyZodSchema(() => z.union([
 export function isArtifactHeaderOnlyUpdateV1(value: unknown): boolean {
   const update = ArtifactUpdateInputV1Schema.safeParse(value);
   return update.success && !('body' in update.data || 'uploadPath' in update.data || 'uploadHandle' in update.data);
+}
+/** Design uploads reference a one-use reader held by the Action host. */
+export function isDesignWorkArtifactUploadV1(actionId: string, input: unknown): boolean {
+  const parsed = actionId === ARTIFACT_CREATE_ACTION_ID_V1 ? ArtifactCreateInputV1Schema.safeParse(input)
+    : actionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? ArtifactUpdateInputV1Schema.safeParse(input) : null;
+  return parsed?.success === true && 'uploadHandle' in parsed.data && parsed.data.header.kind === DESIGN_WORK_ARTIFACT_KIND_V1;
 }
 export const ArtifactDeleteInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema }));
 export const ArtifactExportInputV1Schema = lazyZodSchema(() => z.union([

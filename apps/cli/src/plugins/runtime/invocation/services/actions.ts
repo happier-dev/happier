@@ -65,7 +65,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema, isDesignWorkArtifactUploadV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -904,8 +904,14 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ? params.seed.finiteOperation : undefined;
         // Approval settlement belongs to the invocation even when its caller
         // does not observe operation progress.
+        // A signed installed Design save keeps its requester and one-use upload
+        // reader on this invocation until its Approval settles.
+        const signedDesignUpload = Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization)
+            && Boolean(options?.artifactBinaryTransfer?.consume)
+            && isDesignWorkArtifactUploadV1(actionId, parsedPluginInput.data);
         const retainsInput = isScmReviewWorkspaceMaterializationActionIdV1(actionId)
-            || isPluginRetainedInputActionIdV1(actionId);
+            || isPluginRetainedInputActionIdV1(actionId)
+            || signedDesignUpload;
         const invocationRetirement = retainsInput ? new AbortController() : null;
         const executionSignal = invocationRetirement ? AbortSignal.any([signal, invocationRetirement.signal]) : signal;
         const invocationExecutor = retainsInput
@@ -917,6 +923,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 // abort therefore stays withdrawal even if retirement follows.
                 isRetired: () => params.seed.signal.aborted && !params.seed.isOccurrenceCurrent()
                     && signal.reason === params.seed.signal.reason,
+                ...(signedDesignUpload ? { signedInvocation: true as const } : {}),
             }) ?? actionExecutor
             : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();

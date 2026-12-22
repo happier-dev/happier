@@ -2622,13 +2622,18 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (verificationSuggestion && !verifierRequester) return actionFailure('review_comment_account_custody_denied');
         const requesterProviderDescribe = actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1
           && readExternalActionRequesterPolicy(actionId, rawContext)?.providerDescribe !== undefined;
-        const usesInstalledAccount = !verifierRequester && !selection && (requesterProviderDescribe
+        // Bind the live upload's existing Approval store and notification port
+        // to the admitted Account, including on a Machine another Account owns.
+        const uploadRequester = approvalLifetime && 'actionId' in approvalLifetime && 'signedInvocation' in approvalLifetime
+          && approvalLifetime.signedInvocation === true && rawContext?.signal === approvalLifetime.signal
+          ? readRequesterAccountActionContext(rawContext.externalActionExecutionAuthorization) : null;
+        const usesInstalledAccount = !verifierRequester && !uploadRequester && !selection && (requesterProviderDescribe
           || (params.installedAccountActionSignal !== undefined && rawContext?.signal === params.installedAccountActionSignal));
-        const current = verifierRequester || selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
+        const current = verifierRequester || uploadRequester || selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
         if (current?.accountChanged) {
           return { ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' };
         }
-        const selected = verifierRequester?.credentials
+        const selected = verifierRequester?.credentials ?? uploadRequester?.credentials
           ?? (usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials);
         if (!selected) {
           return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
