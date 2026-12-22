@@ -3,6 +3,8 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
+import { HOME_IDENTITY_MISMATCH_FAILURE_CODE, probeSavedHttpHome } from '@/api/connection/createLoopbackReadinessProbe';
+import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -146,9 +148,17 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   const target = await resolveCurrentCliHomeTarget().catch(() => null);
   signal?.throwIfAborted();
   if (!target?.descriptor) {
+    const baseUrl = resolveServerHttpBaseUrl();
+    const answering = await probeSavedHttpHome({ serverId: configuration.activeServerId, serverUrl: baseUrl, signal });
+    signal?.throwIfAborted();
+    if (answering.status !== 'ready') {
+      return { state: 'unknown', httpStatus: null,
+        reasonCode: answering.status === 'server_unreachable' && answering.failure?.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE
+          ? 'identity_mismatch' : 'request_error' };
+    }
     return validateStoredAuthTokenAgainstServer({
       token,
-      baseUrl: resolveServerHttpBaseUrl(),
+      baseUrl,
       ...(signal ? { signal } : {}),
     });
   }

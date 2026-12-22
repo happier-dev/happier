@@ -31,7 +31,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -166,6 +166,12 @@ function assertStillCaptured(captured: CapturedNativeAttempt): void {
       'The selected Home changed during sign-in. Credentials were not changed; run the command again for the intended Home.',
     );
   }
+}
+
+/** Signing in here is the person's choice of Home for this address, including a reinstalled one. */
+async function saveSignedInHome(home: CapturedNativeAttempt): Promise<void> {
+  await saveHttpHomeIdentityId({ serverId: home.serverId, serverUrl: home.serverApiUrl,
+    homeServerIdentityId: home.serverIdentityId, replace: true });
 }
 
 async function captureNativeAttempt(args: readonly string[], email: string): Promise<CapturedNativeAttempt> {
@@ -527,6 +533,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         await writeCredentialsLegacy({ token, secret, recoveryLocator, legacyContentKey });
+        await saveSignedInHome(captured);
         const data = {
           accountId: unlocked.expectedAccountId,
           serverId: captured.serverId,
@@ -574,6 +581,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     signal?.throwIfAborted();
     assertStillCaptured(captured);
     await writeCredentialsTokenOnly({ token });
+    await saveSignedInHome(captured);
     await renewStoredCredentialsForActiveHome();
     const data = {
       accountId,
@@ -787,6 +795,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       await writeCredentialsTokenOnly({ token: created.token });
       await renewStoredCredentialsForActiveHome();
     }
+    await saveSignedInHome(captured);
     const data = {
       accountId: created.accountId,
       teamId: created.teamId,
@@ -1206,6 +1215,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         } else {
           await writeCredentialsTokenOnly({ token });
         }
+        await saveSignedInHome(captured);
         // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
         if (encryption) {
           phase = 'machine_content_root_acknowledgment';

@@ -1454,6 +1454,7 @@ export async function clearCredentials(options: Readonly<{ serverId?: string; de
       throw error;
     }
   }, getProfileCredentialPath(serverId));
+  await forgetSavedHttpHomeIdentity(serverId);
 }
 
 async function withProfileCredentialMutation<T>(
@@ -1618,6 +1619,60 @@ export async function recordServerProfileTailscaleServe(serverId: string, localU
   await updateServerProfileObservations(current => ({
     ...current, [serverId]: { ...current[serverId], tailscaleServe: { localUrl, publicUrl } },
   }));
+}
+
+function isPlainHttpUrl(serverUrl: string): boolean {
+  return /^http:/iu.test(serverUrl.trim());
+}
+
+/**
+ * A running process keeps the Home it first read. Another process may sign out or sign in elsewhere while this one
+ * still holds the old sign-in, so only this process's own sign-in or sign-out drops it.
+ */
+const heldHttpHomeIdentities = new Map<string, string>();
+
+function heldHttpHomeKey(serverId: string): string {
+  return `${configuration.settingsFile}\0${serverId}`;
+}
+
+/**
+ * The Home saved for a plain http address that published no descriptor, or null. It is public and
+ * self-reported: comparing it notices another machine at the address and authenticates nothing.
+ */
+export function readSavedHttpHomeIdentityId(serverId: string, serverUrl: string): string | null {
+  if (!isPlainHttpUrl(serverUrl)) return null;
+  const held = heldHttpHomeIdentities.get(heldHttpHomeKey(serverId));
+  if (held) return held;
+  const observation = readSavedProfileObservations(configuration.settingsFile)?.[serverId];
+  const saved = observation?.homeConnectionDescriptor === undefined ? observation?.homeServerIdentityId : undefined;
+  if (saved) heldHttpHomeIdentities.set(heldHttpHomeKey(serverId), saved);
+  return saved ?? null;
+}
+
+/** Saves the Home that accepted this profile's sign-in. Only a new sign-in may replace a saved one. */
+export async function saveHttpHomeIdentityId(input: Readonly<{
+  serverId: string;
+  serverUrl: string;
+  homeServerIdentityId: string;
+  replace?: true;
+}>): Promise<void> {
+  if (!isPlainHttpUrl(input.serverUrl)) return;
+  await updateServerProfileObservations(current => {
+    const saved = current[input.serverId];
+    if (saved?.homeConnectionDescriptor !== undefined || (saved?.homeServerIdentityId && !input.replace)) return current;
+    return { ...current, [input.serverId]: { ...saved, homeServerIdentityId: input.homeServerIdentityId } };
+  });
+  if (input.replace) heldHttpHomeIdentities.delete(heldHttpHomeKey(input.serverId));
+}
+
+/** The saved Home belongs to the sign-in it accepted, so forgetting that sign-in forgets both. */
+async function forgetSavedHttpHomeIdentity(serverId: string): Promise<void> {
+  heldHttpHomeIdentities.delete(heldHttpHomeKey(serverId));
+  if (!readSavedProfileObservations(configuration.settingsFile)?.[serverId]?.homeServerIdentityId) return;
+  await updateServerProfileObservations(current => {
+    const { homeServerIdentityId: _forgotten, ...saved } = current[serverId] ?? {};
+    return { ...current, [serverId]: saved };
+  });
 }
 
 export async function clearServerProfileObservations(serverId: string): Promise<void> {

@@ -7,6 +7,8 @@ import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarg
 
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
+import { configuration } from '@/configuration';
+import { readSavedHttpHomeIdentityId } from '@/persistence';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
@@ -19,7 +21,7 @@ function isHomeHttpRefusal(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
-function homeReadinessRefusal(code: string, errorMessage: string, status?: number): ReadinessProbeResult {
+function refuseHomeReadiness(code: string, errorMessage: string, status?: number): ReadinessProbeResult {
   return {
     status: 'server_unreachable',
     errorMessage,
@@ -27,7 +29,25 @@ function homeReadinessRefusal(code: string, errorMessage: string, status?: numbe
   };
 }
 
-function readHomeProbeFailure(error: unknown, serverUrl: string): ReadinessProbeResult {
+export const HOME_IDENTITY_MISMATCH_FAILURE_CODE = 'home_identity_mismatch';
+
+/** Retryable: the saved Home and sign-in are kept, and the connection returns when that Home answers again. */
+function savedHomeMismatch(): ReadinessProbeResult {
+  return {
+    status: 'server_unreachable',
+    errorMessage: 'A different Home is answering at the address of the saved Home.',
+    failure: { code: HOME_IDENTITY_MISMATCH_FAILURE_CODE, retryable: true },
+  };
+}
+
+/** Whatever answered is not a readable Home (a router, login page or proxy). Retry it like any other outage. */
+function savedHomeUnreachable(): ReadinessProbeResult {
+  return { status: 'server_unreachable', errorMessage: 'The saved Home cannot be reached at its address.' };
+}
+
+function readHomeProbeFailure(
+  error: unknown, serverUrl: string, homeReadinessRefusal: typeof refuseHomeReadiness = refuseHomeReadiness,
+): ReadinessProbeResult {
   const protectedHomeFailure = readProtectedHomeReadinessFailure(error);
   if (protectedHomeFailure) return protectedHomeFailure;
   if (error instanceof CredentialRequestRedirectError || error instanceof TerminalAuthEnrollmentVerificationError) {
@@ -45,9 +65,12 @@ function readHomeProbeFailure(error: unknown, serverUrl: string): ReadinessProbe
 export function createLoopbackHomeIdentityProbe(params: Readonly<{
   serverUrl: string;
   expectedServerIdentityId?: string;
+  /** Home saved for a plain http address. Another Home there is a mismatch, anything else an outage; both retry. */
+  savedServerIdentityId?: string | null;
   signal?: AbortSignal;
 }>): () => Promise<ReadinessProbeResult> {
   const serverUrl = resolveLoopbackHttpUrl(params.serverUrl).replace(/\/+$/, '');
+  const homeReadinessRefusal: typeof refuseHomeReadiness = params.savedServerIdentityId ? savedHomeUnreachable : refuseHomeReadiness;
 
   return async () => {
     try {
@@ -97,11 +120,29 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
           };
         }
       }
+      if (params.savedServerIdentityId) {
+        const observedIdentity = snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim();
+        // A Home can omit its identity while its database is busy, so that is not another Home.
+        if (!observedIdentity) return savedHomeUnreachable();
+        if (observedIdentity !== params.savedServerIdentityId) return savedHomeMismatch();
+      }
       return { status: 'ready' };
     } catch (error) {
-      return readHomeProbeFailure(error, serverUrl);
+      return readHomeProbeFailure(error, serverUrl, homeReadinessRefusal);
     }
   };
+}
+
+/** Asks who answers at a saved plain http address before a sign-in is sent there; ready when no Home is saved for it. */
+export async function probeSavedHttpHome(params: Readonly<{
+  serverId: string;
+  serverUrl: string;
+  signal?: AbortSignal;
+}>): Promise<ReadinessProbeResult> {
+  const savedServerIdentityId = readSavedHttpHomeIdentityId(params.serverId, params.serverUrl);
+  return savedServerIdentityId
+    ? await createLoopbackHomeIdentityProbe({ serverUrl: params.serverUrl, savedServerIdentityId, signal: params.signal })()
+    : { status: 'ready' };
 }
 
 export type InstalledAccountAuthRefusal = Readonly<{
@@ -130,8 +171,11 @@ export function createLoopbackReadinessProbe(params: Readonly<{
       && restrictedScope.homeId !== params.expectedServerIdentityId)) {
       return { status: 'auth_failed', errorMessage: 'Restricted Machine credential does not match the expected Home' };
     }
+    const expectedServerIdentityId = params.expectedServerIdentityId ?? restrictedScope?.homeId;
     const identity = await createLoopbackHomeIdentityProbe({
-      ...params, serverUrl, expectedServerIdentityId: params.expectedServerIdentityId ?? restrictedScope?.homeId,
+      ...params, serverUrl, expectedServerIdentityId,
+      savedServerIdentityId: expectedServerIdentityId ? null
+        : readSavedHttpHomeIdentityId(configuration.activeServerId, serverUrl),
     })();
     if (identity.status !== 'ready') return identity;
 
@@ -175,7 +219,7 @@ export function createLoopbackReadinessProbe(params: Readonly<{
 
       if (authResponse.status >= 400) {
         if (isHomeHttpRefusal(authResponse.status)) {
-          return homeReadinessRefusal('home_readiness_refused', `Authenticated probe returned ${authResponse.status}`, authResponse.status);
+          return refuseHomeReadiness('home_readiness_refused', `Authenticated probe returned ${authResponse.status}`, authResponse.status);
         }
         return {
           status: 'server_unreachable',

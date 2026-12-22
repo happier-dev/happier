@@ -286,11 +286,13 @@ describe('prepareDaemonHomeIrohTransport', () => {
         // Only the HTTP boundary is substituted; transport, observation parsing,
         // exact-authority admission and saved-profile persistence remain real.
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
-          expect(String(url)).toBe(`${localServerUrl}/v1/features/authenticated`);
-          expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture-terminal-token');
+          // Once this Home accepted the sign-in, later connections ask who answers before sending it again.
+          const asksWho = String(url) === `${localServerUrl}/v1/features`;
+          if (!asksWho) expect(String(url)).toBe(`${localServerUrl}/v1/features/authenticated`);
+          expect(new Headers(init?.headers).get('Authorization')).toBe(asksWho ? null : 'Bearer fixture-terminal-token');
           return Response.json({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
-            ...(publicationAvailable ? { homeConnectionDescriptor: exactDescriptor } : {}) });
+            ...(publicationAvailable && !asksWho ? { homeConnectionDescriptor: exactDescriptor } : {}) });
         }));
         const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile,
           applicationCarrierEligibility: 'standard_only' });

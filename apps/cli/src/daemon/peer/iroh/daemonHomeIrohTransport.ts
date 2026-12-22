@@ -17,6 +17,7 @@ import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHom
 import {
   createLoopbackHomeIdentityProbe,
   createLoopbackReadinessProbe,
+  probeSavedHttpHome,
 } from '@/api/connection/createLoopbackReadinessProbe';
 import { readProtectedHomeReadinessFailure } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
@@ -24,6 +25,7 @@ import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
+import { readSavedHttpHomeIdentityId } from '@/persistence';
 import { assertDaemonHomeCertificateProcessAccess, fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
   getServerProfile,
@@ -60,6 +62,11 @@ export type DaemonHomeTransport = Readonly<{
   reacquire(): Promise<ReadinessProbeResult>;
   verifyAuthenticated(token: string): Promise<ReadinessProbeResult>;
 }>;
+
+/** A plain http Home that published no descriptor and was reached before. */
+function isSavedHttpHome(profile: DaemonHomeProfile): boolean {
+  return Boolean(profile.id && readSavedHttpHomeIdentityId(profile.id, resolveServerProfileApiUrl(profile)));
+}
 
 const noRelease = async (): Promise<void> => undefined;
 
@@ -292,6 +299,11 @@ function withReacquisition(
     reacquire: () => reacquire(),
     async verifyAuthenticated(token) {
       if (released || closing) return { status: 'server_unreachable', errorMessage: 'Home transport is released' };
+      if (isSavedHttpHome(input.profile)) {
+        // Startup continues without this Home; the connection owner keeps asking who answers.
+        authenticatedToken = token;
+        return await reacquire(token);
+      }
       const readiness = await waitForDaemonHomeReadiness(() => reacquire(token), readinessSignal, input.observeUnavailable);
       if (readiness.status === 'ready') authenticatedToken = token;
       return readiness;
@@ -332,7 +344,16 @@ async function prepareDaemonHomeIrohTransportOnce(
     }
   };
   if (!descriptor) {
-    if (input.token) await observeHomeBinding(resolveServerProfileApiUrl(profile), input.token);
+    if (input.token) {
+      const serverUrl = resolveServerProfileApiUrl(profile);
+      const answering = profile.id
+        ? await probeSavedHttpHome({ serverId: profile.id, serverUrl, signal: input.signal })
+        : { status: 'ready' as const };
+      if (answering.status === 'ready') await observeHomeBinding(serverUrl, input.token);
+      // Local control stays available while this Home is away. A connection to it still needs the right answer.
+      else if (options.superviseReadiness) input.observeUnavailable?.(answering);
+      else throw new DaemonHomeReadinessError(answering);
+    }
     return {
       carrier: 'standard',
       observedPath: 'unknown',

@@ -18515,6 +18515,23 @@ Their source shape is present in `ui-web-v0.2.11` and
 `98ea8fb76733b1dd785d38c31360179cafa84824`, and in the clean prospective profile
 owner at `../0.2` commit `9dd9c2580be619b4907257f94174e45ba5517976`.
 Those profile shapes contain no Iroh endpoint or descriptor revision fields.
+In 0.3 development, a CLI profile reached over plain `http://` whose Home publishes
+no descriptor, or whose descriptor is saved on another profile of the same Home,
+also keeps that Home's identity, as `homeServerIdentityId` in the
+device-local `server-profile-observations.json`. 0.2 never reads or writes that file,
+and an older 0.3 CLI ignores the field and may drop it when it rewrites the file.
+A profile without the field, including every upgraded install, connects as before and
+saves the identity once the Home has accepted its sign-in on the authenticated
+features route; a public answer never saves or replaces it. Later connections compare
+the public features identity first. Any other answer sends no credential, keeps the
+profile, identity and sign-in, and retries: a readable answer naming another identity as
+`home_identity_mismatch`, everything else as an ordinary outage. The identity
+is public and self-reported: this notices a different machine, not an impostor, and
+is not authentication. A new sign-in to that address replaces the identity, and
+forgetting the sign-in (`auth logout`) or removing the profile drops it. To accept a
+reinstalled Home, run `auth logout`, then sign in by email or recovery key: browser
+sign-in refuses plain `http://` addresses other than loopback, and so does daemon
+startup. HTTPS profiles, exact descriptors and Iroh are unchanged.
 Once a Home has an exact descriptor, a revision-less manual update cannot replace
 its connection destination; an exact current Home descriptor is required.
 The CLI refreshes changed profile endpoints through authenticated publication.

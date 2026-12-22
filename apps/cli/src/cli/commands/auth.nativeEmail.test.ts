@@ -46,7 +46,9 @@ import { handleAuthCommand } from './auth';
 import { logger } from '@/ui/logger';
 import {
   readAccountE2eeCustody,
+  readSavedHttpHomeIdentityId,
   readStoredCredentials,
+  saveHttpHomeIdentityId,
   writeAccountE2eeCustodyForServerId,
   writeCredentialsLegacy,
   writeCredentialsTokenOnly,
@@ -445,6 +447,25 @@ describe('native email and recovery CLI commands', () => {
       const stored = await readStoredCredentials();
       expect(stored).toMatchObject({ token: terminalBearer, encryption: { type: 'legacy', secret } });
       expect(readAccountE2eeCustody(stored!)).toBe('active');
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('accepts a reinstalled plain http Home when the person signs in there by email', async () => {
+    const app = fastify();
+    app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
+    app.post('/v1/auth/email/login', async () => ({ token: terminalBearer }));
+    const restore = installNativeAuthTransport(app);
+    const saved = { serverId: configuration.activeServerId, serverUrl: 'http://account.test' };
+    await saveHttpHomeIdentityId({ ...saved, homeServerIdentityId: 'srv_before_reinstall' });
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand(['email', 'login', '--email', 'person@example.test', '--password', 'pw', '--json']);
+      expect(output.json()).toMatchObject({ ok: true, data: { accountId: 'account-1' } });
+      expect(readSavedHttpHomeIdentityId(saved.serverId, saved.serverUrl)).toBe('srv_home');
     } finally {
       output.restore();
       restore();

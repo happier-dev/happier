@@ -1,3 +1,4 @@
+import { readSavedHttpHomeIdentityId, saveHttpHomeIdentityId } from '@/persistence';
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, type ServerProfile } from './serverProfiles';
 
 type HomeObservationParams = Readonly<{
@@ -14,7 +15,7 @@ type DescriptorOutcome = 'unavailable' | 'updated' | 'unchanged' | 'stale';
 export type ServerProfileHomeObservation = Readonly<{
   profile: ServerProfile;
   descriptorOutcome: DescriptorOutcome;
-  /** Authenticated endpoint identity for this invocation; never saved without a descriptor. */
+  /** Authenticated endpoint identity for this invocation. */
   serverIdentityId?: string;
 }>;
 
@@ -45,14 +46,22 @@ export async function observeAuthenticatedHomeConnection(params: HomeObservation
 export async function observeServerProfileHomeConnection(params: ObservationParams): Promise<ServerProfileHomeObservation> {
   const profile = await getServerProfile(params.profileId);
   const { observation, serverIdentityId } = await observeAuthenticatedHomeConnection(
-    params, profile.homeConnectionDescriptor?.homeServerIdentityId,
+    params, profile.homeConnectionDescriptor?.homeServerIdentityId
+      ?? readSavedHttpHomeIdentityId(profile.id, params.serverUrl) ?? undefined,
   );
+  // This Home accepted the saved sign-in, so later connections to this plain http address expect it.
+  // A descriptor adopted by another profile of the same Home leaves this one without its own.
+  const saveAcceptedHome = async () => {
+    if (serverIdentityId) await saveHttpHomeIdentityId({ serverId: profile.id, serverUrl: params.serverUrl, homeServerIdentityId: serverIdentityId });
+  };
   if (observation.kind !== 'available') {
+    await saveAcceptedHome();
     return { profile, descriptorOutcome: 'unavailable', ...(serverIdentityId ? { serverIdentityId } : {}) };
   }
   const adopted = await adoptServerProfileHomeConnectionDescriptor({
     descriptor: observation.descriptor, expectedProfileId: profile.id, observation: 'exact',
   });
+  await saveAcceptedHome();
   return { profile: adopted.profile, descriptorOutcome: adopted.outcome, ...(serverIdentityId ? { serverIdentityId } : {}) };
 }
 

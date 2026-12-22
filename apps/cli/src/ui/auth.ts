@@ -12,6 +12,7 @@ import {
     readStoredCredentials,
     readStoredCredentialCustodyForServerId,
     recordServerProfileTailscaleServe,
+    saveHttpHomeIdentityId,
     type StoredCredentials,
 } from "@/persistence";
 import { generateWebAuthUrl } from "@/api/webAuth";
@@ -320,6 +321,13 @@ export async function doAuth(options: Readonly<{
         }
         await options.beforePersistCredential?.({ credentials, runtime: acquiredRuntime.runtime });
         if (claim.persist) credentials = await claim.persist();
+        if (!target.descriptor) {
+            // Signing in here is the person's choice of Home for this address, including a reinstalled one.
+            // A profile that now has its own descriptor keeps using that instead.
+            await saveHttpHomeIdentityId({
+                serverId, serverUrl: authRuntimeOrigin, homeServerIdentityId: serverIdentityId, replace: true,
+            });
+        }
         if (options.onAuthenticated) {
             await options.onAuthenticated({
                 credentials,

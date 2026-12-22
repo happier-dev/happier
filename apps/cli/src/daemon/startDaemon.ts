@@ -107,6 +107,7 @@ import {
   acquireDaemonLock,
   clearDaemonStateForLockOwner,
   releaseDaemonLock,
+  readSavedHttpHomeIdentityId,
   readStoredCredentials,
   readStoredCredentialsForServerId,
   sameStoredCredentials,
@@ -224,7 +225,7 @@ import { createProjectWorkerMemorySource } from '@/workspaces/execution/projectW
 import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerAction';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { readProjectFiniteIngressRefusal } from '@/workspaces/projectSetup/projectFiniteAction';
-import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readInstallationIdentityIfExistsSync } from './identity/store';
 import { prepareDaemonPluginRemoval } from './startup/prepareDaemonPluginRemoval';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -273,6 +274,7 @@ import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshot
 import { resolveMachineConnectionHandover } from './lifecycle/requestDaemonSelfRestart';
 import { createDaemonPeerMediationObservabilityRuntime } from './machine/peerMediationObservabilityRuntime';
 import { resolvePeerMediationTrustRoots as resolvePeerMediationTrustRootsFromSnapshot } from './peer/mediation/resolvePeerMediationTrustRoots';
+import { readSavedHttpHomeWait } from './homeRouteStatus';
 import type { DaemonMachineIrohRuntime } from './peer/iroh/daemonMachineIrohRuntime';
 import { prepareDaemonMachineIrohRuntime, createNativeRuntimeAbsentProviderBrokerError } from './startup/prepareDaemonMachineIrohRuntime';
 import { createWorkspaceMachineCarrierTunnelOpen } from './peer/iroh/workspaceMachineCarrierTunnelOpen';
@@ -503,7 +505,13 @@ export async function startDaemon(
     if (writeDaemonStateForLockOwner(daemonLockHandle, state)) daemonStateOwner = state;
     else requestShutdown('exception', 'daemon_state_publication_ownership_lost');
   };
+  const isWaitingForSavedHttpHome = (
+    readiness: ReadinessProbeResult,
+  ): readiness is Extract<ReadinessProbeResult, { status: 'server_unreachable' | 'retry_later' }> =>
+    (readiness.status === 'server_unreachable' || readiness.status === 'retry_later')
+    && readSavedHttpHomeIdentityId(configuration.activeServerId, resolveActiveHomeHttpBaseUrl()) !== null;
   const observeProtectedHomeRefusal = (readiness: ReadinessProbeResult): void => {
+    if (isWaitingForSavedHttpHome(readiness)) publishHomeRoute(readSavedHttpHomeWait(readiness));
     if (readiness.status !== 'server_unreachable') return;
     if (readiness.failure?.code === 'invalid_home_proxy_configuration') {
       publishHomeRoute({ carrier: null, proxyReason: readiness.failure.code });
@@ -705,6 +713,7 @@ export async function startDaemon(
         const readiness = await preparedIrohState.home.verifyAuthenticated(credentials.token);
         if (readiness.status !== 'ready') {
           observeProtectedHomeRefusal(readiness);
+          if (isWaitingForSavedHttpHome(readiness)) return;
           throw new DaemonHomeReadinessError(readiness);
         }
         observeReadyHomeRoute(preparedIrohState.home);

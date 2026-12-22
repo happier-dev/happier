@@ -50,7 +50,8 @@ vi.mock('@/configuration', async (importOriginal) => {
     } };
 });
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+    ...await importOriginal<typeof import('@/persistence')>(),
     readCredentials: () => readCredentialsMock(),
     readStoredCredentials: () => readStoredCredentialsMock(),
     readDaemonState: () => readDaemonStateMock(),
