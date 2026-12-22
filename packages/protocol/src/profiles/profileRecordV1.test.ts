@@ -9,11 +9,12 @@ import { AccountSettingsV2UpdateRequestSchema } from '../account/settings/accoun
 import { getBuiltInBackendProfile } from './builtInBackendProfiles.js';
 import { prepareLegacyProfileRecordsV1 } from './read.js';
 import { ProfileTransferControlV1Schema } from './profileTransferV1.js';
+import { SESSION_PRESET_BODY_VERSION } from './v2/schema.js';
 
 const record = {
   v: 1, id: 'profile-a', enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
   definition: { kind: 'inline', profile: {
-    v: 2, id: 'profile-a', name: 'Example', extraEnvironmentVariables: [],
+    v: SESSION_PRESET_BODY_VERSION, id: 'profile-a', name: 'Example', extraEnvironmentVariables: [],
     defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
     compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
   } },
@@ -27,7 +28,8 @@ describe('private Profile record', () => {
       extraEnvironmentVariables: Array.from({ length: 257 }, (_, index) => ({ name: `PUBLIC_SETTING_${index}`, value: 'public' })),
       envVarRequirements: Array.from({ length: 257 }, (_, index) => ({ name: `PUBLIC_SETTING_${index}`, kind: 'config', required: true })),
     } } };
-    expect(openProfileRecordContentV1({ mode: 'plain', material: null, expectedId: id, content: { t: 'plain', v: inherited } }))
+    const retained = { ...inherited, definition: { ...inherited.definition, profile: { ...inherited.definition.profile, v: 2 } } };
+    expect(openProfileRecordContentV1({ mode: 'plain', material: null, expectedId: id, content: { t: 'plain', v: retained } }))
       .toEqual({ status: 'opened', record: inherited });
     const admitted = ProfileRecordV1Schema.parse(inherited);
     expect(ProfileRowMutationV1Schema.safeParse({ id, operation: 'update', expectedRevision: 1,
