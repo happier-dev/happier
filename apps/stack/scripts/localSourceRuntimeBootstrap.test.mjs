@@ -53,21 +53,29 @@ test('ordinary source tools retain source runtime registration', () => {
 });
 
 test('a remote Stack preload consumes the admitted revision install for its own root', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-placed-preload-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const fixture = await mkdtemp(join(tmpdir(), 'happier-placed-preload-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const root = join(fixture, 'retained');
   for (const relative of ['apps/stack/bin', 'apps/stack/scripts/utils', 'packages/cli-common', 'scripts/workspaces']) {
     await mkdir(dirname(join(root, relative)), { recursive: true });
     await cp(join(sourceBootstrapRepoDir, relative), join(root, relative), { recursive: true,
       filter: source => !/[/\\](?:node_modules|dist|\.git)(?:[/\\]|$)|\.test\./u.test(source) });
   }
-  await symlink(join(sourceBootstrapRepoDir, 'node_modules'), join(root, 'node_modules'),
-    process.platform === 'win32' ? 'junction' : 'dir');
+  // Give the synthetic install its own dependency custody. Only the installed
+  // loader is shared, so the fixture never waits on the test runner's writer.
+  const install = join(fixture, 'fixture-install');
+  const modules = join(install, 'node_modules');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  await mkdir(modules, { recursive: true });
+  await symlink(join(sourceBootstrapRepoDir, 'node_modules', 'tsx'), join(modules, 'tsx'), linkType);
+  await symlink(modules, join(root, 'node_modules'), linkType);
   const entry = join(root, 'apps/stack/scripts/probe.mjs');
   await writeFile(entry, 'import { answer } from "./probe.ts"; console.log(answer);\n');
   await writeFile(join(root, 'apps/stack/scripts/probe.ts'), 'export const answer: string = "source loaded";\n');
   const run = (toolingRepoDir, ...args) => spawnSync(process.execPath, ['--conditions=happier-source',
     '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs', ...(args.length ? args : [entry])], {
     cwd: root, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_STACK_HOME_DIR: join(root, 'fixture-home'),
       HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir, HAPPIER_STACK_TOOLING_PACKAGES: 'live',
       HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
       HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '', HAPPIER_BUILD_DEPENDENCY_CUSTODY: '' },
@@ -96,6 +104,19 @@ test('a remote Stack preload consumes the admitted revision install for its own 
     const install = run(sourceBootstrapRepoDir, probe, ...args.slice(0, -1), 'install');
     assert.match(install.stderr, /HAPPIER_DEPENDENCIES_BORROWED/);
   }
+
+  // Inline selected controls can launch a new hstack process with an explicit
+  // environment and no launcher pin. Exercise bootstrap before sign-in reads stdin.
+  const auth = [join(root, 'apps/stack/bin/hstack.mjs'), 'stack', 'auth', 'disposable', 'login',
+    '--runtime=source', '--identity=participant', '--no-open', '--recovery-key-stdin'];
+  const completion = join(root, 'source-bundle.json');
+  await writeFile(completion, JSON.stringify({ component: 'stack-control', dependencyRootDir: join(root, 'wrong-install') }));
+  assert.match(run('', ...auth).stderr, /HAPPIER_DEPENDENCIES_BORROWED/);
+
+  await writeFile(completion, JSON.stringify({ component: 'stack-control', dependencyRootDir: install }));
+  const retained = run('', ...auth);
+  assert.equal(retained.status, 0, retained.stderr);
+  assert.equal(retained.stdout.trim(), 'source loaded');
 });
 
 test('OS custody runs without loading source tooling or installed dependencies', async t => {
