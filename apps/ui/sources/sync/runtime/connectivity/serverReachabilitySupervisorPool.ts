@@ -613,6 +613,11 @@ function readEntryAddress(entry: ReachabilitySupervisorEntry): Readonly<{ server
     };
 }
 
+/** Whether this entry's verdict is about the plain address a signed connection goes to. */
+function entryAnswersFor(entry: ReachabilitySupervisorEntry, address: Readonly<{ serverUrl: string; runtimeOrigin?: string | null }>): boolean {
+    return !entry.homeCarrier && canonicalizeServerUrl(readEntryAddress(entry).runtimeOrigin) === canonicalizeServerUrl(address.runtimeOrigin || address.serverUrl);
+}
+
 function createHomeCheckRefusal(answer: 'another_machine' | 'unreachable'): Error {
     return answer === 'another_machine'
         ? Object.assign(new Error('Another machine answers at this Home address'), ANOTHER_MACHINE_FAILURE)
@@ -630,7 +635,7 @@ export async function recheckPlainHttpHomeForDial(params: Readonly<{
     const entry = findEntryForRead(params.serverUrl, params.token);
     // Sockets of one Home share an entry, which holds the address chosen last. A socket opened at an earlier
     // address dials that one again, so the machine there is the one to ask.
-    if (!entry || canonicalizeServerUrl(readEntryAddress(entry).runtimeOrigin) !== canonicalizeServerUrl(params.runtimeOrigin || params.serverUrl)) {
+    if (!entry || !entryAnswersFor(entry, params)) {
         const answer = await checkPlainHttpHome(params);
         if (answer !== 'same_home') throw createHomeCheckRefusal(answer);
         return;
@@ -655,7 +660,7 @@ export async function holdSignInWhileHomeReconnects(params: Readonly<{
     if (!readPlainHttpHomeIdentity(params)) return;
     const serverUrl = canonicalizeServerUrl(params.serverUrl);
     const watched = [...entriesByScopeKey.values()].filter((entry) => entry.token !== null && entry.serverUrl === serverUrl);
-    if (watched.length === 0 || watched.some((entry) => entry.state.phase === 'online' && !entry.invalidateInFlight)) return;
+    if (watched.length === 0 || watched.some((entry) => entry.state.phase === 'online' && !entry.invalidateInFlight && entryAnswersFor(entry, params))) return;
     await assertSameHomeAnswers(params);
 }
 
@@ -1019,7 +1024,8 @@ export async function startServerReachabilitySupervisor(params: Readonly<{
             entry.homeJustChecked = params.homeJustChecked === true;
             await startEntrySupervisor(entry);
         } else if (transportChanged && entry.state.phase === 'online') {
-            await recheckOnlineEntry(entry);
+            // Tracked, so a caller that arrives meanwhile waits for this address's answer.
+            await invalidateEntrySupervisor(entry, true);
         } else if (transportChanged || (entry.state.phase === 'auth_failed' && tokenChanged)) {
             await entry.supervisor.stop();
             throwIfAborted(params.signal);

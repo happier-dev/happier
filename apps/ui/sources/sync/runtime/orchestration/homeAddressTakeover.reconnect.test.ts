@@ -21,6 +21,7 @@ const takeover = await createAddressTakeoverHarness();
 const serverRuntime = await import('@/sync/domains/server/serverRuntime');
 const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { createConcurrentServerSocketTransport } = await import('@/sync/runtime/orchestration/concurrentServerConnections/createConcurrentServerSocketTransport');
+const { createServerRequestForExplicitServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
 const { createServerScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
@@ -236,6 +237,120 @@ describe('a focused plain-HTTP Home whose connection is lost and started again',
             expect(peekServerReachabilityState(address, credentials.token)?.phase).toBe('online');
         } finally { await pool.stopAll(); }
     }, 60_000);
+
+    /** Work that keeps the address it started with, such as an export of all transcripts. */
+    const scopedRead = (canonical: string, runtimeOrigin: string) => createServerRequestForExplicitServerScope({ serverUrl: canonical,
+        runtimeOrigin, token: credentials.token, serverId: HOME, credentials, timeoutMs: 10_000 })('/v2/cursor', undefined, { recoveryRead: false })
+        .catch((error: unknown) => error);
+
+    describe('requests that still use the old address after the Home moved', () => {
+        let pool: ReturnType<typeof createServerScopedRpcSocketPool>;
+        afterEach(async () => { await pool.stopAll(); });
+
+        async function moveHome() {
+            const { address, machine } = await takeover.saveHome('the Home', { focused: true });
+            await machine.close();
+            const before = await start(HOME, machine.port);
+            pool = createServerScopedRpcSocketPool();
+            const open = (serverUrl: string) => pool.acquire({ serverUrl, reachabilityServerUrl: address, homeIdentityId: HOME,
+                token: credentials.token, timeoutMs: 10_000 });
+            await open(address);
+            const moved = await start(HOME, 0);
+            await saveAddress(address, moved.address);
+            await open(moved.address);
+            await before.close();
+            const stranger = await start(STRANGER, machine.port);
+            expect(peekServerReachabilityState(address, credentials.token)?.phase).toBe('online');
+            return { address, moved, stranger };
+        }
+
+        it('asks at the old address before a request without retry', async () => {
+            const { address, stranger } = await moveHome();
+            const outcome = await signedRequest(address).catch((error: unknown) => error);
+            expect(stranger.signIns()).toBe(0);
+            expect(stranger.requests()).toBeGreaterThan(0);
+            expect(outcome).toMatchObject({ code: 'home-identity-mismatch' });
+        }, 30_000);
+
+        it('waits for the answer from the old address before scoped requests, also those that arrive meanwhile', async () => {
+            const { address, stranger } = await moveHome();
+            const answer = stranger.holdIdentityAnswers();
+            const reads = [scopedRead(address, address), scopedRead(address, address)];
+            await vi.waitFor(() => expect(stranger.requests()).toBeGreaterThan(0), { timeout: 10_000 });
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            expect(stranger.signIns()).toBe(0);
+            answer();
+            for (const outcome of await Promise.all(reads)) expect(outcome).toMatchObject({ code: 'home-identity-mismatch' });
+            expect(stranger.signIns()).toBe(0);
+        }, 30_000);
+
+        it('still reads at the new address', async () => {
+            const { address, moved, stranger } = await moveHome();
+            expect(await scopedRead(address, moved.address)).toMatchObject({ status: 200 });
+            expect(stranger.requests()).toBe(0);
+        }, 30_000);
+    });
+
+    const supervisedRead = (canonical: string, runtimeOrigin: string) => createServerFetchAtEndpoint({ endpointUrl: canonical,
+        runtimeOrigin, serverId: HOME, credentials, superviseReachability: true })('/v2/cursor', undefined, { recoveryRead: false })
+        .catch((error: unknown) => error);
+
+    it.each([['scoped', scopedRead], ['supervised', supervisedRead]] as const)(
+        'asks at the old address before a %s request that was already waiting there when the Home moved', async (_kind, read) => {
+            const { address, machine } = await takeover.saveHome('the Home', { focused: true });
+            await machine.close();
+            const waiting = read(address, address);
+            await vi.waitFor(() => expect(peekServerReachabilityState(address, credentials.token)?.phase).toBe('offline'), { timeout: 10_000 });
+            const moved = await start(HOME, 0);
+            const answer = moved.holdIdentityAnswers();
+            await saveAddress(address, moved.address);
+            const connection = acquireServerReachabilitySupervisor({ serverUrl: address, runtimeOrigin: moved.address, token: credentials.token });
+            try {
+                await vi.waitFor(() => expect(moved.requests()).toBeGreaterThan(0), { timeout: 10_000 });
+                const stranger = await start(STRANGER, machine.port);
+                answer();
+                const outcome = await waiting;
+                expect(stranger.signIns()).toBe(0);
+                expect(outcome).toMatchObject({ code: 'home-identity-mismatch' });
+                expect(stranger.requests()).toBeGreaterThan(0);
+            } finally { answer(); await (await connection).release(); }
+        }, 30_000);
+
+    it.each([['scoped', scopedRead], ['supervised', supervisedRead]] as const)(
+        'asks nothing extra before a %s request while the connection and address are unchanged', async (_kind, read) => {
+            const { address, home } = await connectAtHome();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            const before = home.requests();
+            for (let count = 0; count < 3; count += 1) expect(await read(address, address)).toMatchObject({ status: 200 });
+            expect(home.requests() - before).toBe(3);
+        }, 30_000);
+
+    // The address stays the same here; only the machine behind it changes.
+    it('holds a scoped request while a lost connection is being checked', async () => {
+        const { address, port, home } = await connectAtHome();
+        await vi.waitFor(() => expect(home.openWebSockets()).toBe(1), { timeout: 10_000 });
+        await home.leaveNetwork();
+        const stranger = await start(STRANGER, port);
+        const answer = stranger.holdIdentityAnswers();
+        home.dropSockets();
+        await vi.waitFor(() => expect(stranger.requests()).toBeGreaterThan(0), { timeout: 10_000 });
+        const read = scopedRead(address, address);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(stranger.signIns()).toBe(0);
+        answer();
+        expect(await read).toMatchObject({ code: 'home-identity-mismatch' });
+        expect(stranger.signIns()).toBe(0);
+    }, 30_000);
+
+    it('stops a series of scoped requests at the first refusal when the takeover was not noticed', async () => {
+        const { address, port, home } = await connectAtHome();
+        await vi.waitFor(() => expect(home.openWebSockets()).toBe(1), { timeout: 10_000 });
+        await home.leaveNetwork();
+        const stranger = await start(STRANGER, port, { refuses: true });
+        for (let read = 0; read < 4; read += 1) expect(await scopedRead(address, address)).toMatchObject({ code: 'home-identity-mismatch' });
+        // The first one is the accepted gap: nothing had told the App yet.
+        expect(stranger.signIns()).toBe(1);
+    }, 30_000);
 
     it('asks who answers before requests resume when the App returns with its socket kept', async () => {
         const { address, port, home } = await connectAtHome();

@@ -909,6 +909,8 @@ async function requestAtEndpoint<T>(
                         }
                         throw error;
                     }
+                    // The wait ends once this Home is online, at whichever address it is by then.
+                    if (signsHomeRequest) await holdSignInWhileHomeReconnects(homeAddress);
                 }
 
                 const probeReportScope = isSupervisedOrigin

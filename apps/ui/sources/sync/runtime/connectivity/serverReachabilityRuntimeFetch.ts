@@ -21,6 +21,7 @@ import {
 import {
     acquireServerReachabilitySupervisor,
     assertSameHomeAnswers,
+    holdSignInWhileHomeReconnects,
     peekServerReachabilityScope,
     reportServerReachabilityProbeResult,
     reportServerUnreachable,
@@ -204,6 +205,8 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
             certificateEndpoint,
         });
         reachability = await reachabilityPromise;
+        // The wait ends once this Home is online, at whichever address it is by then. An unchanged address costs nothing.
+        if (hasAuth) await holdSignInWhileHomeReconnects({ serverUrl: params.serverUrl, runtimeOrigin: requestTransportOrigin, ...(signal ? { signal } : {}) });
         const probeReportScope = peekServerReachabilityScope(params.serverUrl, effectiveToken, certificateEndpoint);
         let issued = false;
         const markIssued = () => {
