@@ -29,7 +29,9 @@ import { invalidateProcessLaunchDiscovery, PROCESS_LAUNCH_NOTIFICATION_PATH, Pro
 import { createProcessCustodySamplingInvoker } from '@/subprocess/supervision/processCustody';
 import { decodeHelperCensus } from '@/processes/census/decodeHelperCensus';
 import { createGuardLeftBehindFixture, guardLeftBehindOwner } from '../../guard/actuators/leftBehind.testkit';
-import type { RpcHandlerMap } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
 import { createSessionProcessSummaryAgentFixture } from './sessionProcessSummaryAgent.testkit';
 
@@ -960,6 +962,56 @@ function createScopedDiscoveryFixture() {
         async stop() { view.dispose(); leftBehind.dispose(); await sampler.stop(); },
     };
 }
+
+it.each(['scoped', 'inventory'] as const)('ends the %s Processes watch when its view closes', async kind => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const fixture = createScopedDiscoveryFixture();
+    const { sampler, view, authority, selected, discoveries } = fixture;
+    const handlers: RpcHandlerMap = new Map();
+    registerDaemonProcessesRpcHandlers({
+        registerHandler: (method, handler) => { handlers.set(method, handler); },
+    }, { view, target: () => ({ ...authority, custodianAccountId: 'custodian' }) });
+    const admission: RpcHandlerContext = {
+        signal: new AbortController().signal,
+        machineAdmission: { ...authority, custodianAccountId: 'custodian', actorAccountId: 'member-a',
+            role: 'use', encryptionMode: 'plain' },
+    };
+    const handler = handlers.get(kind === 'scoped' ? RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1 : RPC_METHODS.DAEMON_PROCESSES_WATCH);
+    if (!handler) throw new Error('Expected the registered Processes watch');
+    const target = { serverId: authority.serverId, machineId: authority.machineId };
+    const request = kind === 'scoped' ? { ...target, kind: 'summary', sessionIds: ['first'] }
+        : { ...target, scope: 'happier', view: 'tree' };
+    const pending = new AbortController();
+    try {
+        await sampler.start();
+        const schema = kind === 'scoped' ? MachineProcessesScopedWatchResultV1Schema : MachineProcessesWatchResultV1Schema;
+        let rearmableReplies = 0;
+        const watch = async (input: unknown, context: RpcHandlerContext) => {
+            const reply = schema.parse(await handler(input, context));
+            if (!reply.changed) rearmableReplies++;
+            return reply;
+        };
+        const position = await watch(request, admission);
+        if (!position.changed) throw new Error('Expected the initial Processes reply');
+        const next = { ...request, ...('cursor' in position ? { cursor: position.cursor } : { since: position.answer.capturedAtMs }) };
+        let settled = false;
+        const parked = watch(next, { ...admission, signal: pending.signal }).finally(() => { settled = true; });
+        const outcome = parked.catch(error => error);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(false);
+
+        view.dispose();
+        const readsAtClose = [discoveries(), selected.length];
+        const [parkedOutcome, lateOutcome] = await Promise.all([outcome, watch(next, admission).catch(error => error)]);
+        expect(rearmableReplies).toBe(0);
+        const terminal = { rpcErrorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        expect(parkedOutcome).toMatchObject(terminal);
+        expect(lateOutcome).toMatchObject(terminal);
+        await vi.advanceTimersByTimeAsync(fixture.intervalMs);
+        expect([discoveries(), selected.length]).toEqual(readsAtClose);
+    } finally { pending.abort(); await fixture.stop(); }
+});
 
 it('recovers a cold ownership failure on the same scoped watch after an equal failure', async () => {
     vi.useFakeTimers(); vi.setSystemTime(100_000);

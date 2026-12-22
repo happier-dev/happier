@@ -8,6 +8,7 @@ import { readScopedProcessTotal, toScopedDetail } from './projectScopedMachinePr
 import { parkWatch } from '@/daemon/lifecycle/parkWatch';
 import { subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { MachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import type { LocalServiceInventoryRoutes } from '@/daemon/local/services/inventory/routes';
 import type { NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
@@ -571,9 +572,15 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         }
         return failed;
     }
+    function unchangedWatch(signal?: AbortSignal): { changed: false } {
+        // An elapsed park can re-arm. Disposal is terminal even while the daemon can still answer RPCs.
+        if (disposed && !signal?.aborted) throw new RpcError('Processes view closed', RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE);
+        return { changed: false };
+    }
+
     async function watchScoped(request: MachineProcessesScopedWatchInputV1, requester: ProcessRequester,
         signal?: AbortSignal): Promise<MachineProcessesScopedWatchResultV1> {
-        if (!await refreshScopedDiscovery(request.cursor === undefined, request.kind === 'detail', signal)) return { changed: false };
+        if (!await refreshScopedDiscovery(request.cursor === undefined, request.kind === 'detail', signal)) return unchangedWatch(signal);
         const ids = request.kind === 'detail' ? [request.sessionId] : request.sessionIds;
         let resolution: { discovery: typeof discovery; scopes: Promise<readonly Scope[]> } | undefined;
         let subscribed: (() => void) | undefined;
@@ -620,7 +627,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         watches.add(controller);
         try {
             await resolve();
-            if (controller.signal.aborted || disposed) return { changed: false };
+            if (controller.signal.aborted || disposed) return unchangedWatch(signal);
             let current = snapshot();
             const result = await parkWatch({
                 isNewer: () => current.cursor !== request.cursor,
@@ -640,7 +647,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 signal: controller.signal,
             });
             return result.changed && !controller.signal.aborted && !disposed
-                ? { changed: true, ...result.snapshot } : { changed: false };
+                ? { changed: true, ...result.snapshot } : unchangedWatch(signal);
         } finally { watches.delete(controller); signal?.removeEventListener('abort', abort); }
     }
 
@@ -674,14 +681,14 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         watchScoped,
         async watch(request: MachineProcessesWatchInputV1, requester: ProcessRequester, signal?: AbortSignal): Promise<MachineProcessesWatchResultV1> {
             await prepare();
-            if (signal?.aborted || disposed) return { changed: false };
+            if (signal?.aborted || disposed) return unchangedWatch(signal);
             if (request.since === undefined || request.scope === 'all' && (requester.accountId !== requester.custodianAccountId || !options.allProcessesVisible())) {
                 const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
-                if (signal?.aborted || disposed) return { changed: false };
+                if (signal?.aborted || disposed) return unchangedWatch(signal);
                 retainDiscovery(read);
                 retainPorts(options.localServiceRoutes?.readCurrentSnapshot());
                 const answer = await project(read, request, requester, false, { ports });
-                return signal?.aborted || disposed ? { changed: false } : { changed: true, answer };
+                return signal?.aborted || disposed ? unchangedWatch(signal) : { changed: true, answer };
             }
             let ownershipAtArm = latestRead;
             let since = request.since;
@@ -689,7 +696,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             const ownershipCapturedAtMs = latestRead?.status === 'ok' ? latestRead.snapshot.capturedAtMs : undefined;
             if (discoveryDirty || ownershipCapturedAtMs === undefined || Date.now() - ownershipCapturedAtMs >= MACHINE_WATCH_WINDOW_MS) {
                 const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
-                if (signal?.aborted || disposed) return { changed: false };
+                if (signal?.aborted || disposed) return unchangedWatch(signal);
                 retainDiscovery(read);
                 if (!refreshForDiscovery) {
                     // Expired custody was refreshed before parking. That read
@@ -698,7 +705,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                     since = Math.max(since, latestMetricAtMs ?? 0);
                 }
             }
-            if (signal?.aborted || disposed) return { changed: false };
+            if (signal?.aborted || disposed) return unchangedWatch(signal);
             const read = () => project(latestRead!, request, requester, true);
             const newer = () => !!latestRead && (latestRead.status !== 'ok'
                 || resolveMachineProcessesUnavailableReason(latestRead, request, requester, { platform: options.platform,
@@ -714,9 +721,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 const answer = await parkWatch({ isNewer: newer,
                     subscribe: listener => subscribe(listener, request.scope), read,
                     signal: controller.signal });
-                if (!answer.changed) return { changed: false };
+                if (!answer.changed) return unchangedWatch(signal);
                 const snapshot = await answer.snapshot;
-                return controller.signal.aborted || disposed ? { changed: false } : { changed: true, answer: snapshot };
+                return controller.signal.aborted || disposed ? unchangedWatch(signal) : { changed: true, answer: snapshot };
             } finally { watches.delete(controller); signal?.removeEventListener('abort', abort); }
         },
         async get(request: MachineProcessesGetInputV1, requester: ProcessRequester): Promise<MachineProcessesGetResultV1> {
