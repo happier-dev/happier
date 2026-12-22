@@ -1742,6 +1742,31 @@ test('a selection refusal leaves the incumbent serving without a recorded stop',
   await probe();
 });
 
+test('committed restart can check selection while another Stack holds the compiled producer', {
+  timeout: 15_000,
+}, async t => {
+  const input = await createRestartPreflightFixture(t, 'dev.mjs');
+  const { fixture, rootDir, stackName, runtimeStatePath } = input;
+  const baseDir = dirname(runtimeStatePath);
+  const { probe } = await runServingRestartIncumbent(t, input);
+  const incumbentRuntimeState = JSON.parse(await readFile(runtimeStatePath, 'utf8'));
+  const { sourceRuntimeProducerBuildLockPath } = await import('./build/build_source_runtime.mjs');
+  const { withWorkspaceBundleLock } = await import('../../../packages/cli-common/workspaceBundleLock.mjs');
+  const refusal = Object.assign(new Error('fixture selection refused'), { code: 'source_bundle_unavailable' });
+  await withWorkspaceBundleLock(async () => {
+    await assert.rejects(stackEnvRunner.stopObservedStackForRestart({
+      rootDir, stackName, baseDir, scriptPath: 'dev.mjs', incumbentRuntimeState, preparationSignal: t.signal,
+      env: {
+        ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir: rootDir }),
+        HAPPIER_STACK_STACK: stackName, HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'),
+        HAPPIER_STACK_RUNTIME_MODE: 'committed', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName,
+      },
+      beforeRetirement: async () => { await probe(); throw refusal; },
+    }), { code: refusal.code });
+  }, { lockPath: sourceRuntimeProducerBuildLockPath(baseDir), signal: t.signal });
+  await probe();
+});
+
 test('buildAlreadyRunningMobileMetroArgs preserves Expo Tailscale mode', () => {
   assert.equal(typeof stackEnvRunner.buildAlreadyRunningMobileMetroArgs, 'function');
   assert.deepEqual(

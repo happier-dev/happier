@@ -410,7 +410,11 @@ async function main() {
     }) };
   }
   const startServer = servicePlans.local.server;
-  const startDaemon = servicePlans.local.daemon;
+  const restoringSourceSelection = baseEnv.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK === '1';
+  const startDaemon = servicePlans.local.daemon && !(restoringSourceSelection &&
+    await (await import('./runtime/shared/source_selection_rollback.mjs')).isSourceSelectionRollbackComponentAbsent({
+      stackBaseDir: autostart.baseDir, component: 'daemon',
+    }));
   const startExpo = servicePlans.local.expo;
   const localDaemonWaitsForRemoteServer = servicePlans.targets.some((plan) => plan.services.server);
 
@@ -830,17 +834,30 @@ async function main() {
   let serverProc = null;
   let serverSourceRuntimeLaunchSpec = null;
   const sourceRuntimeOptions = { repoDir, stackBaseDir: autostart.baseDir, signal: startupAbort.signal,
-    ...(committedWorktree ? { publishedOnly: true } : {}) };
+    ...(committedWorktree ? { committed: true } : {}) };
   let committedStartup;
   if (committedWorktree && !preparedRestart && (startupDecision.startServer || startupDecision.startDaemon)) {
-    const { prepareSourceRuntimeProducer } = await import('./build/build_source_runtime.mjs');
-    const { applyServerHostDatabaseProviderEnv } = await import('./utils/server/apply_runtime_server_database_env.mjs');
-    const components = [
-      ...(startupDecision.startServer ? [{ component: 'server', serverComponent: serverComponentName,
-        dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...baseEnv } }) }] : []),
-      ...(startupDecision.startDaemon ? [{ component: 'daemon' }] : []),
-    ];
-    committedStartup = await prepareSourceRuntimeProducer({ ...sourceRuntimeOptions, components, env: baseEnv });
+    if (restoringSourceSelection) {
+      const { readSelectedSourceRuntimeRecord } = await import('./runtime/shared/source_bundle_record.mjs');
+      committedStartup = {};
+      if (startupDecision.startServer) committedStartup.server = await readSelectedSourceRuntimeRecord({
+        stackBaseDir: autostart.baseDir, component: 'server' });
+      if (startupDecision.startDaemon) committedStartup.daemon = await readSelectedSourceRuntimeRecord({
+        stackBaseDir: autostart.baseDir, component: 'daemon' });
+    } else {
+      const { activatePreparedSourceRuntimeSelection, probePreparedSourceRuntimeBundle } = await import('./build/build_source_runtime.mjs');
+      const { prepareCommittedSourceRuntimeComponents } = await import('./build/source_revision_tree.mjs');
+      const { applyServerHostDatabaseProviderEnv } = await import('./utils/server/apply_runtime_server_database_env.mjs');
+      const components = [
+        ...(startupDecision.startServer ? [{ component: 'server', serverComponent: serverComponentName,
+          dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...baseEnv } }) }] : []),
+        ...(startupDecision.startDaemon ? [{ component: 'daemon' }] : []),
+      ];
+      committedStartup = await prepareCommittedSourceRuntimeComponents({ ...sourceRuntimeOptions, components, env: baseEnv });
+      if (committedStartup.daemon) await probePreparedSourceRuntimeBundle({ built: committedStartup.daemon, component: 'daemon',
+        repoDir, env: baseEnv, signal: startupAbort.signal });
+      await activatePreparedSourceRuntimeSelection({ ...sourceRuntimeOptions, components: committedStartup });
+    }
   }
   if (startServer && startupDecision.startServer) {
     ({ serverEnv, serverScript, serverProc, sourceRuntimeLaunchSpec: serverSourceRuntimeLaunchSpec } = await (async () => {
@@ -873,7 +890,7 @@ async function main() {
           admitPriorBuildsImmediately: true,
           sourceRuntimeOptions,
           preparedSourceIdentity: preparedRestart?.serverIdentity ?? committedStartup?.server?.identity,
-          preparedSourceMigrations: preparedRestart?.serverMigrations,
+          preparedSourceMigrations: preparedRestart?.serverMigrations ?? (restoringSourceSelection || undefined),
           priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
             ? priorRuntimeServer.launchSpec
             : null,
@@ -1082,8 +1099,8 @@ async function main() {
     ?? resolveRemoteServerRuntimeConfig({ serverComponentName: 'happier-server-light' });
   const sourceProducerReload = stackMode && localProducerProvider.ok ? await createSourceRuntimeProducerReload({
     repoDir, syncSourceDir: committedWorktree?.sourceRepoDir, stackBaseDir: autostart.baseDir, stackName, servicePlans: servicePlans.targets, localServicePlan: servicePlans.local,
-    localComponents: [{ component: 'server', serverComponent: serverComponentName, dbProvider: localProducerProvider.provider },
-      { component: 'daemon' }],
+    localComponents: committedWorktree ? [] : [{ component: 'server', serverComponent: serverComponentName,
+      dbProvider: localProducerProvider.provider }, { component: 'daemon' }],
     remoteComponents: [{ component: 'server', serverComponent: remoteProducerServer.serverComponentName,
       dbProvider: remoteProducerServer.dbProvider }, { component: 'daemon' }],
     env: baseEnv, signal: startupAbort.signal,

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
-import { access, chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -884,7 +885,7 @@ ${entry}
  * @returns {Promise<Record<string, object>>} component records keyed by component
  */
 export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath, components, env = process.env, signal, logger = console,
-  requestBaseArchive }) {
+  requestBaseArchive, warmServerTransforms = false }) {
   const setupStarted = performance.now();
   const treesRoot = sourceRevisionTreesRoot(stackBaseDir);
   // The tree mounts the checkout's installation: bind it as a bundle does, so
@@ -1003,6 +1004,14 @@ await runSqliteMigrationDeploy({ serverRoot: ${JSON.stringify(serverDir)}, runSc
         env: { HAPPIER_DB_PROVIDER: provider, ...(provider === 'sqlite' ? { HAPPIER_SQLITE_MIGRATIONS_DIR: join(serverDir, 'prisma/sqlite/migrations') } : {}) },
         migration: { mode: 'external', command: migrate, args: [], cwd: serverDir } };
     }
+    if (component === 'server' && warmServerTransforms && record.dbProvider !== 'mysql') {
+      // The scratch boot and the real Server use the same path and own its
+      // transforms until this clone is retired with the rest of the revision.
+      const transformDir = join(t, '.happier-tsx-cache');
+      await mkdir(transformDir, { mode: 0o700 });
+      Object.assign(record.env, { HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+        HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: transformDir });
+    }
     finishPhase('role-launchers');
     if (guestPayload) {
       record.guestPayload = guestPayload;
@@ -1020,6 +1029,24 @@ await runSqliteMigrationDeploy({ serverRoot: ${JSON.stringify(serverDir)}, runSc
     prepared[component] = record;
   }
   return prepared;
+}
+
+/** Committed dev has no working-copy overlay or externally supplied descriptor. */
+export async function prepareCommittedSourceRuntimeComponents({ repoDir, stackBaseDir, sourceRevision, components,
+  env = process.env, signal, logger = console }) {
+  const outputDir = await mkdtemp(join(tmpdir(), 'hstack-committed-source-'));
+  try {
+    const treesRoot = sourceRevisionTreesRoot(stackBaseDir);
+    const { descriptorPath } = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: sourceRevision?.rev, outputDir });
+    const prepared = await prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath, env, signal, logger,
+      warmServerTransforms: true, components: components.map(role => ({ ...role, requiresManagedGuest: env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1' })) });
+    await recordSourceTreeBases({ treesRoot, bases: Object.values(prepared).map(role => role.sourceTree.base) });
+    return prepared;
+  } finally {
+    await rm(outputDir, { recursive: true, force: true }).catch(error => {
+      logger.error(`[source-tree] revision descriptor cleanup failed (${error.code ?? error.name})`);
+    });
+  }
 }
 
 /** Release finished component trees after Stop or a ready replacement. An

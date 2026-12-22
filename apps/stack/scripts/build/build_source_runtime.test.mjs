@@ -2357,59 +2357,6 @@ async function createReloadDaemonRepo(fixture, source) {
   return repoDir;
 }
 
-test('a committed refresh publishes once per role and selects those exact publications', {
-  skip: process.platform !== 'linux',
-}, async t => {
-  const fixture = await createTempFixture(t, { registerCleanup: false });
-  t.after(async () => { await makeFixtureWritable(fixture.root); await fixture.cleanup(); });
-  const native = await installSourceAdmissionFixture(fixture.root);
-  const repoDir = await createReloadDaemonRepo(fixture, 'export const marker = "committed";');
-  const server = join(repoDir, 'apps/server');
-  for (const directory of ['sources', 'scripts', 'node_modules']) await mkdir(join(server, directory), { recursive: true });
-  await writeFile(join(server, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module' }));
-  await writeFile(join(server, 'tsconfig.json'), '{}');
-  await writeFile(join(server, 'sources/main.light.ts'), 'export const marker = "committed";');
-  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
-  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'), 'dir');
-  await writeFile(join(repoDir, '.gitignore'), 'node_modules\n');
-  const git = (...args) => promisify(execFile)('git', ['-C', repoDir,
-    '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args]);
-  await git('init', '-q');
-  await git('add', '-A');
-  await git('commit', '-qm', 'runtime revision');
-  const rev = (await git('rev-parse', 'HEAD')).stdout.trim();
-
-  const { prepareSourceRuntimeProducer } = await import(pathToFileURL(native.runtimePath));
-  const options = sourceProducerFixtureOptions({ repoDir, stackBaseDir: fixture.path('stacks/repo-dev'),
-    env: { ...native.env, HAPPIER_STACK_RUNTIME_MODE: 'committed', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' } });
-  const roles = [{ component: 'server', dbProvider: 'sqlite' }, { component: 'daemon' }];
-  const published = await prepareSourceRuntimeProducer({ ...options, components: roles, sourceRevision: { rev } });
-  const bundles = fixture.path('stacks/source-bundles');
-  const outputs = async () => (await readdir(bundles, { withFileTypes: true }))
-    .filter(entry => entry.isDirectory() && entry.name.startsWith('runtime-')).map(entry => entry.name).sort();
-  const publishedOutputs = await outputs();
-  assert.equal(publishedOutputs.length, roles.length);
-
-  // The next checkout may arrive while the current refresh is still activating.
-  await writeFile(join(server, 'sources/main.light.ts'), 'export const marker = "next";');
-  await writeFile(join(repoDir, 'apps/cli/src/index.ts'), 'export const marker = "next";');
-  await git('commit', '-qam', 'next revision');
-  const startup = await prepareSourceRuntimeProducer({ ...options, components: roles, publishedOnly: true });
-  assert.equal(startup.server.entrypoint, published.server.entrypoint);
-  assert.equal(startup.daemon.entrypoint, published.daemon.entrypoint);
-  for (const role of roles) {
-    const selection = await native.build({ ...options, ...role, devStartup: true, sourceRevision: { rev }, publishedOnly: true });
-    const recorded = JSON.parse(await readFile(join(options.stackBaseDir, 'source-runtime', 'selected-' + role.component + '.json'), 'utf8'));
-    assert.equal(recorded.entrypoint, published[role.component].entrypoint);
-    assert.equal(selection.sourceCapture.revision, rev);
-    assert.equal((await import(pathToFileURL(recorded.entrypoint))).marker, 'committed');
-  }
-  const unpublished = (await git('rev-parse', 'HEAD')).stdout.trim();
-  await assert.rejects(prepareSourceRuntimeProducer({ ...options, components: roles, publishedOnly: true,
-    sourceRevision: { rev: unpublished } }), { code: 'source_runtime_producer_capture_unavailable' });
-  assert.deepEqual(await outputs(), publishedOutputs, 'activation adds zero component bundles');
-});
-
 test('retained source maps resolve server and daemon TypeScript after capture retirement and participate in identity', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-source-maps-' });
   const repoDir = await createReloadDaemonRepo(fixture,

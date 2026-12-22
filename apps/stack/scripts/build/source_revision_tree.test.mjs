@@ -24,6 +24,8 @@ import { generateServerClients, installServerGeneratorFixture, readGeneratedClie
 import { deriveOverlayServerClients, resolveSourceRevision, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
+import { prepareDevDaemonSourceRuntime } from '../utils/dev/daemon.mjs';
+import { preflightDevServerRestart } from '../utils/dev/server.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { emitSourceRuntimeSourceTimes, parseSourceRuntimeSourceCapturesLine, readSelectedSourceRuntimeRecord } from '../runtime/shared/source_bundle_record.mjs';
 import { prepareSourceTreeRuntimeComponents, prepareStackSourceRevisionTree, releaseStackSourceRevisionTree, releaseStackSourceTrees,
@@ -585,6 +587,65 @@ test('a queued daemon reload leaves its revision available to a second Stack',
       syncBuiltinESMExports();
     }
   });
+
+test('committed dev prepares both role launchers from the requested source with no bundle publication', async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
+  const gitIn = async (...args) => (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim();
+  const serverDir = join(repoDir, 'apps/server');
+  const main = join(serverDir, 'sources/main.light.ts');
+  const cli = join(repoDir, 'apps/cli/src/index.ts');
+  const smoke = join(repoDir, 'apps/stack/scripts/runtime/launch/smokeSourceRuntimeReload.mjs');
+  await mkdir(dirname(smoke), { recursive: true });
+  await writeFile(smoke, `import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+const { components: { server } } = JSON.parse(process.argv[2]);
+if (!server.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR) throw new Error('trial has no private transform cache');
+await writeFile(join(server.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR, 'fixture-booted'), server.entrypoint);
+`);
+  await gitIn('add', '--', smoke);
+  await writeFile(cli, 'export const marker = "first";');
+  await writeFile(main, 'export const marker = "first";');
+  await gitIn('commit', '-qam', 'first role source');
+  const first = await gitIn('rev-parse', 'HEAD');
+  await writeFile(cli, 'export const marker = "second";');
+  await writeFile(main, 'export const marker = "second";');
+  await gitIn('commit', '-qam', 'second role source');
+  const second = await gitIn('rev-parse', 'HEAD');
+  await writeFile(cli, 'export const marker = "draft";');
+  await writeFile(main, 'export const marker = "draft";');
+
+  const env = { ...process.env, HAPPIER_STACK_RUNTIME_MODE: 'committed', HAPPIER_DB_PROVIDER: 'pglite',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') };
+  const logger = { log() {}, error() {} };
+  const prepare = async (label, rev) => {
+    const stackBaseDir = fixture.path(`stacks/${label}`);
+    const sourceRuntimeOptions = { repoDir, stackBaseDir, committed: true,
+      sourceRevision: { rev }, signal: t.signal, logger };
+    const daemon = await prepareDevDaemonSourceRuntime({ sourceRuntimeOptions, env }, { logger });
+    const { sourceRuntimeLaunchSpec: server } = await preflightDevServerRestart({ sourceRuntimeOptions,
+      serverComponentName: 'happier-server-light', serverDir, serverEnv: { ...env } });
+    assert.equal(server.sourceCapture.revision, rev);
+    const serverRecord = JSON.parse(await readFile(join(server.serverDir, '../../source-bundle.json'), 'utf8'));
+    const daemonRecord = JSON.parse(await readFile(join(daemon.launch.cliDir, '../../source-bundle.json'), 'utf8'));
+    assert.equal(daemonRecord.sourceCapture.revision, rev);
+    const cache = serverRecord.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR;
+    assert.equal(cache, join(serverRecord.sourceTree.dir, '.happier-tsx-cache'));
+    assert.equal(await readFile(join(cache, 'fixture-booted'), 'utf8'), serverRecord.entrypoint);
+    assert.equal(server.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR, cache);
+    for (const record of [serverRecord, daemonRecord]) {
+      assert.equal(dirname(record.sourceTree.dir), join(stackBaseDir, 'source-runtime'));
+      const sourceFile = record === serverRecord ? 'apps/server/sources/main.light.ts' : 'apps/cli/src/index.ts';
+      assert.equal(await readFile(join(record.sourceTree.dir, sourceFile), 'utf8'), `export const marker = "${label}";`);
+    }
+  };
+  await prepare('first', first);
+  await prepare('second', second);
+  const bundles = await readdir(fixture.path('stacks/source-bundles')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  assert.equal(bundles.some(name => /^(?:bundle|runtime)-/.test(name)), false);
+});
 
 test('a cold source reload prepares one shared base for the server and daemon', async t => {
   const { fixture, repoDir } = await createRevisionFixture(t);

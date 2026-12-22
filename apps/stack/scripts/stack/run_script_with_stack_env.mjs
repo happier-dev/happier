@@ -65,7 +65,7 @@ import { beginPendingSourceStart, SOURCE_START_SUPERSEDED_MARKER, supersededErro
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { isCommittedSourceMode } from '../runtime/shared/runtime_mode.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
-import { restoreSourceSelectionRollback, settleSourceSelectionRollback } from '../runtime/shared/source_selection_rollback.mjs';
+import { recordSourceSelectionRollback, restoreSourceSelectionRollback, settleSourceSelectionRollback } from '../runtime/shared/source_selection_rollback.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv, resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
 import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 import { loadDevTargetsConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
@@ -708,6 +708,7 @@ export async function cleanupFailedRestartAttempt({
 // Hold the producer's publication lease through retirement so admitting a
 // build cannot race the restart. Release it before the replacement starts.
 async function withDevRestartProducerLease({ rootDir, stackName, baseDir, env, signal }, stop) {
+  if (isCommittedSourceMode(env)) return await stop();
   const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
     createRepoIdentityIfMissing: false });
   if (authority.producerStackName !== stackName) return await stop();
@@ -1037,8 +1038,10 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       let retiredBrowserOwnerStartedAt;
       const ownsSourceReloadRollback = env.HAPPIER_DEV_TARGET_EXECUTION !== '1';
       const settleSourceReload = async readyOwnerPid => {
-        if (scriptPath !== 'run.mjs' || env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD !== '1'
-          || startOutcome.readiness !== 'ready') return;
+        const sourceRun = scriptPath === 'run.mjs' && env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
+        const sourceDev = scriptPath === 'dev.mjs' && isCommittedSourceMode(env)
+          && (retiredForSourceReload || env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK === '1');
+        if ((!sourceRun && !sourceDev) || startOutcome.readiness !== 'ready') return;
         try {
           const repoDir = getRepoDir(rootDir, env);
           if (ownsSourceReloadRollback) await settleSourceSelectionRollback({ stackBaseDir: baseDir, repoDir });
@@ -1138,7 +1141,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             // Keep the incumbent serving through dependency, source and target preparation.
             await waitForStackRuntimeDependencies(runtimeStatePath, { env });
             let preparedLocalDev;
-            const ownsDevRestart = scriptPath === 'dev.mjs' && isRepoStackIdentityName(stackName)
+            const ownsDevRestart = scriptPath === 'dev.mjs' && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1'
+              && isRepoStackIdentityName(stackName)
               && resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
                 createRepoIdentityIfMissing: false }).producerStackName === stackName;
             const committed = isCommittedSourceMode(env);
@@ -1160,7 +1164,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 prepareComponentOutputs: false });
               let components = {};
               let server;
-              const { buildSourceRuntimeBundle, prepareSourceRuntimeProducer, admitSourceRuntimeReload, activatePreparedSourceRuntimeSelection } =
+              const { buildSourceRuntimeBundle, admitSourceRuntimeReload, activatePreparedSourceRuntimeSelection } =
                 await import('../build/build_source_runtime.mjs');
               if (local.expo) {
                 const { prepareDevExpoRestartWorkspace } = await import('../utils/dev/expo_dev.mjs');
@@ -1172,8 +1176,9 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               const serverComponentName = getServerComponentName({ kv, env });
               if (committed && (local.server || local.daemon)) {
                 const { applyServerHostDatabaseProviderEnv } = await import('../utils/server/apply_runtime_server_database_env.mjs');
-                components = await prepareSourceRuntimeProducer({ repoDir, stackBaseDir: baseDir, env: preparationEnv,
-                  publishedOnly: true, pending: pendingDevSource, components: [
+                const { prepareCommittedSourceRuntimeComponents } = await import('../build/source_revision_tree.mjs');
+                components = await prepareCommittedSourceRuntimeComponents({ repoDir, stackBaseDir: baseDir, env: preparationEnv,
+                  signal, components: [
                     ...(local.server ? [{ component: 'server', serverComponent: serverComponentName,
                       dbProvider: applyServerHostDatabaseProviderEnv({ serverComponentName, env: { ...preparationEnv } }) }] : []),
                     ...(local.daemon ? [{ component: 'daemon' }] : []),
@@ -1197,6 +1202,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 components: checkedComponents, pending: pendingDevSource, env: { ...preparationEnv, HAPPIER_STACK_REPO_DIR: repoDir } });
               const serverMigrations = await server?.preflightMigrations();
               preparedLocalDev = { components, expo: local.expo, serverMigrations,
+                sourceTrees: committed && (local.server || local.daemon),
                 activate: checkedComponents === components ? admitted.activate
                   : () => activatePreparedSourceRuntimeSelection({ stackBaseDir: baseDir, components, pending: pendingDevSource }) };
             };
@@ -1244,6 +1250,9 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               preserveDaemon: preserveDaemonForRestart,
               preparationSignal: pendingDevSource?.signal,
               beforeRetirement: preparedLocalDev && (async () => {
+                if (preparedLocalDev.sourceTrees) {
+                  await pendingDevSource.publishPreparation(() => recordSourceSelectionRollback({ stackBaseDir: baseDir }));
+                }
                 await preparedLocalDev.activate();
                 console.log(`[stack] ${stackName}: selected prepared local development components; retiring incumbent`);
               }),
@@ -1256,6 +1265,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               if (stopResult?.stopAuthorization?.authorized !== true) {
                 throw supersededError('Dev restart lost its incumbent');
               }
+              if (preparedLocalDev.sourceTrees) retiredForSourceReload = true;
               const { components, expo, serverMigrations } = preparedLocalDev;
               env.HAPPIER_STACK_DEV_PREPARED_RESTART = JSON.stringify({ requestId: pendingDevSource.requestId,
                 serverIdentity: components.server?.identity, serverMigrations,
