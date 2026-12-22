@@ -62,6 +62,11 @@ const surfaces = { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc
 const accessPath = '/v1/machines/:machineId/access';
 const disclosure = machineAccessTrustedOsDisclosure('this machine');
 
+/** A finished request still says whose access to which Machine it changed; these operands hold no secret. */
+const retainedReview = (schema: Readonly<{ parse(input: unknown): unknown }>) => ({
+  projectInput: (input: unknown) => schema.parse(input), retainInputOnSettlement: true as const,
+});
+
 function createMachineAccessActionSpecs() {
   return [
   {
@@ -90,6 +95,7 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_access_grant_set', voiceClientToolName: 'setMachineAccessGrant' },
     serverTransport: { method: 'PUT', path: accessPath },
     inputSchema: MachineAccessGrantSetInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
+    approvalPresentation: retainedReview(MachineAccessGrantSetInputV1Schema),
     inputHints: { description: 'Give the selected person, Team or Group access to this Machine. Manage access includes administration and sharing.', fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true },
       { path: 'level', title: 'Access', widget: 'select', required: true, options: [{ value: 'view', label: 'Can use' }, { value: 'admin', label: 'Can manage' }] }] },
   },
@@ -100,6 +106,7 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_access_grant_remove', voiceClientToolName: 'removeMachineAccessGrant' },
     serverTransport: { method: 'DELETE', path: accessPath },
     inputSchema: MachineAccessGrantRemoveInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
+    approvalPresentation: retainedReview(MachineAccessGrantRemoveInputV1Schema),
     inputHints: { description: 'Remove the selected person, Team or Group’s grant to this Machine.', fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true }] },
   },
   {
@@ -109,6 +116,7 @@ function createMachineAccessActionSpecs() {
     bindings: { mcpToolName: 'machines_access_leave', voiceClientToolName: 'leaveMachineShare' },
     serverTransport: { method: 'DELETE', path: accessPath },
     inputSchema: MachineAccessLeaveInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
+    approvalPresentation: retainedReview(MachineAccessLeaveInputV1Schema),
     inputHints: { description: 'Remove your own direct Machine grant. Inherited Team or group access remains; this does not leave a Team.', fields: targetFields },
   },
   {

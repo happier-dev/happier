@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
+import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
+import { settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 
 describe('approval principal references', () => {
   it.each(['teams.members.remove', 'teams.members.role.set', 'teams.members.suspend', 'teams.members.reactivate',
@@ -18,6 +20,22 @@ describe('approval principal references', () => {
     expect(rows.find(row => row.path === 'principal')).toHaveProperty('reference', {
       kind, id: 'session-shaped-id', ...(kind === 'group' ? { teamId: 'team-1' } : {}),
     });
+  });
+
+  it('still says whose access to which Machine a finished request changed', () => {
+    const actionId = 'machines.access.grant.remove';
+    const actionArgs = { serverId: 'home', machineId: 'machine', principal: { kind: 'account', accountId: 'bob' } };
+    const open = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
+      requestedSurface: 'cli', summary: 'Remove access', actionId, actionArgs, approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: 'home',
+        serverIdentityId: 'srv_home', accountId: 'alice', actionId, requestId: 'request' } });
+    const settled = settleApprovalRequestReplayInputs(open);
+    const read = (input: unknown) => describeApprovalActionFields({ actionId, actionArgs: input, status: 'failed' });
+    expect(read(settled.actionArgs).rows).toEqual(describeApprovalActionFields({ actionId, actionArgs }).rows);
+    expect(read(settled.actionArgs).rows.find(row => row.path === 'principal')).toHaveProperty('reference', { kind: 'account', id: 'bob' });
+    // Requests that finished earlier kept nothing: they say nothing, never that the values are unavailable.
+    expect(read(null)).toEqual({ rows: [] });
+    expect(describeApprovalActionFields({ actionId: 'machines.access.prepareKeys', actionArgs: null, status: 'failed' }).rows).toEqual([]);
   });
 
   it('projects each public preview audience principal as one readable reference', () => {

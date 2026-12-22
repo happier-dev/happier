@@ -1403,6 +1403,8 @@ export function describeApprovalActionFields(input: Readonly<{
     ? review.inputSchema.safeParse(spec.approvalInputCustody === 'live_only'
       ? readApprovalPresentationPreview(input)?.actionArgs : input.actionArgs) : null;
   if (review?.projectInput && !storedReview?.success && !spec.inputSchema.safeParse(input.actionArgs).success) {
+    // History settled before this review was retained kept no operands to show.
+    if (settled && input.actionArgs == null) return { rows: [] };
     const reason = 'missing_required_context' as const;
     return { rows: [{ kind: 'unrepresentable', path: '', title: spec.title, reason }],
       unrepresentable: { path: '', reason } };
@@ -1561,9 +1563,9 @@ export function describeApprovalActionFields(input: Readonly<{
     const choices = selectedOptions?.map(option => option.label).join(', ');
     const value = place?.success && place.data.t === 'allMachines' ? 'Everywhere'
       : choices || literal;
-    // Settled history can discard its Session operand. The asking Session is
-    // a separate reference and cannot supply that input.
-    if (settled && field.path === 'sessionId' && value === null) continue;
+    // Settled history can discard an operand on purpose. That is not missing context:
+    // nothing is left to review, and no other reference (the asking Session) can supply it.
+    if (settled && value === null && (field.path === 'sessionId' || values.every(entry => entry === undefined))) continue;
     // Required context belongs to the captured invocation (or its explicit
     // review schema), never to an intentionally reduced observation preview.
     // These operands decide presence only; displayed values stay projected.
