@@ -167,27 +167,32 @@ class HolderFrameBuffer {
 }
 
 /**
- * Each Session's local Agent-tree roots, by the Session's hosted scope (one process can host
- * several Sessions): its holders, whose children are the Agents (each leads its own process group
- * under the holder), and the Session-owned managed service processes an Agent runs through (for
- * example an Agent server). The Session MCP endpoint admits only peers inside that tree.
+ * Local Agent-tree roots, indexed by pid so a connection can resolve the scopes that own its
+ * observed ancestry or process group without walking other Sessions. Only Agent and managed
+ * process roots can match a process group. Holder roots match ancestry only.
  */
-type SessionAgentTreeRoot = Readonly<{ holderPid?: number; pid?: number }>;
+type SessionAgentTreeRoot = Readonly<{ scope: object; groupLeader: boolean }>;
 const processHolderScope = {};
-const heldProcessesByScope = new WeakMap<object, Set<SessionAgentTreeRoot>>();
+const agentTreeRootsByPid = new Map<number, Set<SessionAgentTreeRoot>>();
 
-/** The current Session's key for `readSessionAgentTreeRoots` (the process itself outside a session host). */
+/** The current Session's custody scope (the process itself outside a session host). */
 export function currentSessionHolderScope(): object {
     return readHostedSessionScope() ?? processHolderScope;
 }
 
-/** Live local holder pids and Agent pids (process-group leaders) of one Session. */
-export function readSessionAgentTreeRoots(scope: object): Readonly<{ holderPids: readonly number[]; agentPids: readonly number[] }> {
-    const children = [...heldProcessesByScope.get(scope) ?? []];
-    return {
-        holderPids: children.flatMap(child => child.holderPid === undefined ? [] : [child.holderPid]),
-        agentPids: children.flatMap(child => child.pid === undefined ? [] : [child.pid]),
-    };
+export function readSessionAgentTreeScopes(
+    ancestors: readonly Readonly<{ pid: number }>[], processGroupId: number | undefined,
+): ReadonlySet<object> {
+    const scopes = new Set<object>();
+    for (const { pid } of ancestors) {
+        for (const root of agentTreeRootsByPid.get(pid) ?? []) scopes.add(root.scope);
+    }
+    if (processGroupId !== undefined) {
+        for (const root of agentTreeRootsByPid.get(processGroupId) ?? []) {
+            if (root.groupLeader) scopes.add(root.scope);
+        }
+    }
+    return scopes;
 }
 
 /**
@@ -196,23 +201,19 @@ export function readSessionAgentTreeRoots(scope: object): Readonly<{ holderPids:
  */
 export function trackSessionManagedProcess(child: Readonly<{ pid?: number }> & Pick<NodeJS.EventEmitter, 'once'>): void {
     if (child.pid === undefined) return;
-    trackSessionAgentTreeRoot(Object.freeze({ pid: child.pid }), child);
+    const forget = indexSessionAgentTreeRoot(child.pid, { scope: currentSessionHolderScope(), groupLeader: true });
+    child.once('exit', forget);
+    child.once('error', forget);
 }
 
-function trackSessionHeldProcess(child: SessionHolderChild): void {
-    // A target's pids are not this Machine's; its Agents cannot reach this endpoint.
-    if (child.target) return;
-    trackSessionAgentTreeRoot(child, child);
-}
-
-function trackSessionAgentTreeRoot(root: SessionAgentTreeRoot, lifetime: Pick<NodeJS.EventEmitter, 'once'>): void {
-    const scope = currentSessionHolderScope();
-    let children = heldProcessesByScope.get(scope);
-    if (!children) heldProcessesByScope.set(scope, children = new Set());
-    children.add(root);
-    const forget = () => { children.delete(root); };
-    lifetime.once('exit', forget);
-    lifetime.once('error', forget);
+function indexSessionAgentTreeRoot(pid: number, root: SessionAgentTreeRoot): () => void {
+    let roots = agentTreeRootsByPid.get(pid);
+    if (!roots) agentTreeRootsByPid.set(pid, roots = new Set());
+    const indexed = roots;
+    indexed.add(root);
+    return () => {
+        if (indexed.delete(root) && indexed.size === 0) agentTreeRootsByPid.delete(pid);
+    };
 }
 
 /**
@@ -756,6 +757,7 @@ export class SessionHolderChild extends HolderProcess {
     private nextReplyId = 1;
     /** The Session this client serves (its Session MCP endpoint takes the relays the holder carries). */
     private readonly holderScope = currentSessionHolderScope();
+    private releaseAgentTree: (() => void) | undefined;
     private holderInstanceId: string | undefined;
     /** The hello can report a terminal Agent before replay reaches its exit frame. */
     private exitedOnAttach = false;
@@ -773,7 +775,10 @@ export class SessionHolderChild extends HolderProcess {
         this.target = target;
         this.attached = new Promise(resolve => { this.resolveAttached = resolve; });
         // A holder that never said hello leaves nothing to wait for.
-        this.once('error', () => this.resolveAttached());
+        this.once('error', () => {
+            this.releaseAgentTree?.();
+            this.resolveAttached();
+        });
         const stdin = new Writable({
             write: (chunk: Buffer, _encoding, callback) => this.sendFrame('i', chunk, callback),
             final: (callback) => this.sendFrame('c', new Uint8Array(), callback),
@@ -782,6 +787,22 @@ export class SessionHolderChild extends HolderProcess {
         Object.defineProperty(this, 'stdout', { value: this.stdoutStream, writable: true, configurable: true });
         Object.defineProperty(this, 'stderr', { value: this.stderrStream, writable: true, configurable: true });
         Object.defineProperty(this, 'stdio', { value: [stdin, this.stdoutStream, this.stderrStream, undefined, undefined], configurable: true });
+    }
+
+    /** Publish the local roots when launch, readiness or adoption gives us their pids. */
+    trackAgentTree(): void {
+        this.releaseAgentTree?.();
+        // A target's pids are not local. A detached or exited holder cannot admit new peers.
+        if (this.target || this.closed || this.hasExitedAgent) return;
+        const releaseHolder = this.holderPid === undefined ? undefined
+            : indexSessionAgentTreeRoot(this.holderPid, { scope: this.holderScope, groupLeader: false });
+        const releaseAgent = this.pid === undefined ? undefined
+            : indexSessionAgentTreeRoot(this.pid, { scope: this.holderScope, groupLeader: true });
+        this.releaseAgentTree = () => {
+            releaseHolder?.();
+            releaseAgent?.();
+            this.releaseAgentTree = undefined;
+        };
     }
 
     /** Asks the holder to signal the Agent's process group (Windows: the Agent root). */
@@ -926,6 +947,7 @@ export class SessionHolderChild extends HolderProcess {
         if (!socket || socket.destroyed) return Promise.resolve();
         this.acknowledgeDelivered();
         this.closed = true;
+        this.releaseAgentTree?.();
         this.socket = null;
         return new Promise((resolve) => {
             socket.once('close', () => resolve());
@@ -941,6 +963,7 @@ export class SessionHolderChild extends HolderProcess {
     /** Leaves the Agent running and the holder holding it, for a later attach. */
     detach(): void {
         this.closed = true;
+        this.releaseAgentTree?.();
         this.socket?.destroy();
         this.socket = null;
     }
@@ -992,7 +1015,10 @@ export class SessionHolderChild extends HolderProcess {
         }
         socket.on('error', () => { /* `close` below owns the outcome. */ });
         socket.on('close', () => {
-            if (this.socket === socket) this.socket = null;
+            if (this.socket === socket) {
+                this.socket = null;
+                this.releaseAgentTree?.();
+            }
             if (!this.socket) attachedHolderClients.delete(this);
             const failure = this.workspaceChannelFailure(socket.errored);
             for (const [id, resolve] of this.pendingReplies) resolve({ id, ...failure });
@@ -1272,6 +1298,7 @@ export class SessionHolderChild extends HolderProcess {
     private observeExit(status: Readonly<{ code: number | null; signal: number | null }>): void {
         if (this.exitSeen) return;
         this.exitSeen = true;
+        this.releaseAgentTree?.();
         const signal = signalNumberToName(status.signal);
         Object.defineProperty(this, 'exitCode', { value: status.code, writable: true, configurable: true });
         Object.defineProperty(this, 'signalCode', { value: signal, writable: true, configurable: true });
@@ -1380,7 +1407,7 @@ export function spawnSessionHolderChild(
         }),
     });
     child.holderPid = holder.pid;
-    trackSessionHeldProcess(child);
+    child.trackAgentTree();
     const sessionId = readHostedSessionScope()?.sessionId;
     let line = '';
     let settled = false;
@@ -1424,6 +1451,7 @@ export function spawnSessionHolderChild(
         Object.defineProperty(child, 'pid', { value: ready.agentPid, writable: true, configurable: true });
         // The holder's own pid (the Windows launcher's pid is not the holder's).
         if (typeof ready.holderPid === 'number') child.holderPid = ready.holderPid;
+        child.trackAgentTree();
         connectHolder(child, () => {
             if (settled) return;
             settled = true;
@@ -1560,7 +1588,7 @@ export function attachSessionHolderChild(socketPath: string, role: SessionHolder
             Object.defineProperty(child, 'pid', { value: hello.agentPid, writable: true, configurable: true });
             child.holderPid = hello.holderPid;
             child.adoptedMeta = hello.meta ?? null;
-            trackSessionHeldProcess(child);
+            child.trackAgentTree();
             resolve(child);
         }, reject, true);
     });
@@ -1734,7 +1762,7 @@ export function adoptSessionHolderChild(launch: Readonly<{ socketPath: string; r
         else Object.defineProperty(child, 'pid', { value: hello.agentPid, writable: true, configurable: true });
         child.holderPid = hello.holderPid;
         child.adoptedMeta = hello.meta ?? null;
-        trackSessionHeldProcess(child);
+        child.trackAgentTree();
         // Only an Agent that is really adopted carries the previous runner's turn.
         if (launch.turnId) environment[SESSION_HOLDER_ADOPTED_TURN_ENV_KEY] = launch.turnId;
         child.emit('spawn');

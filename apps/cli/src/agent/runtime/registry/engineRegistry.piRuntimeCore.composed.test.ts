@@ -19,7 +19,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
-import { currentSessionHolderScope, readSessionAgentTreeRoots } from '@/subprocess/supervision/sessionHolder';
+import { currentSessionHolderScope, readSessionAgentTreeScopes } from '@/subprocess/supervision/sessionHolder';
 import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from '../../../../../../packages/plugins/pi/src/agent/sessionFileStoreDescriptor';
 import { createResolvedContributionRegistry } from '../../../plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '../../../plugins/projection/registry/resolveBuiltInContributions';
@@ -280,7 +280,7 @@ describe('engineRegistry (pi runtimeCore)', () => {
             expect(initialCapture.commands).not.toContain('prompt');
             // Pi roots this Session's Agent tree, so the Session MCP endpoint admits its Happier
             // tools bridge by kernel peer proof (S2-MCP-AUTH-01: refused as not_authenticated).
-            expect(readSessionAgentTreeRoots(currentSessionHolderScope()).agentPids).toContain(initialCapture.pid);
+            expect(readSessionAgentTreeScopes([], initialCapture.pid).has(currentSessionHolderScope())).toBe(true);
             expect(initialCapture.selectedAccountMaterialized).toBe(true);
             expect(initialCapture.requests.filter(request => request.type === 'set_model')).toEqual([
               expect.objectContaining({ type: 'set_model', provider: 'anthropic', modelId: 'claude-opus-5' }),

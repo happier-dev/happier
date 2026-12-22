@@ -2,9 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { execFileSync } from 'node:child_process';
-
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 
 import { bindHostedSessionId, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -13,7 +11,7 @@ import {
   handOverSessionHolderClients,
   pauseSessionHolderDelivery,
   probeAdoptableSessionHolder,
-  readSessionAgentTreeRoots,
+  readSessionAgentTreeScopes,
   resolveAgentSessionHolderExecutablePath,
   SESSION_HOLDER_ADOPT_ENV_KEY,
   type SessionHeldAgentV1,
@@ -24,20 +22,17 @@ import { getAgentTerminalSessionManager } from './agentTerminals';
 import { readDaemonTerminalPtyConfig } from './config';
 import { createTerminalPtySessionManager, type TerminalPtySessionManager } from './sessions';
 
-/** A live process's command line (the OS process table is the system boundary here). */
-function processCommandLine(pid: number): string {
-  if (process.platform !== 'win32') return execFileSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' });
-  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
-    `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { encoding: 'utf8', windowsHide: true });
-}
+const daemon = vi.hoisted(() => ({
+  notifySessionHolder: vi.fn<typeof import('@/daemon/controlClient').notifyDaemonSessionHolder>().mockResolvedValue(true),
+}));
+vi.mock('@/daemon/controlClient', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+  notifyDaemonSessionHolder: daemon.notifySessionHolder,
+}));
 
-/** The held primary Agent of a runner's Session scope, as the daemon records it (its address read from the holder process). */
-function heldPrimary(scope: object): SessionHeldAgentV1 {
-  const { holderPids, agentPids } = readSessionAgentTreeRoots(scope);
-  expect([holderPids.length, agentPids.length]).toEqual([1, 1]);
-  const args = processCommandLine(holderPids[0]!).trim().split(/\s+/u);
-  return { role: 'primary', socketPath: args[args.indexOf('--socket') + 1]!, holderPid: holderPids[0]!, agentPid: agentPids[0]! };
+function reportedPrimary(): SessionHeldAgentV1 | undefined {
+  const report = daemon.notifySessionHolder.mock.lastCall?.[0];
+  if (report?.sessionId === 'held-pty-session') return report.heldAgentsV1[0];
 }
 
 /**
@@ -99,8 +94,11 @@ describe.skipIf(!holderAvailable)('PTY terminal host: held terminal Agent', () =
     // Runner 1 starts the Agent in a holder terminal.
     const first = await runner({ ...process.env });
     await expect.poll(() => screenText(first.adapter, first.handle)).toMatch(/count=(1\d|[2-9]\d)/);
-    agentPid = readSessionAgentTreeRoots(first.scope).agentPids[0];
-    const held = heldPrimary(first.scope);
+    await expect.poll(reportedPrimary).toBeDefined();
+    const held = reportedPrimary()!;
+    agentPid = held.agentPid;
+    expect(readSessionAgentTreeScopes([], held.agentPid)).toEqual(new Set([first.scope]));
+    expect(readSessionAgentTreeScopes([{ pid: held.holderPid }], undefined)).toEqual(new Set([first.scope]));
 
     // The process's one PTY owner holds the Agent terminal: viewers read its bytes and resize it,
     // and the host's screen follows the new size.
@@ -121,19 +119,23 @@ describe.skipIf(!holderAvailable)('PTY terminal host: held terminal Agent', () =
     pauseSessionHolderDelivery();
     await handOverSessionHolderClients();
     expect(alive(held.agentPid)).toBe(true);
+    expect(readSessionAgentTreeScopes([{ pid: held.holderPid }], held.agentPid).size).toBe(0);
     // The daemon's spare check: the recorded holder still holds an adoptable primary Agent.
     await expect(probeAdoptableSessionHolder(held)).resolves.toBe(true);
 
     // Runner 2 receives the daemon's hand-off and launches the same terminal: it adopts the Agent.
+    daemon.notifySessionHolder.mockClear();
     const second = await runner({ ...process.env, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify(
       { socketPath: held.socketPath, holderPid: held.holderPid, agentPid: held.agentPid }) },
     createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig(process.env).sessionManager }));
-    expect(heldPrimary(second.scope)).toEqual(held);
+    await expect.poll(reportedPrimary).toEqual(held);
+    expect(readSessionAgentTreeScopes([{ pid: held.holderPid }], held.agentPid)).toEqual(new Set([second.scope]));
     // The nudge made the TUI repaint, and its size is back: the screen is whole again.
     await expect.poll(async () => rows(await screenText(second.adapter, second.handle)), { timeout: 10_000 })
       .toEqual(['TUI 120x40', 'count=200', '[u:200]', ...Array<string>(36).fill(''), '>']);
 
     await second.adapter.dispose(second.handle);
     await expect.poll(() => alive(held.agentPid)).toBe(false);
+    await expect.poll(() => readSessionAgentTreeScopes([{ pid: held.holderPid }], held.agentPid).size).toBe(0);
   }, 60_000);
 });

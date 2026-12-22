@@ -2,9 +2,7 @@ import type { Socket } from 'node:net';
 
 import { ancestorsOf, indexCensus, readProcessCensus } from '@/processes/census/processCensus';
 import { observeLocalIpcPeerIdentity, resolveProcessCustodyPeerIdentityExecutable } from '@/subprocess/supervision/processCustody';
-import { readSessionAgentTreeRoots } from '@/subprocess/supervision/sessionHolder';
-
-export type SessionMcpAgentPeerCandidate = Readonly<{ holderScope: object; agentUid: number | undefined }>;
+import { readSessionAgentTreeScopes } from '@/subprocess/supervision/sessionHolder';
 
 /**
  * A Session MCP connection without a Session bearer is admitted only from one Session's Agent tree:
@@ -15,28 +13,27 @@ export type SessionMcpAgentPeerCandidate = Readonly<{ holderScope: object; agent
  * Another Session's Agent (same uid, same host) is that Session, never this one. No candidate, more
  * than one, or anything unprovable (no helper, no census, no live holder) is a refusal.
  */
-export async function resolveSessionMcpAgentPeer<T extends SessionMcpAgentPeerCandidate>(
-    socket: Socket, candidates: readonly T[],
+export async function resolveSessionMcpAgentPeer<T extends object>(
+    socket: Socket, agentUid: number, registrations: ReadonlyMap<object, ReadonlySet<T>>,
 ): Promise<T | null> {
-    if (candidates.length === 0) return null;
+    if (registrations.size === 0) return null;
     const executablePath = resolveProcessCustodyPeerIdentityExecutable(process.platform);
     if (!executablePath) return null;
     const peer = await observeLocalIpcPeerIdentity({ socket, executablePath }).catch(() => null);
-    if (!peer) return null;
-    const sameUid = candidates.filter(candidate => candidate.agentUid === peer.uid);
-    if (sameUid.length === 0) return null;
+    if (!peer || peer.uid !== agentUid) return null;
     const census = await readProcessCensus({ freshness: 'fresh', scope: 'all', pids: [peer.pid], includeAncestors: true, fields: [] })
         .catch(() => null);
     if (census?.status !== 'ok') return null;
     const index = indexCensus(census.rows);
     const row = index.byPid.get(peer.pid);
     if (!row) return null;
-    const ancestors = ancestorsOf(index, peer.pid);
-    const matches = sameUid.filter(candidate => {
-        const { holderPids, agentPids } = readSessionAgentTreeRoots(candidate.holderScope);
-        if (holderPids.length === 0 && agentPids.length === 0) return false;
-        if (row.pgid !== undefined && agentPids.includes(row.pgid)) return true;
-        return ancestors.some(ancestor => holderPids.includes(ancestor.pid) || agentPids.includes(ancestor.pid));
-    });
-    return matches.length === 1 ? matches[0]! : null;
+    const scopes = readSessionAgentTreeScopes(ancestorsOf(index, peer.pid), row.pgid);
+    let match: T | null = null;
+    for (const scope of scopes) {
+        for (const registration of registrations.get(scope) ?? []) {
+            if (match) return null;
+            match = registration;
+        }
+    }
+    return match;
 }
