@@ -87,6 +87,9 @@ import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountP
 import { manifest as accountWorkflowStartManifest } from './accountWorkflowStart.testkit';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import * as runtimeLease from '@/plugins/runtime/reload/runtimeLease';
+import { REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 
 const workflowAccountPersonToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 0,
   provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -1662,7 +1665,7 @@ describe('createCliActionDeps workflow boundary', () => {
       ...(managedRef ? { restoreManagedWorkflowWorkspaceSource: async () => ({
         ...localWorkspaceSource, id: 'managed-workflow-guest', kind: 'target' as const, stat: guestStat,
       }) } : {}),
-      ...(caller === 'host_command' ? { machineActionDirectTargetTransport: {
+      ...(caller === 'host_command' || caller === 'host_explicit_participant' ? { machineActionDirectTargetTransport: {
         machineId: 'machine-1', invoke: async (method: string) => {
           if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             throw new Error(`Unexpected command admission Machine RPC ${method}`);
@@ -1791,6 +1794,40 @@ describe('createCliActionDeps workflow boundary', () => {
       expect(admitted).toMatchObject({ origin: { kind: 'direct', discussion: {
         discussion: { serverId: 'srv_fresh_home', discussionId: 'discussion-1' }, messageId: 'question-1', throughSeq: 2,
       } } });
+    }
+    if (caller === 'host_explicit_participant') {
+      const reviewRound = { reviewId: 'review', roundOrdinal: 1 };
+      const selectedSession = { serverId: 'profile', sessionId: 'c123456789012345678901235' };
+      const review = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+        sessionId: context.defaultSessionId, scope: 'repository', instructions: 'Review the changes',
+        reviewers: [{ kind: 'session', session: selectedSession }],
+      }), reviewRound);
+      const runId = '77777777-7777-4777-8777-777777777779';
+      const input = WorkflowActionInputSchemasV1['workflow.run.start'].parse({ runId,
+        source: { kind: 'inline', definition: review.definition }, inputs: review.inputs });
+      const result = await deps.workflowAction!({ actionId: 'workflow.run.start', input, context });
+      expect(result, JSON.stringify(result)).toMatchObject({ admission: 'created' });
+      const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit' && body.runId === runId)?.[1];
+      expect(admitted).toBeDefined();
+      const snapshot = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope) });
+      expect(snapshot.kind).toBe('available');
+      if (snapshot.kind !== 'available') throw new Error('The admitted Workflow snapshot could not be opened');
+      const { materializedLeaves } = snapshot.content;
+      expect(materializedLeaves.find(leaf => leaf.blockId === 'settle')).toMatchObject({
+        kind: 'action', actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1,
+        actionContract: { inputSchema: expect.any(Object), outputSchema: expect.any(Object) },
+      });
+      expect(materializedLeaves.find(leaf => leaf.blockId === 'step-1-reviewer-1')).toMatchObject({
+        participantBindings: { selections: [{ participant: { kind: 'session', session: selectedSession } }] },
+      });
+      const cli = { surface: 'cli', authority: 'account_automation' } as const;
+      const ordinary = createActionExecutor(deps);
+      await expect(ordinary.execute('action.spec.get', { id: REVIEW_SETTLE_ROUND_ACTION_ID_V1 }, cli))
+        .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      await expect(ordinary.execute(REVIEW_SETTLE_ROUND_ACTION_ID_V1, { reviewRound, reviewerResults: [] }, cli))
+        .resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
     }
   });
   it.each([true, false])('requires readable Account role overrides only when Start consumes a Role (consumed: %s)', async (consumed) => {

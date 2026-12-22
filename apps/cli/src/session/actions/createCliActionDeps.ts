@@ -1068,6 +1068,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const contributed = parseQualifiedPluginActionId(input.id);
       const context: ActionExecutorContext = {
         surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
+        workflowActionContractRead: true,
         externalActionTarget: { kind: 'machine', machineId: target.machineId,
           project: { machineId: target.machineId, directory: target.directory } },
         ...(target.signal ? { signal: target.signal } : {}),
