@@ -8,10 +8,11 @@ import { ActionInvokeInputSchema, type ActionInvokeInput } from '../actions/acti
 import { PluginUiDeclaredResourceBindingV1Schema } from '../plugins/ui/resourceBinding.js';
 import { DatabaseWorktreeTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../databases/databaseResourceIdentityV1.js';
-import { DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+import { DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFieldResourceInputV1 } from '../collections/filter/pluginListFilterFieldV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '../deployments/telemetryAnalyticsV1.js';
 
 /** Protected operands of the original semantic describe invocation and mounted Resource. */
 export type PluginUiDatabaseConnectionReadReferenceV1 = {
@@ -80,6 +81,14 @@ type TelemetryCaptureResourceDemandV1 = PluginServiceListFieldResourceInputV1 | 
   windowMs?: number;
 }>;
 
+export function projectTelemetryCaptureTrendDemandV1(reference: PluginUiTelemetryCaptureReadReferenceV1) {
+  if (formatQualifiedPluginActionId(reference.input.action) !== TELEMETRY_EVENTS_TREND_ACTION_ID_V1) return null;
+  const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.resourceInput.safeParse({
+    view: 'analytics-trend', input: reference.input.input, windowMs: reference.windowMs,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 /** Carry only the semantic Actions the selected capture Resource can serve. */
 export function projectTelemetryCaptureResourceDemandV1(
   reference: PluginUiTelemetryCaptureReadReferenceV1,
@@ -96,6 +105,7 @@ export function projectTelemetryCaptureResourceDemandV1(
     const mountedServices = PluginServiceListFieldResourceInputV1Schema.safeParse(input);
     if (mountedServices.success) return mountedServices.data;
   }
+  if (action === TELEMETRY_EVENTS_TREND_ACTION_ID_V1) return projectTelemetryCaptureTrendDemandV1(reference);
   const entry = Object.entries(DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1).find(([, id]) => id === action);
   return entry ? { view: entry[0], input, windowMs: reference.windowMs } : null;
 }

@@ -1,5 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { PluginUiMachineServiceReadReferenceV1Schema } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { PluginUiMachineServiceReadReferenceV1Schema, projectTelemetryCaptureTrendDemandV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { PluginUiArtifactDigestV1Schema, type PluginUiResourceSubscriptionEventV1, type PluginUiHostApiErrorPayloadV1 } from '@happier-dev/protocol/plugins/ui';
 import { classifyMachinePluginUiResourceRefusal, mapMachinePluginUiResourceTransportFailure, machinePluginUiHostResourceFollow, machinePluginUiResourceWatchClose, machinePluginUiResourceWatchNext, machinePluginUiResourceWatchOpen, projectDeclaredHostResource, type MachinePluginUiSelectedResourceInvocation } from '@/sync/ops/machineContributionRegistryProjection';
 import { bindPluginSurfaceResourceInput, readPluginResourceStoreSnapshot, type PluginContextualResourceBinding } from './pluginSurfaceResourceRead';
@@ -393,6 +393,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
         return new Promise(resolve => {
             let opened = false;
             let failures = 0;
+            const followsTrend = resource.hostRead === 'telemetry.capture' && projectTelemetryCaptureTrendDemandV1(resource) !== null;
+            const acceptsBaseline = followsTrend || usesAdmittedHostResourceBaseline(resource.hostRead);
             const lifetime = watch.controller.signal;
             const cancelOpen = () => { retire(watch.subscriptionId); };
             openingSignal?.addEventListener('abort', cancelOpen, { once: true });
@@ -423,7 +425,11 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     admitted = true;
                                     const changed = opened && current.data !== watch.lastDigest;
                                     watch.lastDigest = current.data;
-                                    if (changed) watch.deliver(invalidatedEvent(watch.subscriptionId, current.data));
+                                    if (changed) {
+                                        watch.deliver(followsTrend && initialContent?.digest === current.data
+                                            ? { version: 1, subscriptionId: watch.subscriptionId, kind: 'pages', pages: [initialContent] }
+                                            : invalidatedEvent(watch.subscriptionId, current.data));
+                                    }
                                     if (!opened) {
                                         opened = true;
                                         stopOpening();
@@ -436,9 +442,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                 onEvent(event) {
                                     if (signal.aborted || !isCurrent()) return;
                                     if (!admitted) {
-                                        // The first stream can supply the finite baseline before its digest.
-                                        // Re-established streams use the existing digest-based gap read.
-                                        if (!opened && usesAdmittedHostResourceBaseline(resource.hostRead) && event.kind === 'pages' && event.pages.length === 1) {
+                                        // The rolling trend supplies the current bytes on every admitted stream.
+                                        if ((!opened || followsTrend) && acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
                                             initialContent = event.pages[0];
                                         }
                                         return;
@@ -446,7 +451,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     // An admission alone may be followed immediately by another transport failure.
                                     if (event.kind === 'invalidated' || event.kind === 'pages') failures = 0;
                                     if (event.kind === 'invalidated') watch.lastDigest = event.digest;
-                                    if (usesAdmittedHostResourceBaseline(resource.hostRead) && event.kind === 'pages' && event.pages.length === 1) {
+                                    if (acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
                                         watch.lastDigest = event.pages[0]!.digest;
                                     }
                                     watch.deliver(event);

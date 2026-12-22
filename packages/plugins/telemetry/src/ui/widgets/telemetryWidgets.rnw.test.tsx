@@ -10,12 +10,13 @@ import { act, useState } from 'react';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 import { defineUiSurface, WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
   type PluginUiTestkit,
   type PluginUiTestkitExecuteActionInput,
+  type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +28,7 @@ import { TelemetrySlowestRoutesWidget, renderSurface as renderSlowestRoutes } fr
 /**
  * The Telemetry widgets mounted the way Home mounts an installed widget: the bindings arrive as the
  * launch input, and every read crosses the mounted Host API (the collector Actions and the
- * Environment list). Only that boundary is answered here; the widgets' own logic runs for real.
+ * Environment list and trend Resource). Only that boundary is answered here; the widgets' own logic runs for real.
  */
 
 const ENVIRONMENT = { serverId: 'home-1', environmentId: 'env-production' };
@@ -48,6 +49,10 @@ type Answer = (localId: string, input: Record<string, unknown>) => JsonValue | P
 const ENVIRONMENT_CAPTION = {
   items: [{ environment: { id: 'env-production' }, title: 'Production', projectSourceName: 'billing-api' }],
 };
+function jsonContent(value: JsonValue) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  return { bytes, contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes) };
+}
 const ENDPOINT = (
   route: string,
   requestCount: number,
@@ -134,6 +139,7 @@ async function mount(
   surface: typeof renderAppVitals,
   launchInput: JsonValue,
   answer: Answer,
+  resourceHandlers?: Pick<PluginUiTestkitHostHandlers, 'readResource' | 'watchResource'>,
 ) {
   const calls: Call[] = [];
   const resourceReads: unknown[] = [];
@@ -150,16 +156,16 @@ async function mount(
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ paneHeader: true }),
       launchInput,
       handlers: {
-        readResource: async ({ resource }) => {
-          resourceReads.push(resource);
-          const bytes = new TextEncoder().encode(JSON.stringify(ENVIRONMENT_CAPTION));
-          return { contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes), bytes };
+        readResource: async request => {
+          resourceReads.push(request.resource);
+          return resourceHandlers?.readResource?.(request) ?? jsonContent(ENVIRONMENT_CAPTION);
         },
         executeAction: async ({ action, input }) => {
           const localId = typeof action === 'string' ? action : action.localId;
           calls.push({ action, localId, input: input as Record<string, unknown> });
           return answer(localId, input as Record<string, unknown>);
         },
+        ...(resourceHandlers?.watchResource ? { watchResource: resourceHandlers.watchResource } : {}),
       },
     });
   });
@@ -280,6 +286,75 @@ describe('App vitals widget', () => {
 });
 
 describe('Metric widget', () => {
+  it('updates the visible Pageviews when its Collector publishes a new trend, without reopening', async () => {
+    function trend(totalEvents: number) {
+      return TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({ totalEvents, uniqueActors: totalEvents, buckets: [] });
+    }
+    function snapshot(totalEvents: number) {
+      return jsonContent({ view: 'analytics-trend', result: trend(totalEvents) });
+    }
+    const reference = {
+      hostRead: 'telemetry.capture' as const,
+      input: { action: { pluginId: 'happier.telemetry', localId: TREND_LOCAL_ID },
+        input: { ...ENVIRONMENT, bucketMs: HOUR, event: '$pageview' } },
+      windowMs: 24 * HOUR,
+    };
+    let current = snapshot(1);
+    const { page, calls } = await mount(renderMetric, { environment: ENVIRONMENT, metric: 'pageviews' },
+      action => {
+        expect(action).toBe(TREND_LOCAL_ID);
+        return trend(1);
+      }, {
+        async readResource({ resource }) {
+          return typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture'
+            ? current : jsonContent(ENVIRONMENT_CAPTION);
+        },
+        async watchResource() { return { digest: current.digest }; },
+      });
+    await expect(page.findByRole('group', { name: 'Pageviews: 1' })).resolves.toBeDefined();
+    await act(async () => {
+      current = snapshot(2);
+      page.invalidateResource(reference, current.digest);
+    });
+    await expect(page.findByRole('group', { name: 'Pageviews: 2' })).resolves.toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  it('uses the finite trend when the host does not support the Resource', async () => {
+    const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({ totalEvents: 1, uniqueActors: 1, buckets: [] });
+    const { page, calls } = await mount(renderMetric, { environment: ENVIRONMENT, metric: 'pageviews' }, (action) => {
+      expect(action).toBe(TREND_LOCAL_ID);
+      return trend;
+    }, {
+      async readResource({ resource }) {
+        if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture') {
+          throw new PluginError({ code: 'plugin_resource_transport_not_supported' });
+        }
+        return jsonContent(ENVIRONMENT_CAPTION);
+      },
+    });
+
+    await expect(page.findByRole('group', { name: 'Pageviews: 1' })).resolves.toBeDefined();
+    expect(calls.map(call => call.localId)).toEqual([TREND_LOCAL_ID]);
+  });
+
+  it('shows the scoped Resource refusal without falling back to an Action', async () => {
+    const { page, calls } = await mount(renderMetric, { environment: ENVIRONMENT, metric: 'pageviews' }, okAnswer({}), {
+      async readResource({ resource }) {
+        if (typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture') {
+          throw new PluginError({ code: 'permission_denied', message: 'Cannot read this Environment.' });
+        }
+        return jsonContent(ENVIRONMENT_CAPTION);
+      },
+    });
+
+    await vi.waitFor(async () => {
+      await expect(page.getByText('Cannot read this Environment.')).resolves.toBeDefined();
+    });
+    await expect(page.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
   it('reads the chosen metric over the chosen range', async () => {
     const { page, calls } = await mount(
       renderMetric,
@@ -318,33 +393,36 @@ describe('Metric widget', () => {
   ])('reads $metric from the Environment analytics trend (selection: $selection)', async ({
     metric, label, event, total, selection, caption,
   }) => {
-    const { page, calls } = await mount(
+    const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({
+      totalEvents: 29,
+      uniqueActors: 12,
+      buckets: [
+        { at: HOUR, events: 16, uniqueActors: 9 },
+        { at: 2 * HOUR, events: 13, uniqueActors: 8 },
+      ],
+    });
+    const { page, calls, resourceReads } = await mount(
       renderMetric,
       { environment: ENVIRONMENT, metric, range: '7d', route: { method: 'GET', route: '/shop' }, ...selection },
-      (action, input) => {
-        if (action !== TREND_LOCAL_ID) {
-          return okAnswer({ p95Ms: 412 })(action, input);
-        }
-        const { since, bucketMs } = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.input.parse(input);
-        return TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({
-          totalEvents: 29,
-          uniqueActors: 12,
-          buckets: [
-            { at: since, events: 16, uniqueActors: 9 },
-            { at: since + bucketMs, events: 13, uniqueActors: 8 },
-          ],
-        });
+      okAnswer({ p95Ms: 412 }),
+      {
+        async readResource({ resource }) {
+          return typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture'
+            ? jsonContent({ view: 'analytics-trend', result }) : jsonContent(ENVIRONMENT_CAPTION);
+        },
       },
     );
-    expect(calls.map((call) => call.localId)).toEqual([TREND_LOCAL_ID]);
-    const trend = calls.find((call) => call.localId === TREND_LOCAL_ID)!;
-    expect(trend.action).toEqual({ pluginId: 'happier.telemetry', localId: TREND_LOCAL_ID });
-    const operand = trend.input;
-    expect(operand).toStrictEqual({ ...ENVIRONMENT, since: expect.any(Number), until: expect.any(Number), bucketMs: HOUR,
-      ...(event === undefined ? {} : { event }),
-      ...(selection?.surface ? { filters: [SURFACE_FILTER] } : {}),
+    expect(calls).toEqual([]);
+    expect(resourceReads).toContainEqual({
+      hostRead: 'telemetry.capture',
+      input: { action: { pluginId: 'happier.telemetry', localId: TREND_LOCAL_ID },
+        input: { ...ENVIRONMENT, bucketMs: HOUR,
+          ...(event === undefined ? {} : { event }),
+          ...(selection?.surface ? { filters: [SURFACE_FILTER] } : {}),
+        },
+      },
+      windowMs: 7 * 24 * HOUR,
     });
-    expect(Number(operand.until) - Number(operand.since)).toBe(7 * 24 * HOUR);
     await expect(page.getByText(caption ? `${caption} · billing-api · Production` : 'billing-api · Production')).resolves.toBeDefined();
     await expect(page.getByRole('group', { name: `${label}: ${total}` })).resolves.toBeDefined();
     expect(document.querySelector('[data-testid="telemetry.metric.line"] svg')).not.toBeNull();

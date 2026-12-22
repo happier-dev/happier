@@ -30,7 +30,10 @@ import type { UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveU
 import { createUsageQueryResourceContent } from '@/sync/api/account/usageQueryResourceEncoding';
 import { createPluginSurfaceResourceReadHandler } from './pluginSurfaceResourceRead';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_PLUGIN_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 
 // The real watch owner remains beneath this genuine daemon RPC boundary.
@@ -131,6 +134,51 @@ it('holds one admitted connection stream across an idle minute and cancels it on
         expect(pushed?.signal.aborted).toBe(true);
         expect(starts).toEqual(['follow']);
     } finally { store.dispose(); vi.useRealTimers(); }
+});
+
+it('replays the admitted Telemetry trend page after a Resource stream reconnect', async () => {
+    const action = parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1);
+    if (!action) throw new Error('Expected the qualified Telemetry trend Action');
+    const reference = { hostRead: 'telemetry.capture' as const, windowMs: 60_000,
+        input: { action, input: { serverId: 'home', environmentId: 'environment', bucketMs: 10_000 } } };
+    const interrupted = createDeferred<void>();
+    let openings = 0;
+    const content = (count: number) => {
+        const bytes = new TextEncoder().encode(JSON.stringify({ view: 'analytics-trend', result: { count } }));
+        const digest = `sha256:${computeSha256HexDigest(bytes)}` as const;
+        return { bytes, wire: { contentType: 'application/json', digest, bytesBase64: encodeBase64(bytes) } };
+    };
+    const baseline = content(1);
+    const latest = content(2);
+    const listen = vi.fn();
+    const client = createPluginContextualResourceWatchClient({
+        resource: { machineId: 'collector', serverId: 'home', hostResource: reference },
+        subscriptionIdPrefix: 'telemetry-trend',
+        delayMs: async () => {},
+        transport: { async follow(_machine, request) {
+            const first = openings++ === 0;
+            const { wire } = first ? baseline : latest;
+            request.onEvent({ version: 1, subscriptionId: request.subscriptionId, kind: 'pages', pages: [wire] });
+            request.onOpen(wire.digest);
+            if (first) {
+                await interrupted.promise;
+                return { supported: false, reason: 'timeout' };
+            }
+            return new Promise(resolve => {
+                request.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+            });
+        } },
+    });
+    const subscription = await client.watchResource(reference, listen);
+    try {
+        interrupted.resolve(undefined);
+        await vi.waitFor(() => expect(listen).toHaveBeenCalledOnce());
+        expect(listen).toHaveBeenCalledWith(expect.objectContaining({ kind: 'pages',
+            pages: [{ contentType: 'application/json', digest: latest.wire.digest, bytes: latest.bytes }] }));
+        expect(subscription.initialSnapshot).toMatchObject({ digest: baseline.wire.digest, bytes: baseline.bytes });
+    } finally {
+        subscription.dispose();
+    }
 });
 
 type FakeDaemon = Readonly<{

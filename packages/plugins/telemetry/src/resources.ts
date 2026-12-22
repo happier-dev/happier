@@ -130,9 +130,14 @@ async function readCaptureResourceSnapshot(context: ResourceContext, demand: Exc
     }
 }
 
-async function createLiveAnalyticsProducer(context: ResourceContext, input: unknown,
+type AnalyticsTrendDemand = ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.resourceInput.parse>;
+type AnalyticsResourceDemand = AnalyticsTrendDemand | Readonly<{
+    view: 'analytics-live'; input: ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.live.input.parse>;
+}>;
+
+async function createLiveAnalyticsProducer(context: ResourceContext, demand: AnalyticsResourceDemand,
     subscribe: ReturnType<typeof createCaptureBackgroundOwner>['subscribe']) {
-    const { serverId, environmentId } = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.live.input.parse(input);
+    const { serverId, environmentId } = demand.input;
     const admit = context.deploymentDatabases?.admitTelemetryRead;
     if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });
     const admitted = await admit({ serverId, environmentId });
@@ -143,15 +148,20 @@ async function createLiveAnalyticsProducer(context: ResourceContext, input: unkn
         services: { storage: { daemon: { database: databaseService } } } });
     const partition = telemetryPartition(admitted.environment.environmentId);
     context.signal.throwIfAborted();
-    let invalidate: (() => void) | undefined;
-    const stop = subscribe([partition], () => invalidate?.(), { kinds: ['analytics'] });
+    let invalidate: Parameters<PluginDynamicResourceRuntime['observe']>[0] | undefined;
+    const invalidatedScopes = demand.view === 'analytics-trend' ? [{ partition, purpose: demand.view }] : undefined;
+    const stop = subscribe([partition], () => invalidate?.(invalidatedScopes), { kinds: ['analytics'] });
     return {
         async read(invocation: Parameters<NonNullable<PluginDynamicResourceRuntime['read']>>[0]) {
             invocation.signal.throwIfAborted();
-            const result = await store.queryLive({ partition, until: Date.now() + 1 });
-            return JSON.stringify({ view: 'analytics-live', result });
+            const until = Date.now() + 1;
+            const result = demand.view === 'analytics-trend'
+                ? await store.queryTrend({ ...demand.input, partition, since: Math.max(0, until - demand.windowMs), until })
+                : await store.queryLive({ partition, until });
+            invocation.signal.throwIfAborted();
+            return JSON.stringify({ view: demand.view, result });
         },
-        observe(callback: () => void) {
+        observe(callback: Parameters<PluginDynamicResourceRuntime['observe']>[0]) {
             invalidate = callback;
             return { dispose() { if (invalidate === callback) invalidate = undefined; } };
         },
@@ -223,8 +233,15 @@ export function createCaptureResourceRuntime(options: Readonly<{
             const serviceInput = PluginServiceListFieldResourceInputV1Schema.safeParse(context.context.launchInput);
             if (serviceInput.success) return await createServiceColumnProducer(context, serviceInput.data, options.subscribe);
             const launch = context.context.launchInput;
-            if (launch && typeof launch === 'object' && 'view' in launch && launch.view === 'analytics-live') {
-                return await createLiveAnalyticsProducer(context, 'input' in launch ? launch.input : undefined, options.subscribe);
+            if (launch && typeof launch === 'object' && 'view' in launch) {
+                if (launch.view === 'analytics-trend') {
+                    const demand = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.resourceInput.parse(launch);
+                    return await createLiveAnalyticsProducer(context, demand, options.subscribe);
+                }
+                if (launch.view === 'analytics-live') {
+                    const input = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.live.input.parse('input' in launch ? launch.input : undefined);
+                    return await createLiveAnalyticsProducer(context, { view: launch.view, input }, options.subscribe);
+                }
             }
             const capture = database.DatabaseCaptureResourceInputV1Schema.parse(launch);
             if (capture.view === 'query' || capture.view === 'trace') return unavailable();

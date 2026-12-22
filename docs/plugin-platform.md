@@ -4812,6 +4812,10 @@ existing status and retained check history. Key-flow checks use that same
 presentation. The Telemetry plugin's App metric widget binds a collector-backed
 Environment and metric, with an optional route for request metrics. The
 Environment and route choices come from the host's scoped option sources.
+Events, Pageviews and Unique visitors use the selected Environment's Collector
+Capture Resource for their rolling trend. The watch carries the admitted trend
+at mount and as matching data changes. An explicitly unsupported Resource can
+fall back to the existing finite trend Action.
 App vitals and Slowest routes use the same collector assignment. Deployment
 comparison in App metric is shown when available for the selected series.
 

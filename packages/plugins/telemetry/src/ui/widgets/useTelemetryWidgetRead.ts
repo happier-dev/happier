@@ -1,11 +1,10 @@
 /**
- * The one read path every Telemetry widget shares.
+ * The Telemetry widgets' finite Action reads and shared Environment caption.
  *
  * A widget reads only while the host presents it (the surface's activity is the host's presented
  * demand): mounting on a hidden Board, a scrolled-away card or a closed pane reads nothing, and coming
- * back reads again while the last answer stays on screen. Every collector read goes through the
- * telemetry Actions, whose R16 admission decides once per request that this viewer may read the
- * Environment. There is no timer and no retry loop; Retry is the person's.
+ * back reads again while the last answer stays on screen. The telemetry Actions admit the viewer
+ * for each finite Environment request.
  */
 
 import * as React from 'react';
@@ -54,7 +53,7 @@ const COMPARE_ACTION = Object.freeze({
   pluginId: TELEMETRY_PLUGIN_ID,
   localId: databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
 });
-const EVENTS_TREND_ACTION = Object.freeze({
+export const EVENTS_TREND_ACTION = Object.freeze({
   pluginId: TELEMETRY_PLUGIN_ID,
   localId: databaseActionLocalIdV1(TELEMETRY_EVENTS_TREND_ACTION_ID_V1),
 });
@@ -63,6 +62,10 @@ const FUNNEL_READ_ACTION = Object.freeze({
   localId: databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1),
 });
 const { trend, funnelRead } = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+
+export function telemetryWidgetAnalyticsFilters(surface: string | null): Pick<ReturnType<typeof funnelRead.input.parse>, 'filters'> {
+  return surface === null ? {} : { filters: [{ kind: 'service', operator: 'is', value: surface }] };
+}
 
 export type TelemetryWidgetFailureV1 = Readonly<{
   code: string;
@@ -159,6 +162,7 @@ export function useTelemetryWidgetRead<T>(
     /** Everything else that changes what is read (the metric); a new value reads again. */
     readKey: string;
     read: (reader: TelemetryWidgetReader) => Promise<T>;
+    enabled?: boolean;
   }>,
 ): Readonly<{
   state: TelemetryWidgetReadState<T>;
@@ -166,6 +170,7 @@ export function useTelemetryWidgetRead<T>(
   retry: () => void;
 }> {
   const active = usePluginSurfaceActivity().active;
+  const enabled = input.enabled !== false;
   const hostApi = usePluginHostApi();
   const translate = usePluginTranslation();
   const translateRef = React.useRef(translate);
@@ -194,7 +199,7 @@ export function useTelemetryWidgetRead<T>(
   const shownSubject = React.useRef(subject);
 
   React.useEffect(() => {
-    if (!active || serverId === null || environmentId === null) return;
+    if (!active || !enabled || serverId === null || environmentId === null) return;
     if (shownSubject.current !== subject) {
       shownSubject.current = subject;
       setState({ kind: 'loading' });
@@ -204,9 +209,7 @@ export function useTelemetryWidgetRead<T>(
     const source = { kind: 'environment' as const, serverId, environmentId };
     const until = Date.now();
     const window = { since: Math.max(0, until - input.windowMs), until };
-    const analyticsScope: Pick<ReturnType<typeof funnelRead.input.parse>, 'filters'> = surface === null
-      ? {}
-      : { filters: [{ kind: 'service', operator: 'is', value: surface }] };
+    const analyticsScope = telemetryWidgetAnalyticsFilters(surface);
     const callAction = async <TResult,>(action: PluginActionReference, payload: JsonValue): Promise<TResult> => {
       try {
         return settleResult<TResult>(await hostApi.executeAction(action, payload, { signal }));
@@ -289,12 +292,12 @@ export function useTelemetryWidgetRead<T>(
     return () => controller.abort();
     // `read` is held in a ref: a new closure per render is not a new read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, hostApi, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
+  }, [active, enabled, hostApi, serverId, environmentId, input.windowMs, input.readKey, surface, attempt]);
 
   const retry = React.useCallback(() => {
     if (captionResource.error) void refreshCaption({ supersede: false });
-    setAttempt((value) => value + 1);
-  }, [captionResource.error, refreshCaption]);
+    if (enabled) setAttempt((value) => value + 1);
+  }, [captionResource.error, enabled, refreshCaption]);
   return {
     state: serverId === null ? { kind: 'unbound' } : state,
     caption,

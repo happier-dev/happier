@@ -14881,6 +14881,12 @@ selection combines metric populations with other services' sampled spans;
 sampling retains partial completeness and both producer provenances. Matching
 closed development readers reload together.
 
+The unreleased 0.3 `capture-view` Resource accepts an `analytics-trend` demand
+for the selected Collector Environment and a rolling window. It carries the
+existing event trend result in admitted snapshot pages. Use matching
+development App and daemon readers. The public trend Action and saved Metric
+widget inputs retain their existing formats.
+
 Unreleased 0.3 Action operation declarations add optional
 `cancellation: 'unsupported' | 'supported'` to their existing closed envelope.
 Omission retains unsupported cancellation. Matching Protocol, SDK, plugin

@@ -9,7 +9,8 @@ const ADMITTING: PluginUiResourceProjectionSnapshot<never> = Object.freeze({ fre
 
 /** Permission-only mount facade. Authorized values and all read/watch work stay in the Account store. */
 export function createPluginSurfaceHostReadStore(input: Readonly<{
-    nativeEntry?(reference: PluginUiHostReadReferenceV1): PluginUiResourceEntry | undefined;
+    nativeEntry?(reference: PluginUiHostReadReferenceV1, signal: AbortSignal):
+        PluginUiResourceEntry | undefined | Promise<PluginUiResourceEntry | undefined>;
     admit(reference: PluginUiHostReadReferenceV1, signal: AbortSignal): Promise<PluginUiResourceEntry | Readonly<{
         entry: PluginUiResourceEntry;
         /** Prepared observation of one already-admitted finite operation, including its terminal push. */
@@ -76,8 +77,11 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                 const controller = new AbortController();
                 const scope = mergeAbortSignals([input.lifetimeSignal, controller.signal]);
                 const resolveEntry = async () => {
-                    const native = input.nativeEntry?.(parsed.data);
-                    if (native) return { entry: native, retainAdmission: true };
+                    const pendingNative = input.nativeEntry?.(parsed.data, scope.signal);
+                    if (pendingNative) {
+                        const native = await pendingNative;
+                        if (native) return { entry: native, retainAdmission: true };
+                    }
                     const admitted = await input.admit(parsed.data, scope.signal);
                     return 'entry' in admitted
                         ? { entry: admitted.entry, retainAdmission: true }

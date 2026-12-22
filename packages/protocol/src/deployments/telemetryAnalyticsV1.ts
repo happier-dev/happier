@@ -65,7 +65,11 @@ export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
 );
 const namesInput = z.strictObject({ limit: page.limit, offset: page.offset, ...address, ...time }).check(range());
 const propertiesInput = z.strictObject({ ...address, ...time, ...page, event: z.optional(text) }).check(range());
-const trendInput = z.strictObject({ ...address, ...selection, bucketMs: positive, event: z.optional(text) }).check(range());
+const trendSelection = { filters: selection.filters, bucketMs: positive, event: z.optional(text) };
+const trendInput = z.strictObject({ ...address, ...time, ...trendSelection }).check(range());
+const trendResourceInput = z.strictObject({
+    view: z.literal('analytics-trend'), input: z.strictObject({ ...address, ...trendSelection }), windowMs: positive,
+});
 const breakdownInput = z.strictObject({ ...address, ...selection, ...page, dimension: AnalyticsBreakdownDimensionV1Schema }).check(range());
 const retentionInput = z.strictObject({ ...address, ...selection, dayOffsets: z.optional(z.array(integer)) }).check(range());
 const liveInput = z.strictObject(address);
@@ -169,7 +173,12 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         propertyKeys: z.array(text), hasMore: z.boolean(),
     })) },
     overview: { input: HostedAnalyticsOverviewInputV1Schema, result: HostedAnalyticsOverviewResultV1Schema },
-    trend: { input: projectZodProtocolSchema(trendInput), result: projectZodProtocolSchema(trendResult) },
+    trend: {
+        input: projectZodProtocolSchema(trendInput),
+        result: projectZodProtocolSchema(trendResult),
+        resourceInput: projectZodProtocolSchema(trendResourceInput),
+        resourceSnapshot: projectZodProtocolSchema(z.strictObject({ view: trendResourceInput.shape.view, result: trendResult })),
+    },
     webVitals: {
         metrics: webVitalMetrics,
         metric: projectZodProtocolSchema(webVitalMetric),

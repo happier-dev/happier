@@ -22,7 +22,7 @@ import {
     sealExternalActionRequestV2,
 } from '@happier-dev/protocol/actions';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -58,11 +58,12 @@ afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
 it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoints', 'retained producer'],
     ['environment', 'costs', 'retained producer'], ['environment', 'metrics', 'retained producer'],
-    ['environment', 'status', 'retained producer'], ['environment', 'live', 'real collector'], ['environment', 'services', 'retained producer'],
+    ['environment', 'status', 'retained producer'], ['environment', 'live', 'real collector'], ['environment', 'trend', 'real collector'], ['environment', 'services', 'retained producer'],
     ['worktree', 'queries', 'distinct Account with access'], ['worktree', 'queries', 'distinct Account without its own launch'],
     ['worktree', 'queries', 'Agent Session ceiling'], ['worktree', 'queries', 'cross-person target']] as const)(
     'reads selected %s %s through signed Resource custody (%s)', async (kind, view, scenario) => {
     const action = parseQualifiedPluginActionId(view === 'live' ? TELEMETRY_EVENTS_LIVE_ACTION_ID_V1
+        : view === 'trend' ? TELEMETRY_EVENTS_TREND_ACTION_ID_V1
         : view === 'status' ? DATABASE_CAPTURE_STATUS_ACTION_ID_V1
         : view === 'services' ? TELEMETRY_METRICS_READ_ACTION_ID_V1 : DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[view])!;
     const pluginId = action.pluginId;
@@ -106,8 +107,9 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
         loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
 
     const lifetime = new AbortController();
-    const analyticsDb = view === 'live' ? createCaptureSqliteFixture() : undefined;
-    const captureDb = view === 'live' ? createCaptureSqliteFixture() : undefined;
+    const productEvents = view === 'live' || view === 'trend';
+    const analyticsDb = productEvents ? createCaptureSqliteFixture() : undefined;
+    const captureDb = productEvents ? createCaptureSqliteFixture() : undefined;
     const daemonStorage = analyticsDb ? { database: async () => analyticsDb.db } : undefined;
     const liveResource = createCaptureResourceRuntime({ subscribe: localCaptureBackground.subscribe });
     onTestFinished(() => { lifetime.abort(); analyticsDb?.close(); captureDb?.close(); });
@@ -121,7 +123,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
             [localId]: { source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
                 runtime: { read() { throw new Error('Expected the capture producer'); }, observe() { throw new Error('Expected the capture producer'); },
                     async createProducer(context) {
-                        if (view === 'live' && daemonStorage) {
+                        if (productEvents && daemonStorage) {
                             if (!context.daemonStorage || !liveResource.createProducer) throw new Error('Missing Live Resource producer');
                             return liveResource.createProducer({ ...context, daemonStorage: { ...context.daemonStorage, ...daemonStorage } });
                         }
@@ -169,6 +171,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
         ? { kind, serverId: serverIdentityId, machineId, projectId: 'billing-api', workspaceId: 'selected-folder' }
         : { kind, serverId: serverIdentityId, environmentId };
     const input = { action, input: view === 'services' ? { entity: 'service', serverId: serverIdentityId, environmentIds, includeTrend: false }
+        : view === 'trend' ? { serverId: serverIdentityId, environmentId, bucketMs: 3_600_000, event: '$pageview' }
         : view === 'live' ? { serverId: serverIdentityId, environmentId }
         : view === 'metrics'
         ? { view: 'overview', serverId: serverIdentityId, environmentId, serviceName: 'billing-api', serviceVersion: 'v42' }
@@ -203,7 +206,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
             ...(sessionOrigin ? { sessionActionOrigin: sessionOrigin, sessionActionSource: { machineId, installationId } } : {}),
             ...(kind === 'worktree' ? { admittedMachineRole: view === 'queries' ? 'use' : 'manage' } : { telemetryCollectorCodec: true,
                 deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
-                deploymentTelemetryRead: environmentIds.map(environmentId => ({ environmentId, revision: 7, capabilities: view === 'live' ? { events: true } : {} })) }),
+                deploymentTelemetryRead: environmentIds.map(environmentId => ({ environmentId, revision: 7, capabilities: productEvents ? { events: true } : {} })) }),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
         const authorization = view === 'queries' ? sealExternalActionRequesterAccountContextV1({
             authorization: admitted, credentials: encodeStoredCredentials(foreignCredentials), purpose: { kind: 'external_action' },
@@ -252,19 +255,62 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
     }
 
     try {
-        if (view === 'live' && daemonStorage && analyticsDb && captureDb) {
+        if (productEvents && daemonStorage && analyticsDb && captureDb) {
             for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) await migration.up(analyticsDb.db);
             for (const migration of captureMigrations) await migration.up(captureDb.db);
             const runtime = await createCaptureRuntime({ database: captureDb.db,
                 normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
             const bearer = 'fixture-selected-collector-bearer';
             const tokenHash = createHash('sha256').update(bearer).digest('hex');
+            const otherBearer = 'fixture-other-collector-bearer';
+            const otherTokenHash = createHash('sha256').update(otherBearer).digest('hex');
             const collector = await startTelemetryCollector({ port: 0, runtime,
                 analytics: localCaptureBackground.analyticsStore({ signal: lifetime.signal, services: { storage: { daemon: daemonStorage } } }),
-                async readAssignments() { return [{ environmentId, tokenHash, capabilities: { events: true } }]; },
+                async readAssignments() { return [
+                    { environmentId, tokenHash, capabilities: { events: true } },
+                    { environmentId: 'other-environment', tokenHash: otherTokenHash, capabilities: { events: true } },
+                ]; },
                 subscribeAssignmentsChanged: () => () => {} });
             const watch = new AbortController();
             try {
+                if (view === 'trend') {
+                    const initial = Promise.withResolvers<unknown>();
+                    const ready = Promise.withResolvers<unknown>();
+                    const changed = Promise.withResolvers<unknown>();
+                    const nextFrames = [initial, ready, changed];
+                    let frames = 0;
+                    const stream = run(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, watch.signal, resource,
+                        frame => nextFrames[frames++]?.resolve(frame));
+                    const next = (frame: Promise<unknown>) => Promise.race([frame, stream]);
+                    const readTrend = (frame: unknown, totalEvents: number) => {
+                        expect(frame).toMatchObject({ ok: true, result: { status: 'event', event: { kind: 'pages' } } });
+                        const page = (frame as { result: { event: { pages: [{ bytesBase64: string }] } } }).result.event.pages[0];
+                        expect(JSON.parse(Buffer.from(page.bytesBase64, 'base64').toString('utf8')))
+                            .toMatchObject({ view: 'analytics-trend', result: { totalEvents } });
+                    };
+                    try {
+                        readTrend(await next(initial.promise), 0);
+                        expect(await next(ready.promise)).toMatchObject({ ok: true, result: { ok: true, subscriptionId: 'selected-capture' } });
+                        const endpoint = collector.endpoint();
+                        if (!endpoint) throw new Error('Missing collector HTTP listener');
+                        async function ingest(token: string, ids: string[]) {
+                            const response = await fetch(`${endpoint}/v1/analytics/events`, {
+                                method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                                body: JSON.stringify({ events: ids.map(id => ({ id, name: '$pageview', path: '/signed-live-trend' })) }),
+                            });
+                            expect(response.status).toBe(200);
+                            expect(await response.json()).toEqual({ accepted: ids.length });
+                        }
+                        await ingest(otherBearer, ['other-first', 'other-second']);
+                        await ingest(bearer, ['selected-pageview']);
+                        readTrend(await next(changed.promise), 1);
+                        expect(frames).toBe(3);
+                    } finally {
+                        watch.abort();
+                        await stream;
+                    }
+                    return;
+                }
                 const read = async () => {
                     const readRequest = run(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, watch.signal);
                     await expect(readRequest).resolves.toMatchObject({ ok: true, result: { ok: true } });

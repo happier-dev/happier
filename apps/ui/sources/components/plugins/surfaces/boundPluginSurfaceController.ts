@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectDeploymentReadAdmissionV1, isEnvironmentDatabaseAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
-import { readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import { projectTelemetryCaptureTrendDemandV1, readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { readDeploymentEnvironmentTelemetryRoute } from '@/components/projects/deployments/deploymentReadTransport';
 import { createMachineServiceResourceEntry } from '@/components/machines/resources/useMachineServiceResource';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PopoverAnchor } from '@/components/ui/popover';
@@ -1567,8 +1568,23 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             // Account host-read entries stay incumbent while the optional
             // Machine-backed declaration facade is admitted in place.
             get declaredStore() { return declaredResourceStore ?? (ordinaryResourceStore ??= createOrdinaryResourceStore()); },
-            nativeEntry(reference) {
-                if (surfaceContext.pluginId !== DATABASE_PLUGIN_ID_V1 || reference.hostRead !== 'telemetry.capture') return;
+            nativeEntry(reference, signal) {
+                if (reference.hostRead !== 'telemetry.capture') return;
+                if (surfaceContext.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId) {
+                    const trend = projectTelemetryCaptureTrendDemandV1(reference);
+                    if (!trend) return;
+                    const { environmentId, serverId } = trend.input;
+                    if (!areServerProfileIdentifiersEquivalent(homeFamilyScope.serverId, serverId)) {
+                        throw new PluginError({ code: 'plugin_resource_request_invalid' });
+                    }
+                    return readDeploymentEnvironmentTelemetryRoute({ lifetime: accountLifetime, environmentId, signal }).then(route => {
+                        if (!route.ok) throw new PluginError({ code: route.failure.code });
+                        if (!route.value) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+                        return createMachineServiceResourceEntry({ accountLifetime, reference,
+                            targetMachineId: route.value.collectorMachineId }).entry;
+                    });
+                }
+                if (surfaceContext.pluginId !== DATABASE_PLUGIN_ID_V1) return;
                 const target = readAllRetainedWorkbenchQueriesTarget(reference);
                 if (!target) return;
                 const { workspace } = target;

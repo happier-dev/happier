@@ -2,7 +2,7 @@ import * as React from 'react';
 import { createPluginUiResourceStore, pluginUiResourceReferenceKey, type PluginUiResourceClient, type PluginUiResourceEntry, type PluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
-import { readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { projectTelemetryCaptureTrendDemandV1, readAllRetainedWorkbenchQueriesTarget } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createPluginContextualResourceReadClient } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
@@ -103,7 +103,8 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
         if (selected?.store !== store) selected = { store, entry: store.getEntry(reference) };
         return selected.entry;
     };
-    const producerSendsBaseline = (capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null)
+    const followsTrend = capture && projectTelemetryCaptureTrendDemandV1(reference) !== null;
+    const producerSendsBaseline = followsTrend || (capture && readAllRetainedWorkbenchQueriesTarget(reference) !== null)
         || usesAdmittedHostResourceBaseline(reference.hostRead);
     // Construction happens during render. Only committed mounts and subscriptions
     // retain an Account store or register its retirement.
