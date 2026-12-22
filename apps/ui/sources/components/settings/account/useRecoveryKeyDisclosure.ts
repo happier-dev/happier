@@ -37,9 +37,9 @@ type LocalRecoveryKey = LegacyAuthCredentials;
 
 async function useFormattedLocalRecoveryKey(credentials: LocalRecoveryKey, use: (key: string) => void | Promise<void>) {
     if (!credentials.recoveryLocator) return await use(credentials.secret);
-    const bytes = decodeBase64(credentials.secret);
+    const bytes = decodeBase64(credentials.secret, 'base64url');
     try {
-        await use(formatRecoveryKey(bytes, decodeBase64(credentials.recoveryLocator)));
+        await use(formatRecoveryKey(bytes, decodeBase64(credentials.recoveryLocator, 'base64url')));
     } finally {
         bytes.fill(0);
     }

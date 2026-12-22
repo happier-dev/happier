@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountRecoveryRotationRequestV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -16,7 +16,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import { encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { AuthCredentials, LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 
 const modal = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn<() => Promise<boolean>>(), show: vi.fn((_config: unknown) => 'modal-id') }));
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
@@ -35,6 +35,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { AccountSecuritySettingsScreen } = await import('./AccountSecuritySettingsScreen');
+const { withLocalHomeRecoveryKey } = await import('./useRecoveryKeyDisclosure');
 const { resetAccountSecurityProjectionStoreForTests } = await import('./accountSecurityProjectionStore');
 const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
 const { getCurrentAuth } = await import('@/auth/context/currentAuth');
@@ -148,6 +149,25 @@ it.each([false, true])('opens a passwordless local key only after confirmation =
     expect(modal.confirm).toHaveBeenCalledOnce();
     await act(async () => { confirmation.resolve(confirmed); });
     expect(modal.show).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+});
+
+it.each(['base64', 'base64url'] as const)('opens both %s fields of a device-held rotated recovery key', async (encoding) => {
+    const secret = new Uint8Array(32).fill(251);
+    const locator = new Uint8Array(32).fill(255);
+    const stored = {
+        token: createAccountTokenForTests('account-a'),
+        secret: encodeBase64(secret, encoding),
+        recoveryLocator: encodeBase64(locator, encoding),
+    } satisfies LegacyAuthCredentials;
+    modal.confirm.mockResolvedValueOnce(true);
+    const expected = formatRecoveryKey(secret, locator);
+    const backupMatches = vi.fn<(matches: boolean) => void>();
+
+    const opened = await withLocalHomeRecoveryKey(stored, (backup) => { backupMatches(backup === expected); },
+        () => true, new AbortController().signal).catch(() => false);
+
+    expect(opened).toBe(true);
+    expect(backupMatches).toHaveBeenCalledExactlyOnceWith(true);
 });
 
 it.each([false, true])('opens a phone-held passwordless key only after phone unlock success = %s', async (success) => {
