@@ -28,11 +28,11 @@ export async function parseDeploymentComposeSourceV1(document: string): Promise<
     try { value = parse(document, { merge: true }); }
     catch (error) {
         const phase = 'deployment.compose.parse';
-        const cause = error instanceof YAMLParseError
-            ? { failureCause: { ...projectActionFailureCauseV1(error, phase), nativeErrorCode: error.code } }
-            : error;
+        const failureCause = { ...projectActionFailureCauseV1(error, phase),
+            ...(error instanceof YAMLParseError ? { nativeErrorCode: error.code } : {}) };
+        // The phase travels with the refusal: a Machine checks the file, and the person's App says what to correct.
         throw withActionFailureCauseDiagnostic(createActionExecuteFailureError({ ok: false,
-            errorCode: 'invalid_request', error: 'Invalid Compose source' }), cause, phase);
+            errorCode: 'invalid_request', error: 'Invalid Compose source', failureCause }), { failureCause }, phase);
     }
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_request', error: 'Invalid Compose source' });
