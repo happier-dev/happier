@@ -9,6 +9,7 @@ import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessi
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getTeamSnapshot, readTeamGroup, readTeamsDirectoryRow } from '@/sync/store/teams/teamsSnapshots';
 import { resolveSessionAwarenessContentLabel } from '@/sync/domains/session/awareness/sessionAwarenessContentLabels';
+import type { UiSessionAwarenessContentFacts, UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type {
@@ -67,6 +68,7 @@ export type SessionContextFacts = Readonly<{
     responsibility: SessionResponsibilityPresentation | null;
     /** `null` when no awareness projection was supplied, so readability stays unknown. */
     contentAvailability: SessionAwarenessProjectionV1['encryption'] | null;
+    contentReadFailure?: UiSessionAwarenessContentFacts['contentReadFailure'];
     workspace: SessionWorkspacePresentation | null;
     freshness: SessionHomeFreshnessPresentation;
 }>;
@@ -201,7 +203,7 @@ export function buildSessionContextFacts(params: Readonly<{
     currentServerId?: string;
     homeName?: string | null;
     /** The canonical projection, already privacy-filtered by its owner. */
-    awareness?: SessionAwarenessProjectionV1 | null;
+    awareness?: UiSessionAwarenessProjection | null;
     viewer?: SessionViewerProjectionV1 | null;
     /** Complete recipient-safe result from the Session audience owner, independent of content hydration. */
     audience?: SessionAudiencePresentation | null;
@@ -264,6 +266,7 @@ export function buildSessionContextFacts(params: Readonly<{
         audience: params.audience === undefined ? resolveAudience(params) : params.audience,
         responsibility: resolveResponsibility(params.viewer),
         contentAvailability: encryption,
+        contentReadFailure: params.awareness?.contentReadFailure,
         workspace: workspaceLabel ? { label: workspaceLabel } : null,
         freshness: { ...freshness, label: resolveFreshnessLabel(freshness.state) },
     };
@@ -367,7 +370,7 @@ export function projectSessionContextPresentation(
         push('responsibility', facts.responsibility.label);
     }
     if (facts.contentAvailability) {
-        push('content_availability', resolveSessionAwarenessContentLabel(facts.contentAvailability));
+        push('content_availability', resolveSessionAwarenessContentLabel(facts.contentAvailability, facts.contentReadFailure));
     }
     push('workspace', facts.workspace?.label);
 

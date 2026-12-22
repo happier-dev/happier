@@ -2,7 +2,7 @@ import { readUiSessionAwarenessWorkStatus, type UiSessionManagedWakeFacts } from
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import { projectUiSessionAwareness, type UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectUiSessionAwareness, type UiSessionAwarenessContentFacts, type UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionAwarenessContentLabel } from '@/sync/domains/session/awareness/sessionAwarenessContentLabels';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
@@ -74,7 +74,7 @@ export type SessionAwarenessPresentationV1 = Readonly<{
     quiet: boolean;
 }>;
 
-type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts;
+type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts;
 
 export function presentSessionGoalLabelV1(title: string): string {
     return t('session.workState.badge.goal', { title });
@@ -366,6 +366,7 @@ export function presentSessionAwarenessV1(
     const status = readUiSessionAwarenessWorkStatus({ awareness });
     const presented = presentSessionAwarenessStateV1(status.state, {
         ...options, freshness: awareness.freshness, turnRetry: awareness.turnRetry,
+        contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
     });
@@ -383,7 +384,7 @@ function presentSessionStatusLabel(
 /** Localize an already classified state without running a second presentation decision. */
 export function presentSessionAwarenessStateV1(
     state: SessionAwarenessPresentationStateV1,
-    options?: Parameters<typeof presentSessionAwarenessV1>[1],
+    options?: NonNullable<Parameters<typeof presentSessionAwarenessV1>[1]> & UiSessionAwarenessContentFacts,
 ): SessionAwarenessPresentationV1 {
     if (state === 'archived') {
         return { state, statusText: t('session.inactiveArchived'), quiet: true };
@@ -392,7 +393,7 @@ export function presentSessionAwarenessStateV1(
     // Settled content blockers keep their recovery copy; unreadable content must not be guessed
     // into an operational state such as working.
     if (state === 'locked' || state === 'preparing' || state === 'repair_needed' || state === 'access_pending' || state === 'setup_required' || state === 'content_unavailable') {
-        return { state, statusText: resolveSessionAwarenessContentLabel(state) ?? t('status.unknown'), quiet: false };
+        return { state, statusText: resolveSessionAwarenessContentLabel(state, options?.contentReadFailure) ?? t('status.unknown'), quiet: false };
     }
     if (state === 'recoverable_unservable') {
         return { state: 'recoverable_unservable', statusText: t('status.disconnected'), quiet: false };
@@ -468,6 +469,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const presented = presentSessionAwarenessStateV1(status.state, {
         freshness: awareness.freshness,
         turnRetry: awareness.turnRetry,
+        contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         lastSeenAtMs: source ? readSessionRuntimeObservation(readSessionListPresentationRuntime(source)).activeAt : session.activeAt,

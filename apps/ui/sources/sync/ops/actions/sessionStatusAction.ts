@@ -33,7 +33,7 @@ import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTargetKe
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionAcceptedWorkspaceContext } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
-import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectProtocolSessionAwareness, type ProtocolSessionAwarenessResult } from '@/sync/domains/session/awareness/sessionAwareness';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveDisplayIdentityForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -89,7 +89,8 @@ export async function readUiSessionStatus(
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);
     const pending = listPendingRequests(readPendingRequestFactsFromSession(session), []);
     const pendingRequests = projectSessionStatusPendingRequestsV1(pending);
-    const result = { ok: true as const, session: summary, awareness: projectUiSessionAwareness(session, Date.now()),
+    const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, Date.now());
+    const result = { ok: true as const, session: summary, awareness,
       compaction: readAgentSessionCompactionAvailability({ agentId: resolveAgentIdFromSessionMetadata(metadata), metadata }),
       ...(observedControls ? { observedControls } : {}),
       pendingRequests,

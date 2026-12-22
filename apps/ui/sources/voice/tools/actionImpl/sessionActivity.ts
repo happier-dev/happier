@@ -6,7 +6,7 @@ import {
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { listPendingPermissionRequestsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectProtocolSessionAwareness, type ProtocolSessionAwarenessResult } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getServerProfileById, areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -91,7 +91,7 @@ export async function getSessionActivityForVoiceTool(params: Readonly<{
   if (params.view === 'recap') return { view: 'recap' as const, sessionId,
     ...await readSessionRecapForAddress(address, params.signal) };
   const nowMs = Date.now();
-  const awareness = projectUiSessionAwareness(session, nowMs);
+  const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, nowMs);
   if (params.view === 'awareness') return awareness;
   const messageCounts = isActiveHome
     ? readLocalWindowMessageCounts(sessionId, params.windowSeconds, nowMs)

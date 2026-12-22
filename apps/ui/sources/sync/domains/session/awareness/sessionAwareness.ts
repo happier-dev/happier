@@ -16,7 +16,7 @@ import { readSessionListRenderableSourceMetadata, type SessionListRenderableSess
 import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession } from '../pending/listPendingSessionRequests';
 import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
 import { toAwarenessRuntimeInput } from '../attention/runtimePresentation';
-import { readSessionContentAvailability } from '../encryptedContentAvailability';
+import { readSessionContentAvailability, type SessionContentAvailability, type SessionContentAvailabilitySubject } from '../encryptedContentAvailability';
 import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createSessionListPresentationSource, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField, readSessionListPresentationDisplay, readSessionListPresentationPendingFlags, readSessionListRenderableOwnerMetadataView,
     readSessionListPresentationPendingObservedAt, type SessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
@@ -36,11 +36,16 @@ export type UiSessionAwarenessOptions = UiSessionManagedWakeFacts & Readonly<{
     pendingRequestObservedAt?: number | null;
 }>;
 
-function readUiSessionContentAvailability(
-    session: Session | SessionListRenderableSession | ReturnType<typeof readSessionListPresentationDisplay>,
+/** UI recovery guidance for a blocked owner payload. Protocol still owns content readability. */
+export type UiSessionAwarenessContentFacts = Readonly<{
+    contentReadFailure?: Extract<SessionContentAvailability, 'update_required'>;
+}>;
+
+function toAwarenessContentAvailability(
+    availability: SessionContentAvailability | null,
+    encryptionMode: SessionContentAvailabilitySubject['encryptionMode'],
 ): SessionContentAvailabilityInputV1 {
-    const availability = readSessionContentAvailability(session);
-    if (session.encryptionMode === 'plain' && availability === 'ready') return { mode: 'plain' };
+    if (encryptionMode === 'plain' && availability === 'ready') return { mode: 'plain' };
     switch (availability) {
         case 'ready':
             return { mode: 'e2ee', keyState: 'opened' };
@@ -64,8 +69,10 @@ export function createUiSessionAwarenessInput(
     session: Session | SessionListRenderableSession,
     nowMs: number,
     options: UiSessionAwarenessOptions = {},
-): ProjectSessionAwarenessV1Input {
+): ProjectSessionAwarenessV1Input & UiSessionAwarenessContentFacts {
     const source = options.presentationSource;
+    const contentSubject = source ? readSessionListPresentationDisplay(source) : session;
+    const contentAvailability = readSessionContentAvailability(contentSubject);
     const hydrated = 'agentState' in session;
     const ownerMetadata = source ? readSessionListPresentationOwnerMetadata(source) : hydrated ? readSessionOwnerMetadataView(session) : null;
     const ownerWork = options.includeWork === false ? null : source && !source.metadataFromRow ? readSessionListPresentationOwnerMetadataField(source, 'work')
@@ -130,7 +137,8 @@ export function createUiSessionAwarenessInput(
             : source ? readSessionUsageLimitRecoveryFromMetadata(metadata)
             : hydrated ? readSessionUsageLimitRecoveryFromMetadata(metadata)
             : hasReadableMetadata ? session.metadata?.sessionUsageLimitRecoveryV1 ?? null : null,
-        content: readUiSessionContentAvailability(source ? readSessionListPresentationDisplay(source) : session),
+        content: toAwarenessContentAvailability(contentAvailability, contentSubject.encryptionMode),
+        ...(contentAvailability === 'update_required' ? { contentReadFailure: contentAvailability } : {}),
         ...readSessionAuthoredDisplayV1(ownerWork),
         turnRetry: source ? source.metadata?.sessionTurnProgressV1 ?? source.metadataFallback?.sessionTurnProgressV1
             : session.metadata?.sessionTurnProgressV1,
@@ -154,19 +162,49 @@ export function createUiSessionAwarenessInput(
     };
 }
 
-export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts & Readonly<{ asksTopic?: string }>;
+export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts
+    & UiSessionAwarenessContentFacts & Readonly<{ asksTopic?: string }>;
+
+function projectSessionAwarenessWithInput(
+    session: Session | SessionListRenderableSession,
+    nowMs: number,
+    options?: UiSessionAwarenessOptions,
+) {
+    const input = createUiSessionAwarenessInput(session, nowMs, options);
+    return { input, awareness: projectSessionAwarenessV1(input) };
+}
+
+/**
+ * The awareness an Action result publishes: the Protocol projection with every UI-only key excluded,
+ * so assigning a `UiSessionAwarenessProjection` to it fails to compile.
+ */
+export type ProtocolSessionAwarenessResult = SessionAwarenessProjectionV1
+    & Readonly<{ [K in Exclude<keyof UiSessionAwarenessProjection, keyof SessionAwarenessProjectionV1>]?: never }>;
+
+/**
+ * The exact Protocol projection, for Action results that publish `SessionAwarenessProjectionV1`.
+ * UI-only facts (`contentReadFailure`, `asksTopic`, managed wake) stay out: the Protocol schema is strict.
+ */
+export function projectProtocolSessionAwareness(
+    session: Session | SessionListRenderableSession,
+    nowMs: number,
+    options?: UiSessionAwarenessOptions,
+): ProtocolSessionAwarenessResult {
+    return projectSessionAwarenessWithInput(session, nowMs, options).awareness;
+}
 
 export function projectUiSessionAwareness(
     session: Session | SessionListRenderableSession,
     nowMs: number,
     options?: UiSessionAwarenessOptions,
 ): UiSessionAwarenessProjection {
-    const awareness = projectSessionAwarenessV1(createUiSessionAwarenessInput(session, nowMs, options));
+    const { input, awareness } = projectSessionAwarenessWithInput(session, nowMs, options);
     const row = options?.presentationSource?.row ?? (!('agentState' in session) ? session : undefined);
     const asksTopic = isSessionAwarenessContentReadableV1(awareness.encryption) && awareness.operational.reasons.includes('action_required')
         ? row?.asksTopic : undefined;
-    if (!asksTopic && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    if (!input.contentReadFailure && !asksTopic && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,
+        ...(input.contentReadFailure ? { contentReadFailure: input.contentReadFailure } : {}),
         ...(asksTopic ? { asksTopic } : {}),
         ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
             managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,

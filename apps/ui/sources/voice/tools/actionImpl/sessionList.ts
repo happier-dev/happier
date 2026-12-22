@@ -17,7 +17,7 @@ import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/works
 import { fetchSessionListQueryPageForHome, readOrdinarySessionListLifecycle } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import { projectProtocolSessionAwareness, type ProtocolSessionAwarenessResult } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { HappyError } from '@/utils/errors/errors';
@@ -224,7 +224,7 @@ export async function listSessionsForVoiceTool(params: Readonly<{
           const pageResult = {
             ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
             sessions: sessions.map((session) => {
-              const awareness = projectUiSessionAwareness(session, Date.now());
+              const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, Date.now());
               return isSessionAwarenessContentReadableV1(awareness.encryption)
                 ? { ...awareness, title: getSessionName(session, serverId) }
                 : awareness;
