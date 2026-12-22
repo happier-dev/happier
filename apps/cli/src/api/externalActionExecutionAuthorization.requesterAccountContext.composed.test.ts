@@ -89,7 +89,7 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { requesterMachineNoticeEnglish, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
-import { projectExternalActionHttpError, projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHttpError, projectExternalActionApprovalDecisionEnvelopeAdmissionV1, projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionSourceMachineRpcExecution, dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, readReviewedDeploymentChildRoot, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -1734,6 +1734,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       const contributed = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope: prepared.envelope });
       const teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId, envelope: prepared.envelope });
       const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: prepared.envelope });
+      // As Home does, a decide's root names the one Ask it decides.
+      const approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId, envelope: prepared.envelope });
       const workspaceSync = prepared.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, prepared.envelope.input)
         : prepared.envelope.workspaceSyncAdmission;
       let managedAdmission = actionId === 'machines.managed.power.set' || actionId === 'machines.managed.delete'
@@ -1766,6 +1768,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
             role: 'use' as const, encryptionMode: machine.access.resourceMode },
         } } : {}),
         ...(deploymentPreparationAdmission ? { deploymentPreparationAdmission } : {}),
+        ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),
         ...(managedAdmission ? { managedAdmission } : {}),
         ...(options.encryptedBirth ? { restrictedSessionSpawnCodec: true as const,
           restrictedSpawnBeforeActionSelection: prepared.restrictedSpawnBeforeActionSelection } : {}),
@@ -2799,7 +2802,6 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ['session.history.get', { sessionId }], ['execution.run.list', { sessionId }], ['session.goal.set', goal],
       ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }], ['session.fork', { sessionId }],
       ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }], ['session.delete', { sessionId }],
-      ['approval.request.decide', { artifactId: 'approval-1', decision: 'approve' }],
     ] as const satisfies readonly (readonly [ActionId, unknown])[]) {
       const { result, events } = await dispatch(actionId, input, true);
       expect(result, actionId).toMatchObject({ ok: false, effectAttempted: false,
@@ -2808,6 +2810,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     }
     // Work on the Machine itself, and the same Session Action on any other Machine, still go.
     expect((await dispatch('agents.models.list', ownMachineInput, true)).events).toEqual(['home-authorized', 'dispatch']);
+    // An Ask is decided on the Machine that asked: Home decides whether the sign-in may travel there.
+    const decided = await dispatch('approval.request.decide', { artifactId: 'approval-1', decision: 'approve' }, true);
+    expect(decided.events, JSON.stringify(decided.result)).toEqual(['home-authorized', 'dispatch']);
     expect((await dispatch('session.goal.set', goal, false)).events).toEqual(['home-authorized', 'dispatch']);
   });
 

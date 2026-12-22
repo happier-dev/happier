@@ -123,6 +123,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
     custodian?: Readonly<{ accountId: string; displayName: string }>;
     sharedMachineRole?: MachineAccessRoleV1;
     accessClass?: 'full' | 'restricted';
+    /** Home's answer for a requester whose Sessions this Machine runs without their sign-in. */
+    sessionStart?: 'scoped';
     machineId: string;
     machine?: Parameters<typeof createMachineFixture>[0];
     sessionId?: string;
@@ -213,7 +215,8 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const },
         } : {}),
         ...(params.custodian ? { access: { custodian: params.custodian, role: params.sharedMachineRole ?? 'use',
-            resourceMode: codec ? 'e2ee' as const : 'plain' as const, accessState: 'ready' as const } } : {}),
+            resourceMode: codec ? 'e2ee' as const : 'plain' as const, accessState: 'ready' as const,
+            ...(params.sessionStart ? { sessionStart: params.sessionStart } : {}) } } : {}),
     };
     const roots = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     const projectMachineRow = (init?: RequestInit) =>
@@ -316,8 +319,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         environmentId: native.environmentId, source: params.deploymentSource }) : undefined;
                 // A Restricted foreign Machine seals the new Session to its installation: Home names that
                 // installation's keys beside the root, and stamps the restricted custody class on the binding.
-                const restrictedForeignSpawn = params.actionId === 'session.spawn_new' && params.accessClass === 'restricted'
+                // As Home does, every root for another person's Restricted Machine carries the restricted custody class.
+                const restrictedForeignCustody = params.accessClass === 'restricted'
                     && params.custodian !== undefined && params.custodian.accountId !== params.accountId;
+                const restrictedForeignSpawn = restrictedForeignCustody && params.actionId === 'session.spawn_new';
                 const spawnInstallationXWing = restrictedForeignSpawn
                     ? await createXWingDraft11Recipient(new Uint8Array(32).fill(73)) : null;
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -349,7 +354,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
                         ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                         ...(deploymentCandidatePublication ? { deploymentCandidatePublication } : {}),
-                        ...(restrictedForeignSpawn ? { restrictedTarget: true as const } : {}),
+                        ...(restrictedForeignCustody ? { restrictedTarget: true as const } : {}),
                         requestEnvelopeDigest,
                     },
                     ...(spawnInstallationXWing ? { sessionSpawnInstallation: { installationId: machine.installationId,

@@ -28,8 +28,9 @@ describe('Session control catalog initialization', () => {
     ['session.delete', { sessionId: 's' }, true],
     ['session.history.get', { sessionId: 's' }, true],
     ['execution.run.list', { sessionId: 's' }, true],
-    ['approval.request.decide', { artifactId: 'a', decision: 'approve' }, true],
     // A detached Run names no Session, and the others work on the Machine even when they mention one.
+    // An Ask is decided on the Machine that asked; Home decides whether the person's sign-in may go there.
+    ['approval.request.decide', { artifactId: 'a', decision: 'approve' }, false],
     ['execution.run.start', { intent: 'delegate' }, false],
     ['session.spawn_new', { directory: { kind: 'managed' } }, false],
     ['machines.terminal.open', { machineId: 'm', sessionId: 's' }, false],
@@ -59,6 +60,7 @@ describe('Session control catalog initialization', () => {
     expect(carriesSignIn.map(spec => spec.id).sort()).toEqual([
       'action.operations.list',
       'bugreport.collectDiagnostics',
+      'connectedServices.quota.reset',
       'machines.guard.idleStop.keepRunning',
       'machines.guard.sessionCeiling.set',
       'machines.managed.credentials.install',

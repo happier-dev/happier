@@ -2231,8 +2231,6 @@ export function isActionAboutSessionV1(request: Readonly<{
   if (request.target?.kind === 'session') return true;
   const parsed = ActionIdSchema.safeParse(request.actionId);
   if (!parsed.success) return false;
-  // Its operand is the approval an Agent on that Machine asked for, not the Session it asked from.
-  if (parsed.data === 'approval.request.decide') return true;
   const spec = getActionSpec(parsed.data);
   if (spec.executionPlacement === 'session') return true;
   // An Account Action only reaches a Machine for the Session it names, as Delete does.

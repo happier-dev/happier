@@ -3053,6 +3053,46 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.reject')).not.toBeNull();
   });
 
+  it.each(['full', 'restricted'] as const)('lets a person whose Sessions run without their sign-in approve their own Ask on another Account\u2019s %s Machine only where Home lets it travel', async accessClass => {
+    currentArtifact = await createApiTargetActionApprovalArtifact();
+    await prepareApprovalFixture();
+    const delivered: unknown[] = [];
+    // Home answers `sessionStart: 'scoped'` for a post-quantum person on another person's Machine, Full included.
+    const boundary = await answerExternalActionAccountForHome(homes, account.serverId, {
+      machineId: 'machine-exact', custodian: { accountId: 'machine-owner-account', displayName: 'Owner' }, accessClass,
+      sessionStart: 'scoped', actionId: 'approval.request.decide', tokenEpoch: 0, requesterInvocation: 'credentials',
+      execute: input => {
+        delivered.push(input);
+        commitRemoteArtifact(remoteArtifact);
+        return { status: 'executed' };
+      },
+    });
+    await account.publishMachines(account.serverId, [normalizePlainMachineRow(boundary.machine)]);
+    const request = TargetActionApprovalRequestV1Schema.parse(JSON.parse(currentArtifact.body));
+    const settled = TargetActionApprovalRequestV1Schema.parse({ ...request, status: 'executed', updatedAtMs: 3,
+      decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ok: true, result: {} } });
+    remoteArtifact = { ...currentArtifact, header: buildTargetActionApprovalArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={currentArtifact.id} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')?.props.disabled).toBe(false));
+
+    await screen.pressByTestIdAsync('approvals.approve');
+
+    if (accessClass === 'full') {
+      // Allow runs once, on the Machine that asked.
+      expect(delivered).toHaveLength(1);
+      expect(homes.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
+      expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody(currentArtifact.id)!)).toMatchObject({ status: 'executed' });
+    } else {
+      // Restricted keeps the person's sign-in off that Machine: nothing is sent and the Ask stays undecided.
+      expect(delivered).toEqual([]);
+      expect(homes.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(0);
+      expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody(currentArtifact.id)!)).toMatchObject({ status: 'open' });
+    }
+    expect(daemonDecisions()).toEqual([]);
+    expect(artifactWrites()).toHaveLength(0);
+  });
+
   it('routes an API target-action approval to its stamped daemon instead of mutating the Artifact locally', async () => {
     currentArtifact = await createApiTargetActionApprovalArtifact();
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');

@@ -635,13 +635,15 @@ describe('captured Account Action response decoding', () => {
             ['session.history.get', { sessionId }], ['execution.run.list', { sessionId }],
             ['session.goal.set', { sessionId, objective: 'Ship it' }], ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }],
             ['session.fork', { sessionId }], ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }],
-            ['session.delete', { sessionId }], [APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: 'approval-1', decision: 'approve' }],
+            ['session.delete', { sessionId }],
         ] as const;
         const onMachine = ['agents.models.list', { agentId: 'codex', machineId }] as const;
-        for (const [actionId] of [...aboutSession, onMachine]) {
+        // An Ask is decided on the Machine that asked: Home decides whether the sign-in may travel there.
+        const decide = [APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: 'approval-1', decision: 'approve' }] as const;
+        for (const [actionId] of [...aboutSession, onMachine, decide]) {
             homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { status: 403, body: { error: 'credential_scope_denied' } });
         }
-        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine) => executeOriginalAccountMachineAction({
+        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine | typeof decide) => executeOriginalAccountMachineAction({
             account: account!, actionId, requestId: `request-${actionId}`, authority: 'present_user', machineId, input });
         const asked = () => homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path);
 
@@ -658,9 +660,11 @@ describe('captured Account Action response decoding', () => {
         answerFeatures(true);
         // Work on the Machine itself, and the same Session Action on any other Machine, still ask the Home.
         await run(onMachine);
+        await run(decide);
         runsWithoutSignIn = false;
         await run(aboutSession[3]);
-        expect(asked()).toEqual([`/v1/actions/${onMachine[0]}/execution-authorization`, '/v1/actions/session.goal.set/execution-authorization']);
+        expect(asked()).toEqual([`/v1/actions/${onMachine[0]}/execution-authorization`,
+            `/v1/actions/${decide[0]}/execution-authorization`, '/v1/actions/session.goal.set/execution-authorization']);
     });
 
     it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
