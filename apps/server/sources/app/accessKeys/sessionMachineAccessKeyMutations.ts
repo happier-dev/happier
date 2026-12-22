@@ -96,20 +96,19 @@ export async function readSessionMachineBindingAdmissionInTx(
     binding: SessionMachineOperationBinding,
     retainedAccessKeyFacts?: SessionMachineBindingFacts,
 ): Promise<SessionMachineBindingAdmission> {
-    const facts = retainedAccessKeyFacts ?? await (async () => {
-        const [session, machine] = await Promise.all([
-            tx.session.findFirst({
-                where: { id: binding.sessionId, accountId: binding.accountId },
-                select: { accountId: true, originKind: true, originRunId: true },
-            }),
-            tx.machine.findUnique({
-                where: { id: binding.machineId },
-                select: withMachineContentSelect(buildMachineAdmissionFactsSelect(binding.accountId)),
-            }).then(decodeMachineStoredContent),
-        ]);
-        return { session, machine };
-    })();
-    return resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, facts, retainedAccessKeyFacts);
+    if (retainedAccessKeyFacts !== undefined) {
+        return resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, retainedAccessKeyFacts, retainedAccessKeyFacts);
+    }
+    const session = await tx.session.findFirst({
+        where: { id: binding.sessionId, accountId: binding.accountId },
+        select: { accountId: true, originKind: true, originRunId: true },
+    });
+    if (!session) return { state: "missing" };
+    const machine = await tx.machine.findUnique({
+        where: { id: binding.machineId },
+        select: withMachineContentSelect(buildMachineAdmissionFactsSelect(binding.accountId)),
+    }).then(decodeMachineStoredContent);
+    return resolveSessionMachineBindingAdmissionFromFactsInTx(tx, binding, { session, machine }, undefined);
 }
 
 async function resolveSessionMachineBindingAdmissionFromFactsInTx(
@@ -296,12 +295,20 @@ export async function createSessionMachineAccessKeyInTx(
     } else if (params.admittedMachineInstallationId === undefined) {
         available = await readSessionMachineBindingStateInTx(tx, binding) === 'available';
     } else {
-        const [session, machine] = await Promise.all([
-            tx.session.findFirst({ where: { id: binding.sessionId, accountId: binding.accountId }, select: { id: true } }),
-            tx.machine.findUnique({ where: { id: binding.machineId }, select: { installationId: true, revokedAt: true, replacedByMachineId: true } }),
-        ]);
-        available = session !== null && machine?.installationId === params.admittedMachineInstallationId
-            && classifyMachineAvailabilityState(machine) === 'available';
+        const session = await tx.session.findFirst({
+            where: { id: binding.sessionId, accountId: binding.accountId },
+            select: { id: true },
+        });
+        if (!session) {
+            available = false;
+        } else {
+            const machine = await tx.machine.findUnique({
+                where: { id: binding.machineId },
+                select: { installationId: true, revokedAt: true, replacedByMachineId: true },
+            });
+            available = machine?.installationId === params.admittedMachineInstallationId
+                && classifyMachineAvailabilityState(machine) === 'available';
+        }
     }
     if (!available) {
         return { ok: false, reason: "binding-not-found" };

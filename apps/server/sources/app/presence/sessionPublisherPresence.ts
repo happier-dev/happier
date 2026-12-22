@@ -968,12 +968,17 @@ export function createSessionPublisherPresence(options: Readonly<{
             pendingVersion: number;
         }> | undefined;
         if (inherited.count > 0 || undispatched.count > 0) {
-            const [pendingCount, pendingBlockedCount] = await Promise.all([
-                tx.sessionPendingMessage.count({ where: { sessionId: binding.sessionId, targetExecutionRunId: null, status: "queued" } }),
-                tx.sessionPendingMessage.count({
-                    where: { sessionId: binding.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked" },
-                }),
-            ]);
+            const pendingCounts = await tx.sessionPendingMessage.groupBy({
+                by: ["deliveryState"],
+                where: { sessionId: binding.sessionId, targetExecutionRunId: null, status: "queued" },
+                _count: { _all: true },
+            });
+            let pendingCount = 0;
+            let pendingBlockedCount = 0;
+            for (const row of pendingCounts) {
+                pendingCount += row._count._all;
+                if (row.deliveryState === "blocked") pendingBlockedCount += row._count._all;
+            }
             pendingState = await tx.session.update({
                 where: { id: binding.sessionId },
                 data: { pendingCount, pendingBlockedCount, pendingVersion: { increment: 1 } },
