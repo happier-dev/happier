@@ -2,12 +2,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ApprovalRequestV2Schema, type ApprovalExecutionOriginV1, type ApprovalRequestCreatedBy } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { ApprovalRequestV2Schema, type ApprovalExecutionOriginV1, type ApprovalRequestV2, type ApprovalRequestCreatedBy } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import {
     describeApprovalOrigin,
     describeUnnamedApprovalSession,
     isHappierGuardApproval,
     readApprovalRequesterSurface,
+    readApprovalRequestViewerDecision,
+    readDirectApprovalRequesterAccountId,
     resolveApprovalHomeSentenceName,
 } from './approvalRequesterLabels';
 import { t } from '@/text';
@@ -60,6 +66,52 @@ describe('how a built-in request says who asked', () => {
         const surface = readApprovalRequesterSurface(request, true);
         expect(describeApprovalOrigin(surface)).toBe(t('detailPages.approval.origin.workflowRun'));
         expect(describeApprovalOrigin(surface)).not.toBe(t('detailPages.approval.origin.agent'));
+    });
+
+    it('offers Decline for a signed external MCP approval created under the viewer’s Account', async () => {
+        const actionId = 'plugins.settings.set';
+        const input = { pluginId: 'happier.agent.claude', localId: 'claudeUnifiedTerminalEnabled',
+            scope: { kind: 'account' }, target: { kind: 'account' }, value: true, expectedRevision: '7' };
+        const target = { kind: 'machine', machineId: 'machine-1' } as const;
+        // Home issuance, installation signing, and Artifact persistence are system boundaries.
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-invocation', binding: {
+            authentication: { kind: 'terminal', tokenEpoch: 1 }, serverIdentityId: 'home-1', accountId: 'account-1',
+            machineId: 'machine-1', custodianAccountId: 'account-1', installationId: 'installation-1', actionId,
+            requestId: 'settings-request', requestEnvelopeDigest: 'a'.repeat(43), target,
+        } });
+        const stored: ApprovalRequestV2[] = [];
+        const pluginSettingsAdministrationAction: NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']> =
+            Object.assign(async () => { throw new Error('Pending approval must not write Settings'); }, {
+                admitInput: async () => null,
+            });
+        const executor = createActionExecutor({ pluginSettingsAdministrationAction,
+            actionAutomations: createActionAutomationPortV1({
+                accountId: 'account-1',
+                seed: async () => ({ v: 1, rows: [] }),
+                settle: async () => {},
+            }),
+            approvalsCreate: async ({ request }) => {
+                stored.push(ApprovalRequestV2Schema.parse(request));
+                return { artifactId: 'settings-approval' };
+            },
+        });
+        const outcome = await executor.execute(actionId, input, {
+            surface: 'mcp', authority: 'account_automation', serverId: 'profile-1', runtimeAccountId: 'account-1',
+            actionRequestId: 'settings-request', externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+            signExternalActionApprovalInput: () => 'a'.repeat(86),
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+        });
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'settings-approval' } });
+        expect(stored).toHaveLength(1);
+        const request = stored[0]!;
+        expect(request).toMatchObject({ requestedSurface: 'mcp', createdBy: { surface: 'mcp' },
+            executionOriginV1: { surface: 'ui', target } });
+
+        const surface = readApprovalRequesterSurface(request, true);
+        const requester = readDirectApprovalRequesterAccountId(request, surface);
+        expect(readApprovalRequestViewerDecision(requester, 'account-1')).toMatchObject({ decision: 'reject', label: t('common.decline') });
+        expect(requester).toBeNull();
+        expect(describeApprovalOrigin(surface)).toBe(t('detailPages.approval.origin.mcp'));
     });
 
     it('keeps the stamped surface for a session agent caller', () => {

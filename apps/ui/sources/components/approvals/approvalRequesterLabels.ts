@@ -48,10 +48,9 @@ export function describeUnnamedApprovalSession(
 }
 
 /**
- * The surface a request arrived through, read once for every approval surface: a current built-in
- * request records it on its immutable execution origin, an older one as its requested surface, and
- * any other family on its creator. The host stamps the agent surface on a Workflow Run's own Action,
- * so a Workflow Run caller reads as the Run in both families, never as an agent that was not involved.
+ * The surface a request arrived through, read once for every approval surface. A signed external
+ * MCP request can replay with a UI origin, so its requested surface names the requester. A Workflow
+ * Run's recorded caller takes precedence in both request families.
  */
 export function readApprovalRequesterSurface(
   request: ApprovalRequest | Readonly<{
@@ -66,7 +65,7 @@ export function readApprovalRequesterSurface(
   if (!builtIn) return request.createdBy.surface ?? '';
   const approval = request as ApprovalRequest;
   if (approval.v !== 2) return approval.requestedSurface ?? '';
-  return approval.executionOriginV1.surface;
+  return approval.requestedSurface === 'mcp' ? 'mcp' : approval.executionOriginV1.surface;
 }
 
 /**
@@ -152,10 +151,10 @@ const ORIGIN_LABEL_KEYS = {
 } as const;
 
 /**
- * Origins whose words name who asked ("Asked by Happier", "Asked by a Workflow Run"). The others (the app, the
- * command line, voice, a connected tool, the API) say only how a person or Agent asked, never who.
+ * Origins that can lead the requester section when no Session or Agent is named. A connected tool
+ * is identified by its recorded MCP channel when no individual requester is available.
  */
-const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'plugin', 'workflow_run']);
+const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'mcp', 'plugin', 'workflow_run']);
 
 export function approvalOriginNamesRequester(surface: string | null | undefined): boolean {
   return ORIGINS_NAMING_REQUESTER.has(surface?.trim() ?? '');
