@@ -697,6 +697,9 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     process.env.HAPPIER_SERVER_URL = 'https://legacy-home.example.test';
     homeBoundary.origin = process.env.HAPPIER_SERVER_URL;
     homeBoundary.accountMode = 'e2ee';
+    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1, updatedAt: 1,
+      signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content', accountScopedWriteV2At: null,
+      recipientEnvelopeReadiness: { status: 'available' } }));
     const token = makeJwtWithSub('acct-legacy-material-readiness');
 
     try {

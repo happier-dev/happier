@@ -10,6 +10,7 @@ import { AccountPqEnrollmentMutationRequestV1Schema, computeAccountPqEnrollmentP
     type AccountPqEnrollmentV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import {
@@ -161,6 +162,10 @@ it('acknowledges the retained 0.2 installation when authenticated Account curren
             if (url.endsWith('/account/profile')) return { status: 200, data: { id: accountId } };
             if (url.endsWith('/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
             if (url.endsWith('/currentness')) return { status: 200, data: predecessorCurrentness };
+            // Re-pairing reads the Account's current seal recipient, which the Home serves once the Account enrolled.
+            if (url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) && enrollment) return { status: 200, data: {
+                ...predecessorCurrentness, pqEnrollmentAvailable: true, signedXWingRecipient: enrollment,
+                recipientEd25519Pk: enrollment.binding.ed25519Pk } };
             if (url.endsWith(`/machines/${machineId}`)) return { status: 200, data: { machine: publishedMachine } };
             throw new Error(`Unexpected GET ${url}`);
         });
@@ -294,7 +299,9 @@ it.each(['retained', 'new'] as const)('acknowledges the %s recovery-login Machin
             }
             if (url.endsWith('/account/profile')) return { status: 200, data: { id: accountId } };
             if (url.endsWith('/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-            if (url.endsWith('/currentness')) return { status: 200, data: currentness };
+            if (url.endsWith('/currentness') || url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) {
+                return { status: 200, data: currentness };
+            }
             if (url.includes('/v1/machines/')) {
                 if ((registered || pairing === 'retained') && url.endsWith(`/machines/${publishedMachine.id}`)) {
                     return { status: 200, data: { machine: publishedMachine } };
