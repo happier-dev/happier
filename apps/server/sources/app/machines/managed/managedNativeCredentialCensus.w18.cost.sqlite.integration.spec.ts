@@ -25,6 +25,7 @@ import {
     TEST_AUTHENTICATION,
 } from '@/app/teams/credentials/sessionBinding.testkit';
 import { registerManagedMachineRoutes } from './managedRoutes';
+import { readManagedNativeCredentialTargetInTx } from './credentialDeliveryAdmission';
 
 const HOME_ID = `srv_${'a'.repeat(32)}`;
 
@@ -670,5 +671,58 @@ describe('W18 F1: Managed native credential census batching, tx serialization, a
             expect(measured.maxConcurrentTxOps, JSON.stringify(measured.overlaps)).toBe(1);
             expect(measured.result.json().machines.map((m: { id: string }) => m.id)).toEqual([base.row.id]);
         });
+    });
+
+    it('rejects a retired controller before reading plugin projections and matches scalar target admission', async () => {
+        const base = await createNativeSessionTeamCredentialFixture();
+        await installConfirmedNativeBinding({
+            base,
+            sessionId: base.session.id,
+            guestMachineId: base.guest.id,
+            resourceId: base.credential.id,
+            resourceRevision: base.credential.revision,
+        });
+
+        // Baseline: active controller resolves identically via scalar and census paths.
+        const activeScalar = await inTx((tx) => readManagedNativeCredentialTargetInTx(tx, {
+            accountId: base.creator.id,
+            executionMachineId: base.guest.id,
+            resourceCustodianAccountId: base.custodian.id,
+            homeId: base.homeId,
+        }));
+        expect(activeScalar?.machine.id).toBe(base.row.id);
+
+        // Retire the controller installation so target admission must reject BEFORE
+        // querying plugin materialization / declaration tables.
+        await db.machine.update({
+            where: { id: base.controller.id },
+            data: { revokedAt: new Date() },
+        });
+
+        const retiredScalar = await inTx((tx) => readManagedNativeCredentialTargetInTx(tx, {
+            accountId: base.creator.id,
+            executionMachineId: base.guest.id,
+            resourceCustodianAccountId: base.custodian.id,
+            homeId: base.homeId,
+        }));
+        expect(retiredScalar).toBeNull();
+
+        const measured = await measureCensus('retired-controller-no-plugin-read', () =>
+            inTx((tx) => readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx, {
+                accountId: base.custodian.id,
+                request: { managedId: base.row.id },
+                authentication: TEST_AUTHENTICATION,
+            })),
+        );
+        expect(measured.maxConcurrentTxOps, JSON.stringify(measured.overlaps)).toBe(1);
+        expect(measured.result.ok).toBe(true);
+        if (measured.result.ok) {
+            expect(measured.result.bindings).toHaveLength(1);
+            expect(measured.result.desiredBindings).toEqual([]);
+        }
+        const pluginOps = Object.entries(measured.countsSnapshot)
+            .filter(([key]) => key.startsWith('Plugin'))
+            .reduce((sum, [, count]) => sum + count, 0);
+        expect(pluginOps, JSON.stringify(measured.countsSnapshot)).toBe(0);
     });
 });

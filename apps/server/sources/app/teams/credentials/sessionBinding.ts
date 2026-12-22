@@ -1,13 +1,15 @@
 import { SessionTeamCredentialBindingIntentsV1Schema, encodeSessionTeamCredentialSlotKeyV1, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialSlotV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { readManagedNativeCredentialTargetInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
-import { isStoredOpaquePresetMachine } from '@/app/machines/managed/managedMachineProjection';
-import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { ManagedMachineError, readManagedController, readManagedEnrollmentAccountId, readManagedLaunchSnapshot,
-    readManagedProjectionFactsInTx, requireCurrentManagedMachineRowInTx, requireManagedControllerFromFacts,
-    type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import {
+    readManagedNativeCredentialTargetInTx,
+    readManagedNativeCredentialTargetsInTx,
+} from '@/app/machines/managed/credentialDeliveryAdmission';
+import {
+    ManagedMachineError,
+    requireCurrentManagedMachineRowInTx,
+    type StoredManagedMachine,
+} from '@/app/machines/managed/managedRows';
 import { StoredSessionTeamCredentialNativeSelectionV1Schema, readSessionTeamCredentialNativeSelectionInTx, readSessionTeamCredentialNativeDeliveryRow,
     readSessionTeamCredentialNativeDeliveryInTx, readSessionTeamCredentialNativeSelectionsForManagedMachineInTx,
     readSessionTeamCredentialNativeSelectionsForManagedMachinesInTx,
@@ -941,130 +943,6 @@ type ManagedNativeTargetLookupItem = Readonly<{
 }>;
 
 /**
- * Resolves exact managed native-delivery targets for a batch of anchored census
- * entries sequentially inside one Prisma tx, reusing already-loaded managed
- * rows, batching guest machine reads, and sharing one Home identity & plugin
- * projection read across the fleet.
- */
-async function resolveManagedNativeCredentialTargetsForCensusInTx(
-    tx: Tx,
-    items: readonly ManagedNativeTargetLookupItem[],
-): Promise<Map<number, ResolvedManagedNativeCredentialTarget>> {
-    const resolved = new Map<number, ResolvedManagedNativeCredentialTarget>();
-    if (items.length === 0) return resolved;
-
-    const guestsById = new Map<string, Readonly<{
-        id: string;
-        accountId: string;
-        installationId: string | null;
-        revokedAt: Date | null;
-        replacedByMachineId: string | null;
-    }>>();
-    const executionMachineIds = [...new Set(items.map(item => item.anchor.providerModelSelection.executionMachineId))];
-    for (const chunk of portableQueryChunks({ values: executionMachineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const guests = await tx.machine.findMany({
-            where: { id: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
-            select: { id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true },
-        });
-        for (const guest of guests) guestsById.set(guest.id, guest);
-    }
-
-    type HomeCandidate = Readonly<{
-        index: number;
-        machine: StoredManagedMachine;
-        controller: NonNullable<ReturnType<typeof readManagedController>>;
-        guest: Readonly<{ machineId: string; installationId: string }>;
-    }>;
-    const homeCandidates: HomeCandidate[] = [];
-    for (const item of items) {
-        const guest = guestsById.get(item.anchor.providerModelSelection.executionMachineId);
-        if (!guest || !guest.installationId || guest.accountId !== item.anchor.accountId
-            || classifyMachineAvailabilityState(guest) !== 'available') {
-            continue;
-        }
-        const machine = item.managed;
-        if (!machine
-            || machine.id !== item.anchor.managedId
-            || machine.enrolledMachineId !== guest.id
-            || machine.custodianAccountId !== item.anchor.custodianAccountId
-            || machine.archivedAt !== null
-            || machine.allocation !== 'bound'
-            || machine.creationState !== 'active'
-            || !machine.resource
-            || machine.desired === 'delete'
-            || isStoredOpaquePresetMachine(machine)) {
-            continue;
-        }
-        const controller = readManagedController(machine);
-        if (!controller) continue;
-        try {
-            if (readManagedEnrollmentAccountId(machine) !== item.anchor.accountId) continue;
-        } catch (error) {
-            if (error instanceof ManagedMachineError) continue;
-            throw error;
-        }
-        homeCandidates.push({
-            index: item.index,
-            machine,
-            controller,
-            guest: { machineId: guest.id, installationId: guest.installationId },
-        });
-    }
-    if (homeCandidates.length === 0) return resolved;
-
-    const currentHomeId = await readCurrentServerIdentityId(process.env, tx);
-    type ProjectionCandidate = HomeCandidate & Readonly<{
-        provider: ReturnType<typeof readManagedLaunchSnapshot>['provider'];
-    }>;
-    const projectionCandidates: ProjectionCandidate[] = [];
-    for (const candidate of homeCandidates) {
-        if (candidate.machine.homeId !== currentHomeId) continue;
-        try {
-            const provider = readManagedLaunchSnapshot(candidate.machine.launch).provider;
-            projectionCandidates.push({ ...candidate, provider });
-        } catch (error) {
-            if (error instanceof ManagedMachineError) continue;
-            throw error;
-        }
-    }
-    if (projectionCandidates.length === 0) return resolved;
-
-    const projection = await readManagedProjectionFactsInTx(
-        tx,
-        projectionCandidates.map(candidate => ({
-            homeId: candidate.machine.homeId,
-            custodianAccountId: candidate.machine.custodianAccountId,
-            controller: candidate.controller,
-            provider: candidate.provider,
-        })),
-    );
-    for (const candidate of projectionCandidates) {
-        try {
-            requireManagedControllerFromFacts(
-                { custodianAccountId: candidate.machine.custodianAccountId, controller: candidate.controller },
-                projection.controllers.get(candidate.controller.machineId),
-            );
-            const declaration = projection.declarationFor({
-                homeId: candidate.machine.homeId,
-                custodianAccountId: candidate.machine.custodianAccountId,
-                controller: candidate.controller,
-                provider: candidate.provider,
-            });
-            if (declaration?.nativeCredentialDelivery) {
-                resolved.set(candidate.index, {
-                    machine: candidate.machine,
-                    guest: candidate.guest,
-                });
-            }
-        } catch (error) {
-            if (error instanceof ManagedMachineError) continue;
-            throw error;
-        }
-    }
-    return resolved;
-}
-
-/**
  * Canonical batch validator for native credential delivery censuses across 1..M
  * managed machines inside one interactive Prisma transaction. All database reads
  * run sequentially (`maxConcurrentTxOps === 1`) and stay O(1) in machine count.
@@ -1155,9 +1033,23 @@ async function validateSessionTeamCredentialNativeCensusesInTx(
     }
     if (anchoredEntries.length === 0) return results as QualifiedNativeSelectionCensus[];
 
-    const resolvedTargets = targetLookups.length > 0
-        ? await resolveManagedNativeCredentialTargetsForCensusInTx(tx, targetLookups)
-        : new Map<number, ResolvedManagedNativeCredentialTarget>();
+    const resolvedTargets = new Map<number, ResolvedManagedNativeCredentialTarget>();
+    if (targetLookups.length > 0) {
+        const resolved = await readManagedNativeCredentialTargetsInTx(
+            tx,
+            targetLookups.map(item => ({
+                accountId: item.anchor.accountId,
+                executionMachineId: item.anchor.providerModelSelection.executionMachineId,
+                resourceCustodianAccountId: item.anchor.custodianAccountId,
+                managed: item.managed,
+                managedId: item.anchor.managedId,
+            })),
+        );
+        for (let lookupIndex = 0; lookupIndex < targetLookups.length; lookupIndex += 1) {
+            const target = resolved.get(lookupIndex);
+            if (target) resolvedTargets.set(targetLookups[lookupIndex]!.index, target);
+        }
+    }
 
     type CandidateEntry = AnchoredEntry & Readonly<{
         candidates: readonly SessionTeamCredentialNativeSelectionBinding[];

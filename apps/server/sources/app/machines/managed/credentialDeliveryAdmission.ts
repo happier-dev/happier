@@ -1,6 +1,8 @@
 import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -21,7 +23,212 @@ import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/protocol/plu
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { ManagedMachineError, readManagedController, readManagedEnrollmentAccountId, readManagedLaunchSnapshot,
-    requireManagedControllerInTx, resolveManagedDeclarationInTx } from './managedRows';
+    readManagedProjectionFactsInTx, requireManagedControllerFromFacts,
+    type ManagedProjectionController, type ManagedProjectionFacts, type StoredManagedMachine } from './managedRows';
+
+const MANAGED_NATIVE_TARGET_CONTROLLER_SELECT = {
+    id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true,
+    revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
+} as const;
+
+export type ManagedNativeCredentialTargetLookupInput = Readonly<{
+    accountId: string;
+    executionMachineId: string;
+    resourceCustodianAccountId: string;
+    homeId?: string;
+    /** Optional preloaded managed row for the exact target (`null` means already known absent). */
+    managed?: StoredManagedMachine | null;
+    /** Optional exact managed machine id constraint (used by anchored census lookups). */
+    managedId?: string;
+}>;
+
+export type ResolvedManagedNativeCredentialTarget = Readonly<{
+    machine: StoredManagedMachine;
+    controller: NonNullable<ReturnType<typeof readManagedController>>;
+    declaration: NonNullable<ReturnType<ManagedProjectionFacts['declarationFor']>>;
+    guest: Readonly<{ machineId: string; installationId: string }>;
+}>;
+
+/** Exact plural placement owner shared by scalar target reads and fleet census validation.
+ * Checks controller custody/availability before reading launch snapshots or plugin projections.
+ * The provisioner's demanded runtime check remains a separate required fact. */
+export async function readManagedNativeCredentialTargetsInTx(
+    tx: Tx,
+    inputs: readonly ManagedNativeCredentialTargetLookupInput[],
+): Promise<Map<number, ResolvedManagedNativeCredentialTarget>> {
+    const resolved = new Map<number, ResolvedManagedNativeCredentialTarget>();
+    if (inputs.length === 0) return resolved;
+
+    const guestsById = new Map<string, Readonly<{
+        id: string;
+        accountId: string;
+        installationId: string | null;
+        revokedAt: Date | null;
+        replacedByMachineId: string | null;
+    }>>();
+    const executionMachineIds = [...new Set(inputs.map(item => item.executionMachineId))];
+    for (const chunk of portableQueryChunks({ values: executionMachineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const guests = await tx.machine.findMany({
+            where: { id: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
+            select: { id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true },
+        });
+        for (const guest of guests) guestsById.set(guest.id, guest);
+    }
+
+    type GuestMatchedEntry = Readonly<{
+        index: number;
+        input: ManagedNativeCredentialTargetLookupInput;
+        guest: Readonly<{ machineId: string; installationId: string }>;
+    }>;
+    const guestMatched: GuestMatchedEntry[] = [];
+    for (let index = 0; index < inputs.length; index += 1) {
+        const input = inputs[index]!;
+        const guest = guestsById.get(input.executionMachineId);
+        if (!guest || !guest.installationId || guest.accountId !== input.accountId
+            || classifyMachineAvailabilityState(guest) !== 'available') {
+            continue;
+        }
+        guestMatched.push({
+            index,
+            input,
+            guest: { machineId: guest.id, installationId: guest.installationId },
+        });
+    }
+    if (guestMatched.length === 0) return resolved;
+
+    const loadedManagedByEnrolledId = new Map<string, StoredManagedMachine[]>();
+    const unpreloadedGuestIds = [...new Set(
+        guestMatched
+            .filter(entry => entry.input.managed === undefined)
+            .map(entry => entry.guest.machineId),
+    )];
+    for (const chunk of portableQueryChunks({ values: unpreloadedGuestIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const rows = await tx.managedMachine.findMany({
+            where: {
+                enrolledMachineId: chunk.length === 1 ? chunk[0]! : { in: [...chunk] },
+                archivedAt: null,
+                allocation: 'bound',
+                creationState: 'active',
+            },
+        });
+        for (const row of rows) {
+            if (!row.enrolledMachineId) continue;
+            const list = loadedManagedByEnrolledId.get(row.enrolledMachineId) ?? [];
+            list.push(row);
+            loadedManagedByEnrolledId.set(row.enrolledMachineId, list);
+        }
+    }
+
+    type HomeCandidate = Readonly<{
+        index: number;
+        machine: StoredManagedMachine;
+        controller: NonNullable<ReturnType<typeof readManagedController>>;
+        guest: Readonly<{ machineId: string; installationId: string }>;
+    }>;
+    const homeCandidates: HomeCandidate[] = [];
+    for (const entry of guestMatched) {
+        const machine = entry.input.managed !== undefined
+            ? entry.input.managed
+            : (loadedManagedByEnrolledId.get(entry.guest.machineId) ?? []).find(row =>
+                row.custodianAccountId === entry.input.resourceCustodianAccountId
+                && (!entry.input.homeId || row.homeId === entry.input.homeId)
+                && (!entry.input.managedId || row.id === entry.input.managedId),
+            ) ?? null;
+        if (!machine
+            || (entry.input.managedId && machine.id !== entry.input.managedId)
+            || machine.enrolledMachineId !== entry.guest.machineId
+            || machine.custodianAccountId !== entry.input.resourceCustodianAccountId
+            || (entry.input.homeId && machine.homeId !== entry.input.homeId)
+            || machine.archivedAt !== null
+            || machine.allocation !== 'bound'
+            || machine.creationState !== 'active'
+            || !machine.resource
+            || machine.desired === 'delete') {
+            continue;
+        }
+        // A preset's credential declaration is private content. This server-side
+        // native-delivery owner cannot qualify it without opening that envelope.
+        if (isStoredOpaquePresetMachine(machine)) continue;
+        // Native credential apply is a controller daemon effect; an Account-controlled
+        // row has no controller and therefore no native delivery target.
+        const controller = readManagedController(machine);
+        if (!controller) continue;
+        try {
+            if (readManagedEnrollmentAccountId(machine) !== entry.input.accountId) continue;
+        } catch (error) {
+            if (error instanceof ManagedMachineError) continue;
+            throw error;
+        }
+        homeCandidates.push({
+            index: entry.index,
+            machine,
+            controller,
+            guest: entry.guest,
+        });
+    }
+    if (homeCandidates.length === 0) return resolved;
+
+    const currentHomeId = await readCurrentServerIdentityId(process.env, tx);
+    const sameHomeCandidates = homeCandidates.filter(candidate => candidate.machine.homeId === currentHomeId);
+    if (sameHomeCandidates.length === 0) return resolved;
+
+    // Validate controller custody/availability before reading launch snapshots or plugin projections.
+    const controllersById = new Map<string, ManagedProjectionController>();
+    const controllerMachineIds = [...new Set(sameHomeCandidates.map(candidate => candidate.controller.machineId))];
+    for (const chunk of portableQueryChunks({ values: controllerMachineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.machine.findMany({
+            where: { id: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
+            select: MANAGED_NATIVE_TARGET_CONTROLLER_SELECT,
+        });
+        for (const row of rows) controllersById.set(row.id, row);
+    }
+
+    type ProjectionCandidate = HomeCandidate & Readonly<{
+        provider: ReturnType<typeof readManagedLaunchSnapshot>['provider'];
+    }>;
+    const projectionCandidates: ProjectionCandidate[] = [];
+    for (const candidate of sameHomeCandidates) {
+        try {
+            requireManagedControllerFromFacts(
+                { custodianAccountId: candidate.machine.custodianAccountId, controller: candidate.controller },
+                controllersById.get(candidate.controller.machineId),
+            );
+            const provider = readManagedLaunchSnapshot(candidate.machine.launch).provider;
+            projectionCandidates.push({ ...candidate, provider });
+        } catch (error) {
+            if (error instanceof ManagedMachineError) continue;
+            throw error;
+        }
+    }
+    if (projectionCandidates.length === 0) return resolved;
+
+    const projection = await readManagedProjectionFactsInTx(
+        tx,
+        projectionCandidates.map(candidate => ({
+            homeId: candidate.machine.homeId,
+            custodianAccountId: candidate.machine.custodianAccountId,
+            controller: candidate.controller,
+            provider: candidate.provider,
+        })),
+    );
+    for (const candidate of projectionCandidates) {
+        const declaration = projection.declarationFor({
+            homeId: candidate.machine.homeId,
+            custodianAccountId: candidate.machine.custodianAccountId,
+            controller: candidate.controller,
+            provider: candidate.provider,
+        });
+        if (declaration?.nativeCredentialDelivery) {
+            resolved.set(candidate.index, {
+                machine: candidate.machine,
+                controller: candidate.controller,
+                declaration,
+                guest: candidate.guest,
+            });
+        }
+    }
+    return resolved;
+}
 
 /** Exact placement facts shared by catalog qualification and install admission.
  * The provisioner's demanded runtime check remains a separate required fact. */
@@ -30,38 +237,8 @@ export async function readManagedNativeCredentialTargetInTx(tx: Tx, input: Reado
     executionMachineId: string;
     resourceCustodianAccountId: string;
     homeId?: string;
-}>) {
-    const guest = await tx.machine.findUnique({ where: { id: input.executionMachineId }, select: {
-        id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true,
-    } });
-    if (!guest || !guest.installationId || guest.accountId !== input.accountId
-        || classifyMachineAvailabilityState(guest) !== 'available') return null;
-    const machine = await tx.managedMachine.findFirst({ where: {
-        enrolledMachineId: guest.id, custodianAccountId: input.resourceCustodianAccountId,
-        ...(input.homeId ? { homeId: input.homeId } : {}),
-        archivedAt: null, allocation: 'bound', creationState: 'active',
-    } });
-    if (!machine || !machine.resource || machine.desired === 'delete') return null;
-    // A preset's credential declaration is private content. This server-side
-    // native-delivery owner cannot qualify it without opening that envelope.
-    if (isStoredOpaquePresetMachine(machine)) return null;
-    // Native credential apply is a controller daemon effect; an Account-controlled
-    // row has no controller and therefore no native delivery target.
-    const controller = readManagedController(machine);
-    if (!controller) return null;
-    try {
-        if (readManagedEnrollmentAccountId(machine) !== input.accountId) return null;
-        await requireManagedControllerInTx(tx, { homeId: machine.homeId, custodianAccountId: machine.custodianAccountId,
-            controller });
-        const declaration = await resolveManagedDeclarationInTx(tx, { homeId: machine.homeId,
-            custodianAccountId: machine.custodianAccountId, controller,
-            provider: readManagedLaunchSnapshot(machine.launch).provider });
-        return declaration?.nativeCredentialDelivery ? { machine, controller, declaration,
-            guest: { machineId: guest.id, installationId: guest.installationId } } : null;
-    } catch (error) {
-        if (error instanceof ManagedMachineError) return null;
-        throw error;
-    }
+}>): Promise<ResolvedManagedNativeCredentialTarget | null> {
+    return (await readManagedNativeCredentialTargetsInTx(tx, [input])).get(0) ?? null;
 }
 
 type ManagedNativeCredentialQualification = 'supported' | 'unsupported' | 'unavailable';
