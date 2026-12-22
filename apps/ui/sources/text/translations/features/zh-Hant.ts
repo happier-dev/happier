@@ -10523,6 +10523,8 @@ const zhHant: HomesJourneysTranslation = {
         unnamed: '用戶端憑證',
         validUntil: ({ date }) => `有效期限至 ${date}`,
         forAddress: ({ address }) => `用於 ${address}`,
+        reuseTitle: "也在這裡使用你的憑證嗎？",
+        chooseOtherCertificate: "選擇其他憑證",
         about: ({ host }) => `僅用於 ${host}。憑證保留在此裝置上。`,
         aboutIssuer: ({ issuer, host }) => `由 ${issuer} 簽發。僅用於 ${host}。憑證保留在此裝置上。`,
         options: '憑證選項',

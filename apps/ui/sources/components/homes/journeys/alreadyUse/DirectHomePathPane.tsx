@@ -30,6 +30,7 @@ import { JourneyPanePresentationContext, PaneHeader, type JourneyPanePrimary } f
 import {
     confirmCanonicalHomeUrl,
     confirmInsecureHomeHttp,
+    homeAddressCertificateDecision,
     homeConnectFailureMessage,
     resolveHomeConnectLink,
 } from '../../add/homeConnectPresentation';
@@ -134,8 +135,9 @@ export function DirectHomePathPane(props: Readonly<{
                 serverUrl: requestedAddress,
                 signal: controller.signal,
                 confirmed: true,
-                confirmInsecureHttp: confirmInsecureHomeHttp,
-                confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                confirmInsecureHttp: () => confirmInsecureHomeHttp(controller.signal),
+                confirmCanonicalUrl: (change, choice) => confirmCanonicalHomeUrl(change, choice, controller.signal),
+                ...homeAddressCertificateDecision,
             });
             if (controller.signal.aborted) return;
             if (result.kind === 'connected') {

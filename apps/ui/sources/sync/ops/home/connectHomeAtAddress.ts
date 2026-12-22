@@ -5,7 +5,7 @@ import {
     resolveEndpointReachabilityRemediation,
     type EndpointReachabilityRemediation,
 } from '@/components/serverReachability/remediation';
-import { observeAuthenticatedServerFeaturesFresh, primeServerFeaturesSnapshot, probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
+import { observeAuthenticatedServerFeaturesFresh, primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, readServerFeaturesCertificateFailure } from '@/sync/api/capabilities/serverFeaturesClient';
 import { adoptHomeProfileWithCredentials } from '@/sync/domains/server/adoptHomeProfile';
 import { readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -36,7 +36,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string }>;
 /** The two addresses the Keep/Use choice is between: the one entered and the one the Home advertises. */
 export type CanonicalAddressChoice = Readonly<{ enteredUrl: string; canonicalUrl: string }>;
-export type HomeCertificateReuseChoice = Readonly<{ sourceOrigin: string; targetOrigin: string }>;
+export type HomeCertificateReuseChoice = Readonly<{ sourceOrigin: string; targetOrigin: string; signal?: AbortSignal }>;
 
 export type ConnectHomeAtAddressInput = Readonly<{
     serverUrl: string;
@@ -50,13 +50,16 @@ export type ConnectHomeAtAddressInput = Readonly<{
     certificateAttempt?: HomeCertificateAttempt | null;
     confirmInsecureHttp: () => Promise<boolean>;
     confirmCanonicalUrl: (addressChange?: HomeAddressChangeConfirmation, choice?: CanonicalAddressChoice) => Promise<boolean>;
-    confirmCertificateReuse?: (choice: HomeCertificateReuseChoice) => Promise<boolean>;
+    confirmCertificateReuse?: (choice: HomeCertificateReuseChoice) => Promise<'reuse' | 'choose' | 'keep'>;
     chooseCertificateForCanonicalAddress?: (input: Readonly<{
         address: string;
-        failure: HomeClientCertificateFailure;
+        failure?: HomeClientCertificateFailure;
         signal?: AbortSignal;
     }>) => Promise<HomeCertificateAttempt | null>;
 }>;
+
+export type HomeAddressCertificateDecision = Pick<ConnectHomeAtAddressInput,
+    'confirmCertificateReuse' | 'chooseCertificateForCanonicalAddress'>;
 
 type HomeAddressCertificateTrials = {
     entered: PreparedHomeCertificateEndpoint | null;
@@ -84,7 +87,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 /**
  * Connects a manually entered or supplied Home address without changing device focus. Every
  * check and confirmation finishes before profile adoption, which is the single commit point.
- * Once adoption begins it is not cancellable; a successful commit is always reported as connected.
+ * Profile adoption checks the signal inside its mutation authority. Once committed, the profile is connected.
  */
 export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Promise<ConnectHomeAtAddressResult> {
     throwIfAborted(input.signal);
@@ -177,9 +180,7 @@ async function connectAtPreparedAddress(
         return { kind: 'unreachable', remediation, cause: readiness, ...(certificateFailure ? { certificateFailure } : {}) };
     }
     if (snapshot?.status !== 'ready') {
-        const certificateFailure = snapshot?.status === 'error'
-            ? snapshot.certificateFailure ?? (snapshot.httpStatus === 400 ? { code: 'http_bad_request' as const } : undefined)
-            : undefined;
+        const certificateFailure = readServerFeaturesCertificateFailure(snapshot);
         return { kind: 'unreachable', remediation: null, ...(certificateFailure ? { certificateFailure } : {}) };
     }
     const observedCanonicalAddress = snapshot.features.capabilities.server?.canonicalServerUrl ?? '';
@@ -348,20 +349,29 @@ async function selectProtectedAdvertisedAddress(
     const targetOrigin = resolveHomeClientCertificateOrigin(address);
     if (!targetOrigin) return independent.verified;
     let advertised: HomeAddressCertificateTrials['advertised'] = null;
+    if (independent.hasBinding) return independent.verified;
     if (independent.verified) {
-        if (independent.hasBinding || !supportsHomeClientCertificateReuse || !input.confirmCertificateReuse) return true;
-        if (!await input.confirmCertificateReuse({ sourceOrigin: source.origin, targetOrigin })) return false;
+        if (!supportsHomeClientCertificateReuse || !input.confirmCertificateReuse) return true;
+        const decision = await input.confirmCertificateReuse({ sourceOrigin: source.origin, targetOrigin,
+            ...(input.signal ? { signal: input.signal } : {}),
+        });
         throwIfAborted(input.signal);
-        try {
-            advertised = { address, ...await stageHomeClientCertificateReuse(source, address, input.signal) };
-        } catch (error) {
-            if (error instanceof HomeClientCertificateTransportError) return false;
-            throw error;
+        if (decision === 'keep') return false;
+        if (decision === 'reuse') {
+            try {
+                advertised = { address, ...await stageHomeClientCertificateReuse(source, address, input.signal) };
+            } catch (error) {
+                if (error instanceof HomeClientCertificateTransportError) return false;
+                throw error;
+            }
         }
-    } else if (independent.failure && input.chooseCertificateForCanonicalAddress) {
-        const { code } = independent.failure;
+    } else {
+        const code = independent.failure?.code;
         if (code !== 'client_certificate_required' && code !== 'client_certificate_rejected' && code !== 'http_bad_request') return false;
-        const attempt = await input.chooseCertificateForCanonicalAddress({ address, failure: independent.failure, signal: input.signal });
+    }
+    if (!advertised && input.chooseCertificateForCanonicalAddress) {
+        const failure = independent.verified ? undefined : independent.failure;
+        const attempt = await input.chooseCertificateForCanonicalAddress({ address, failure, signal: input.signal });
         if (attempt) advertised = { address, attempt, cancel: () => cancelHomeClientCertificateAttempt(address, attempt) };
     }
     if (!advertised) return false;
@@ -380,7 +390,7 @@ async function verifyAdvertisedHomeAddress(
     expectedIdentity: string,
     attempt: HomeCertificateAttempt | null,
     signal?: AbortSignal,
-): Promise<Readonly<{ verified: true; hasBinding: boolean } | { verified: false; failure?: HomeClientCertificateFailure }>> {
+): Promise<Readonly<{ verified: true; hasBinding: boolean } | { verified: false; hasBinding: boolean; failure?: HomeClientCertificateFailure }>> {
     let prepared: PreparedHomeCertificateEndpoint | null = null;
     try {
         prepared = await prepareHomeClientCertificateEndpoint(address, attempt, signal);
@@ -391,12 +401,12 @@ async function verifyAdvertisedHomeAddress(
         }
         const failure = readiness.status === 'server_unreachable'
             ? readHomeClientCertificateFailureCode(readiness.failure?.code)
-            : snapshot?.status === 'error'
-                ? snapshot.certificateFailure ?? (snapshot.httpStatus === 400 ? { code: 'http_bad_request' as const } : undefined)
-                : undefined;
-        return { verified: false, ...(failure ? { failure } : {}) };
+            : readServerFeaturesCertificateFailure(snapshot);
+        return { verified: false, hasBinding: prepared !== null, ...(failure ? { failure } : {}) };
     } catch (error) {
-        if (error instanceof HomeClientCertificateTransportError) return { verified: false, failure: { code: error.code } };
+        if (error instanceof HomeClientCertificateTransportError) {
+            return { verified: false, hasBinding: true, failure: { code: error.code } };
+        }
         throw error;
     } finally {
         await prepared?.endpoint.release();

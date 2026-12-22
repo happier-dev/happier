@@ -10503,6 +10503,8 @@ const zhHans: HomesJourneysTranslation = {
         unnamed: '客户端证书',
         validUntil: ({ date }) => `有效期至 ${date}`,
         forAddress: ({ address }) => `用于 ${address}`,
+        reuseTitle: "也在这里使用你的证书吗？",
+        chooseOtherCertificate: "选择其他证书",
         about: ({ host }) => `仅用于 ${host}。证书保留在此设备上。`,
         aboutIssuer: ({ issuer, host }) => `由 ${issuer} 签发。仅用于 ${host}。证书保留在此设备上。`,
         options: '证书选项',

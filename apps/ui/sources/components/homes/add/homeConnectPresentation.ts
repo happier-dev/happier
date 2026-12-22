@@ -2,9 +2,11 @@ import type { ClassifiedPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import type { CanonicalAddressChoice, ConnectHomeAtAddressResult, HomeAddressChangeConfirmation } from '@/sync/ops/home/connectHomeAtAddress';
 import { describeHomeCertificateFailure } from './homeClientCertificatePresentation';
+import { chooseHomeConnectionAddress } from './HomeAddressDecisionQuestion';
+
+export { homeAddressCertificateDecision } from './HomeAddressDecisionQuestion';
 
 /** The destinations accepted by the add-Home form's link entry points. */
 export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | null | undefined {
@@ -25,28 +27,27 @@ export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | nu
     }
 }
 
-export async function confirmInsecureHomeHttp(): Promise<boolean> {
+export async function confirmInsecureHomeHttp(signal?: AbortSignal): Promise<boolean> {
     return Boolean(await Modal.confirm(
         t('server.insecureHttpUrlTitle'),
         t('server.insecureHttpUrlBody'),
-        { confirmText: t('common.ok'), cancelText: t('common.cancel') },
+        { confirmText: t('common.ok'), cancelText: t('common.cancel'), signal },
     ));
 }
 
-export async function confirmCanonicalHomeUrl(addressChange?: HomeAddressChangeConfirmation, choice?: CanonicalAddressChoice): Promise<boolean> {
+export async function confirmCanonicalHomeUrl(
+    addressChange?: HomeAddressChangeConfirmation,
+    choice?: CanonicalAddressChoice,
+    signal?: AbortSignal,
+): Promise<boolean> {
     if (addressChange) {
         return Boolean(await Modal.confirm(
             t('errors.homeAddressMismatchTitle'),
             t('errors.homeAddressMismatchBody', { reached: addressChange.nextUrl, claimed: addressChange.previousUrl }),
-            { confirmText: t('common.continue'), cancelText: t('common.cancel') },
+            { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
         ));
     }
-    if (!choice) return false;
-    return Boolean(await Modal.confirm(
-        t('server.useCanonicalServerUrlTitle'),
-        t('server.useCanonicalServerUrlBody', { entered: toServerUrlDisplay(choice.enteredUrl), canonical: toServerUrlDisplay(choice.canonicalUrl) }),
-        { confirmText: t('common.use'), cancelText: t('common.keep') },
-    ));
+    return choice ? await chooseHomeConnectionAddress(choice, signal) : false;
 }
 
 export function describeUnreachableHome(home: string) {

@@ -10638,6 +10638,8 @@ const pl: HomesJourneysTranslation = {
         unnamed: 'Certyfikat klienta',
         validUntil: ({ date }) => `Ważny do ${date}`,
         forAddress: ({ address }) => `Dla ${address}`,
+        reuseTitle: "Użyć certyfikatu również tutaj?",
+        chooseOtherCertificate: "Wybierz inny certyfikat",
         about: ({ host }) => `Używany tylko dla ${host}. Zostaje na tym urządzeniu.`,
         aboutIssuer: ({ issuer, host }) => `Wystawiony przez ${issuer}. Używany tylko dla ${host}. Zostaje na tym urządzeniu.`,
         options: 'Opcje certyfikatu',

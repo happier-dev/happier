@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { ModalProvider } from '@/modal';
 import {
     createProviderSettingsAccountHarness,
     createProviderSettingsHarness,
@@ -18,6 +20,7 @@ const nativePicker = vi.hoisted(() => {
     } } as const;
     return {
         selected,
+        savedOrigin: '',
         // The device's file picker and its password sheet (iOS PKCS#12), scripted per test.
         choices: [] as unknown[],
         passwords: [] as unknown[],
@@ -35,14 +38,18 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
         return null;
     }),
     homeClientCertificateNative: {
-        async readBinding() { return null; },
+        async readBinding(origin: string) {
+            return origin === nativePicker.savedOrigin ? nativePicker.selected.binding : null;
+        },
         async choose() {
             return nativePicker.choices.shift() ?? nativePicker.selected;
         },
         async cancel() {},
-        async prepareBinding(_origin: string, attempt: string | null) {
-            return attempt ? { status: 'ready', bindingId: 'staged' } : { status: 'unbound' };
+        async prepareBinding(origin: string, attempt: string | null) {
+            if (attempt) return { status: 'ready', bindingId: 'staged' };
+            return origin === nativePicker.savedOrigin ? { status: 'ready', bindingId: 'saved' } : { status: 'unbound' };
         },
+        async stageReuse() { return nativePicker.selected; },
         async startEndpoint() { return { handle: 'fixture', capability: 'local-only', port: 49152 }; },
         async stopEndpoint() {},
         async isEndpointListening() { return true; },
@@ -63,6 +70,7 @@ const { upsertServerProfile } = await import('@/sync/domains/server/serverProfil
 const { HomeClientCertificateSavedSelectionProvider, useHomeClientCertificate } = await import('@/hooks/home/useHomeClientCertificate');
 
 afterEach(async () => {
+    nativePicker.savedOrigin = '';
     nativePicker.choices.length = 0;
     nativePicker.passwords.length = 0;
     await standardCleanup();
@@ -121,6 +129,43 @@ it('only rerenders memoized certificate and address consumers when their values 
     expect(renderCertificate).toHaveBeenCalled();
     expect(renderConnection).toHaveBeenCalled();
     expect(current.certificate.candidate?.label).toBe('Fixture certificate');
+});
+
+it('offers explicit certificate reuse at a verified advertised origin, and Cancel keeps the entered address', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const entered = 'https://advertised-home.test';
+    const advertised = 'https://advertised-home.test:8443';
+    nativePicker.savedOrigin = entered;
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        server: { canonicalServerUrl: advertised },
+        serverIdentity: { serverIdentityId: 'srv_advertised_home_with_certificate' },
+    } });
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== advertised && url.origin !== 'http://127.0.0.1:49152') return account.home.request(input, init);
+        if (url.pathname === '/health') return new Response('{}', { status: 200 });
+        if (url.pathname === '/v1/features') return Response.json(features);
+        return new Response(null, { status: 404 });
+    });
+    const onHomeConnected = vi.fn();
+    const screen = await renderScreen(<ModalProvider>
+        <DirectHomePathPane initialAddress={entered} onHomeConnected={onHomeConnected} onLeave={() => {}} />
+    </ModalProvider>);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested') ?? screen.findByTestId('web-modal-confirm')).not.toBeNull());
+    if (screen.findByTestId('home-address-decision:suggested')) {
+        await screen.pressByTestIdAsync('home-address-decision:suggested');
+        await screen.pressByTestIdAsync('home-address-decision.continue');
+    } else {
+        await screen.pressByTestIdAsync('web-modal-confirm');
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:reuse')).not.toBeNull());
+    expect(screen.findByTestId('home-address-decision:choose')).not.toBeNull();
+    await screen.pressByTestIdAsync('home-address-decision.cancel');
+    await vi.waitFor(() => expect(onHomeConnected).toHaveBeenCalledWith(expect.objectContaining({
+        addressSelection: expect.objectContaining({ enteredUrl: entered, useCanonical: false }),
+    })));
 });
 
 it('uses the certificate selected for the displayed origin before signed-in Home discovery', async () => {

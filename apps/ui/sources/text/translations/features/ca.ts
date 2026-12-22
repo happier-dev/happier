@@ -10609,6 +10609,8 @@ const ca: HomesJourneysTranslation = {
         unnamed: 'Certificat de client',
         validUntil: ({ date }) => `Vàlid fins al ${date}`,
         forAddress: ({ address }) => `Per a ${address}`,
+        reuseTitle: "Vols fer servir el certificat també aquí?",
+        chooseOtherCertificate: "Tria un altre certificat",
         about: ({ host }) => `Només per a ${host}. Es queda en aquest dispositiu.`,
         aboutIssuer: ({ issuer, host }) => `Emès per ${issuer}. Només per a ${host}. Es queda en aquest dispositiu.`,
         options: 'Opcions del certificat',

@@ -63,6 +63,11 @@ export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
     | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;
 
+export function readServerFeaturesCertificateFailure(snapshot: ServerFeaturesSnapshot | undefined): HomeClientCertificateFailure | undefined {
+    if (snapshot?.status !== 'error') return undefined;
+    return snapshot.certificateFailure ?? (snapshot.httpStatus === 400 ? { code: 'http_bad_request' } : undefined);
+}
+
 export type VerifiedHomeServerFeaturesObservation = Readonly<{
     snapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }>;
     endpointUrl: string;

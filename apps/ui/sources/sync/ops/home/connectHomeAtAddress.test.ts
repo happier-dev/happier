@@ -181,9 +181,11 @@ describe('connectHomeAtAddress', () => {
     });
 
     it.each([
-        { acceptReuse: true, expectedEvents: ['ordinary proof', 'consent', 'stage', 'protected proof', 'commit'] },
-        { acceptReuse: false, expectedEvents: ['ordinary proof', 'consent'] },
-    ])('changes to an independently verified origin only with explicit certificate consent ($acceptReuse)', async ({ acceptReuse, expectedEvents }) => {
+        { choice: 'reuse', expectedEvents: ['ordinary proof', 'consent', 'stage', 'protected proof', 'commit'] },
+        { choice: 'keep', expectedEvents: ['ordinary proof', 'consent'] },
+        { choice: 'choose', expectedEvents: ['ordinary proof', 'consent', 'choose', 'protected proof', 'commit'] },
+        { choice: 'required', expectedEvents: ['ordinary proof', 'choose', 'protected proof', 'commit'] },
+    ] as const)('changes the certificate for an advertised origin only with scoped consent ($choice)', async ({ choice, expectedEvents }) => {
         vi.resetModules();
         const events: string[] = [];
         let stagedAttempt: string | null = null;
@@ -193,6 +195,15 @@ describe('connectHomeAtAddress', () => {
                     if (origin === enteredUrl) return { status: 'ready', bindingId: 'original' };
                     if (attempt && attempt === stagedAttempt) return { status: 'ready', bindingId: 'staged' };
                     return { status: 'unbound' };
+                },
+                async choose(origin: string, attempt: string) {
+                    expect(origin).toBe(canonicalUrl);
+                    stagedAttempt = attempt;
+                    events.push('choose');
+                    return { status: 'selected', binding: {
+                        label: 'Independent certificate', issuer: 'Fixture CA', expiresAt: null,
+                        status: 'available', managed: false, locked: false,
+                    } };
                 },
                 async stageReuse(source: string, bindingId: string, target: string, attempt: string) {
                     expect([source, bindingId, target]).toEqual([enteredUrl, 'original', canonicalUrl]);
@@ -218,7 +229,10 @@ describe('connectHomeAtAddress', () => {
             const target = new URL(String(url));
             if (target.origin === canonicalUrl) {
                 expect(new Headers(init?.headers).has('x-happier-home-client-certificate-admission')).toBe(false);
-                if (target.pathname === '/v1/features') events.push('ordinary proof');
+                if (target.pathname === '/v1/features') {
+                    events.push('ordinary proof');
+                    if (choice === 'required') return response(400);
+                }
             }
             if (target.port === '49152' && target.pathname === '/v1/features') events.push('protected proof');
             if (target.pathname === '/health') return response(200, { status: 'ok' });
@@ -227,15 +241,30 @@ describe('connectHomeAtAddress', () => {
         });
         try {
             const { operation } = await owner();
+            const { createHomeClientCertificateSelection } = await import('@/sync/runtime/homeClientCertificates/selection');
+            const selection = createHomeClientCertificateSelection({
+                origin: canonicalUrl,
+                mode: 'connect',
+                nextAttemptId: () => 'independent-alias',
+                native: (await import('@/sync/runtime/homeClientCertificates/native')).homeClientCertificateNative!,
+            });
             const result = await operation.connectHomeAtAddress({
                 ...input(),
-                confirmCertificateReuse: async (choice) => {
-                    expect(choice).toEqual({ sourceOrigin: enteredUrl, targetOrigin: canonicalUrl });
+                confirmCertificateReuse: async (request) => {
+                    expect(request).toEqual({ sourceOrigin: enteredUrl, targetOrigin: canonicalUrl });
                     events.push('consent');
-                    return acceptReuse;
+                    return choice === 'required' ? 'keep' : choice;
+                },
+                chooseCertificateForCanonicalAddress: async ({ address, failure }) => {
+                    expect(address).toBe(canonicalUrl);
+                    expect(failure).toEqual(choice === 'required' ? { code: 'http_bad_request' } : undefined);
+                    await expect(selection.choose()).resolves.toBe('selected');
+                    return selection.takeCertificateAttempt();
                 },
             });
-            expect(result).toMatchObject({ kind: 'connected', profile: { addressSelection: { useCanonical: acceptReuse } } });
+            expect(result).toMatchObject({
+                kind: 'connected', profile: { addressSelection: { useCanonical: choice !== 'keep' } },
+            });
             expect(events).toEqual(expectedEvents);
         } finally {
             vi.doUnmock('@/sync/runtime/homeClientCertificates/native');

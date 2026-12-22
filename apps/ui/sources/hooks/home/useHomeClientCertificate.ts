@@ -33,6 +33,7 @@ export type HomeClientCertificateControl = HomeClientCertificateSelectionSnapsho
     cancel: () => void;
     remove: () => Promise<void>;
     readCertificateAttempt: () => HomeCertificateAttempt | null;
+    takeCertificateAttempt: () => HomeCertificateAttempt | null;
     registerImportPasswordInput: (view: HomeCertificatePasswordInput | null) => void;
     submitImportPassword: () => Promise<void>;
 }>;
@@ -153,6 +154,7 @@ export function useHomeClientCertificate(input: Readonly<{
         cancel: selection?.cancel ?? ignore,
         remove,
         readCertificateAttempt,
+        takeCertificateAttempt: selection?.takeCertificateAttempt ?? readNoAttempt,
         registerImportPasswordInput,
         submitImportPassword,
     }), [state, readOtherUses, origin, availability, remedy, locked, choose, selection, remove,
@@ -161,3 +163,4 @@ export function useHomeClientCertificate(input: Readonly<{
 
 async function chooseUnavailable(): Promise<'failed'> { return 'failed'; }
 function ignore(): void {}
+function readNoAttempt(): null { return null; }

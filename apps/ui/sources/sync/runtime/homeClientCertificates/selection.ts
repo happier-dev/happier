@@ -213,6 +213,12 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         refresh,
         choose,
         submitImportPassword,
+        takeCertificateAttempt() {
+            if (input.mode !== 'connect' || snapshot.phase !== 'idle') return null;
+            const candidate = snapshot.certificateAttempt;
+            if (candidate) update({ certificateAttempt: null, candidate: null });
+            return candidate;
+        },
         cancel() {
             if (activeTrial) end(activeTrial, 'cancelled');
             else clearCandidate();
