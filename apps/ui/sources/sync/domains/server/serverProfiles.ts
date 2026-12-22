@@ -1999,11 +1999,15 @@ type SavedHomeConnectionTarget = Readonly<{
 }>;
 
 function resolveSavedHomeConnectionProfile(target: SavedHomeConnectionTarget): ServerProfile | null {
-    const profile = target.serverIdentityId
-        ? getServerProfileById(target.serverIdentityId)
-        : resolveUniqueServerProfileByUrl(target.canonicalServerUrl, { includeCanonicalServerUrl: true });
-    return profile && (profile.canonicalServerUrl ?? profile.serverUrl) === target.canonicalServerUrl
-        ? profile : null;
+    const isTarget = (profile: ServerProfile) => (profile.canonicalServerUrl ?? profile.serverUrl) === target.canonicalServerUrl;
+    if (target.serverIdentityId) {
+        const profile = getServerProfileById(target.serverIdentityId);
+        return profile && isTarget(profile) ? profile : null;
+    }
+    // Another Home that is only reached at this address does not make its own Home ambiguous:
+    // losing the Home here would also lose the identity its address is checked against.
+    const matches = listServerProfiles().filter(isTarget);
+    return matches.length === 1 ? matches[0]! : null;
 }
 
 /** The carrier policy consumes the profile owner's one selected-address reader. */
