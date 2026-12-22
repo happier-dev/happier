@@ -465,6 +465,11 @@ selected revision to each host's reload worker, which deletes it after use.
 For shared QA, borrowed Expo serves the producer's committed checkout. To
 verify an App change, have the producer load the commit that carries it, then
 reopen the browser and verify the loaded App revision and the intended Home.
+
+On 2026-12-22, signed Team Sessions and Machine Setup overlapped on Metro `5fb07b46af813cbc` while an unrelated dirty [Services manifest](../../cli/assets/bundled-plugin-manifests/machine-services.json) broke native Discovery.
+Team Sessions cold-opened that bundle. Machine Setup hard-reopened on `c7dd8ac0ea6fad50` and still showed the archived preset.
+The [QA board readbacks](../../../.project/plans/2026-10-26-implementation/BOARD.md) are at 13:57, 13:59, 14:01, and 14:02 UTC.
+
 A source Stack using `--ui=export` adopts the shared export for its named cut
 and matching overlay. The export reads the Stack's server tree, which keeps
 its selected inputs while it waits for admission, including generated UI inputs
