@@ -20,13 +20,13 @@ export function readCurrentActionDispatchParity(specs = listActionSpecs()) {
   // The CLI owns its @ aliases and native module loading. Use its existing
   // source runtime instead of substituting its factories or registrars.
   const home = mkdtempSync(resolve(tmpdir(), 'action-dispatch-host-'));
-  const environment: NodeJS.ProcessEnv = { ...process.env, TSX_TSCONFIG_PATH: resolve(root, 'apps/cli/tsconfig.runtime.json'),
+  const environment: NodeJS.ProcessEnv = { ...process.env,
     HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'http://127.0.0.1:1' };
   delete environment.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE;
   let output: string;
   try {
   output = execFileSync(process.execPath, ['--conditions=happier-source', '--import',
-    './packages/cli-common/registerSourceRuntime.mjs', '--input-type=module', '-e', `
+    './scripts/testing/process/registerCliSourceRuntime.mjs', '--input-type=module', '-e', `
       import { withSetupRpcRegistrations, SETUP_RPC_REGISTRATION_ACTION_IDS } from './apps/cli/src/testkit/setupRpcRegistrations.ts';
       import { listActionSpecs, hasDeclaredActionDaemonIngress } from './packages/protocol/src/actions/actionSpecs.ts';
       import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from './packages/protocol/src/rpc/methods.ts';
