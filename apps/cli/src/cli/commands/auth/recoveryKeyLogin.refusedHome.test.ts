@@ -168,4 +168,5 @@ it('says how to sign in again when the Home already has this Machine on another 
 
   expect(result).toMatchObject({ ok: false, error: { code: 'machine_registration_sign_in_required', phase: 'machine_registration' } });
   expect(result.error.message).toContain('--force --keep-machine-id');
+  expect(signInActive).toBe(false);
 });

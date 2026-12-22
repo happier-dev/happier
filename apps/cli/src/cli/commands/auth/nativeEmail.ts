@@ -1216,11 +1216,16 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           }
         }
         const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
+        const signOut = retireUnadmittedSignIn;
         retireUnadmittedSignIn = undefined;
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
           credentials,
           ...(rePair ? { rePair } : { forceNew: true }),
           runtimeOrigin: serverApiUrl,
+        }).catch(error => {
+          // The Home refused this sign-in for its Machine, so nothing uses it.
+          if (isMachineSignInRePairRequiredError(error)) retireUnadmittedSignIn = signOut;
+          throw error;
         });
         signal?.throwIfAborted();
         assertStillCaptured(captured);
