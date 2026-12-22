@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { terminateProcessTreeByPid } from './processTree.mjs';
+import { terminateProcessTreeByPid } from '../../../scripts/testing/process/processTree.mjs';
 
 function resolveRepoRootDir() {
   const override = String(process.env.HAPPIER_TEST_PROCESS_LEASE_ROOT_DIR ?? '').trim();

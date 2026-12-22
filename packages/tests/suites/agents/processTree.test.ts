@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 
 import { describe, expect, it } from 'vitest';
 
-import { isProcessAlive, terminateProcessTreeByPid } from '../../scripts/processTree.mjs';
+import { isProcessAlive, terminateProcessTreeByPid } from '../../../../scripts/testing/process/processTree.mjs';
 import { spawnDetachedTestProcess } from '../../src/testkit/process/testSpawn';
 
 function waitForStdoutLine(child: ChildProcess, timeoutMs: number): Promise<string> {

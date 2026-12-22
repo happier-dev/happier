@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
 import { resolveProviderRunPreset } from '../src/testkit/providers/presets/presets.mjs';
-import { terminateProcessTreeByPid } from './processTree.mjs';
+import { terminateProcessTreeByPid } from '../../../scripts/testing/process/processTree.mjs';
 
 const KNOWN_FLAGS = new Set(['--update-baselines', '--strict-keys', '--flake-retry', '--no-flake-retry']);
 
