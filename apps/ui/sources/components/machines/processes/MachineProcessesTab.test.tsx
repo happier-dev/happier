@@ -11,6 +11,8 @@ import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import {
@@ -160,6 +162,7 @@ async function mount(
     params?: Extract<MachinePageTabParams, { id: 'processes' }>;
     online?: boolean | null;
     waitForRows?: boolean;
+    followParams?: boolean;
     prefetchVitals?: boolean;
     askBeforeKill?: boolean;
     denyProcessGet?: boolean;
@@ -263,6 +266,21 @@ async function mount(
     reload: async () => {},
   } as unknown as React.ContextType<typeof MachinePageStateContext>;
   const setParams = vi.fn();
+  function MountedProcessesTab() {
+    const [params, setRenderedParams] = React.useState<MachinePageTabParams>(options.params ?? { id: 'processes' });
+    return <MachineProcessesTab
+      serverId={serverId}
+      machineId="machine"
+      machineName="leeroy-mbp"
+      online={options.online === undefined ? true : options.online}
+      params={params}
+      setParams={next => {
+        setParams(next);
+        if (options.followParams) setRenderedParams(next);
+      }}
+      barAccessoryShown={options.barAccessory === true}
+    />;
+  }
   const screen = await renderScreen(
     <AuthProvider initialCredentials={{ token: createAccountTokenForTests('owner', { currentAccount: true }) }}>
 <ModalProvider>
@@ -280,15 +298,7 @@ async function mount(
             <PageProcessesTab serverId={serverId} machineId="machine" machineName="leeroy-mbp"
               params={options.params ?? { id: 'processes' }} setParams={setParams} />
           </MachinePagePresenceProvider>
-        ) : <MachineProcessesTab
-          serverId={serverId}
-          machineId="machine"
-          machineName="leeroy-mbp"
-          online={options.online === undefined ? true : options.online}
-          params={options.params ?? { id: 'processes' }}
-          setParams={setParams}
-          barAccessoryShown={options.barAccessory === true}
-        />}
+        ) : <MountedProcessesTab />}
         </>
         ) : (
           <MachinePortActionsProvider serverId={serverId} machineId="machine">
@@ -745,6 +755,65 @@ describe('MachineProcessesTab', () => {
       expect(stops).toEqual([]);
     }
     expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
+  });
+
+  it('stops only the selected hosted Session after the owner page goes Back', async () => {
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    const syncRuntime = await loadSyncSingletonForTests();
+    onTestFinished(syncRuntime.dispose);
+    const answer = createProcessesAnswer();
+    const owner = answer.owners.find(row => row.rowId === 'session:refactor')!;
+    delete owner.root;
+    owner.hostedSession = true;
+    const sessionId = 'refactor';
+    const providers = new Set([sessionId, 'sibling']);
+    const { screen, serverId, setParams } = await mount({
+      answer, params: { id: 'processes', page: 'owner', owner: owner.rowId }, waitForRows: false, followParams: true,
+      reply: (rpc) => {
+        if (rpc.method !== RPC_METHODS.STOP_SESSION) return undefined;
+        return {
+          status: typeof rpc.payload?.sessionId === 'string' && providers.delete(rpc.payload.sessionId)
+            ? 'stopped' : 'not_found',
+        };
+      },
+    });
+    const persistence = createSessionMetadataHttpBoundary(() => ({}));
+    persistence.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: true, metadata: { ...createSessionFixture().metadata!, machineId: 'machine' },
+    }));
+    for (const path of [`/v2/sessions/${sessionId}`, `/v1/sessions/${sessionId}/turns`]) {
+      home.answer(serverId, path, {
+        select: async (_input, request) => {
+          const response = persistence.handle(request.url, request.init)!;
+          return { status: response.status, body: await response.json() };
+        },
+      });
+    }
+    await act(async () => { await home.setActionPolicy(serverId, 'session.stop', 'ui', 'allowed'); });
+    const current = machine();
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    const stop = await waitForHomeGovernance(() => {
+      expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull();
+      const button = screen.root.findAll(node => node.props.title === t('machineProcesses.menu.stopSession') && node.props.onPress)[0];
+      expect(button).toBeDefined();
+      expect(button!.props.disabled).toBe(false);
+      return button!;
+    });
+    const firstHomeRequest = home.requests.length;
+    const firstMachineRequest = transport.rpc.mock.calls.length;
+    await act(async () => { stop.props.onPress(); });
+    expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
+    expect(screen.findHostByTestId('machine-processes-owner-page')).toBeNull();
+    try {
+      await waitForHomeGovernance(() => expect([...providers], 'providers remaining after mounted Stop').toEqual(['sibling']));
+    } catch (error) {
+      console.info('Mounted Stop boundary receipts', {
+        home: home.requests.slice(firstHomeRequest).map(({ method, path }) => [method, path]),
+        machine: transport.rpc.mock.calls.slice(firstMachineRequest).map(([request]) => request.method),
+        notice: readPresentationNotice()?.message,
+      });
+      throw error;
+    }
   });
 
   it.each([null, 0])('keeps unknown owner meters distinct from measured zero (%s)', async (value) => {

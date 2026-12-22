@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { publishPresentationNotice, type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -395,23 +396,29 @@ export function useProcessesController(
       if (!target) return;
       if (target.actionId === SESSION_STOP_ACTION_ID_V1) {
         const captured = captureTarget();
-        if (!captured) return;
-        const { binding, actionScope, isCurrent } = captured;
-        fireAndForget((async () => {
+        if (!captured?.isCurrent()) return;
+        const { binding, actionScope } = captured;
+        // Stop is a clicked effect. Back releases its observer while the same Home Account owns the request.
+        const accountLifetime = readServerAccountScopeOwnerLifetime(binding);
+        fireAndForget(withActionAccountRequestSignal({ accountLifetime }, undefined, async signal => {
           const [{ executeSessionLifecycleAction }, { isAcceptedPendingSessionStop, resolveSessionStopFailureMessage }] =
             await Promise.all([
               import('@/components/sessions/actions/sessionActionExecution'),
               import('@/components/sessions/sessionStopArchiveFlow'),
             ]);
-          if (!isCurrent()) return;
-          const result = await withActionAccountRequestSignal({ accountLifetime: binding }, undefined, signal =>
-            executeSessionLifecycleAction(target.actionId, target.sessionId, { ...actionScope, signal }));
-          if (!isCurrent() || result.success || isAcceptedPendingSessionStop(result)
+          if (signal?.aborted) return;
+          const result = await executeSessionLifecycleAction(target.actionId, target.sessionId, { ...actionScope, signal });
+          if (signal?.aborted || result.success || isAcceptedPendingSessionStop(result)
             || result.code === 'cancelled' || isActionApprovalDeclinedErrorCode(result.code)) return;
-          comeBack(item.key, result.code === 'approval_request_created'
-            ? t('machineProcesses.results.approvalPending')
-            : resolveSessionStopFailureMessage(result, t('machineProcesses.results.failedReason')));
-        })(), { tag: 'MachineProcesses.stopHostedSession' });
+          const awaitingApproval = result.code === 'approval_request_created';
+          publishPresentationNotice({
+            key: `machine-processes:stop:${actionScope.serverId}:${target.sessionId}`,
+            severity: awaitingApproval ? 'info' : 'error',
+            message: awaitingApproval
+              ? t('machineProcesses.results.approvalPending')
+              : resolveSessionStopFailureMessage(result, t('machineProcesses.results.failedReason')),
+          });
+        }), { tag: 'MachineProcesses.stopHostedSession' });
         return;
       }
       const requester = item.owner.requester;
@@ -428,7 +435,7 @@ export function useProcessesController(
           confirmLabel: t('machineProcesses.stopGuest.confirm'),
         })) === 'confirm');
     },
-    [captureTarget, comeBack, runStop, titleOf],
+    [captureTarget, runStop, titleOf],
   );
 
   const recheck = React.useCallback(
