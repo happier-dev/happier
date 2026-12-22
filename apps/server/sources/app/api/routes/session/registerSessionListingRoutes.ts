@@ -8,6 +8,7 @@ import { readWorkflowOriginSessionBindingsInTx } from '@/app/workflows/workflowR
 import { AnyClientUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, postgresAccountDisplayProfileJsonSql } from "@/app/account/profile/accountDisplayProfile";
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema, SessionRecordHistoryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema, V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -381,12 +382,7 @@ type PostgresSessionDetailRawRow = Readonly<{
     viewer_encryptionMode: string | null;
     viewer_contentPublicKey: Uint8Array | Buffer | null;
     viewer_contentPublicKeySig: Uint8Array | Buffer | null;
-    resp_id: string | null;
-    resp_name: string | null;
-    resp_firstName: string | null;
-    resp_lastName: string | null;
-    resp_username: string | null;
-    resp_avatar: Prisma.JsonValue | null;
+    responsibleAccount: Prisma.AccountGetPayload<{ select: typeof ACCOUNT_DISPLAY_PROFILE_SELECT }> | null;
     vg_id: string | null;
     vg_effectiveAt: Date | string | null;
     vg_accessLevel: SessionAccessProjectionRow['grants'][number]['accessLevel'] | null;
@@ -507,12 +503,7 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     viewer_acc."encryptionMode" AS "viewer_encryptionMode",
     viewer_acc."contentPublicKey" AS "viewer_contentPublicKey",
     viewer_acc."contentPublicKeySig" AS "viewer_contentPublicKeySig",
-    resp_acc."id" AS "resp_id",
-    resp_acc."name" AS "resp_name",
-    resp_acc."firstName" AS "resp_firstName",
-    resp_acc."lastName" AS "resp_lastName",
-    resp_acc."username" AS "resp_username",
-    resp_acc."avatar" AS "resp_avatar",
+    CASE WHEN resp_acc."id" IS NOT NULL THEN ${postgresAccountDisplayProfileJsonSql("resp_acc")} END AS "responsibleAccount",
     vg."id" AS "vg_id",
     vg."effectiveAt" AS "vg_effectiveAt",
     CAST(vg."accessLevel" AS TEXT) AS "vg_accessLevel",
@@ -796,14 +787,7 @@ function hydratePostgresSessionDetailRow(raw: PostgresSessionDetailRawRow, userI
         pendingActivationFailureCode: raw.pendingActivationFailureCode,
         pendingActivationManagedTarget: raw.pendingActivationManagedTarget,
         responsibleAccountId: raw.responsibleAccountId,
-        responsibleAccount: raw.resp_id !== null ? {
-            id: raw.resp_id,
-            name: raw.resp_name,
-            firstName: raw.resp_firstName,
-            lastName: raw.resp_lastName,
-            username: raw.resp_username,
-            avatar: raw.resp_avatar,
-        } : null,
+        responsibleAccount: raw.responsibleAccount,
         active: raw.active,
         lastActiveAt: toPgDate(raw.lastActiveAt),
         account: {
@@ -971,7 +955,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
             || (raw.accountId === userId && raw.pendingActivationStatus !== null)
             || (raw.accountId === userId && raw.has_team_credential_binding)
             || (raw.accountId !== userId && Number(raw.metadataLayoutVersion) === 1 && raw.runtimeMachineTarget !== null)
-            || (raw.responsibleAccountId !== null && raw.resp_id === null)
+            || (raw.responsibleAccountId !== null && raw.responsibleAccount === null)
         ) {
             return null;
         }

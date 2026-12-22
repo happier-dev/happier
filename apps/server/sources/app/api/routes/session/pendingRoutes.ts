@@ -40,7 +40,7 @@ import {
     resolveSessionMessageAccountActor,
     type SessionMessageAccountActorSourceRow,
 } from "@/app/session/messages/projectSessionMessageAccountActors";
-import type { AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
+import { postgresAccountDisplayProfileJsonSql, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
 import {
     isSessionCollaborationEnabled,
     parsePostgresSessionAccessRawRow,
@@ -183,14 +183,7 @@ const POSTGRES_PENDING_FULL_ROW_COLUMNS_SQL = `,
 
 const POSTGRES_PENDING_AUTHOR_PROFILES_CTE_SQL = `,
 author_profiles AS (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'id', a."id",
-        'name', a."name",
-        'firstName', a."firstName",
-        'lastName', a."lastName",
-        'username', a."username",
-        'avatar', a."avatar"
-    )), '[]'::jsonb) AS "profiles"
+    SELECT COALESCE(jsonb_agg(${postgresAccountDisplayProfileJsonSql("a")}), '[]'::jsonb) AS "profiles"
     FROM "Account" a
     WHERE a."id" IN (
         SELECT DISTINCT op."pm_authorAccountId" FROM ordered_pending op WHERE op."pm_authorAccountId" IS NOT NULL

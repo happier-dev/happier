@@ -19,6 +19,12 @@ export const ACCOUNT_DISPLAY_PROFILE_SELECT = {
     supporterRing: true,
 } as const;
 
+/** Render the same bounded Account field selection for a PostgreSQL JSON projection. */
+export function postgresAccountDisplayProfileJsonSql(accountAlias: string): string {
+    const fields = Object.keys(ACCOUNT_DISPLAY_PROFILE_SELECT).map((field) => `'${field}', ${accountAlias}."${field}"`);
+    return `jsonb_build_object(${fields.join(", ")})`;
+}
+
 export type AccountDisplayProfileRow = Readonly<{
     id: string;
     name: string | null;
