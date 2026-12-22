@@ -2101,8 +2101,14 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (previousFolderAudience?.some(accountId => !recipients.includes(accountId))) {
         afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: params.artifactId }));
     }
+    const kindChangeHint = artifactKindChangeHint(current.kind, nextKind === undefined ? current.kind : nextKind.kind);
+    // Only a same-kind content write certifies which revision an addressed reader may already hold.
+    const hint = currentKind !== null && kindChangeHint === undefined && (headerUpdate || bodyUpdate) && !previousActionAudience
+        ? { artifactContentRevision: { headerVersion: headerUpdate?.version ?? current.headerVersion,
+            bodyVersion: bodyUpdate?.version ?? current.bodyVersion } }
+        : kindChangeHint;
     const recipientCursors = await markAccountsChanged(tx, { accountIds: changeRecipients, kind: "artifact", entityId: params.artifactId,
-        hint: artifactKindChangeHint(current.kind, nextKind === undefined ? current.kind : nextKind.kind),
+        hint,
     });
     if (bodyUpdate || previousActionAudience || previousFolderAudience) await publishWorkflowActionIndexChangedInTx(tx, {
         workflowId: params.artifactId, recipients: recipientCursors, admittedAccountIds: recipients,

@@ -1126,6 +1126,44 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         );
     });
 
+    it('publishes the acknowledged Artifact content revision and keeps deletion unqualified', async () => {
+        const writer = await seedArtifactWriter('plain');
+        const { envelope, encode } = await writer.createContent();
+        const id = crypto.randomUUID();
+        const headers = { 'x-test-user-id': writer.id, ...currentStoredContentHeaders };
+        const header = { title: 'Before saving', kind: 'note.v1' };
+        const readChange = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: writer.id, kind: 'artifact', entityId: id },
+        } });
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers,
+                payload: { id, ...envelope, kind: deriveArtifactStoredKindV1(header),
+                    header: await encode(header), body: await encode({ body: 'Before saving' }) } });
+            expect(created.statusCode, created.body).toBe(200);
+            const createdChange = await readChange();
+
+            const saved = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers,
+                payload: { header: await encode({ ...header, title: 'Saved' }), expectedHeaderVersion: 1,
+                    body: await encode({ body: 'Saved' }), expectedBodyVersion: 1 } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { success, headerVersion, bodyVersion } = saved.json();
+            expect({ success, headerVersion, bodyVersion }).toEqual({ success: true, headerVersion: 2, bodyVersion: 2 });
+
+            const edited = await readChange();
+            expect(edited.cursor).toBeGreaterThan(createdChange.cursor);
+            expect(edited.artifactId).toBe(id);
+
+            const deleted = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${id}/revision/2/2`, headers });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            const removed = await readChange();
+            expect(removed.cursor).toBeGreaterThan(edited.cursor);
+            expect(removed.artifactId).toBeNull();
+            expect(removed.hint).not.toHaveProperty('artifactContentRevision');
+            expect(edited.hint).toHaveProperty('artifactContentRevision', { headerVersion, bodyVersion });
+        });
+    });
+
     it("atomically refuses stale deletion revisions and deletes at the matching revision", async () => {
         const account = await seedAccount();
         const id = "77777777-7777-4777-8777-777777777777";
