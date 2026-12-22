@@ -28,7 +28,7 @@ type MountedSideChatOwner = Readonly<{
     presentation: SideChatPresentation;
     isWindowPresented: (chat: SideChat) => boolean;
     open: (target: SessionAddress, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean) => Promise<SideChatOpenResult>;
-    openDraft?: (options: Readonly<{ draftId: string; prompt?: string; recordRef?: CurrentUiContextRecordRef }>) => boolean;
+    openDraft?: (options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => boolean;
     placeDraft?: (placement: SideChatPlacement) => boolean;
     setDraftCollapsed?: (collapsed: boolean) => boolean;
     close: (sessionId: string) => void;
@@ -149,18 +149,22 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
             }
             if (!owner.openDraft) return { status: 'unavailable' as const, reason: 'side_chat_draft_unavailable' };
             const draftId = randomUUID();
+            const prompt = 'prompt' in parsed ? parsed.prompt : undefined;
             const browserAttachment = 'browserContext' in parsed
                 ? buildBrowserCaptureComposerAttachment(parsed.browserContext, randomUUID(), t('browserSurface.title')) : undefined;
             if (!owner.openDraft({
                 draftId,
-                ...('prompt' in parsed && parsed.prompt ? { prompt: parsed.prompt } : {}),
                 ...('record' in parsed ? { recordRef: parsed.record } : {}),
             })) {
                 return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
             }
-            if (browserAttachment) {
-                seedNewSessionDraftV1({ seed: {}, scope: owner.lifetime.scope, createDraftId: () => draftId,
-                    hostAttachments: [browserAttachment] });
+            if (prompt || browserAttachment) {
+                seedNewSessionDraftV1({
+                    seed: prompt ? { prompt: { text: prompt, mode: 'replace' } } : {},
+                    scope: owner.lifetime.scope,
+                    createDraftId: () => draftId,
+                    ...(browserAttachment ? { hostAttachments: [browserAttachment] } : {}),
+                });
             }
             return { status: 'applied' as const };
         }

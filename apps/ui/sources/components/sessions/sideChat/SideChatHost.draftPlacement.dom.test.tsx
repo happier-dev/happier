@@ -188,7 +188,9 @@ describe('a new Side Chat draft (owner ruling 2026-12-15)', () => {
 });
 
 it.each(['person', 'Action'] as const)('keeps a pinned record title when the editor leaves and the %s docks the chat', async caller => {
+  const restoreBrowserLocks = installBrowserStorageLockBoundary();
   const recordRef = { kind: 'artifact', id: 'launch-announcement' };
+  const prompt = 'Review the launch announcement.';
   function Editor() {
     usePublishCurrentUiContext(React.useMemo(() => ({ recordRef, recordScope: scope,
       entity: { kind: 'artifact', label: 'Launch announcement' } }), []));
@@ -214,6 +216,11 @@ it.each(['person', 'Action'] as const)('keeps a pinned record title when the edi
     </CurrentRouteLocationProvider>,
   ));
   const chip = () => container.querySelector('[data-testid="side-chat-window-context"]')?.textContent;
+  const draftText = () => {
+    const element = container.querySelector<HTMLElement>('[data-testid="mock-side-chat-draft"]');
+    const draftId: string = JSON.parse(element?.dataset.params ?? '{}').draftId;
+    return createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } }).read().document.text;
+  };
   const away = `${t('projects.groups.pinned')}Launch announcement · ${t('sideChat.notOnScreen')}`;
   const actionContext = { surface: 'agent', authority: 'account_automation', serverId: scope.serverId,
     runtimeAccountId: scope.accountId } as const;
@@ -224,6 +231,7 @@ it.each(['person', 'Action'] as const)('keeps a pinned record title when the edi
         .toEqual({ status: 'applied' });
     });
   try {
+    if (caller === 'Action') await prepareLocalSessionDraftScope(scope);
     await render(true);
     const sideChat = context as React.ContextType<typeof SideChatContext>;
     const savedPlacement = sideChat!.presentation!.readDevice().placement;
@@ -231,7 +239,7 @@ it.each(['person', 'Action'] as const)('keeps a pinned record title when the edi
       if (caller === 'person') {
         expect(sideChat!.openDraft(scope, { params: { draftId: 'pinned-draft' }, recordRef })).toBe(true);
       } else {
-        const request = { fresh: true, serverId: scope.serverId, record: recordRef };
+        const request = { fresh: true, serverId: scope.serverId, record: recordRef, prompt };
         expect(await invokeSideChatAction(SIDE_CHAT_ACTION_IDS.open, request, {
           ...actionContext, runtimeAccountId: 'another-account',
         })).toMatchObject({ status: 'unavailable' });
@@ -242,6 +250,7 @@ it.each(['person', 'Action'] as const)('keeps a pinned record title when the edi
     });
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(chip()).toBe(`${t('projects.groups.pinned')}Launch announcement`);
+    if (caller === 'Action') expect(draftText()).toBe(prompt);
     await render(false);
     expect(chip()).toBe(away);
     if (caller === 'person') {
@@ -264,11 +273,13 @@ it.each(['person', 'Action'] as const)('keeps a pinned record title when the edi
       await draftSwitch({});
       expect(container.querySelector('[data-testid="side-chat-draft-docked"]')).not.toBeNull();
       expect(chip()).toBe(away);
+      expect(draftText()).toBe(prompt);
     }
   } finally {
     try {
       await act(async () => root.unmount());
     } finally {
+      restoreBrowserLocks();
       account.dispose();
       container.remove();
     }

@@ -525,12 +525,9 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const value = React.useMemo(() => lifetime && presentation ? {
         serverId: lifetime.scope.serverId, presentation, open, openDraft, resumePluginDraft, toggleSwitcher,
     } : null, [lifetime, presentation, open, openDraft, resumePluginDraft, toggleSwitcher]);
-    const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; prompt?: string; recordRef?: CurrentUiContextRecordRef }>) => (
+    const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => (
         lifetime ? openDraft(lifetime.scope, {
-            params: {
-                draftId: options.draftId,
-                ...(options.prompt ? { prompt: options.prompt } : {}),
-            },
+            params: { draftId: options.draftId },
             recordRef: options.recordRef,
         }) : false
     ), [lifetime, openDraft]);

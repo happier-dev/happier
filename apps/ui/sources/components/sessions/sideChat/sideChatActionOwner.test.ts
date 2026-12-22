@@ -308,7 +308,7 @@ describe('mounted Side Chat Actions', () => {
         const presentation = createSideChatPresentation(scope.serverId, true);
         presentation.open(existingTarget);
 
-        const openedDrafts: Array<Readonly<{ draftId: string; prompt?: string }>> = [];
+        const openedDrafts: Array<Readonly<{ draftId: string }>> = [];
         const existingOpenCalls: string[] = [];
         const release = registerSideChatActionOwner({
             lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
@@ -341,19 +341,17 @@ describe('mounted Side Chat Actions', () => {
         try {
             const firstOutcome = await executor.execute(
                 SIDE_CHAT_ACTION_IDS.open,
-                { fresh: true, prompt: 'Captured page summary' },
+                { fresh: true },
                 context,
             );
             const secondOutcome = await executor.execute(
                 SIDE_CHAT_ACTION_IDS.open,
-                { fresh: true, prompt: 'Second captured page summary' },
+                { fresh: true },
                 context,
             );
             expect(firstOutcome).toEqual({ ok: true, result: { status: 'applied' } });
             expect(secondOutcome).toEqual({ ok: true, result: { status: 'applied' } });
             expect(openedDrafts).toHaveLength(2);
-            expect(openedDrafts[0]?.prompt).toBe('Captured page summary');
-            expect(openedDrafts[1]?.prompt).toBe('Second captured page summary');
             expect(openedDrafts[0]?.draftId).toEqual(expect.any(String));
             expect(openedDrafts[1]?.draftId).toEqual(expect.any(String));
             expect(openedDrafts[0]?.draftId.length).toBeGreaterThan(0);
