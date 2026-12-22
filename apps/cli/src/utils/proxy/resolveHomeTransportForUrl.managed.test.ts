@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import credentialAxios from '@/api/client/credentialAxios';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
 import { configuration } from '@/configuration';
+import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
 import { probeServerVersion } from '@/server/serverTest';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import {
@@ -83,8 +84,9 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     accountService: { url: `${origin}/account`, locked: true, clientCertificate: { reference: 'managed-account-identity', locked: true } },
   }) } });
   const originalPolicy = configuration.organizationPolicy;
-  const env = createEnvKeyScope(['NO_PROXY', 'no_proxy', 'HTTPS_PROXY']);
-  env.patch({ NO_PROXY: 'managed-home.invalid:8443', HTTPS_PROXY: 'https://user:test%40password@proxy.invalid' });
+  const env = createEnvKeyScope(['NO_PROXY', 'no_proxy', 'HTTPS_PROXY', 'HAPPIER_DAEMON_STARTUP_SOURCE', 'HAPPIER_DAEMON_SERVICE_LABEL']);
+  env.patch({ NO_PROXY: 'managed-home.invalid:8443', HTTPS_PROXY: 'https://user:test%40password@proxy.invalid',
+    HAPPIER_DAEMON_STARTUP_SOURCE: 'manual', HAPPIER_DAEMON_SERVICE_LABEL: undefined });
   Object.defineProperty(configuration, 'organizationPolicy', { value: policy(true) });
   const { transport } = createMachineSocketTransport({
     serverUrl: endpoint, token: 'fixture-token', machineId: 'fixture-machine', transports: ['polling', 'websocket'], env: process.env,
@@ -130,6 +132,9 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     expect(await (await accountFetch(`${origin}/account/v1/features`)).json())
       .toEqual({ path: '/account/v1/features', binding: 'account' });
     expect(await resolveConfiguredHomeTransportForUrl('https://managed-home.invalid:8444/home/v1/features')).toBeUndefined();
+    const daemonHome = await prepareDaemonHomeIrohTransport({ runtime: null, profile: { serverUrl: endpoint } });
+    await daemonHome.release();
+    expect(daemonHome.carrier).toBe('standard');
     await transport.connect();
     await expect.poll(() => upgraded).toBe('websocket');
     expect(seen).toContainEqual(expect.stringContaining('transport=polling'));

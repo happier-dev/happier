@@ -103,6 +103,21 @@ export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
   return hasScopedHomeCertificateFiles(targetUrl) || readManagedReference(targetUrl, 'home') !== undefined;
 }
 
+function assertManagedCertificateProcessAccess(scope: CertificateScope): void {
+  const startupSource = resolveDaemonStartupSourceFromEnv();
+  const serviceLabel = resolveDaemonServiceLabelFromEnv();
+  // A service's replacement process inherits its service label on self-restart.
+  if ((startupSource === 'self-restart' && serviceLabel !== undefined)
+    || resolveDaemonStartupSourceServiceManagedState(startupSource, serviceLabel)) {
+    retainManagedHomeHttpsRoute(scope, () => false);
+    throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
+  }
+}
+
+export function assertDaemonHomeCertificateProcessAccess(targetUrl: string): void {
+  if (readManagedReference(targetUrl, 'home') !== undefined) assertManagedCertificateProcessAccess('home');
+}
+
 export function prepareConfiguredManagedCertificateForUrl(
   targetUrl: string,
   scope: CertificateScope,
@@ -114,10 +129,7 @@ export function prepareConfiguredManagedCertificateForUrl(
   if (reference === undefined) return undefined;
   const origin = readHomeHttpsOrigin(targetUrl);
   if (!origin) throw new HomeClientCertificateUnavailableError('invalid_configuration');
-  if (resolveDaemonStartupSourceServiceManagedState(resolveDaemonStartupSourceFromEnv(), resolveDaemonServiceLabelFromEnv())) {
-    retainManagedHomeHttpsRoute(scope, () => false);
-    throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');
-  }
+  assertManagedCertificateProcessAccess(scope);
   let proxyUrl: string | undefined;
   try {
     proxyUrl = readHomeProxyUrl(resolveProxyForUrl({ targetUrl: origin, env }), true);

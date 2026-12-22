@@ -16,7 +16,8 @@ it('refuses a saved file identity for a locked managed certificate and preserves
     const identity = await createEphemeralTlsServerFixture({ usage: 'client' });
     const originalPolicy = configuration.organizationPolicy;
     const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
-      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL',
+      'HAPPIER_DAEMON_STARTUP_SOURCE', 'HAPPIER_DAEMON_SERVICE_LABEL']);
     const origin = 'https://127.0.0.1:1';
     const installPolicy = (locked: boolean, scope: 'home' | 'accountService' = 'home') => {
       const policy = resolveInstalledOrganizationPolicy({ file: { status: 'present', raw: JSON.stringify({
@@ -55,11 +56,15 @@ it('refuses a saved file identity for a locked managed certificate and preserves
       const probe = vi.fn(async () => ({ status: 'ready' as const }));
       const publishRuntimeOrigin = vi.fn(() => () => {});
       const observeUnavailable = vi.fn<(probe: ReadinessProbeResult) => void>();
-      await expect(prepareDaemonHomeIrohTransport({ runtime: null, profile,
-        probe, publishRuntimeOrigin, observeUnavailable,
-      })).rejects.toMatchObject({ probe: {
-        failure: { code: 'client_certificate_unavailable', reason: 'managed_identity_unavailable', retryable: false },
-      } });
+      for (const startupSource of ['background-service', 'self-restart']) {
+        scope.patch({ HAPPIER_DAEMON_STARTUP_SOURCE: startupSource, HAPPIER_DAEMON_SERVICE_LABEL: 'example.service' });
+        await expect(prepareDaemonHomeIrohTransport({ runtime: null, profile,
+          probe, publishRuntimeOrigin, observeUnavailable,
+        })).rejects.toMatchObject({ probe: {
+          failure: { code: 'client_certificate_unavailable', reason: 'managed_identity_unavailable', retryable: false },
+        } });
+      }
+      scope.patch({ HAPPIER_DAEMON_STARTUP_SOURCE: undefined, HAPPIER_DAEMON_SERVICE_LABEL: undefined });
       expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
         failure: { code: 'client_certificate_unavailable', reason: 'managed_identity_unavailable', retryable: false },
       }));
