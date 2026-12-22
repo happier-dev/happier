@@ -34,6 +34,7 @@ it('keeps the issuer, Dynamic Client Registration and original bearer across a r
     });
     let home:Awaited<ReturnType<typeof startServerLight>> | undefined;
     let accountToken:string | undefined;
+    let primaryFailed = false;
     try {
         home = await startServerLight(config);
         const identity = async () => FeaturesResponseSchema.parse(await (await fetch(`${issuer}/v1/features`)).json())
@@ -89,14 +90,31 @@ it('keeps the issuer, Dynamic Client Registration and original bearer across a r
         await nativeCatalog(original);
         await nativeCatalog(await issue());
         console.info('Retained PostgreSQL Home served the original OAuth bearer and reauthorized the original client with the same issuer and identity.');
+    } catch (error) {
+        primaryFailed = true;
+        throw error;
     } finally {
+        const cleanupFailures: unknown[] = [];
         try {
             if (home && accountToken) {
                 const erased = await fetch(`${issuer}/v1/auth/account/delete`,json({confirmation:'DELETE'},accountToken));
                 expect(erased.status).toBe(200);
             }
-        } finally {
+        } catch (error) {
+            cleanupFailures.push(error);
+        }
+        try {
             await home?.stop();
+        } catch (error) {
+            cleanupFailures.push(error);
+        }
+        if (cleanupFailures.length) {
+            for (const cleanupFailure of cleanupFailures) {
+                console.error('Retained PostgreSQL OAuth test cleanup failed:', cleanupFailure);
+            }
+            if (!primaryFailed) {
+                throw cleanupFailures[0];
+            }
         }
     }
 });
