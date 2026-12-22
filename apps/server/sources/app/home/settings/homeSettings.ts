@@ -8,8 +8,7 @@ import { readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue }
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import {
-    applyMtlsIdentityChangesInTx, MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError,
-    readProviderLinkedAccountIdsInTx, type MtlsIdentityChange,
+    MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError, readProviderLinkedAccountIdsInTx,
 } from "@/app/auth/providers/accountIdentityLifecycle";
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -538,7 +537,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         return { status: "applied", projection };
     }
 
-    let mtlsChanges: readonly MtlsIdentityChange[] = [];
+    let applyMtlsMapping: (() => Promise<void>) | undefined;
     if (changes.some(change => isMtlsMappingSetting(change.key))) {
         const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
         const base = readRuntimeHomeBaseEnv() ?? process.env;
@@ -585,6 +584,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
         const impact = await planMtlsMappingChangeInTx(tx, {
             currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
+            hasOtherLiveSettingsChanges: changes.some(change => !isMtlsMappingSetting(change.key) && registry[change.key]?.apply === "live"),
             ...(admission === undefined ? {} : { accountIds: admission.accountIds }),
             ...(write.mtlsMappingConfirmation === undefined ? {} : { confirmation: write.mtlsMappingConfirmation }),
             ...(write.mtlsMappingCursor === undefined ? {} : { cursor: write.mtlsMappingCursor }),
@@ -594,7 +594,12 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
             && (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined))) {
             return { status: "revision_conflict" };
         }
-        if (impact.status === "apply") mtlsChanges = impact.changes;
+        if (impact.status === "apply") {
+            if (admission?.intent !== "exclusive") {
+                throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+            }
+            applyMtlsMapping = impact.apply;
+        }
     } else if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
         return { status: "revision_conflict" };
     }
@@ -615,7 +620,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         return { status: "revision_conflict" };
     }
 
-    if (mtlsChanges.length > 0) await applyMtlsIdentityChangesInTx(tx, mtlsChanges);
+    await applyMtlsMapping?.();
 
     // Live sockets were admitted under the previous sign-in policy; each node re-decides them.
     if (changes.some((change) => registry[change.key]?.section === "policies")) {

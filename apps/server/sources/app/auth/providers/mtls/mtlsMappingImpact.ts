@@ -7,19 +7,19 @@ import { readHomeTrustedProxies } from "@happier-dev/protocol/serverConfig/serve
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1,
 } from "@/app/account/profile/accountDisplayProfile";
-import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { compareHomeAuthenticationPolicyMethodsInTx, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
     readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
     resolveEffectiveAccountLoginMethodsForDecisions,
 } from "@/app/auth/methods/effectiveAccountLoginMethods";
-import { type MtlsIdentityChange } from "@/app/auth/providers/accountIdentityLifecycle";
+import { readMtlsMappingIdentitiesInTx, type MtlsIdentityChange } from "@/app/auth/providers/accountIdentityLifecycle";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { readTeamsUsingHomeIdentityMethodsInTx } from "@/app/teams/identity/teamIdentityConnectionProjection";
-import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { isMtlsIdentityEligible, MtlsIdentityProfileSchema, projectMtlsIdentity } from "./mtlsIdentity";
@@ -64,6 +64,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     currentEnv: NodeJS.ProcessEnv;
     proposedEnv: NodeJS.ProcessEnv;
     homeGovernancePolicy: HomeGovernancePolicyRecord;
+    hasOtherLiveSettingsChanges: boolean;
     accountIds?: readonly string[];
     revision: number;
     confirmation?: string;
@@ -72,33 +73,34 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     | { status: "unaffected" }
     | { status: "review"; review: HomeMtlsMappingReviewV1 }
     | { status: "conflict" }
-    | { status: "apply"; changes: readonly MtlsIdentityChange[] }
+    | { status: "apply"; apply: () => Promise<void> }
 > {
     const currentMapping = normalizedMapping(input.currentEnv);
     const proposedMapping = normalizedMapping(input.proposedEnv);
     if (JSON.stringify(currentMapping) === JSON.stringify(proposedMapping)) return { status: "unaffected" };
 
-    const rows = await tx.accountIdentity.findMany({
-        where: { provider: "mtls" },
-        select: { id: true, accountId: true, providerUserId: true, providerLogin: true, profile: true, updatedAt: true },
-        orderBy: { accountId: "asc" },
-    });
-
-    const admitted = new Set(input.accountIds ?? []);
-    if (admitted.size !== rows.length || rows.some(row => !admitted.has(row.accountId))) {
-        throw new TransactionReplayRequiredError("transaction-account-audience-changed");
-    }
+    const mapping = await readMtlsMappingIdentitiesInTx(tx, input.accountIds ?? []);
+    const { rows } = mapping;
 
     const current = readAuthMtlsFeatureEnv(input.currentEnv);
     const proposed = readAuthMtlsFeatureEnv(input.proposedEnv);
-    const options = { homeGovernancePolicy: input.homeGovernancePolicy };
-    const before = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...options, env: input.currentEnv });
-    const after = await resolveEffectiveHomeAuthMethodsInTx(tx, { ...options, env: input.proposedEnv });
+    if (input.homeGovernancePolicy.authentication.status === "unreadable") return { status: "conflict" };
+    const policy = { homeGovernancePolicy: input.homeGovernancePolicy };
+    // A settings batch can also change the provider catalog, for example by clearing the public address.
+    const { current: before, prospective: after } = input.hasOtherLiveSettingsChanges
+        ? {
+            current: await resolveEffectiveHomeAuthMethodsInTx(tx, { ...policy, env: input.currentEnv }),
+            prospective: await resolveEffectiveHomeAuthMethodsInTx(tx, { ...policy, env: input.proposedEnv }),
+        }
+        : await compareHomeAuthenticationPolicyMethodsInTx(tx, {
+            ...policy,
+            env: input.currentEnv,
+            prospectiveEnv: input.proposedEnv,
+            prospective: input.homeGovernancePolicy.authentication,
+        });
     if (before.status !== "ready" || after.status !== "ready") return { status: "conflict" };
     const currentDecisions = before.decisions;
     const proposedDecisions = after.decisions;
-    const occupiesSubject = new Map(rows.map(row => [row.providerUserId, row.accountId]));
-    const targets = new Map<string, number>();
     const impactByAccount = new Map<string, Proposed>();
     const sourceChanged = currentMapping.source !== proposedMapping.source;
     const evidenceChanged = sourceChanged || currentMapping.format !== proposedMapping.format
@@ -126,14 +128,13 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
             impactByAccount.set(row.accountId, { accountId: row.accountId, status: "needs_attention", reason: "relink_required", next: null });
             continue;
         }
-        targets.set(nextIdentity.providerUserId, (targets.get(nextIdentity.providerUserId) ?? 0) + 1);
         impactByAccount.set(row.accountId, { accountId: row.accountId, status: "automatic", reason: null, next: nextIdentity });
     }
 
-    for (const [accountId, entry] of impactByAccount) {
-        if (!entry.next) continue;
-        const occupant = occupiesSubject.get(entry.next.providerUserId);
-        if ((occupant && occupant !== accountId) || (targets.get(entry.next.providerUserId) ?? 0) > 1) {
+    const checked = mapping.prepareChanges(accountId => impactByAccount.get(accountId)?.next ?? null);
+    if (checked.status === "collision") {
+        for (const accountId of checked.accountIds) {
+            const entry = impactByAccount.get(accountId)!;
             impactByAccount.set(accountId, { ...entry, status: "blocked", reason: "collision", next: null });
         }
     }
@@ -198,14 +199,8 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
             rows.map(row => [row.id, row.updatedAt.toISOString(), impactByAccount.get(row.accountId)?.next?.providerUserId]),
         ])).digest("hex");
     if (input.confirmation) {
-        if (confirmation !== input.confirmation) return { status: "conflict" };
-        const changes = rows.flatMap(row => {
-            const next = impactByAccount.get(row.accountId)?.next;
-            if (!next || (next.providerUserId === row.providerUserId && next.providerLogin === row.providerLogin)) return [];
-            const { updatedAt: _updatedAt, ...current } = row;
-            return [{ current, next }];
-        });
-        return { status: "apply", changes };
+        if (confirmation !== input.confirmation || checked.status !== "ready") return { status: "conflict" };
+        return { status: "apply", apply: checked.apply };
     }
 
     const cursorIndex = input.cursor === undefined ? -1 : entries.findIndex(entry => entry.accountId === input.cursor);

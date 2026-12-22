@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { db } from '@/storage/db';
-import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -249,6 +249,63 @@ const mtlsMappingIdentitySelect = {
     eligibilityNextCheckAt: true,
 } as const;
 
+type MtlsMappingIdentity = Prisma.AccountIdentityGetPayload<{ select: typeof mtlsMappingIdentitySelect }>;
+type VerifiedMtlsIdentityChange = MtlsIdentityChange & Readonly<{ current: MtlsMappingIdentity }>;
+
+function findMtlsSubjectCollisions(
+    changes: readonly MtlsIdentityChange[], occupied: readonly Pick<MtlsMappingIdentity, 'accountId' | 'providerUserId'>[],
+): ReadonlySet<string> {
+    const occupants = new Map(occupied.map(({ accountId, providerUserId }) => [providerUserId, accountId]));
+    const destinations = new Map<string, string>();
+    const collisions = new Set<string>();
+    for (const { current: { accountId }, next: { providerUserId } } of changes) {
+        const occupant = occupants.get(providerUserId);
+        if (occupant !== undefined && occupant !== accountId) collisions.add(accountId);
+        const otherDestination = destinations.get(providerUserId);
+        if (otherDestination !== undefined) {
+            collisions.add(otherDestination);
+            collisions.add(accountId);
+        }
+        destinations.set(providerUserId, accountId);
+    }
+    return collisions;
+}
+
+/** Read the complete certificate cohort after the enclosing Home write admits it exclusively. */
+export async function readMtlsMappingIdentitiesInTx(tx: Tx, admittedAccountIds: readonly string[]) {
+    const rows = await tx.accountIdentity.findMany({
+        where: { provider: 'mtls' },
+        select: { ...mtlsMappingIdentitySelect, updatedAt: true },
+        orderBy: { accountId: 'asc' },
+    });
+    const admitted = new Set(admittedAccountIds);
+    if (admitted.size !== rows.length || rows.some(row => !admitted.has(row.accountId))) {
+        throw new TransactionReplayRequiredError('transaction-account-audience-changed');
+    }
+
+    return {
+        rows,
+        prepareChanges(resolveNext: (accountId: string) => MtlsIdentityChange['next'] | null) {
+            const changes = rows.flatMap(current => {
+                const next = resolveNext(current.accountId);
+                return next ? [{ current, next }] : [];
+            });
+            const collisions = findMtlsSubjectCollisions(changes, rows);
+            if (collisions.size > 0) return { status: 'collision', accountIds: collisions } as const;
+
+            return {
+                status: 'ready',
+                // Reuse the same admitted rows and checked destinations on this transaction only.
+                async apply() {
+                    const changedMappings = changes.filter(({ current, next }) =>
+                        current.providerUserId !== next.providerUserId || current.providerLogin !== next.providerLogin);
+                    await writeVerifiedMtlsIdentityChangesInTx(tx, changedMappings);
+                },
+            } as const;
+        },
+    };
+}
+
 // Includes the generated ID and timestamps, and all four authoritative eligibility fields.
 export const MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW = 13;
 
@@ -288,13 +345,12 @@ async function updateMtlsIdentityEvidenceInTx(tx: Tx, changes: readonly MtlsIden
 export async function applyMtlsIdentityChangesInTx(
     tx: Tx, changes: readonly MtlsIdentityChange[],
 ): Promise<readonly string[]> {
-    const changed = changes.filter(({ current, next }) => !sameMtlsIdentityEvidence(current, next));
-    if (changed.length === 0) return [];
+    if (changes.every(({ current, next }) => sameMtlsIdentityEvidence(current, next))) return [];
     const accountIds = [...new Set(changes.map(({ current }) => current.accountId))].sort();
     if (accountIds.length !== changes.length) throw new MtlsIdentitySnapshotStaleError();
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, accountIds, 'exclusive');
 
-    const byId = new Map<string, Prisma.AccountIdentityGetPayload<{ select: typeof mtlsMappingIdentitySelect }>>();
+    const byId = new Map<string, MtlsMappingIdentity>();
     for (const ids of portableQueryChunks({ values: changes.map(({ current }) => current.id), bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.accountIdentity.findMany({
             where: { provider: 'mtls', id: { in: [...ids] } },
@@ -302,7 +358,7 @@ export async function applyMtlsIdentityChangesInTx(
         });
         for (const row of rows) byId.set(row.id, row);
     }
-    const rebinding: Array<MtlsIdentityChange & { eligibility: NonNullable<IdentityLinkIntent['eligibility']> }> = [];
+    const verified: VerifiedMtlsIdentityChange[] = [];
     for (const { current, next } of changes) {
         const actual = byId.get(current.id);
         if (!actual || actual.accountId !== current.accountId
@@ -310,33 +366,35 @@ export async function applyMtlsIdentityChangesInTx(
             || !isDeepStrictEqual(actual.profile, current.profile)) {
             throw new MtlsIdentitySnapshotStaleError();
         }
-        if (current.providerUserId !== next.providerUserId) {
-            const { eligibilityStatus, eligibilityReason, eligibilityCheckedAt, eligibilityNextCheckAt } = actual;
-            rebinding.push({ current, next, eligibility: {
-                eligibilityStatus, eligibilityReason, eligibilityCheckedAt, eligibilityNextCheckAt,
-            } });
-        }
+        verified.push({ current: actual, next });
     }
 
-    const accountByDestinationSubject = new Map<string, string>();
-    for (const { current, next } of rebinding) {
-        if (accountByDestinationSubject.has(next.providerUserId)) throw new ProviderAlreadyLinkedError();
-        accountByDestinationSubject.set(next.providerUserId, current.accountId);
-    }
+    const rebinding = verified.filter(({ current, next }) => current.providerUserId !== next.providerUserId);
+    const destinations = new Set(rebinding.map(({ next }) => next.providerUserId));
+    const occupied: Array<Pick<MtlsMappingIdentity, 'providerUserId' | 'accountId'>> = [];
     for (const subjects of portableQueryChunks({
-        values: [...accountByDestinationSubject.keys()],
+        values: [...destinations],
         bindingsPerValue: 1,
         fixedBindings: 1,
     })) {
-        const occupied = await tx.accountIdentity.findMany({
+        const rows = await tx.accountIdentity.findMany({
             where: { provider: 'mtls', providerUserId: { in: [...subjects] } },
             select: { providerUserId: true, accountId: true },
         });
-        if (occupied.some((row) => row.accountId !== accountByDestinationSubject.get(row.providerUserId))) {
-            throw new ProviderAlreadyLinkedError();
-        }
+        occupied.push(...rows);
     }
+    if (occupied.some(({ providerUserId }) => !destinations.has(providerUserId))
+        || findMtlsSubjectCollisions(rebinding, occupied).size > 0) {
+        throw new ProviderAlreadyLinkedError();
+    }
+    return writeVerifiedMtlsIdentityChangesInTx(tx, verified);
+}
 
+async function writeVerifiedMtlsIdentityChangesInTx(
+    tx: Tx, changes: readonly VerifiedMtlsIdentityChange[],
+): Promise<readonly string[]> {
+    const changed = changes.filter(({ current, next }) => !sameMtlsIdentityEvidence(current, next));
+    const rebinding = changed.filter(({ current, next }) => current.providerUserId !== next.providerUserId);
     await updateMtlsIdentityEvidenceInTx(tx, changed.filter(({ current, next }) => current.providerUserId === next.providerUserId));
     // Replace the row lifetime so a delayed refresh of the old subject cannot update the new binding.
     for (const ids of portableQueryChunks({ values: rebinding.map(({ current }) => current.id), bindingsPerValue: 1, fixedBindings: 1 })) {
@@ -345,8 +403,10 @@ export async function applyMtlsIdentityChangesInTx(
     }
     try {
         for (const chunk of portableQueryChunks({ values: rebinding, bindingsPerValue: MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW })) {
-            await tx.accountIdentity.createMany({ data: chunk.map(({ current, next, eligibility }) => ({
-                accountId: current.accountId, provider: 'mtls', ...next, showOnProfile: false, ...eligibility,
+            await tx.accountIdentity.createMany({ data: chunk.map(({ current, next }) => ({
+                accountId: current.accountId, provider: 'mtls', ...next, showOnProfile: false,
+                eligibilityStatus: current.eligibilityStatus, eligibilityReason: current.eligibilityReason,
+                eligibilityCheckedAt: current.eligibilityCheckedAt, eligibilityNextCheckAt: current.eligibilityNextCheckAt,
             })) });
         }
     } catch (error) {

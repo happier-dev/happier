@@ -6,20 +6,26 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { auth } from "@/app/auth/auth";
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
 import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmailDelivery";
+import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
+import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { admitCertificateGatewayRequest } from "@/app/net/requestIngress";
 import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { logger } from '@/utils/logging/log';
 import { enableServeUi } from '../../utils/enableServeUi';
 import { bugReportDiagnosticsRoutes } from '../diagnostics/bugReportDiagnosticsRoutes';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import { resolveApiTrustProxy } from "../../utils/apiProxyTrust";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
 import { registerHomeSettingsRoutes } from "./homeSettingsRoutes";
@@ -37,6 +43,7 @@ import { HomeAuditListResultV1Schema, HomePlansEditorReadV1Schema } from '@happi
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
+const sqliteStatements: string[] = [];
 
 const PASSWORD = "route-smtp-password";
 const sent: Array<Readonly<{ kind: AuthEmailMessage["kind"]; to: string; password: string | null; host: string }>> = [];
@@ -87,16 +94,39 @@ async function post(app: ReturnType<typeof createTestApp>, url: string, token: s
     return await app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
 }
 
+function readForwardedIdentity(email: string) {
+    const gatewayAddress = "192.0.2.10";
+    const env = {
+        HAPPIER_SERVER_TRUST_PROXY: gatewayAddress,
+        HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+        HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
+    };
+    const socket = new Socket();
+    Object.defineProperty(socket, "remoteAddress", { value: gatewayAddress });
+    const request = { socket };
+    const trustGateway = resolveApiTrustProxy(env);
+    if (typeof trustGateway !== "function") throw new Error("Expected a trusted certificate gateway");
+    admitCertificateGatewayRequest(request, trustGateway);
+    const evidence = readMtlsRequestEvidence({ request, env, headers: {
+        "x-happier-client-cert-email": email,
+        "x-happier-client-cert-upn": "operator@directory.example.test",
+    } });
+    if (evidence.status !== "recognized") throw new Error(`Expected certificate evidence, got ${evidence.status}`);
+    return evidence.identity;
+}
+
 beforeAll(async () => {
     harness = await createLightSqliteHarness({
         tempDirPrefix: "happier-home-settings-routes-",
         initAuth: true,
         initEncrypt: true,
         initFiles: true,
+        onSqliteStatementAttempt: (statement) => sqliteStatements.push(statement),
     });
 }, 120_000);
 afterAll(async () => await harness.close());
 afterEach(async () => {
+    vi.unstubAllEnvs();
     await closeTrackedApps();
     sent.length = 0;
     await db.homeAdministrationEvent.deleteMany({});
@@ -151,6 +181,7 @@ describe("Home settings routes", () => {
     });
 
     it("reviews and rebinds a certificate identity rule change with existing certificate links", async () => {
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");
         const owner = await createAccount("owner");
         const app = createTestApp();
         const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
@@ -159,18 +190,28 @@ describe("Home settings routes", () => {
             values: { [key]: value },
         });
         expect((await write(0, "san_email")).statusCode).toBe(200);
+        const eligibilityCheckedAt = new Date("2026-01-01T00:00:00Z");
         const identity = await db.accountIdentity.create({ data: {
             accountId: owner.accountId,
             provider: "mtls",
-            providerUserId: "operator@example.test",
-            providerLogin: "operator@example.test",
-            profile: { email: "operator@example.test", upn: "operator@directory.example.test", subject: null, fingerprint: null, issuer: null },
+            ...readForwardedIdentity("operator@example.test"),
+            eligibilityCheckedAt,
         } });
         const before = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
         const auditBefore = await db.homeAdministrationEvent.count();
         expect((await write(before.revision, "san_email")).statusCode).toBe(200);
 
+        const providerInventoryReads = () => sqliteStatements.filter(statement =>
+            /^\s*SELECT\b/i.test(statement) && statement.includes("IdentityProviderInstance")).length;
+        const identityReads = () => sqliteStatements.filter(statement =>
+            /^\s*SELECT\b/i.test(statement) && statement.includes("AccountIdentity"));
+        const accountFences = () => sqliteStatements.filter(statement =>
+            /UPDATE "Account" SET "settingsVersion" = "settingsVersion"/i.test(statement)).length;
+
+        sqliteStatements.length = 0;
         const refused = await write(before.revision, "san_upn");
+        const reviewProviderReads = providerInventoryReads();
+        const reviewFences = accountFences();
 
         expect(refused.statusCode, refused.body).toBe(409);
         expect(refused.json()).toMatchObject({
@@ -181,20 +222,112 @@ describe("Home settings routes", () => {
         expect(await db.accountIdentity.findUniqueOrThrow({ where: { id: identity.id } })).toEqual(identity);
         expect(await db.homeAdministrationEvent.count()).toBe(auditBefore);
         const review = refused.json();
+        const contender = await createAccount("member");
+        const competingBinding = await db.accountIdentity.create({ data: {
+            accountId: contender.accountId,
+            provider: "mtls",
+            ...readForwardedIdentity("contender@example.test"),
+        } });
+        const collision = await write(before.revision, "san_upn");
+        expect(collision.statusCode).toBe(409);
+        expect(collision.json()).toMatchObject({
+            error: "home_mtls_mapping_review", confirmation: null,
+            impact: { counts: { automatic: 0, needsAttention: 0, blocked: 2 } },
+        });
+        const stale = await post(app, "/v1/home/settings/set", owner.token, {
+            expectedRevision: before.revision, values: { [key]: "san_upn" },
+            mtlsMappingConfirmation: review.confirmation,
+        });
+        expect(stale.statusCode).toBe(409);
+        expect(await db.accountIdentity.findUniqueOrThrow({ where: { id: competingBinding.id } })).toEqual(competingBinding);
+        await db.account.delete({ where: { id: contender.accountId } });
         const tampered = await post(app, "/v1/home/settings/set", owner.token, {
             expectedRevision: 1, values: { [key]: "subject_cn" },
             mtlsMappingConfirmation: review.confirmation,
         });
         expect(tampered.statusCode).toBe(409);
+        expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toEqual(before);
+        expect(await db.accountIdentity.findUniqueOrThrow({ where: { id: identity.id } })).toEqual(identity);
+        expect(await db.homeAdministrationEvent.count()).toBe(auditBefore);
+        sqliteStatements.length = 0;
         const applied = await post(app, "/v1/home/settings/set", owner.token, {
             expectedRevision: 1, values: { [key]: "san_upn" },
             mtlsMappingConfirmation: review.confirmation,
         });
+        const counts = {
+            reviewProviderReads,
+            reviewFences,
+            applyProviderReads: providerInventoryReads(),
+            applyProfileReads: identityReads().filter(statement => statement.includes("profile")).length,
+            applyDestinationReads: identityReads().filter(statement => /providerUserId["`]?\s+IN\s*\(/i.test(statement)).length,
+            applyFences: accountFences(),
+        };
         expect(applied.statusCode).toBe(200);
         expect(applied.json()).toMatchObject({ revision: 2 });
         expect(await db.accountIdentity.findMany({ where: { provider: "mtls" } })).toMatchObject([
-            { accountId: owner.accountId, providerUserId: "operator@directory.example.test", providerLogin: null },
+            { accountId: owner.accountId, providerUserId: "operator@directory.example.test", providerLogin: null, eligibilityCheckedAt },
         ]);
+        expect(await db.accountIdentity.findUnique({ where: { id: identity.id } })).toBeNull();
+        expect(await db.homeAdministrationEvent.count()).toBe(auditBefore + 1);
+        expect(counts).toEqual({
+            reviewProviderReads: 1,
+            reviewFences: 1,
+            applyProviderReads: 1,
+            applyProfileReads: 1,
+            applyDestinationReads: 0,
+            applyFences: 2, // Entry admission and governance cursor publication.
+        });
+    });
+
+    it("accounts for a managed sign-in method lost when a mapping save also removes the public address", async () => {
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED", "1");
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const save = (expectedRevision: number, values: Record<string, string | null>) =>
+            post(app, "/v1/home/settings/set", owner.token, { expectedRevision, values });
+        const source = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        expect((await save(0, { [source]: "san_email", HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" })).statusCode).toBe(200);
+
+        const provider = await inTx(tx => createIdentityProviderInstanceInTx(tx, {
+            owner: { kind: "home" }, kind: "oidc", displayName: "Company login", createdByAccountId: owner.accountId,
+            config: {
+                v: 1, kind: "oidc", issuer: "https://id.example.test", clientId: "home-test",
+                clientAuthenticationMethod: "client_secret_post", scopes: "openid profile email", httpTimeoutSeconds: 30,
+                claims: { login: "preferred_username", email: "email", groups: "groups" },
+                allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+                fetchUserInfo: true, storeRefreshToken: false, ui: { buttonColor: null, iconHint: null },
+            },
+            secrets: { v: 1, kind: "oidc", clientSecret: "disposable-test-secret" },
+        }));
+        if (provider.status !== "created") throw new Error(`Expected a managed provider, got ${provider.status}`);
+        try {
+            await db.identityProviderInstance.update({ where: { id: provider.instance.id }, data: { enabled: true } });
+            vi.stubEnv("HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS", provider.instance.id);
+            const member = await db.account.create({ data: { encryptionMode: "plain" } });
+            await db.accountIdentity.createMany({ data: [
+                { accountId: member.id, provider: provider.instance.id, providerUserId: "company-subject" },
+                { accountId: member.id, provider: "mtls", ...readForwardedIdentity("operator@example.test") },
+            ] });
+
+            const mappingOnly = await save(1, { [source]: "san_upn" });
+            expect(mappingOnly.statusCode).toBe(409);
+            expect(mappingOnly.json()).toMatchObject({ confirmation: expect.any(String) });
+            sqliteStatements.length = 0;
+            const combined = await save(1, { [source]: "san_upn", HAPPIER_PUBLIC_SERVER_URL: null });
+            expect(combined.statusCode).toBe(409);
+            expect(combined.json()).toMatchObject({
+                confirmation: null,
+                impact: { items: [{ accountId: member.id, status: "blocked", reason: "last_login" }] },
+            });
+            expect(sqliteStatements.filter(statement =>
+                /^\s*SELECT\b/i.test(statement) && statement.includes("IdentityProviderInstance"))).toHaveLength(1);
+            expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toMatchObject({ revision: 1 });
+        } finally {
+            await db.identityProviderInstance.delete({ where: { id: provider.instance.id } });
+        }
     });
 
     it("diagnoses the saved certificate setup while sign-in is off without creating a session", async () => {

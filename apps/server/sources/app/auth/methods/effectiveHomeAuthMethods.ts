@@ -149,31 +149,33 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
     });
 }
 
-/** Project both authentication policies from the same Home provider inventory. */
+/** Project both authentication configurations from the same Home provider inventory. */
 export async function compareHomeAuthenticationPolicyMethodsInTx(
     tx: Tx,
     input: Readonly<{
         env: NodeJS.ProcessEnv;
         homeGovernancePolicy: HomeGovernancePolicyRecord;
         prospective: HomeAuthenticationPolicyReadV1;
-        emailDeliveryReady: boolean;
+        /** A prospective certificate configuration leaves the Home provider inventory intact. */
+        prospectiveEnv?: NodeJS.ProcessEnv;
+        emailDeliveryReady?: boolean;
     }>,
 ): Promise<Readonly<{ current: EffectiveHomeAuthMethodsResult; prospective: EffectiveHomeAuthMethodsResult }>> {
     // Authentication policy changes method decisions. Provider descriptors are
     // resolved against the same deployment, stored provider policy, and inventory.
     const providerDescriptors = await listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy);
-    const project = (homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1): EffectiveHomeAuthMethodsResult =>
+    const project = (env: NodeJS.ProcessEnv, homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1): EffectiveHomeAuthMethodsResult =>
         homeAuthenticationPolicy.status === "unreadable"
             ? { status: "unavailable" }
             : buildEffectiveHomeAuthMethodsFromDescriptors({
-                env: applyHomeAuthenticationPolicyToEnv(input.env, homeAuthenticationPolicy),
+                env: applyHomeAuthenticationPolicyToEnv(env, homeAuthenticationPolicy),
                 homeAuthenticationPolicy,
                 providerDescriptors,
-                emailDeliveryReady: input.emailDeliveryReady,
+                ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
             }).effectiveHome;
     return {
-        current: project(input.homeGovernancePolicy.authentication),
-        prospective: project(input.prospective),
+        current: project(input.env, input.homeGovernancePolicy.authentication),
+        prospective: project(input.prospectiveEnv ?? input.env, input.prospective),
     };
 }
 
