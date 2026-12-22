@@ -1,9 +1,21 @@
 import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fastify, { type FastifyRequest } from 'fastify';
+import fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import tweetnacl from 'tweetnacl';
 
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import {
+  ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1,
+  ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
+  AccountDirectoryHomePutRequestV1Schema,
+  AccountDirectoryHomePutResponseV1Schema,
+  AccountDirectoryLinkPutRequestV1Schema,
+  AccountDirectoryLinkPutResponseV1Schema,
+  buildAccountDirectoryHomeHttpPathV1,
+  buildAccountDirectoryLinkHttpPathV1,
+} from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -17,6 +29,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { linkCliHomeToAccountService, unlinkCliHomeFromAccountService } from './linkCliHomeToAccountService';
 
 const controller = vi.hoisted(() => ({ current: null as AbortController | null }));
+const homeTransportFixture = vi.hoisted(() => ({ origin: 'https://home.example.test' }));
 const closeRuntimeMock = vi.hoisted(() => vi.fn(async () => {}));
 const fetchServerFeaturesSnapshotMock = vi.hoisted(() => vi.fn());
 const readStoredCredentialsForServerIdMock = vi.hoisted(() => vi.fn(async (_serverId: string) => ({ token: 'home-token' })));
@@ -43,7 +56,7 @@ vi.mock('@happier-dev/cli-common/agents', () => ({
 vi.mock('@/auth/terminalAuthEnrollmentRuntime', () => ({
   acquireTerminalAuthEnrollmentRuntime: async () => ({
     ok: true,
-    runtime: { runtimeOrigin: 'https://home.example.test' },
+    runtime: { runtimeOrigin: homeTransportFixture.origin },
     close: closeRuntimeMock,
   }),
 }));
@@ -89,6 +102,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    homeTransportFixture.origin = descriptor.canonicalServerUrl;
     controller.current = new AbortController();
     fetchServerFeaturesSnapshotMock.mockResolvedValue({
       status: 'ready',
@@ -113,6 +127,77 @@ describe('linkCliHomeToAccountService production adapter', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('links a Home when the Directory credential is refused on authenticated features', async () => {
+    const issuerId = 'srv_account_service';
+    const issuerSubject = 'account-1';
+    const serviceBearer = 'Bearer account-service-token';
+    const { fetchServerFeaturesSnapshot } = await vi.importActual<typeof import('@/features/serverFeaturesClient')>('@/features/serverFeaturesClient');
+    fetchServerFeaturesSnapshotMock.mockImplementationOnce(fetchServerFeaturesSnapshot);
+    // Both participants listen over HTTP for this case. The real feature client chooses the projection.
+    restoreCensus();
+    const home = fastify();
+    const homePath = buildAccountDirectoryLinkHttpPathV1(issuerId);
+    let linked: ReturnType<typeof AccountDirectoryLinkPutResponseV1Schema.parse> | undefined;
+    let published: ReturnType<typeof AccountDirectoryHomePutResponseV1Schema.parse> | undefined;
+    home.put(homePath, async (request, reply) => {
+      if (request.headers.authorization !== 'Bearer home-token') return reply.code(403).send();
+      const { relink: _relink, ...link } = AccountDirectoryLinkPutRequestV1Schema.parse(request.body);
+      linked = AccountDirectoryLinkPutResponseV1Schema.parse(link);
+      return linked;
+    });
+    const authenticateService = async (request: FastifyRequest, reply: FastifyReply) => {
+      if (request.headers.authorization !== serviceBearer) return reply.code(403).send();
+    };
+    census.get('/v1/features/authenticated', async (_request, reply) => reply.code(403).send({ error: 'forbidden' }));
+    census.get('/v1/features', async (request, reply) => {
+      if (request.headers.authorization) return reply.code(403).send({ error: 'forbidden' });
+      return FeaturesResponseSchema.parse({ features: {}, capabilities: {
+        accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
+          homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } },
+        serverIdentity: { serverIdentityId: issuerId },
+      } });
+    });
+    census.get(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, { preHandler: authenticateService }, async () => ({
+      v: 1, accountId: issuerSubject, encryptionMode: 'plain', displayName: null, avatar: null,
+      linkedAuthenticationMethods: [],
+    }));
+    census.post(ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, { preHandler: authenticateService },
+      async () => ({ contentEncryptionMode: 'plain', recipients: [] }));
+    census.put(buildAccountDirectoryHomeHttpPathV1(descriptor.homeServerIdentityId), { preHandler: authenticateService }, async (request) => {
+      const body = AccountDirectoryHomePutRequestV1Schema.parse(request.body);
+      published = AccountDirectoryHomePutResponseV1Schema.parse({
+        v: 1, homeServerIdentityId: descriptor.homeServerIdentityId,
+        canonicalServerUrl: descriptor.canonicalServerUrl, connectionDescriptor: body.connectionDescriptor,
+        label: { content: body.label.content, recipientEnvelope: null },
+        preferred: false, createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_000,
+      });
+      return published;
+    });
+    census.get(ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, { preHandler: authenticateService },
+      async () => ({ v: 1, homes: published ? [published] : [], preferredHomeServerIdentityId: null }));
+    try {
+      const [serviceOrigin, homeOrigin] = await Promise.all([
+        census.listen({ host: '127.0.0.1', port: 0 }), home.listen({ host: '127.0.0.1', port: 0 }),
+      ]);
+      homeTransportFixture.origin = homeOrigin;
+      const selection = { endpoint: serviceOrigin, canonicalServerUrl: serviceOrigin, serverIdentityId: issuerId };
+      readSelectionMock.mockResolvedValueOnce(selection);
+      const authorization = { authorization: serviceBearer };
+      expect((await fetch(serviceOrigin + '/v1/features')).status).toBe(200);
+      expect((await fetch(serviceOrigin + '/v1/features/authenticated', { headers: authorization })).status).toBe(403);
+      const result = await linkCliHomeToAccountService({ homeServerIdentityId: descriptor.homeServerIdentityId, relink: false });
+      expect(result, 'public capability discovery permits the signed Home link').toEqual({
+        kind: 'linked', homeServerIdentityId: descriptor.homeServerIdentityId,
+      });
+      expect(linked).toMatchObject({ issuerServerIdentityId: issuerId, issuerSubjectId: issuerSubject });
+      const directory = await fetch(serviceOrigin + ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, { headers: authorization });
+      expect(directory.status).toBe(200);
+      expect((await directory.json()).homes).toEqual([expect.objectContaining({ connectionDescriptor: descriptor })]);
+    } finally {
+      await home.close();
+    }
   });
 
   it.each([200, 302, 307])('settles an authenticated unlink (%s) without forwarding its bearer or body', async (status) => {

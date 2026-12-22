@@ -160,9 +160,9 @@ export async function linkCliHomeToAccountService(input: Readonly<{
     accountServiceCredential = renewal.credential;
   }
 
+  // The issuer's identity and Directory capability come from its public feature projection.
   const snapshot = await fetchServerFeaturesSnapshot({
     serverUrl: selection.endpoint,
-    token: accountServiceCredential.token,
     signal: input.signal,
   });
   const capability = snapshot.status === 'ready'
