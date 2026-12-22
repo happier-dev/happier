@@ -15,7 +15,7 @@ import {
   Text,
   Action,
   projectPluginActionControlExecutionV1,
-  useHappierReviewPublicationEvidence,
+  useHappierReviewPublicationPreview,
   useReviewCommentProposalsForEntry,
   usePluginTranslation,
   useReviewPublicationSelection,
@@ -294,8 +294,9 @@ export function AzureReviewPublicationControls({ input, open, onOpenChange }: Re
   const summaryBody = summary.trim();
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const headRevision = input.observation.snapshot.reviewRevision?.headSha;
-  const { quality, range, walkthrough, blockedReason, supportedVerdicts } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, findings, blockedReason, supportedVerdicts } = useHappierReviewPublicationPreview(
     open ? input.admittedReview?.reviewId : undefined, input.admittedReview?.roundOrdinal, headRevision,
+    input.observation.locator.webUrl, selectedIds,
   );
   const verdict = requestedVerdict === 'none' || supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'none';
   const summaryMissing = verdict !== 'none' && summaryBody === '';
@@ -331,8 +332,9 @@ export function AzureReviewPublicationControls({ input, open, onOpenChange }: Re
     return proposals.proposals.filter((proposal) => idSet.has(proposal.id));
   }, [proposals.proposals, selectedIds]);
   const selectedFindings = React.useMemo(
-    () => selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
-    [selected],
+    () => input.admittedReview ? findings ?? [] : selected.flatMap(proposal =>
+      proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [findings, input.admittedReview, selected],
   );
   // Validate the invariant target/entries/revision once per selection/verdict change — never per Summary keystroke.
   const baseSubmitValid = React.useMemo(

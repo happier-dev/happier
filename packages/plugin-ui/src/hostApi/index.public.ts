@@ -1,14 +1,20 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from 'react';
+import { REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readReviewPublicationVerdictKindsV1, selectReviewPublicationRoundV1 } from '@happier-dev/protocol/reviews/reviewPublicationPreviewV1';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 import type { ReviewCommentPublicationVerdictV1, ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmRevisionRangeV1 } from '@happier-dev/plugin-sdk/scm';
 
-import { usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
+import { usePluginHostApi, usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
 import { useOptionalHappierTabPanelActivityInternal } from '../presentation/navigation/Tabs.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
@@ -235,8 +241,7 @@ export function useLivePluginResourceProjection<T, Selected>(
 }
 
 type PublicationVerdictKind = ReviewCommentPublicationVerdictV1['kind'];
-const FULL_REVIEW_VERDICTS: readonly PublicationVerdictKind[] = Object.freeze(['comment', 'approve', 'requestChanges']);
-const RANGE_REVIEW_VERDICTS: readonly PublicationVerdictKind[] = Object.freeze(['comment']);
+const FULL_REVIEW_VERDICTS = readReviewPublicationVerdictKindsV1(undefined);
 
 type ReviewPublicationEvidence = Readonly<{ supportedVerdicts: readonly PublicationVerdictKind[] }> & (
   | Readonly<{ status: 'current'; roundOrdinal: number; reviewedHead: string; blockedReason?: undefined;
@@ -267,14 +272,12 @@ export function useHappierReviewPublicationEvidence(
   const boundRevision = detail?.roundRevision;
   const roundRevisions = detail?.roundRevisions;
   const match = useMemo(() => {
-    if (!observedHead) return undefined;
-    let newest = boundRevision?.reviewedHead === observedHead
-      ? { ordinal: boundRevision.roundOrdinal, range: boundRevision.range } : undefined;
-    for (const round of roundRevisions ?? []) {
-      if (round.reviewedHead === observedHead && (newest === undefined || round.ordinal > newest.ordinal)) newest = { ordinal: round.ordinal, range: round.range };
-    }
-    return newest;
-  }, [boundRevision, observedHead, roundRevisions]);
+    if (!observedHead || roundOrdinal === undefined) return undefined;
+    return selectReviewPublicationRoundV1(
+      roundRevisions ?? (boundRevision ? [{ ...boundRevision, ordinal: boundRevision.roundOrdinal }] : []),
+      roundOrdinal, observedHead,
+    );
+  }, [boundRevision, observedHead, roundOrdinal, roundRevisions]);
   const matchingOrdinal = match?.ordinal;
   const range = match?.range;
   const newerOrdinal = matchingOrdinal !== roundOrdinal ? matchingOrdinal : undefined;
@@ -283,15 +286,68 @@ export function useHappierReviewPublicationEvidence(
   const evidence = newerOrdinal === undefined ? detail : newerDetail;
   return useMemo(() => {
     if (reviewId === undefined || roundOrdinal === undefined) return { status: 'unknown', roundOrdinal, supportedVerdicts: FULL_REVIEW_VERDICTS };
-    const boundVerdicts = boundRevision?.range === undefined ? FULL_REVIEW_VERDICTS : RANGE_REVIEW_VERDICTS;
+    const boundVerdicts = readReviewPublicationVerdictKindsV1(boundRevision?.range);
     if (!observedHead) return { status: 'unknown', roundOrdinal, reviewedHead: boundHead, supportedVerdicts: boundVerdicts };
     if (matchingOrdinal !== undefined) return { status: 'current', roundOrdinal: matchingOrdinal, reviewedHead: observedHead,
-      supportedVerdicts: range === undefined ? FULL_REVIEW_VERDICTS : RANGE_REVIEW_VERDICTS,
+      supportedVerdicts: readReviewPublicationVerdictKindsV1(range),
       range, quality: evidence?.roundQuality, walkthrough: evidence?.roundWalkthrough?.stops };
     if (boundHead) return { status: 'moved', roundOrdinal, reviewedHead: boundHead, blockedReason: 'reviewMoved',
       supportedVerdicts: boundVerdicts };
     return { status: 'unknown', roundOrdinal, blockedReason: 'reviewHeadUnknown', supportedVerdicts: FULL_REVIEW_VERDICTS };
   }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, boundRevision?.range, range, evidence?.roundQuality, evidence?.roundWalkthrough]);
+}
+
+type PublicationPreviewResult = PluginActionResultById[typeof REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1];
+
+/** Publication sheets borrow the same read as headless callers. Draft keystrokes stay local. */
+export function useHappierReviewPublicationPreview(
+  reviewId: string | undefined,
+  roundOrdinal: number | undefined,
+  headRevision: string | undefined,
+  pullRequestUrl: string | undefined,
+  commentIds: readonly string[],
+): ReviewPublicationEvidence & Readonly<{ findings?: PublicationPreviewResult['findings']; errorCode?: string }> {
+  const host = usePluginHostApi();
+  const active = usePluginHostApiResourceActive();
+  // The addressed Review observation invalidates this read as its published evidence changes.
+  const detail = useReviewDetailEvidence(reviewId, roundOrdinal, false);
+  const scope = useMemo(() => active && host && reviewId && roundOrdinal !== undefined && headRevision && pullRequestUrl && detail
+    ? { host, reviewId, roundOrdinal, headRevision, pullRequestUrl, detail, commentIds }
+    : undefined, [active, host, reviewId, roundOrdinal, headRevision, pullRequestUrl, detail, commentIds]);
+  const [read, setRead] = useState<Readonly<{
+    scope: NonNullable<typeof scope>;
+    outcome: Readonly<{ result: PublicationPreviewResult }> | Readonly<{ errorCode?: string }>;
+  }>>();
+  useEffect(() => {
+    if (!scope) return;
+    const controller = new AbortController();
+    const { host: actionHost, reviewId: exactReviewId, roundOrdinal: exactRound, headRevision: exactHead, pullRequestUrl: exactUrl } = scope;
+    void actionHost.executeAction(REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, {
+      reviewId: exactReviewId, roundOrdinal: exactRound, headRevision: exactHead, pullRequestUrl: exactUrl, commentIds: [...scope.commentIds],
+    }, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setRead({ scope, outcome: { result } });
+    }, error => {
+      if (!controller.signal.aborted) setRead({ scope, outcome: { errorCode: isPluginError(error) ? error.code : undefined } });
+    });
+    return () => controller.abort();
+  }, [scope]);
+  return useMemo(() => {
+    const outcome = read?.scope === scope ? read?.outcome : undefined;
+    if (outcome && 'result' in outcome) {
+      const { result } = outcome;
+      return { status: result.status, roundOrdinal: result.roundOrdinal, reviewedHead: result.reviewedHead,
+        supportedVerdicts: result.supportedVerdicts, range: result.range, walkthrough: result.walkthrough, findings: result.findings,
+        quality: result.quality ? { ...result.quality, roundOrdinal: result.roundOrdinal } : undefined };
+    }
+    const reviewedHead = detail?.roundRevision?.reviewedHead;
+    const supportedVerdicts = readReviewPublicationVerdictKindsV1(detail?.roundRevision?.range);
+    const errorCode = outcome?.errorCode;
+    if (errorCode === 'review_publication_head_moved' && roundOrdinal !== undefined && reviewedHead) {
+      return { status: 'moved', roundOrdinal, reviewedHead, blockedReason: 'reviewMoved', supportedVerdicts, errorCode };
+    }
+    return { status: 'unknown', roundOrdinal, reviewedHead, supportedVerdicts,
+      blockedReason: reviewId && headRevision ? 'reviewHeadUnknown' : undefined, errorCode };
+  }, [detail, headRevision, read, reviewId, roundOrdinal, scope]);
 }
 
 /** Read/refresh the current Resource snapshot without opening a watch. */

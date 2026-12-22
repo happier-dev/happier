@@ -17,7 +17,7 @@ import {
   Action,
   projectPluginActionControlExecutionV1,
   isPluginActionConfirmationDeclined,
-  useHappierReviewPublicationEvidence,
+  useHappierReviewPublicationPreview,
   useReviewCommentProposalsForEntry,
   usePluginTranslation,
   useReviewPublicationSelection,
@@ -429,8 +429,9 @@ function BitbucketReviewPublicationControls({
   const summaryBody = summary.trim();
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const revision = input.observation.snapshot.reviewRevision;
-  const { quality, range, walkthrough, blockedReason, supportedVerdicts } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, findings, blockedReason, supportedVerdicts } = useHappierReviewPublicationPreview(
     open ? input.admittedReview?.reviewId : undefined, input.admittedReview?.roundOrdinal, revision?.headSha,
+    input.observation.locator.webUrl, selectedIds,
   );
   const verdict = supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'comment';
   const summaryMissing = summaryBody === '';
@@ -465,8 +466,9 @@ function BitbucketReviewPublicationControls({
   }, [proposals, selectedIds]);
   const entries = React.useMemo(() => selected.map(buildReviewCommentPublicationEntryV1), [selected]);
   const selectedFindings = React.useMemo(
-    () => selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
-    [selected],
+    () => input.admittedReview ? findings ?? [] : selected.flatMap(proposal =>
+      proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [findings, input.admittedReview, selected],
   );
   const target = React.useMemo(() => bitbucketReviewPublicationTarget(input, null), [input]);
   const blocked: ReviewPublicationBlockedCause | null = blockedReason ?? (revision === undefined ? 'revisionUnknown'

@@ -22,7 +22,7 @@ import { tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions } fr
 import { ReviewEngineInventorySchema, refreshReviewNewRoundCostConsentV1, resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
@@ -32,6 +32,7 @@ import type { ScmComparison } from '../../../scm/comparison.js';
 import { ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
+import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
 import { collectReviewRoundOutcomes, dispatchReviewSettlementAction } from './settlement.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { JsonObject } from '../../../json/strictJsonValue.js';
@@ -78,6 +79,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, ctx, parsed, data, executeHostChild, workflowSessionScope } = inv;
   if (actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) return await dispatchReviewSettlementAction({ deps, ctx, data: parsed.data });
+  if (actionId === REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1) {
+    return await dispatchReviewPublicationPreviewV1({ deps, ctx, data: parsed.data, executeHostChild });
+  }
   const roundAction = await dispatchReviewRoundAction({ actionId, deps, ctx, data: parsed.data, executeHostChild });
   if (roundAction) return roundAction;
 

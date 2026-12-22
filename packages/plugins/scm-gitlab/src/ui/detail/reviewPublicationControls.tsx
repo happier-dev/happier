@@ -18,7 +18,7 @@ import {
   Action,
   projectPluginActionControlExecutionV1,
   isPluginActionConfirmationDeclined,
-  useHappierReviewPublicationEvidence,
+  useHappierReviewPublicationPreview,
   usePluginTranslation,
   useReviewPublicationSelection,
   type PluginActionExecution,
@@ -369,10 +369,11 @@ export function GitlabMergeRequestPublicationControls({
   const [acknowledgement, setAcknowledgement] = React.useState<readonly string[] | null>(null);
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const headRevision = input.observation.snapshot.reviewRevision?.headSha;
-  const { quality, range, walkthrough, blockedReason, supportedVerdicts } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, findings, blockedReason, supportedVerdicts } = useHappierReviewPublicationPreview(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
     headRevision,
+    input.observation.locator.webUrl, selectedIds,
   );
   const verdict = requestedVerdict === 'none' || supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'none';
   const verdictBlocked = verdict === 'none' ? undefined : blockedReason;
@@ -415,8 +416,9 @@ export function GitlabMergeRequestPublicationControls({
   }, [proposals.proposals, selectedIds]);
   const summaryBody = summary.trim();
   const selectedFindings = React.useMemo(
-    () => (open ? selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []) : []),
-    [open, selected],
+    () => input.admittedReview ? findings ?? [] : selected.flatMap(proposal =>
+      proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [findings, input.admittedReview, selected],
   );
   const publication = React.useMemo(() => {
     if (!open || verdictBlocked || verdict === 'none' || !headRevision || summaryBody === '') return null;

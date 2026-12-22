@@ -1,7 +1,7 @@
 import * as React from 'react';
 import {
   Banner, Button, Form, ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationFindingTitle, reviewPublicationPublish, Stack, Status,
-  useHappierReviewPublicationEvidence, usePluginTranslation, useReviewPublicationSelection, type ReviewCommentProposalReadV1,
+  useHappierReviewPublicationPreview, usePluginTranslation, useReviewPublicationSelection, type ReviewCommentProposalReadV1,
   type ReviewPublicationBlockedCause,
 } from '@happier-dev/plugin-ui';
 import {
@@ -207,10 +207,11 @@ export function PullRequestReviewPublicationWrite({
   const [verdictBody, setVerdictBody] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const revision = input.observation.snapshot.reviewRevision;
-  const { quality, range, walkthrough, blockedReason, supportedVerdicts } = useHappierReviewPublicationEvidence(
+  const { quality, range, walkthrough, findings, blockedReason, supportedVerdicts } = useHappierReviewPublicationPreview(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
     revision?.headSha,
+    input.observation.locator.webUrl, selectedIds,
   );
   const verdict = supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'comment';
   const draftFindings = React.useMemo(
@@ -249,8 +250,9 @@ export function PullRequestReviewPublicationWrite({
     [open, proposalRead, selected],
   );
   const selectedFindings = React.useMemo(
-    () => (open ? selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []) : []),
-    [open, selected],
+    () => input.admittedReview ? findings ?? [] : selected.flatMap(proposal =>
+      proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [findings, input.admittedReview, selected],
   );
   const summaryPreview = React.useMemo(() => {
     if (!open || blockedReason || proposalRead !== 'ready' || revision === undefined || authoredBody === '') return null;

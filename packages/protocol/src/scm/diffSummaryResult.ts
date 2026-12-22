@@ -5,6 +5,7 @@ import { SessionModelRefSchema } from '../providers/selection/v2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { ScmCommitPlanApplicationSchema } from './diffSummaryCommitPlan.js';
+import { scmComparisonSourceMatches, type ScmComparisonSource } from './comparison.js';
 import { ScmReviewedMarksResetInputSchema } from './reviewedMarks.js';
 import {
   ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryOutputKindSchema,
@@ -193,6 +194,32 @@ export const ScmDiffSummaryResultListResponseSchema = lazyZodSchema(() => z.disc
   }), ScmDiffSummaryResultFailureSchema,
 ]));
 export type ScmDiffSummaryResultListResponse = z.infer<typeof ScmDiffSummaryResultListResponseSchema>;
+
+type SavedComparisonAddress = Readonly<{
+  cwd: string;
+  sessionId?: string;
+  source: ScmComparisonSource;
+  comparisonId: string;
+}>;
+
+/** Verify a saved inventory row against the original comparison capture. */
+export function matchesScmDiffSummarySavedComparison(
+  address: SavedComparisonAddress,
+  candidate: z.infer<typeof ScmDiffSummarySavedResultItemSchema>,
+): boolean {
+  return candidate.cwd === address.cwd && (candidate.sessionId ?? null) === (address.sessionId ?? null)
+    && candidate.comparisonId === address.comparisonId && scmComparisonSourceMatches(address.source, candidate.source);
+}
+
+/** The saved result must still address the captured checkout, comparison, and revisions. */
+export function readScmDiffSummaryCapturedWalkthrough(address: SavedComparisonAddress, result: ScmDiffSummaryResult) {
+  const comparison = result.output.comparison;
+  if (comparison?.id !== address.comparisonId || comparison.repository.rootPath !== address.cwd
+    || !scmComparisonSourceMatches(address.source, comparison.source, {
+      baseOid: comparison.pullRequest?.baseOid, headOid: comparison.endpoints.after,
+    })) return undefined;
+  return result.output.outputs?.walkthrough?.value;
+}
 export const ScmDiffSummaryResultClearInputSchema = lazyZodSchema(() => z.strictObject({
   results: z.array(ScmDiffSummarySavedResultReferenceSchema).check(z.refine((values) => new Set(values.map(value => value.resultId)).size === values.length, 'Saved result identities must be unique')),
 }));

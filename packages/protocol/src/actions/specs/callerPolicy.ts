@@ -1,5 +1,5 @@
 import type { ActionPluginCallerPolicy, ActionSpecWithoutApproval } from './definition.js';
-import { isRuntimeActionIdV1, type ActionId } from '../actionIds.js';
+import { isRuntimeActionIdV1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '../operations/actionIdsV1.js';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 
@@ -32,6 +32,7 @@ export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   'connectedServices.pools.selection.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'discussion.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'review.get': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  [REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1]: HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'reviews.comments.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'deployments.environments.list': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'usage.query': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
