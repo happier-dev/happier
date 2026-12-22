@@ -89,7 +89,7 @@ const jsonl = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
 const codexUsage = (input, output) => ({ input_tokens: input, cached_input_tokens: 0, output_tokens: output,
     reasoning_output_tokens: 0, total_tokens: input + output });
 
-/** Native history with two models, an older record and one cumulative rollout that began before the period. */
+/** Native history: per-response Codex records for two models, and Claude records from today and ten days ago. */
 async function seedNativeSources({ scratch, env, claude }) {
     const now = Date.now();
     const at = age => new Date(now - age).toISOString();
