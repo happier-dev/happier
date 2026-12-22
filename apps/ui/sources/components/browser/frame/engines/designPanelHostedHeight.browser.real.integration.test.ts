@@ -37,8 +37,19 @@ it('lets the Design Panel shell shrink below its installed iframe viewport', asy
         expect(await measure()).toBe(640);
         await resize(410);
         expect(await measure()).toBe(410);
-        await work.evaluate(element => { (element.firstElementChild as HTMLElement).hidden = true; });
+        // Feedback, Refine and draft preview replace the card with an editor that fills its canvas.
+        const canvasHeight = await work.evaluate(element => {
+            const editor = document.createElement('section');
+            const close = document.createElement('button');
+            close.textContent = 'Close feedback';
+            const canvas = document.createElement('div');
+            editor.append(close, canvas);
+            element.append(editor);
+            (element.firstElementChild as HTMLElement).hidden = true;
+            return canvas.getBoundingClientRect().height;
+        });
         expect(await measure()).toBe(600);
+        expect(canvasHeight).toBeGreaterThan(500);
     } finally {
         await browser.close();
     }
