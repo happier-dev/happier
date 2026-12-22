@@ -782,6 +782,50 @@ describe('Social native surfaces', () => {
     expect(document.body.textContent).toContain('Missed release');
   });
 
+  it('presents the typed Send reply refusal and keeps the Published reply draft editable', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const networkPost = { id: 'release-note', url: 'https://x.com/alice/status/release-note' };
+    const parentComment = { id: 'launch-comment', author: 'Morgan', text: 'Looking forward to this' };
+    const row = { id: 'published-release', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Published release' }], automation: null, outcome: { status: 'published', posts: [networkPost] } };
+    const message = 'Reply action refused';
+    const reason = 'Reconnect this account before replying';
+    const presentActionFailure = vi.fn(() => ({ reason, nextStep: null, technicalDetails: [] }));
+    const send = vi.fn((_input: JsonValue | undefined) => {
+      throw new PluginError({ code: 'denied', message });
+    });
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [row], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.repliesList) return { items: [parentComment], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.reply) return send(input);
+        return null;
+      },
+      presentActionFailure,
+    });
+
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, 'Published release'));
+    await page.press(await page.getByRole('button', { name: 'Reply' }));
+    await enterText('Your reply', 'Thanks for trying it');
+    await page.press(await page.getByRole('button', { name: 'Send reply' }));
+
+    expect(send).toHaveBeenCalledWith({ account: nativeAccount, postId: networkPost.id,
+      parentCommentId: parentComment.id, part: { text: 'Thanks for trying it' } });
+    const draft = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your reply"]');
+    expect(draft()?.value).toBe('Thanks for trying it');
+    await enterText('Your reply', 'Thanks for trying the release');
+    expect(draft()?.value).toBe('Thanks for trying the release');
+    expect(document.body.textContent).toContain(parentComment.text);
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
+    expect(document.body.textContent).not.toContain(message);
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'denied', message }) }),
+    );
+  });
+
   it('keeps the proposed slot editable and presents the typed Save refusal', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
