@@ -8,7 +8,7 @@ import { admissionArrival } from '../../../apps/stack/scripts/utils/proc/admissi
 import { FOCUSED_TEST_ADMISSION_CLASSES } from '../../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { selectsDefaultCompilerTest, sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
-import { isDirectVitestCommand, largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
+import { directVitestSelection, isDirectVitestCommand, largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
   resolvePackageCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 import { exactTestFailureKey } from './exactTreeVerdict.mjs';
 import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './testFileNames.mjs';
@@ -129,21 +129,23 @@ function exactTestFilePaths(rows) {
   return new Set(rows.filter(row => /^\d+ blob /u.test(row)).map(row => row.slice(row.indexOf('\t') + 1)));
 }
 
-export function exactTestFilesAreRegular(git, { tree, component, tests }) {
+function inspectExactTestFiles(git, { tree, component, tests, config, includePackage }) {
   const paths = tests.map(file => posix.join(component, file));
-  const rows = exactTestFileRows(git, tree, paths);
+  const packagePath = includePackage && posix.join(component, 'package.json');
+  const configPath = config && posix.join(component, config);
+  const rows = exactTestFileRows(git, tree, [...paths, packagePath, configPath].filter(Boolean));
   const files = exactTestFilePaths(rows);
+  if (configPath && !files.has(configPath)) throw new Error(`Vitest config ${configPath} is absent from ${tree}`);
   const missing = paths.find(path => !files.has(path));
   if (missing) throw new Error(`Test file ${missing} is absent from ${tree}`);
   // Git also stores symlinks as blobs. Their names need not identify the test Vitest loads.
-  return rows.every(row => !row || row.startsWith('100')) && paths.every(path => TEST_FILE_RE.test(path));
+  const regular = exactTestFilePaths(rows.filter(row => row.startsWith('100')));
+  return { regularFiles: paths.every(path => regular.has(path) && TEST_FILE_RE.test(path)),
+    regularPackage: regular.has(packagePath) && (!configPath || regular.has(configPath)) };
 }
 
-function focusedTestTree(git, tree, component, tests) {
-  const paths = ['package.json', ...tests].map(file => posix.join(component, file));
-  const rows = exactTestFileRows(git, tree, paths);
-  const regularFiles = exactTestFilePaths(rows.filter(row => row.startsWith('100')));
-  return paths.every(path => regularFiles.has(path));
+export function exactTestFilesAreRegular(git, selection) {
+  return inspectExactTestFiles(git, selection).regularFiles;
 }
 
 function cliHostPreparationInputs(git, tests) {
@@ -220,8 +222,8 @@ export function prepareExactTreeInput(cwd, argv) {
   const { values, tokens } = parseArgs({ options, tokens: true, args: separator < 0 ? argv : argv.slice(0, separator) });
   const command = separator < 0 ? [] : argv.slice(separator + 1);
   const declaredTools = values['required-tools'].flatMap(parseRequiredToolsDeclaration);
-  const tests = values.test;
-  if (!values.base || Boolean(command.length) === Boolean(tests.length) || !tests.every(path => relativePath(path) && !path.startsWith('-'))) {
+  const named = values.test;
+  if (!values.base || Boolean(command.length) === Boolean(named.length) || !named.every(path => relativePath(path) && !path.startsWith('-'))) {
     throw new Error('Provide --base and either component-relative --test file arguments or -- command [args]');
   }
   const component = values.component;
@@ -243,6 +245,13 @@ export function prepareExactTreeInput(cwd, argv) {
   const env = exactGitEnv();
   const repo = exactGitAt(resolve(cwd, values.repo ?? '.'), env)(['rev-parse', '--show-toplevel']);
   const git = exactGitAt(repo, env);
+  const runner = readExactTreeCommand(command).argv;
+  const direct = command.length ? directVitestSelection(runner, component) : undefined;
+  const filters = direct?.filters.map(file => posix.normalize(file)) ?? [];
+  const literal = filters.length > 0 && filters.every(file => relativePath(file) && TEST_FILE_RE.test(file)
+    && !/[*?{}]/u.test(file));
+  const tests = literal ? filters : named;
+  const unitConfig = !direct?.config || direct.config === CLI_UNIT_VITEST_CONFIG;
   const redPatches = values['red-patch'];
   const expectedRedErrors = values['expect-red-error'].length ? parseRedErrorExpectations({
     declarations: values['expect-red-error'], paired: values.red || redPatches.length,
@@ -272,11 +281,15 @@ export function prepareExactTreeInput(cwd, argv) {
   } finally {
     if (scratch) removeRegisteredScratch(scratch);
   }
-  const namedCliTests = component === 'apps/cli' && tests.length > 0;
-  const cliTestPreparations = namedCliTests ? {} : undefined;
-  const cliPreparationInputs = namedCliTests ? cliHostPreparationInputs(git, tests) : undefined;
-  if (component !== '.') {
-    for (const tree of new Set([red, green].filter(Boolean))) {
+  const cliSourceTests = component === 'apps/cli' && tests.length > 0 && unitConfig
+    && (!literal || !tests.some(file => CLI_INTEGRATION_RE.test(file)));
+  const cliTestPreparations = cliSourceTests ? {} : undefined;
+  const cliPreparationInputs = cliSourceTests ? cliHostPreparationInputs(git, tests) : undefined;
+  const judgedTrees = new Set([green, red].filter(Boolean));
+  const regularTestTrees = [];
+  const config = direct?.config && !posix.isAbsolute(direct.config) ? direct.config : undefined;
+  for (const tree of judgedTrees) {
+    if (component !== '.') {
       let componentType;
       try {
         componentType = git(['cat-file', '-t', `${tree}:${component}`]);
@@ -286,9 +299,12 @@ export function prepareExactTreeInput(cwd, argv) {
       if (componentType !== 'tree') {
         throw Object.assign(new Error(`Component ${component} is missing from tree ${tree}`), { code: 'exact-tree-invalid-component' });
       }
-      if (component === 'apps/server' && tests.length) assertServerUnitTestSelection(git, tree, tests);
+    }
+    if (tests.length || config) {
+      if (component === 'apps/server' && tests.length && unitConfig) assertServerUnitTestSelection(git, tree, tests);
+      const { regularFiles, regularPackage } = inspectExactTestFiles(git, { tree, component, tests, config, includePackage: true });
+      if (regularFiles && regularPackage) regularTestTrees.push(tree);
       if (cliTestPreparations) {
-        const regularFiles = exactTestFilesAreRegular(git, { tree, component, tests });
         const packageRoot = `/${component}`;
         const scope = regularFiles && hasCliHostPreparation(git, tree, cliPreparationInputs)
           ? sourceTestNativeScope(component, tests.map(file => posix.join(packageRoot, file)), packageRoot)
@@ -299,7 +315,6 @@ export function prepareExactTreeInput(cwd, argv) {
   }
   if (windowsTarget) return { repo, base, green, component, windowsTarget, command };
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
-  const judgedTrees = new Set([green, red].filter(Boolean));
   const readTestSources = path => {
     const file = relative(repo, path).split(sep).join('/');
     const sources = [];
@@ -327,14 +342,13 @@ export function prepareExactTreeInput(cwd, argv) {
   const requiredTools = [...tools].join(',') || undefined;
   // Only an explicit unit selection in a single package earns the small-run
   // offer order. The worker's resource reservation still covers the full prep.
-  const focusedTestTrees = tests.length >= 1 && tests.length <= 2 && component !== '.' && component !== 'packages/tests'
+  const focusedTestTrees = unitConfig && tests.length >= 1 && tests.length <= 2 && component !== '.' && component !== 'packages/tests'
     && !values['server-source'] && (!requiredTools || (component === 'apps/cli' && requiredTools === 'go'))
     && FOCUSED_TEST_ADMISSION_CLASSES.includes(placement.resourceClass)
     && tests.every(file => TEST_FILE_RE.test(file) && !CLI_INTEGRATION_RE.test(file)
       && !/(^|[/.])(?:browser|composed|e2e|integration)[/.]/u.test(file))
     && !selectsDefaultCompilerTest(component, tests, `/${component}`)
-    ? [...judgedTrees].filter(tree => focusedTestTree(git, tree, component, tests)
-      && (component !== 'apps/cli' || cliTestPreparations[tree]?.scope === 'host-native')) : [];
+    ? regularTestTrees.filter(tree => component !== 'apps/cli' || cliTestPreparations[tree]?.scope === 'host-native') : [];
   const testCommand = command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests];
   let baseline;
   if (!expectedRedErrors.length && red && red !== base && green !== base && (tests.length
@@ -345,11 +359,18 @@ export function prepareExactTreeInput(cwd, argv) {
       baseTests = tests.filter(file => files.has(posix.join(component, file)));
     }
     if (!tests.length || baseTests.length) {
-      baseline = { tree: base, tests: baseTests,
-        command: tests.length ? [...testCommand.slice(0, -tests.length), ...baseTests] : testCommand };
+      if (literal) {
+        const omitted = new Set(direct.indices.filter((_, index) => !baseTests.includes(tests[index])));
+        baseline = { tree: base, tests: [], literalTests: baseTests,
+          command: command.filter((_, index) => !omitted.has(index - (command.length - runner.length))) };
+      } else {
+        baseline = { tree: base, tests: baseTests,
+          command: tests.length ? [...testCommand.slice(0, -tests.length), ...baseTests] : testCommand };
+      }
     }
   }
-  return { repo, base, red, green, component, preparationComponent, resourceClass: placement.resourceClass, requiredTools, tests,
+  return { repo, base, red, green, component, preparationComponent, resourceClass: placement.resourceClass, requiredTools, tests: named,
+    ...(literal ? { literalTests: tests } : {}),
     ...(focusedTestTrees.length ? { focusedTestTrees } : {}),
     ...(uiPairLayoutChanged !== undefined ? { uiPairLayoutChanged } : {}),
     ...(cliTestPreparations ? { cliTestPreparations } : {}),
@@ -369,8 +390,8 @@ export function exactTreePhases({ red, green }) {
 }
 
 export function exactBaselineRequest(request) {
-  const { tree, tests, command } = request.baseline;
-  return { ...request, red: undefined, green: tree, baseline: undefined, baselineProbe: true, tests, command };
+  const { tree, tests, command, literalTests } = request.baseline;
+  return { ...request, red: undefined, green: tree, baseline: undefined, baselineProbe: true, tests, command, literalTests };
 }
 
 // Admission precedes the Git transfer. Send only the revision owner's install

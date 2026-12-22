@@ -881,13 +881,32 @@ export function isDirectVitestCommand(args, cwd) {
   return Boolean(directVitestFacts(args, cwd));
 }
 
-// Only a direct run rooted in the prepared package has an unambiguous config.
-export function resolveDirectVitestConfig(args, component, cwd = component) {
-  if (cwd !== component) return;
+function packageVitestFacts(args, component) {
   const facts = directVitestFacts(args, component);
   if (!facts || facts.resolverOverride !== '0' || facts.component !== component
     || facts.managerCwd || facts.workspace || facts.binaryContext?.workspace) return;
-  return facts.config;
+  return facts;
+}
+
+// Keep option values (notably -t and --config) out of file selection. The
+// caller may need the original positions to omit new files on a baseline.
+export function directVitestSelection(args, component) {
+  const facts = packageVitestFacts(args, component);
+  if (!facts) return;
+  const tokens = facts.vitestArguments;
+  const offset = args.length - tokens.length;
+  const indices = [];
+  const filters = ['related', 'watch', 'dev'].includes(tokens[0]) ? []
+    : namedTestPositionals(tokens, index => indices.push(offset + index));
+  const config = tokens.some(arg => arg === '--config' || arg.startsWith('--config=') || arg.startsWith('-c'))
+    ? facts.config : undefined;
+  return { config, filters, indices };
+}
+
+// Only a direct run rooted in the prepared package has an unambiguous config.
+export function resolveDirectVitestConfig(args, component, cwd = component) {
+  if (cwd !== component) return;
+  return packageVitestFacts(args, component)?.config;
 }
 
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
@@ -1081,7 +1100,7 @@ const LOCAL_TEST_VALUE_OPTIONS = new Set(['-t', '--testNamePattern', '-c', '--co
 const LOCAL_TEST_SUBCOMMANDS = new Set(['run', 'watch', 'dev', 'related', 'test']);
 const LOCAL_TEST_RUNNER_ENTRIES = new Set(['vitest.mjs', 'run-vitest-with-heartbeat.mjs', 'run-playwright-with-heartbeat.mjs']);
 
-function namedTestPositionals(tokens) {
+function namedTestPositionals(tokens, onPosition) {
   const positional = [];
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
@@ -1092,6 +1111,7 @@ function namedTestPositionals(tokens) {
     }
     if (LOCAL_TEST_RUNNER_ENTRIES.has(commandBasename(token))) continue;
     if (!positional.length && LOCAL_TEST_SUBCOMMANDS.has(token)) continue;
+    onPosition?.(index);
     positional.push(token);
   }
   return positional;

@@ -2577,8 +2577,12 @@ committed runner at grant time. This lets queued checks pick up launcher fixes.
 The submitted source stays fixed. Paired checks and their baseline use the
 same runner revision selected at submission.
 
-The controller offers a phase with one or two explicit `--test` unit files in
-one package ahead of ordinary suite requests. Explicit queue-first and aged
+The controller offers a phase with one or two eligible unit files in one
+package ahead of ordinary suite requests. Use `--test` or name literal files
+in a direct Vitest run from that package. The runner checks those files and
+an explicit relative Vitest config in each submitted tree before worker
+preparation, preserves the command's flags, and checks that every selected
+file executed. Custom suites retain their own placement. Queue-first and aged
 requests keep precedence. The worker still admits each phase against its
 resource requirements, including checkout preparation and any cold install.
 

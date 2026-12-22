@@ -40,7 +40,8 @@ function testVerdictError(phase, verdict, detail) {
   });
 }
 
-function vitestCommands(component, tests, command, explicitCliUnitConfig) {
+function vitestCommands(component, tests, command, explicitCliUnitConfig, literalTests) {
+  if (literalTests) return [{ files: literalTests, args: command }];
   // Named CLI files share the admission and checkout. The unit config excludes
   // integration files, and either group may contain the intended RED assertion.
   const groups = component === 'apps/cli' && tests.length
@@ -140,8 +141,8 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
   }
 }
 
-export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal,
-  groups = vitestCommands(component, tests, command), onCount = () => {}, deferRedFailures = false, expectedRedErrors = [] }) {
+export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal, literalTests,
+  groups = vitestCommands(component, tests, command, false, literalTests), onCount = () => {}, deferRedFailures = false, expectedRedErrors = [] }) {
   const started = performance.now();
   let status;
   let failures;
@@ -291,7 +292,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     const { clone, materialize, policies, reused } = checkout;
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
       + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s reused=${reused}`);
-    const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
+    const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native', request.literalTests);
     const unitFiles = flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration
       ? tests : undefined;
     return await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,

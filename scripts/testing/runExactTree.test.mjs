@@ -186,7 +186,7 @@ test('an explicit Windows run keeps the selected CLI tree and refuses paired Lin
     { code: 'exact-tree-invalid-windows-request' });
 });
 
-test('named CLI exact phases separate proven host preparation from legacy Vitest memory history', async t => {
+function cliSelectionFixture(t) {
   const component = 'apps/cli';
   const candidate = 'src/focused.test.ts';
   const integration = 'src/focused.integration.test.ts';
@@ -207,6 +207,26 @@ test('named CLI exact phases separate proven host preparation from legacy Vitest
     }
   } });
   const selection = ['--component', component, '--base', baseTree];
+  return { repo, git, component, candidate, integration, placed, classifier, sourceIntegrationConfig, selection };
+}
+
+test('direct CLI unit files receive the named offer without promoting integration configs', async t => {
+  const { repo, candidate, selection } = cliSelectionFixture(t);
+  const admission = request => projectExactAdmission({ repoDir: repo, request, phase: 'GREEN' });
+  const direct = prepareExactTreeInput(repo, [...selection, '--', 'pnpm', 'exec', 'vitest', 'run',
+    '--config=./vitest.config.ts', candidate, '--maxWorkers=2']);
+  const offer = await admission(direct);
+  assert.equal(offer.focusedPair, true);
+  assert.equal(offer.exactPreparationScope, 'host-native');
+  assert.equal(offer.requiredTools, 'go');
+  assert.equal(offer.explicitVitestArg, true);
+  const integration = prepareExactTreeInput(repo, [...selection, '--', 'pnpm', 'exec', 'vitest', 'run',
+    '--config=vitest.integration.config.ts', candidate]);
+  assert.equal((await admission(integration)).focusedPair, undefined);
+});
+
+test('named CLI exact phases separate proven host preparation from legacy Vitest memory history', async t => {
+  const { repo, git, component, candidate, integration, placed, classifier, sourceIntegrationConfig, selection } = cliSelectionFixture(t);
   const placedRequest = prepareExactTreeInput(repo, [...selection, '--test', placed]);
   const opaqueRequest = prepareExactTreeInput(repo, [...selection, '--', 'pnpm', 'exec', 'vitest', 'run',
     '--config=vitest.integration.config.ts', candidate]);
@@ -344,6 +364,63 @@ test('exact test failures retain payload time and the original outcome', async t
   assert.equal(lines.length, 2);
   assert.match(lines[0], /^\[exact-tree\] GREEN exit=4 tests=\d+\.\d+s$/u);
   assert.match(lines[1], /^\[exact-tree\] RED tests=\d+\.\d+s$/u);
+});
+
+test('direct Vitest preserves argv and refuses partial execution of literal selections', async t => {
+  const component = 'apps/ui';
+  const files = ['first.test.ts', 'second.test.ts'];
+  const { repo, baseTree } = fixture(t, { component, setupSource(root) {
+    const cwd = join(root, component);
+    for (const file of [...files, 'vitest.config.ts', 'package.json']) writeFileSync(join(cwd, file), '{}');
+    // Substitute the Vitest executable at its process and result boundary.
+    writeFileSync(join(cwd, 'vitest.mjs'), `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
+        testResults: [{ name: 'first.test.ts', executed: 1, passed: 1, failed: 0, assertionFailures: 0 }],
+      }));
+    `);
+  } });
+  const input = args => prepareExactTreeInput(repo, ['--component', component, '--base', baseTree, '--', ...args]);
+  const command = ['env', 'MODE=fast', process.execPath, 'vitest.mjs', 'run', '-c', './vitest.config.ts',
+    './first.test.ts', '-t', 'pattern.test.ts', '--maxWorkers=2'];
+  const run = request => runTest({ ...request, cwd: join(repo, component), phase: 'GREEN', expected: 0, env: process.env });
+  await run(input(command));
+  const pair = input([...command, files[1]]);
+  assert.deepEqual(pair.command, [...command, files[1]]);
+  await assert.rejects(run(pair), { code: 'exact-tree-test-not-run', message: /second\.test\.ts/u });
+  assert.deepEqual(pair.focusedTestTrees, [baseTree]);
+  assert.equal(input([...command, 'other/**']).focusedTestTrees, undefined);
+  assert.equal(input(['vitest', 'related', files[0]]).focusedTestTrees, undefined);
+  assert.equal(input(['vitest', 'run', '--root', 'nested', files[0]]).focusedTestTrees, undefined);
+});
+
+test('literal Vitest inputs must exist in the submitted tree even when present locally', t => {
+  const component = 'apps/cli';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = args => prepareExactTreeInput(repo, ['--component', component, '--base', baseTree,
+    '--', 'pnpm', 'exec', 'vitest', 'run', ...args]);
+  for (const file of ['vitest.unit.config.ts', 'absent.test.ts']) writeFileSync(join(repo, component, file), '');
+  assert.throws(() => input(['--config=vitest.unit.config.ts']), /vitest\.unit\.config\.ts.*absent/u);
+  assert.throws(() => input(['absent.test.ts']), /absent\.test\.ts.*absent/u);
+});
+
+test('direct baseline drops only the added positional file while preserving a matching filter value', t => {
+  const component = 'apps/ui';
+  const { repo, git, baseTree } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, component, 'existing.test.ts'), '');
+  } });
+  const added = 'added.test.ts';
+  const patch = join(repo, 'added.patch');
+  writeFileSync(join(repo, component, added), '');
+  git('add', '--', join(component, added));
+  writeFileSync(patch, git('diff', '--cached', 'HEAD', '--', join(component, added)) + '\n');
+  const command = ['env', 'MODE=fast', 'pnpm', 'exec', 'vitest', 'run', 'existing.test.ts', '-t', added];
+  const input = prepareExactTreeInput(repo, ['--component', component, '--base', baseTree,
+    '--red-patch', patch, '--patch', patch, '--', ...command, added]);
+  assert.throws(() => prepareExactTreeInput(repo, ['--component', component, '--base', baseTree,
+    '--red', '--patch', patch, '--', ...command, added]), /added\.test\.ts.*absent/u);
+  assert.deepEqual(input.baseline.command, command);
+  assert.deepEqual(input.baseline.literalTests, ['existing.test.ts']);
 });
 
 test('named CLI tests collect both unit and source integration files and judge RED across the whole selection', async t => {
@@ -501,6 +578,8 @@ test('a declared exact RED exception requires a matching test-body throw and the
         if (process.env.FIXTURE === 'teardown') throw new Error(${JSON.stringify(message)});
       });
       describe('Recipients', () => {
+        // Run this file but pass a different case, isolating declaration mismatch from a missing file.
+        test.runIf(process.env.FIXTURE === 'different-green')('accepts another enrollment', () => {});
         test.skipIf(process.env.FIXTURE === 'different-green')(${JSON.stringify(caseName)}, async () => {
           if (['red', 'mixed'].includes(process.env.FIXTURE)) throw new Error(${JSON.stringify(message)});
           if (process.env.FIXTURE === 'wrong-error') throw new Error(${JSON.stringify(`${message}_other`)});
@@ -756,7 +835,11 @@ test('exact placement adds declared tools for opaque commands without replacing 
 
 test('reserves host helpers when the effective core Vitest command launches the CLI from source', t => {
   const component = 'packages/tests';
-  const { repo, baseTree } = fixture(t, { component });
+  const { repo, baseTree } = fixture(t, { component, setupSource(root) {
+    for (const config of ['vitest.core.slow.config.ts', 'vitest.core.config.ts', 'vitest.core.fast.config.ts']) {
+      writeFileSync(join(root, component, config), '');
+    }
+  } });
   const input = args => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, '--', ...args]);
   const runner = ['node', 'scripts/run-vitest-with-heartbeat.mjs'];
   const source = ['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1'];
@@ -775,6 +858,7 @@ test('exact composed custody demand reads the submitted tree instead of the cont
   const component = 'packages/tests';
   const file = 'source-daemon.test.ts';
   const { repo, git, baseTree } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, component, 'vitest.core.config.ts'), '');
     writeFileSync(join(root, component, file), 'export {};\n');
   } });
   const input = (...flags) => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, ...flags,
@@ -1035,6 +1119,7 @@ workerTest('exact worker reports executed counts and fails an invalid Vitest pai
       const { start } = await workerFixture(t, {
         inputCommand: ['--', ...payload],
         setupSource(repo) {
+          writeFileSync(join(repo, 'component', 'pending.test.mjs'), '');
           writeFileSync(join(repo, 'component', 'vitest.mjs'), `
             import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
             const value = readFileSync('value', 'utf8');
@@ -1781,6 +1866,7 @@ async function assertPackagesTestsPreparation(t, mode) {
     inputCommand,
     workerEnv: { BASH_ENV: login, EXACT_FIXTURE_TOOL_BIN: bin },
     setupSource(repo) {
+      if (raw) writeFileSync(join(repo, 'packages/tests/vitest.core.slow.config.ts'), '');
       prepareServerProviderFixture(repo);
       mkdirSync(join(repo, 'apps/cli'), { recursive: true });
       writeFileSync(join(repo, 'apps/cli/package.json'), JSON.stringify({ happierSourceTestTools: ['go'] }));
