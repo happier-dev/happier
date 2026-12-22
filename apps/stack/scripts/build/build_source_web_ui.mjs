@@ -640,12 +640,8 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
         const { buildPierreWorkerAssets } = await import('../../../ui/tools/diffs/buildPierreWorker.mjs');
         buildPierreWorkerAssets({ repoRootDir: captured.repoDir, expoAppDir: captured.uiProjectDir });
       }
-      const prepareBundles = join(captured.uiProjectDir, 'scripts/prepareUiBrowserBundles.mjs');
-      if (existsSync(prepareBundles)) {
-        const { prepareUiBrowserBundles } = await import(pathToFileURL(prepareBundles).href);
-        await prepareUiBrowserBundles({ uiPackageDir: captured.uiProjectDir, env });
-      }
       await prepareSourcePluginUiInventory({ repoDir, inputRepoDir: captured.repoDir,
+        prepareBrowserBundles: true,
         outputDir: contextDir, artifactStoreDir: join(contextDir, 'inputs/artifacts'), treesRoot, env, signal, stdoutStream });
       return await consume({ captured, inventoryPath: join(contextDir, 'inputs/inventory.js'), uiProjectDir: captured.uiProjectDir });
     } catch (error) {
@@ -660,7 +656,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
 async function finishSourceWebPayload(uiDir, functionalQa) {
   await assertWebArtifactPayload({ payloadDir: uiDir, entrypoint: 'index.html' });
   const started = performance.now();
-  if (!functionalQa) await precompressUiWebAssets({ dir: uiDir });
+  if (!functionalQa) await precompressUiWebAssets({ dir: uiDir, sourceBuild: true });
   console.log(`[source-ui] phase=web-precompression status=${functionalQa ? 'skipped' : 'completed'} elapsedMs=${Math.round(performance.now() - started)}`);
 }
 
@@ -670,6 +666,19 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
     baseDir, kind: SOURCE_WEB_EXPO_STATE_KIND, projectDir: join(repoDir, 'apps/ui'),
     baseEnv: await sourceWebExportEnv(env),
   });
+  // Keep the transform store for the captured project while retiring each
+  // attempt's temporary files. Metro keys individual source edits itself.
+  const { resolveMetroConfigFingerprint, resolveExpoMetroCacheRoot, reapExpoMetroCacheGenerations } =
+    await import('../utils/dev/expo_dev.mjs');
+  const currentFingerprint = await resolveMetroConfigFingerprint({ projectDir: uiProjectDir, env: isolatedEnv });
+  const cache = { tmpDir: isolatedEnv.TMPDIR, currentFingerprint };
+  const cacheRoot = resolveExpoMetroCacheRoot(cache);
+  if (cacheRoot) {
+    await mkdir(cacheRoot, { recursive: true });
+    await reapExpoMetroCacheGenerations(cache);
+    isolatedEnv.HAPPIER_UI_METRO_CACHE_ROOT = cacheRoot;
+    isolatedEnv.HAPPIER_UI_METRO_CACHE_IDENTITY = JSON.stringify([currentFingerprint, await sourceWebBuildOptions({ repoDir, env })]);
+  }
   await reclaimScratchBeforeAllocation(isolatedEnv.TMPDIR);
   const scratch = allocateRegisteredScratch('export-scratch', isolatedEnv.TMPDIR, 'export-');
   try {
@@ -709,13 +718,20 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
  * Metro imports this launcher in plain Node. Load finite export and reload
  * tooling only from their entry points, and let the existing child load source. */
 export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication = false, preparePlugins = true, env = process.env, signal,
-  stdoutStream = process.stdout, devStartup = false, treesRoot }) {
+  stdoutStream = process.stdout, devStartup = false, treesRoot, prepareBrowserBundles = false }) {
   await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
-    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, devStartup });
+    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot, prepareBrowserBundles })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, devStartup });
 }
 
-async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, treesRoot }) {
+async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, treesRoot, prepareBrowserBundles }) {
   const uiProjectDir = join(repoDir, 'apps/ui');
+  // Keep the captured bundle compiler in the finite preparation process.
+  // Its esbuild service exits with this process before Metro starts.
+  const prepareBundles = join(uiProjectDir, 'scripts/prepareUiBrowserBundles.mjs');
+  if (prepareBrowserBundles && existsSync(prepareBundles)) {
+    const { prepareUiBrowserBundles } = await import(pathToFileURL(prepareBundles).href);
+    await prepareUiBrowserBundles({ uiPackageDir: uiProjectDir, env: process.env });
+  }
   const packages = await readWorkspacePackages(repoDir);
   const uiPackage = JSON.parse(await readFile(join(uiProjectDir, 'package.json'), 'utf8'));
   const cliPackage = JSON.parse(await readFile(join(repoDir, 'apps/cli/package.json'), 'utf8'));

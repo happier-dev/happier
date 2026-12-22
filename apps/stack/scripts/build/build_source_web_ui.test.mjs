@@ -1609,7 +1609,7 @@ test('source web export uses fresh private source projections and one-shot origi
     await access(join(options.cwd, '../cli/scripts/buildPublication.mjs'));
     assert.equal(options.env.CI, '1');
     assert.equal(options.env.EXPO_PUBLIC_HAPPIER_SERVER_URL, '');
-    assert.equal(options.env.EXPO_PUBLIC_DEBUG, exportCalls === 1 ? '0' : '1');
+    assert.equal(options.env.EXPO_PUBLIC_DEBUG, expectedOutputDir === outputDir ? '0' : '1');
     assert.deepEqual(residentEsbuildChildren().filter(pid => !existingEsbuildChildren.has(pid)), [],
       'source preparation must release its esbuild service before Expo starts');
     const inventory = await readFile(options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
@@ -1621,14 +1621,16 @@ test('source web export uses fresh private source projections and one-shot origi
     assert.match(inventory, /happier\.machine\.hetzner/);
     assert.ok(inventory.includes(join(baseDir, 'source-web')));
     const uiDir = args[args.indexOf('--output-dir') + 1];
-    exportInputs.push({ tmpDir: options.env.TMPDIR,
+    exportInputs.push({ tmpDir: options.env.TMPDIR, cacheRoot: options.env.HAPPIER_UI_METRO_CACHE_ROOT,
+      cacheIdentity: options.env.HAPPIER_UI_METRO_CACHE_IDENTITY,
       inventoryPath: options.env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, uiDir });
     await mkdir(uiDir);
     await writeFile(join(uiDir, 'index.html'), '<!doctype html><html><script src="./app.js"></script></html>');
     await writeFile(join(uiDir, 'app.js'), `globalThis.ready = ${exportCalls};\n`.repeat(300));
   };
   const result = await exportSourceWebUi({ repoDir, baseDir, outputDir, env, runImpl });
-  assert.equal(exportCalls, 1);
+  const firstInput = exportInputs.at(-1);
+  assert.ok(firstInput);
   assert.equal(result.uiDir, join(outputDir, 'web'));
   assert.equal(result.entrypoint, 'index.html');
   await assert.rejects(access(join(result.uiDir, 'node_modules')), { code: 'ENOENT' });
@@ -1638,11 +1640,17 @@ test('source web export uses fresh private source projections and one-shot origi
   expectedOutputDir = join(scratch, 'second-export');
   delete env.EXPO_PUBLIC_DEBUG;
   const second = await exportSourceWebUi({ repoDir, baseDir, outputDir: expectedOutputDir, env, runImpl });
-  assert.equal(exportCalls, 2);
-  assert.equal(exportInputs[0].tmpDir, exportInputs[1].tmpDir,
-    'explicit rebuilds must preserve the canonical Expo cache directory');
-  assert.ok(exportInputs[0].tmpDir.startsWith(baseDir));
-  assert.equal(exportInputs[0].inventoryPath, exportInputs[1].inventoryPath,
+  const secondInput = exportInputs.at(-1);
+  assert.notEqual(firstInput.tmpDir, secondInput.tmpDir);
+  for (const input of exportInputs) {
+    await assert.rejects(access(input.tmpDir), { code: 'ENOENT' });
+    assert.ok(input.cacheRoot?.startsWith(baseDir), 'Metro must retain transforms outside disposable Expo scratch');
+    await access(input.cacheRoot);
+  }
+  assert.equal(firstInput.cacheRoot, secondInput.cacheRoot);
+  assert.notEqual(firstInput.cacheIdentity, secondInput.cacheIdentity,
+    'changing the public debug option must invalidate transforms');
+  assert.equal(firstInput.inventoryPath, secondInput.inventoryPath,
     'the compiler retains its validated candidates across exports in one context');
   assert.notEqual(result.uiDir, second.uiDir);
   assert.equal(await readFile(join(result.uiDir, 'app.js'), 'utf8'), firstBytes);

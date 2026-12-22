@@ -1,11 +1,28 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { precompressUiWebAssets } from './precompress_ui_web_assets.mjs';
+
+test('source exports use fast sidecars while release builds retain maximum compression', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'precompress-source-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'chunk.js');
+  const bytes = Buffer.from(Array.from({ length: 800 }, (_, n) => `export const item${n} = "chunk-${n % 73}";`).join('\n'));
+  await writeFile(file, bytes);
+  for (const [options, quality, level] of [[{ sourceBuild: true }, 6, 6], [{}, 11, 9]]) {
+    await precompressUiWebAssets({ dir, ...options });
+    assert.deepEqual(await readFile(file + '.br'), brotliCompressSync(bytes, {
+      params: { [constants.BROTLI_PARAM_QUALITY]: quality },
+    }));
+    assert.deepEqual(await readFile(file + '.gz'), gzipSync(bytes, { level }));
+  }
+});
 
 // Plugin UI entries ship as Metro `.bundle` files beside the app's `.js` chunks;
 // the UI server only sends Content-Encoding when a sidecar exists.
