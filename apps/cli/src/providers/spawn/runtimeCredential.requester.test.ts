@@ -109,7 +109,8 @@ it.each([
 it.each([
   // Owner reason `reference_unavailable`: Home has not finished this recipient's material yet.
   ['Home preparing_encrypted_access', { status: 200, materialStatus: 'preparing_encrypted_access' }, 'provider_secret_unavailable', 'reference_unavailable'],
-  // Untyped catalog failure: the Home could not be read, so nothing about the secret is known.
+  // The rejected HTTP read gives a transport status and no fact about the Secret itself.
+  ['Home catalog HTTP 401', { status: 401 }, 'provider_secret_unavailable', 'reference_unavailable'],
   ['Home catalog HTTP 500', { status: 500 }, 'provider_secret_unavailable', 'reference_unavailable'],
   // Typed non-ready reasons keep the owner projection's code and carry the owner's reason unchanged.
   ['Home access_removed', { status: 200, materialStatus: 'access_removed' }, 'provider_secret_missing', 'reference_forbidden'],
@@ -119,7 +120,7 @@ it.each([
 ] as const)('refuses Provider admission with the Saved Secret owner outcome for %s before dispatch', async (_label, home, code, savedSecretReason) => {
   const { admission, alice, ref } = gatewayAdmission({ custody: 'issued', slotId: 'apiKey', companion: 'none' });
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(featuresResponse());
-  vi.spyOn(axios, 'get').mockResolvedValue(home.status !== 200 ? { status: home.status, data: {} } : { status: 200,
+  const reads = vi.spyOn(axios, 'get').mockResolvedValue(home.status !== 200 ? { status: home.status, data: {} } : { status: 200,
     data: { resources: [{ resourceId: 'bob-provider', encryptionMode: 'plain', recipientEnvelope: null, storedContent: null,
       entry: { ref, source: 'shared_resource', relationship: 'recipient', name: 'Bob key', kind: 'apiKey',
         ownerAccountId: 'bob', revision: 1, materialStatus: home.materialStatus,
@@ -128,7 +129,9 @@ it.each([
   const result = await admitRuntimeProviderSavedSecret(admission);
 
   const expected = { ok: false, error: { ...createProviderErrorV1(code, { connectionId: admission.connection.connectionId,
-    machineId: 'machine' }), savedSecretReason } };
+    machineId: 'machine' }), savedSecretReason, ...(home.status !== 200 ? {
+      failureCause: { errorClass: 'HttpStatusError', httpStatus: home.status },
+    } : {}) } };
   expect(result).toMatchObject(expected);
 
   const source = await resolveAdmittedProviderConnectionSourceSnapshot({
@@ -146,6 +149,9 @@ it.each([
   expect(source).toMatchObject(expected);
   expect(JSON.stringify(source)).not.toContain(ref);
   expect(JSON.stringify(result)).not.toContain('bob-private-key');
+  expect(reads).toHaveBeenCalled();
+  expect(reads.mock.calls.every(([url, config]) => new URL(String(url)).origin === 'https://bob-home.test'
+    && config?.headers?.Authorization === 'Bearer bob-token')).toBe(true);
   expect(getActiveAccountSettingsSnapshot()).toBe(alice);
 });
 

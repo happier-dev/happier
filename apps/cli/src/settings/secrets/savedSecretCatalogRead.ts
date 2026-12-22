@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -154,7 +155,10 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       return Object.freeze({ resources: catalogResources, state: 'ready' });
     }
     if (response.status < 200 || response.status >= 300) {
-      throw new Error(`saved_secret_catalog_http_${response.status}`);
+      const message = `saved_secret_catalog_http_${response.status}`;
+      throw isAuthenticationStatus(response.status)
+        ? createAuthenticationHttpStatusError(response.status, message, response.data)
+        : createHttpStatusError(response.status, message);
     }
     const parsed = SavedSecretResourceMaterialsResponseV1Schema.parse(response.data);
     // Corrupt rows intentionally expose only row-local repair metadata. They have
