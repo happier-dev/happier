@@ -393,6 +393,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                         style={scrollStyle}
                         contentContainerStyle={{ paddingBottom: TRAY_BOTTOM_INSET_PX }}
                         nestedScrollEnabled={true}
+                        keyboardShouldPersistTaps="handled"
                         scrollEventThrottle={16}
                         showsVerticalScrollIndicator={false}
                         onContentSizeChange={onTrayContentSizeChange}
