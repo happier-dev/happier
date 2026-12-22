@@ -10395,7 +10395,7 @@ const homeSetupTranslations = { ru: {
         phoneAddMachineSubtitle: 'Настройте машину или dev-машину для ваших агентов.',
         phoneAddMachineAction: 'Добавить',
         thisHome: 'этому Home',
-        pairingPhoneStepInstall: 'Установите Happier на телефон.',
+        pairingPhoneStepInstall: 'Установите Happier на телефон',
         pairingPhoneStepScan: 'Отсканируйте этот код в приложении Happier',
         pairingPhoneStepInstallDetail: 'Пропустите этот шаг, если приложение уже есть.',
         codeExpiredTitle: 'Срок действия кода истёк',

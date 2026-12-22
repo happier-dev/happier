@@ -10253,7 +10253,7 @@ const homeSetupTranslations = { 'zh-Hans': {
         phoneAddMachineSubtitle: '设置一台机器或开发机来运行你的智能体。',
         phoneAddMachineAction: '添加',
         thisHome: '此 Home',
-        pairingPhoneStepInstall: '在手机上安装 Happier。',
+        pairingPhoneStepInstall: '在手机上安装 Happier',
         pairingPhoneStepScan: '用 Happier 应用扫描此二维码',
         pairingPhoneStepInstallDetail: '如果已经安装，可跳过这一步。',
         codeExpiredTitle: '此二维码已过期',

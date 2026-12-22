@@ -10313,7 +10313,7 @@ const homeSetupTranslations = { ja: {
         phoneAddMachineSubtitle: 'エージェントを実行するマシンや開発マシンを設定します。',
         phoneAddMachineAction: '追加',
         thisHome: 'この Home',
-        pairingPhoneStepInstall: 'スマートフォンに Happier をインストールします。',
+        pairingPhoneStepInstall: 'スマートフォンに Happier をインストールします',
         pairingPhoneStepScan: 'Happier アプリでこのコードをスキャン',
         pairingPhoneStepInstallDetail: 'すでに入っていればスキップしてください。',
         codeExpiredTitle: 'このコードは期限切れです',

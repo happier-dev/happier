@@ -10351,7 +10351,7 @@ const homeSetupTranslations = { pt: {
         phoneAddMachineSubtitle: 'Configure uma máquina ou máquina de desenvolvimento para seus agentes.',
         phoneAddMachineAction: 'Adicionar',
         thisHome: 'este Home',
-        pairingPhoneStepInstall: 'Instale o Happier no telefone.',
+        pairingPhoneStepInstall: 'Instale o Happier no telefone',
         pairingPhoneStepScan: 'Escaneie este código com o app Happier',
         pairingPhoneStepInstallDetail: 'Pule esta etapa se o app já estiver lá.',
         codeExpiredTitle: 'Este código expirou',

@@ -10273,7 +10273,7 @@ const homeSetupTranslations = { 'zh-Hant': {
         phoneAddMachineSubtitle: '設定一台機器或開發機來執行你的代理。',
         phoneAddMachineAction: '新增',
         thisHome: '此 Home',
-        pairingPhoneStepInstall: '在手機上安裝 Happier。',
+        pairingPhoneStepInstall: '在手機上安裝 Happier',
         pairingPhoneStepScan: '用 Happier 應用程式掃描此 QR 碼',
         pairingPhoneStepInstallDetail: '如果已經安裝，可略過這一步。',
         codeExpiredTitle: '此 QR 碼已過期',
