@@ -24,14 +24,30 @@ function openShell(languages: readonly string[] = ['en-US']) {
     },
   });
   const document = window.document;
-  // What the build appends to the page: the App's own script.
+  // What the build appends to the page: the App's own entry script, deferred (Expo dev and export alike).
   const appScript = document.createElement('script');
   appScript.src = '/apps/ui/index.ts.bundle?platform=web';
+  appScript.defer = true;
   document.body.appendChild(appScript);
+  const failing = (src: string) => {
+    const script = document.createElement('script');
+    script.src = src;
+    document.body.appendChild(script);
+    script.dispatchEvent(new window.Event('error'));
+  };
   return {
     window,
     document,
     failScript: () => appScript.dispatchEvent(new window.Event('error')),
+    throwInEntry: () => window.dispatchEvent(new window.ErrorEvent('error', {
+      error: new Error('module init failed'), filename: appScript.src, message: 'module init failed',
+    })),
+    failForeignScript: () => failing('https://extension.example/inject.js'),
+    failOptionalChunk: () => failing('/apps/ui/chunk-123.bundle'),
+    harmlessNotice: () => window.dispatchEvent(new window.ErrorEvent('error', {
+      message: 'ResizeObserver loop completed with undelivered notifications.',
+    })),
+    appTakesOver: () => document.documentElement.classList.remove('launch-planet'),
     panel: () => document.getElementById('launch-load-failure'),
   };
 }
@@ -58,11 +74,30 @@ describe('the launch screen when the App’s code fails to load', () => {
     expect(shell.panel()?.textContent).toContain(launchShellLoadFailureTranslations.de.title);
   });
 
-  it('says nothing once the app has taken over the screen', () => {
+  it('shows the panel when the entry script throws before the App mounts', () => {
     const shell = openShell();
-    // The launch curtain retires the shell's poster as the app draws its first screen (boot/launchCurtain.ts).
-    shell.document.documentElement.classList.remove('launch-planet');
+    shell.throwInEntry();
+    expect(shell.panel()).not.toBeNull();
+  });
+
+  it('ignores harmless errors: a browser notice, a foreign script, an optional chunk (VC p343)', () => {
+    const shell = openShell();
+    shell.harmlessNotice();
+    shell.failForeignScript();
+    shell.failOptionalChunk();
+    expect(shell.panel()).toBeNull();
+  });
+
+  it('removes the panel and stops listening once the App takes over', async () => {
+    const shell = openShell();
     shell.failScript();
+    expect(shell.panel()).not.toBeNull();
+    // The launch curtain retires the shell's poster as the App draws its first screen (boot/launchCurtain.ts).
+    shell.appTakesOver();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shell.panel()).toBeNull();
+    shell.failScript();
+    shell.throwInEntry();
     expect(shell.panel()).toBeNull();
   });
 });
