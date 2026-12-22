@@ -1,7 +1,8 @@
 import { resolveDaemonServiceSystemdUnitName } from './plan';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -2128,6 +2129,151 @@ describe('runDaemonServiceCliCommand', () => {
         expect(lifecycleEvents.slice(0, 2)).toEqual(['stopDaemon', 'stopTask']);
       } finally {
         expect(await daemonOwner.kill()).toBe(true);
+      }
+    });
+  });
+
+  it.each(['drained', 'incomplete'] as const)('Windows uninstall waits for the tracked Session drain: %s', async (drain) => {
+    const homeUrl = 'https://localhost:61991';
+    await withConfiguredDaemonTestHome({
+      prefix: 'happier-service-uninstall-win32-',
+      env: {
+        HAPPIER_DAEMON_SERVICE_PLATFORM: 'win32',
+        HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+        HAPPIER_SERVER_URL: homeUrl,
+        HAPPIER_PUBLIC_SERVER_URL: homeUrl,
+        HAPPIER_WEBAPP_URL: homeUrl,
+        HAPPIER_LOCAL_SERVER_URL: homeUrl,
+        HAPPIER_ACTIVE_SERVER_ID: 'cloud',
+        PATH: process.env.PATH,
+      },
+    }, async ({ homeDir }) => {
+      const fixtureBin = join(homeDir, 'scheduler-bin');
+      mkdirSync(fixtureBin);
+      // The service manager probes PATH before invoking the mocked Scheduler boundary.
+      for (const command of ['schtasks', 'schtasks.exe', 'powershell.exe']) {
+        writeFileSync(join(fixtureBin, command), '', { mode: 0o700 });
+      }
+      process.env.PATH = [fixtureBin, process.env.PATH].filter(Boolean).join(delimiter);
+      const daemonOwner = spawnDaemonLifecycleOwner();
+      const { spawn } = await import('node:child_process');
+      const runner = spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"], {
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      });
+      const exited = once(runner, 'exit');
+      let closeControl: (() => Promise<void>) | undefined;
+      try {
+        await once(runner, 'message');
+        vi.resetModules();
+        const events: string[] = [];
+        const runnerExited = () => runner.exitCode !== null || runner.signalCode !== null;
+        let installedPath = '';
+        vi.doMock('node:child_process', async (importOriginal) => {
+          const actual = await importOriginal<typeof import('node:child_process')>();
+          return {
+            ...actual,
+            spawnSync(command: string, args: readonly string[] = [], options?: { encoding?: BufferEncoding | 'buffer' }) {
+              if (command !== 'schtasks' && command !== 'powershell.exe') {
+                return Reflect.apply(actual.spawnSync, actual, [command, args, options]);
+              }
+              const xml = command === 'schtasks' && args.includes('/XML')
+                ? `<Task><Actions><Exec><Arguments>-File &quot;${installedPath}&quot;</Arguments></Exec></Actions></Task>` : '';
+              if ((command === 'schtasks' && args[0]?.toLowerCase() === '/delete')
+                || (command === 'powershell.exe' && args.some((arg) => arg.includes('Unregister-ScheduledTask')))) {
+                events.push(runnerExited() ? 'unregistered after runner exit' : 'unregistered with live runner');
+              }
+              const encode = (value: string) => options?.encoding && options.encoding !== 'buffer' ? value : Buffer.from(value);
+              return { status: 0, stdout: encode(xml), stderr: encode('') };
+            },
+          };
+        });
+        const [
+          { createDaemonControlApp }, { createStopSession }, { readProcessIdentityByPid },
+          { legacyPidSessionTrackingKey }, { waitForTrackedRunnerProcessesExit },
+          { writeDaemonState }, { configuration },
+        ] = await Promise.all([
+          import('@/daemon/controlServer'), import('@/daemon/sessions/stopSession'), import('@/daemon/processIdentity'),
+          import('@/daemon/sessions/sessionTrackingKey'), import('@/daemon/sessions/waitForTrackedRunnerProcessesExit'),
+          import('@/persistence'), import('@/configuration'),
+        ]);
+        const pid = runner.pid;
+        if (!pid) throw new Error('Tracked Session runner did not publish its PID');
+        const identity = await readProcessIdentityByPid(pid);
+        if (identity?.processStartTimeMs === undefined) throw new Error('Tracked Session runner has no process identity');
+        const tracked = {
+          trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon' as const, pid,
+          happySessionId: 'service-uninstall-session', childProcess: runner, processStartTimeMs: identity.processStartTimeMs,
+        };
+        const runners = new Map([[tracked.trackingKey, tracked]]);
+        const kill = process.kill.bind(process);
+        if (drain === 'incomplete') {
+          // Hold the OS signal boundary so the actual runner stays live through the real drain.
+          vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+            if (target === pid && (signal === 'SIGTERM' || signal === 'SIGKILL')) return true;
+            if (target === daemonOwner.pid && (signal === 'SIGTERM' || signal === 'SIGKILL')) events.push('forced daemon stop');
+            return kill(target, signal);
+          });
+        }
+        const stopSession = createStopSession({
+          trackedSessionsByKey: runners,
+          waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
+            runners: runners.map(({ tracked }) => tracked),
+            timeoutMs: drain === 'incomplete' ? 0 : configuration.daemonStopSessionWaitForExitMs,
+            pollIntervalMs: configuration.daemonStopSessionWaitForExitPollIntervalMs,
+          }),
+        });
+        let daemonExit: Promise<boolean> | undefined;
+        const token = 'service-uninstall-control-token';
+        const app = createDaemonControlApp({
+          getChildren: () => [...runners.values()],
+          machineId: 'machine_local',
+          stopSession: (sessionId, _intent, signal) => stopSession(sessionId, {
+            metadataContext: { credentials: { token, encryption: null }, currentness: { signal } },
+          }),
+          spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+          requestShutdown: () => { events.push('graceful daemon stop'); daemonExit = daemonOwner.kill(); },
+          onHappySessionWebhook: () => {},
+          controlToken: token,
+        });
+        closeControl = () => app.close();
+        const address = await app.listen({ port: 0, host: '127.0.0.1' });
+        const { runDaemonServiceCliCommand, resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServicePaths } = await loadCliModule();
+        const paths = resolveDaemonServicePaths(resolveDaemonServiceCliRuntimeFromEnv({ targetMode: 'default-following' }));
+        mkdirSync(dirname(paths.installedPath), { recursive: true });
+        writeValidInstalledWindowsDaemonServiceFile(paths.installedPath);
+        installedPath = paths.installedPath;
+        writeDaemonState({
+          pid: daemonOwner.pid, httpPort: Number(new URL(address).port), startedAt: Date.now(),
+          startedWithCliVersion: configuration.currentCliVersion, startupSource: 'background-service',
+          serviceLabel: paths.label, controlToken: token,
+        });
+
+        const output = captureStdoutJsonOutput<{ ok: boolean }>();
+        try {
+          if (drain === 'drained') {
+            await runDaemonServiceCliCommand({ argv: ['uninstall', '--json'] });
+            expect(events[0]).toBe('graceful daemon stop');
+            expect(events.slice(1).length).toBeGreaterThan(0);
+            expect(new Set(events.slice(1))).toEqual(new Set(['unregistered after runner exit']));
+            expect(await daemonExit).toBe(true);
+            expect(output.json()).toMatchObject({ ok: true });
+            expect(existsSync(paths.installedPath)).toBe(false);
+          } else {
+            await expect(runDaemonServiceCliCommand({ argv: ['uninstall'] })).rejects.toThrow(/tracked Sessions did not stop/i);
+            expect(events).toEqual([]);
+            expect(runnerExited()).toBe(false);
+            expect(existsSync(paths.installedPath)).toBe(true);
+            expect(process.kill(daemonOwner.pid, 0)).toBe(true);
+          }
+        } finally {
+          output.restore();
+        }
+      } finally {
+        vi.restoreAllMocks();
+        if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGKILL');
+        await exited;
+        await daemonOwner.kill();
+        await closeControl?.();
       }
     });
   });

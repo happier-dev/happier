@@ -217,12 +217,14 @@ export async function restartDaemonHttp(): Promise<{ status: 'restarting' | 'alr
   throw new Error('Invalid daemon restart response');
 }
 
-export async function stopDaemonHttp(params: {
+type DaemonStopRequest = Readonly<{
   logout?: boolean;
   stopSessions?: boolean;
   signal?: AbortSignal;
   target?: DaemonControlRequestOptions['target'];
-} = {}): Promise<void> {
+}>;
+
+async function postDaemonStop(params: DaemonStopRequest): Promise<unknown> {
   const result = await daemonPost('/stop', {
     ...(params.logout === true ? { logout: true } : {}),
     ...(params.stopSessions === true ? { stopSessions: true } : {}),
@@ -230,6 +232,39 @@ export async function stopDaemonHttp(params: {
   if (result?.error) {
     throw new Error(result.error);
   }
+  return result;
+}
+
+export async function stopDaemonHttp(params: DaemonStopRequest = {}): Promise<void> {
+  await postDaemonStop(params);
+}
+
+/** Removing a service requires its exact daemon to acknowledge physical Session cleanup. */
+export async function stopPublishedDaemonWithSessions(
+  target: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const { configuration } = await import('@/configuration');
+  const observation = createPublishedDaemonOwnerObservation(target, configuration.daemonLockFile);
+  if (!target.controlToken || !await observation.isPresent()) {
+    throw new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: target.pid });
+  }
+
+  const result = await postDaemonStop({ stopSessions: true, target, signal });
+  const reply = result && typeof result === 'object'
+    ? result as Readonly<{ status?: unknown; sessionResults?: unknown }>
+    : undefined;
+  if (reply?.status === 'session_cleanup_incomplete') {
+    throw new DaemonStopIncompleteError({ reason: 'session_cleanup_incomplete', pid: target.pid });
+  }
+  if (reply?.status !== 'stopping' || !Array.isArray(reply.sessionResults)) {
+    throw new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: target.pid });
+  }
+
+  observation.acknowledgeStop();
+  await waitForProcessDeath(target.pid, resolveDaemonStopWaitForDeathTimeoutMs(), observation, signal);
+  await observation.reclaimIfDead();
 }
 
 /**
@@ -265,6 +300,7 @@ export type DaemonStopIncompleteReason =
   | 'process_identity_unavailable'
   | 'process_identity_unverified'
   | 'graceful_stop_unconfirmed'
+  | 'session_cleanup_incomplete'
   | 'force_kill_unconfirmed'
   | 'control_client_failure';
 

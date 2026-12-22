@@ -72,6 +72,7 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { readGuestServiceErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
@@ -480,18 +481,38 @@ async function stopCurrentWindowsServiceOwnerIfNeeded(params: Readonly<{
   ownership: DaemonOwnerEvaluation;
   expectedServiceLabel: string;
   action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart';
+  deadlineMs?: number;
 }>): Promise<void> {
   if (!shouldStopCurrentWindowsServiceOwnerBeforeLifecycleAction(params)) {
     return;
   }
 
+  const control = await import('@/daemon/controlClient');
   try {
-    await (await import('@/daemon/controlClient')).stopDaemon();
+    if (params.action === 'uninstall' && params.ownership.kind !== 'none') {
+      const deadline = new AbortController();
+      const cancelDeadline = params.deadlineMs === undefined ? undefined : armDeadlineTimer(
+        params.deadlineMs, () => deadline.abort(new Error('Timed out waiting for the background service and its Sessions to stop')),
+        { unref: true },
+      );
+      try {
+        await control.stopPublishedDaemonWithSessions(params.ownership.owner.state, deadline.signal);
+      } finally {
+        cancelDeadline?.();
+      }
+    } else {
+      await control.stopDaemon();
+    }
   } catch (error) {
+    if (params.action === 'uninstall' && control.isDaemonStopIncompleteError(error)
+      && error.reason === 'session_cleanup_incomplete') {
+      throw new Error('The background service’s tracked Sessions did not stop. Stop the blocking Sessions, then retry uninstall.', { cause: error });
+    }
     const actionText = describeDaemonServiceLifecycleAction(params.action);
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
       `Failed to stop the current background service owner before ${actionText}ing the background service.\n${detail}`,
+      { cause: error },
     );
   }
 }
@@ -2087,6 +2108,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             ownership: await evaluateCurrentDaemonOwner(),
             expectedServiceLabel: entry.label,
             action: 'uninstall',
+            deadlineMs: ownershipDeadlineMs,
           });
           await (await import('./installer')).uninstallDaemonService({
             deadlineMs: ownershipDeadlineMs,
@@ -2144,6 +2166,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       ownership: await evaluateCurrentDaemonOwner(),
       expectedServiceLabel: paths.label,
       action: 'uninstall',
+      deadlineMs: ownershipDeadlineMs,
     });
     await (await import('./installer')).uninstallDaemonService({
       deadlineMs: ownershipDeadlineMs,

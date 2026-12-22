@@ -72,6 +72,7 @@ export {
   restartDaemonHttp,
   stopDaemon,
   stopDaemonHttp,
+  stopPublishedDaemonWithSessions,
   type DaemonRunningInspection,
   type DaemonStopIncompleteReason,
   type DaemonStopResult,
