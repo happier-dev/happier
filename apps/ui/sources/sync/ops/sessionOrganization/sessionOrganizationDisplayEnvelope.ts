@@ -14,7 +14,9 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { AccountStorageCurrentnessUnavailableError, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
-import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { bufferResponse } from '@/sync/http/bufferResponse';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import type {
     SessionOrganizationDisplayState,
     UiSessionOrganizationFolder,
@@ -33,13 +35,20 @@ type SessionOrganizationDisplayScope = Readonly<{
 }>;
 
 function displayScopeRequest(scope: SessionOrganizationDisplayScope) {
-    return scope.request ?? (scope.serverUrl
-        ? createServerFetchAtEndpoint({
-            endpointUrl: scope.serverUrl,
-            runtimeOrigin: resolveSavedHomeRuntimeOrigin(scope.serverUrl) ?? undefined,
-            credentials: scope.credentials,
-        })
-        : undefined);
+    const { credentials, serverUrl } = scope;
+    if (scope.request || !serverUrl) return scope.request;
+    return async (path: string, init?: RequestInit): Promise<Response> => {
+        const transport = await resolveServerScopedTransport({
+            profile: (scope.serverId ? getServerProfileById(scope.serverId) : null) ?? { serverUrl },
+            credentials,
+        });
+        try {
+            return await createServerFetchAtEndpoint({ ...transport, endpointUrl: transport.canonicalServerUrl, credentials })(
+                path, init, undefined, bufferResponse);
+        } finally {
+            await transport.release();
+        }
+    };
 }
 
 async function captureDisplayReader(scope: SessionOrganizationDisplayScope) {

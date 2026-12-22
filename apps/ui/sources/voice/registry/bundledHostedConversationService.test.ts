@@ -25,6 +25,7 @@ installDisconnectedServerSocketBoundary();
 import { createBundledHostedConversationService } from './bundledConversationRuntimeHost';
 
 describe('createBundledHostedConversationService', () => {
+  let requestOrigins: string[] = [];
   const requests: Array<{ path: string; body: unknown; authorization: string | null }> = [];
   let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
   let admissionStarted: boolean;
@@ -36,6 +37,7 @@ describe('createBundledHostedConversationService', () => {
 
   beforeEach(async () => {
     requests.length = 0;
+    requestOrigins = [];
     admissionStarted = false;
     admissionEntered = createDeferred<void>();
     holdAdmission = false;
@@ -46,6 +48,7 @@ describe('createBundledHostedConversationService', () => {
     const settings = { voiceSettingsV1: acceptHostedVoiceProcessing(settingsDefaults.voice) };
     account = await restoreServerAccountForTest({
       serverUrl: 'https://hosted-service.example.test',
+      additionalRequestOrigins: ['https://selected-address.example.test'],
       accountId,
       credentialScope: 'restored-home',
       request: async (url, init) => {
@@ -55,6 +58,7 @@ describe('createBundledHostedConversationService', () => {
           return answerVoiceRealtimePreparationHttpRequest(url, settings)
             ?? createEmptyAccountBootstrapHttpResponse(path, init);
         }
+        requestOrigins.push(new URL(String(url)).origin);
         requests.push({ path, body: JSON.parse(String(init?.body)), authorization: new Headers(init?.headers).get('Authorization') });
         if (path === '/v1/voice/token') {
           admissionStarted = true;
@@ -105,6 +109,15 @@ describe('createBundledHostedConversationService', () => {
       { path: '/v1/voice/token', body: { sessionId: 'session-1' }, authorization: `Bearer ${account.credentials.token}` },
       { path: '/v1/voice/session/complete', body: { leaseId: 'lease-1', providerConversationId: 'provider-conversation-1' }, authorization: `Bearer ${account.credentials.token}` },
     ]);
+  });
+
+  it('sends the sign-in to the address the connection selected for this Home', async () => {
+    const { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } = await import('@/sync/domains/server/serverRuntime');
+    expect(publishActiveServerRuntimeOrigin({ target: captureActiveServerRuntimeTarget(), leaseId: 'selected-address',
+      runtimeOrigin: 'https://selected-address.example.test', carrier: 'https' })).toBe(true);
+    const service = createBundledHostedConversationService({ signal: new AbortController().signal, isCurrent: () => true });
+    await service.start({ sessionId: 'session-1' });
+    expect(requestOrigins).toEqual(['https://selected-address.example.test']);
   });
 
   it('aborts in-flight admission without creating a second server settlement writer', async () => {

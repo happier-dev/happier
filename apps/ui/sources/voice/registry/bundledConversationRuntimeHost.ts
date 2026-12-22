@@ -30,6 +30,7 @@ import { fetchHappierVoiceToken, completeHappierVoiceSession, releaseHappierVoic
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
+import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { storage } from '@/sync/domains/state/storage';
 import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
@@ -304,6 +305,7 @@ export function createBundledHostedConversationService(input: Readonly<{
         admittedBalanceAccount = balanceAccount;
         admittedRequest = createServerFetchAtEndpoint({
           endpointUrl: endpoint.serverUrl,
+          runtimeOrigin: resolveActiveServerRuntimeOrigin(endpoint),
           serverId: endpoint.serverId,
           credentials,
           ...(homeCarrier ? { homeCarrier } : {}),

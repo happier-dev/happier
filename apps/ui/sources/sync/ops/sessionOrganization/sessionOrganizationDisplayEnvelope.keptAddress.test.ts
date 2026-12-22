@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -24,6 +25,12 @@ describe('session organization display envelope after Keep', () => {
         const requested: string[] = [];
         setRuntimeFetch(vi.fn(async (input: RequestInfo | URL) => {
             requested.push(String(input));
+            if (new URL(String(input)).pathname === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: { serverIdentity: { serverIdentityId: identity } },
+                }));
+            }
+            if (new URL(String(input)).pathname === '/v1/account/encryption/currentness') return new Response(null, { status: 404 });
             return Response.json({ mode: 'plain', updatedAt: 0 });
         }));
 

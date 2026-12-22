@@ -69,6 +69,7 @@ import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable }
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
+    resolveHomeCarrierDescriptor,
     resolveServerProfileScopeIdForIdentifier,
     subscribeActiveServerRuntimeOrigin,
 } from '@/sync/domains/server/serverProfiles';
@@ -573,7 +574,7 @@ class ApiSocket {
         );
         const focusedProfile = getServerProfileById(this.config.serverId ?? snapshot.serverId);
         if (
-            (focusedProfile?.homeConnectionDescriptor || this.config.certificateEndpoint)
+            ((focusedProfile && resolveHomeCarrierDescriptor(focusedProfile)) || this.config.certificateEndpoint)
             && (!this.config.serverId || this.config.serverId === snapshot.serverId)
             && (this.config.generation === undefined || this.config.generation === snapshot.generation)
             && canonicalizeServerUrl(endpoint) === canonicalizeServerUrl(snapshot.serverUrl)
